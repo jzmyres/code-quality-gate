@@ -109,6 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--map", dest="map_path", metavar="PATH", help="write this run's repository map to PATH",
     )
+    check.add_argument("--test-map", metavar="PATH", help="write the pytest function map from a full run")
     check.add_argument(
         "--json",
         action="store_true",
@@ -179,6 +180,7 @@ class _Options:
     full: bool = False
     diff_base: str | None = None
     map_path: str | None = None
+    test_map: str | None = None
     json: bool = False
     only: list[str] | None = None
     prune: list[str] = field(default_factory=list)
@@ -269,6 +271,7 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
             only_ids=args.only,
             scope=scope,
             map_path=args.map_path,
+            test_map_path=Path(args.test_map) if args.test_map is not None else None,
             record=(args.record, args.reason)
             if args.record is not None and args.reason is not None
             else None,
@@ -351,6 +354,17 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
     if invocation.scope is None:
         return
     _validate_record_options(args)
+    if args.test_map is not None:
+        if not args.full:
+            raise UsageError("qg.py: --test-map: requires --full")
+        conflicts = {"--policy-from": args.policy_from, "--record": args.record, "--prune": args.prune}
+        for option, active in conflicts.items():
+            if active:
+                raise UsageError(f"qg.py: --test-map: cannot be combined with {option}")
+        if args.map_path is not None and Path(args.map_path).resolve() == Path(args.test_map).resolve():
+            raise UsageError(
+                f"qg.py: --test-map: cannot write to the same destination as --map ({Path(args.test_map).resolve()})"
+            )
     if args.full and (args.only is not None or args.base is not None):
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")
     _reject_partial_options(args)

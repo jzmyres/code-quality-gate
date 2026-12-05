@@ -119,6 +119,7 @@ from .runner import (
     temporary_directory,
 )
 from .tools import TOOL_RESOLUTIONS, ResolvedTool
+from .test_map import map_revision, merge_test_functions, write_test_map
 from .trust import (
     RevisionPolicyError,
     RevisionPolicyView,
@@ -199,6 +200,7 @@ class _CheckWorkspace:
     config: Config
     files: list[str]
     classes: dict[str, str]
+    record_test_map: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -232,6 +234,7 @@ class CheckInventory:
     files: list[str]
     classes: dict[str, str]
     inventory_code: int
+    record_test_map: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -282,6 +285,7 @@ class _FinalizeSelection:
     scope: CheckScope
     baselines: gate_result.Baselines | None
     layer_order: gate_result.LayerOrderReport
+    record_test_map: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -291,6 +295,7 @@ class _RunSelection:
     scope: CheckScope
     json_output: bool
     map_requested: bool = False
+    record_test_map: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -315,6 +320,7 @@ class CheckOptions:
     only_ids: list[str] | None = None
     scope: CheckScope | None = None
     map_path: str | None = None
+    test_map_path: Path | None = None
     record: tuple[str, str] | None = None
 
 
@@ -401,6 +407,7 @@ def _adapter_runner(
         inventory_files=workspace.files,
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
+        record_test_map=workspace.record_test_map,
     )
     use_tree_baseline = check.baseline is not None and descriptor.measures == "tree"
     measure = _measure_baseline if use_tree_baseline else _measure_adapter
@@ -549,7 +556,8 @@ def _run_selected_check(
     return _run_check(
         check,
         workspace=_CheckWorkspace(
-            root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
+            root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes,
+            record_test_map=workspace.record_test_map,
         ),
         execution=_CheckExecution(
             prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache
@@ -1361,6 +1369,7 @@ def _check_command(
         run_policy_checks(
             workspace=CheckInventory(
                 root=root, config=config, files=files, classes=classes, inventory_code=code,
+                record_test_map=selection.record_test_map,
             ),
             selection=CheckSelectionPlan(
                 selected_ids=selection.selected,
@@ -1550,6 +1559,7 @@ def _run_check_engine(
                 order = comparison
             finalize_selection = _FinalizeSelection(
                 prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
+                record_test_map=selection.record_test_map,
             )
             owners = _check_command(root, config, results, selection=finalize_selection)
             _assign_causes(config, results)
@@ -1644,6 +1654,7 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     return _RunSelection(
         requested=requested, only_ids=options.only_ids, scope=scope,
         json_output=options.json_output, map_requested=options.map_path is not None,
+        record_test_map=options.test_map_path is not None,
     )
 
 
@@ -1831,6 +1842,32 @@ def _publish_check_map(document: gate_result.RunDocument, path: str | None) -> N
         gate_result.write_repository_map(path, snapshot)
 
 
+def _publish_test_map(
+    root: Path, config: Config, path: Path, commit: str, results: list[CheckResult],
+) -> None:
+    actual = map_revision(root, path)
+    if commit != actual:
+        raise UsageError(f"--test-map {path}: commit: expected {commit!r}, got {actual!r}")
+    recorded = [row for row in results if row.recorded_test_functions]
+    if not recorded:
+        raise UsageError(f"--test-map {path}: expected a completed pytest suite, got no function records")
+    missing = [row for row in recorded if row.test_functions is None]
+    if missing:
+        details = ", ".join(f"{row.id} ({row.outcome})" for row in missing)
+        raise UsageError(
+            f"--test-map {path}: expected function records from every recorded pytest suite, "
+            f"missing {details}"
+        )
+    parts = [row.test_functions for row in recorded if row.test_functions is not None]
+    try:
+        tests = merge_test_functions(parts)
+    except ValueError as error:
+        raise UsageError(f"--test-map {path}: {error}") from error
+    if config.policy_sha256 is None:
+        raise UsageError(f"--test-map {path}: expected the loaded policy SHA-256, got no digest")
+    write_test_map(path, commit=commit, policy_sha256=config.policy_sha256, tests=tests)
+
+
 def command_check(
     root: Path,
     config: Config,
@@ -1840,6 +1877,8 @@ def command_check(
 ) -> int:
     """Run policy checks and publish the chosen report, returning the corresponding process status."""
     selection = _check_selection(root, options)
+    test_map = options.test_map_path
+    map_commit = map_revision(root, test_map) if test_map is not None else None
     json_output = selection.json_output
     record = options.record
     results: list[CheckResult] = []
@@ -1863,6 +1902,9 @@ def command_check(
         )
     else:
         code = _finish_record(config, record, results, document, code=code)
+    if code == 0 and test_map is not None:
+        assert map_commit is not None
+        _publish_test_map(root, config, test_map, map_commit, results)
     _publish_check_map(document, options.map_path)
     _publish_check(document, results, notices, json_output=json_output)
     return code

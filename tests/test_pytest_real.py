@@ -1,6 +1,7 @@
 """Real pytest integration tests using the pinned pytest wheels."""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from support import FixtureCase, baseline_text, output, report_rows, report_value
+from support import FixtureCase, baseline_text, output, report_object, report_rows, report_value
 from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 
@@ -454,3 +455,161 @@ class PytestRealTests(FixtureCase):
         self.assertEqual(check["outcome"], "unsupported", output(result))
         reason = str(check.get("reason") or "")
         self.assertIn("missing coverage dataset for pytest xdist worker", reason)
+
+    def write_test_map(self, name: str = "test-map.json") -> dict[str, object]:
+        path = self.base / name
+        result = self.run_qg_process("check", "--full", "--test-map", str(path))
+        self.assertEqual(result.returncode, 0, output(result))
+        return report_object(json.loads(path.read_text(encoding="utf-8")))
+
+    def add_map_suite(self, *, duplicate_workers: bool = False) -> None:
+        run = '["{python}", "-m", "pytest", "-q", "tests"]'
+        if duplicate_workers:
+            run = run.replace('"-q"', '"-n", "2", "--dist=each", "-q"')
+        self.write_config(pytest_config(run=run))
+        self.add_file("a.py", "def shared():\n    return 42\n")
+        self.add_file(
+            "tests/test_map.py",
+            "from a import shared\n\n"
+            "def test_first():\n    assert shared() == 42\n\n"
+            "def test_second():\n    assert shared() == 42\n",
+        )
+        self.commit_all()
+
+    def test_full_run_writes_a_per_test_file_map(self) -> None:
+        self.add_map_suite()
+        self.assertEqual(report_value(self.write_test_map(), "tests"), {
+            "tests/test_map.py::test_first": {"a.py": ["shared"], "tests/test_map.py": ["test_first"]},
+            "tests/test_map.py::test_second": {"a.py": ["shared"], "tests/test_map.py": ["test_second"]},
+        })
+
+    def test_map_names_its_commit_and_policy_digest(self) -> None:
+        self.add_map_suite()
+        result = self.write_test_map()
+        self.assertEqual(result["commit"], self.git("rev-parse", "HEAD").stdout.strip())
+        self.assertEqual(result["policy_sha256"], hashlib.sha256(self.config_path.read_bytes()).hexdigest())
+
+    def test_a_shared_function_is_recorded_for_both_test_ids(self) -> None:
+        self.add_map_suite()
+        self.add_file(
+            "a.py",
+            "class Helper:\n    @staticmethod\n    def shared():\n        return 42\n\n"
+            "shared = Helper.shared\n",
+        )
+        self.commit_all()
+        tests = report_object(self.write_test_map()["tests"])
+        for node in ("tests/test_map.py::test_first", "tests/test_map.py::test_second"):
+            self.assertEqual(report_value(tests, node, "a.py"), ["Helper.shared"])
+
+    def test_import_time_change_has_static_ownership(self) -> None:
+        from quality_gate.graph_evidence import DependencyEvidence, GraphSource
+        from quality_gate.policy import RATCHET_BUDGET_SECONDS
+        from quality_gate.python_lang import measure_edges
+
+        self.add_map_suite()
+        self.add_file("a.py", "def setup_value():\n    return 42\n\nvalue = setup_value()\n")
+        owner = "tests/test_map.py"
+        self.add_file(owner, "from a import value\n\ndef test_static():\n    assert value > 0\n")
+        self.commit_all()
+        tests = report_object(self.write_test_map()["tests"])
+        self.assertEqual(tests, {f"{owner}::test_static": {owner: ["test_static"]}})
+        self.add_file("a.py", "def setup_value():\n    return 43\n\nvalue = setup_value()\n")
+        paths = ["a.py", owner]
+        graph = GraphSource(
+            root=self.repo, modules=paths, paths=dict.fromkeys(paths, "fixture"),
+            evidence=DependencyEvidence(), parse_shell=None, evidence_dir=None, budget=RATCHET_BUDGET_SECONDS,
+        )
+        owners = [edge.source for edge in measure_edges(graph, paths, None) if edge.target == "a.py"]
+        self.assertEqual(owners, [owner])
+
+    def test_worker_parts_match_the_single_process_map(self) -> None:
+        self.add_map_suite()
+        serial = self.write_test_map()
+        self.write_config(pytest_config(
+            run='["{python}", "-m", "pytest", "-n", "2", "--dist=worksteal", "-q", "tests"]',
+        ))
+        self.commit_all()
+        result = self.write_test_map("xdist.json")
+        self.assertEqual(result["tests"], serial["tests"])
+
+    def test_duplicate_worker_node_id_rejects_the_map(self) -> None:
+        self.add_map_suite(duplicate_workers=True)
+        path = self.base / "duplicates.json"
+        result, document = self.run_pytest_json("--full", "--test-map", str(path))
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "error", output(result))
+        self.assertEqual(check["execution"], "error", output(result))
+        self.assertIn("duplicate test ID 'tests/test_map.py::", str(check.get("reason") or ""))
+        self.assertFalse(path.exists())
+
+    def test_failing_advisory_pytest_suite_refuses_to_publish_partial_map(self) -> None:
+        from quality_gate import adapters, checks, policy
+        from quality_gate.gate_result import CheckResult
+
+        self.add_map_suite()
+        config = policy.load_config(self.repo, adapters=adapters.ADAPTERS)
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        path = self.base / "partial.json"
+        passing = CheckResult(
+            id="tests", kind="check", tier=1, enforcement="enforced", adapter="python_tests",
+            evidence=("tests",), metric_version="test-count/1", execution="completed",
+            outcome="pass", duration_seconds=0.1, budget_seconds=60,
+            test_functions={"tests/test_map.py::test_first": {"a.py": ["shared"]}},
+            recorded_test_functions=True,
+        )
+        advisory_failing = CheckResult(
+            id="advisory-tests", kind="check", tier=1, enforcement="advisory", adapter="python_tests",
+            evidence=("tests",), metric_version="test-count/1", execution="completed",
+            outcome="fail", duration_seconds=0.1, budget_seconds=60,
+            test_functions=None,
+            recorded_test_functions=True,
+        )
+        with self.assertRaises(policy.UsageError) as raised:
+            checks._publish_test_map(self.repo, config, path, commit, [passing, advisory_failing])
+        self.assertIn("advisory-tests (fail)", str(raised.exception))
+        self.assertFalse(path.exists())
+
+    def test_test_map_rejects_coincident_map_destination_and_invalid_flag_combinations(self) -> None:
+        self.add_map_suite()
+        destination = self.base / "shared-map.json"
+        for argv, expected in (
+            (["check", "--test-map", str(destination)], "--test-map: requires --full"),
+            (["check", "--full", "--prune", "tests", "--test-map", str(destination)],
+             "--test-map: cannot be combined with --prune"),
+            (["check", "--full", "--map", str(destination), "--test-map", str(destination)],
+             "--test-map: cannot write to the same destination as --map"),
+            (["check", "--full", "--map", str(destination), "--test-map", str(self.base / "." / "shared-map.json")],
+             "--test-map: cannot write to the same destination as --map"),
+        ):
+            with self.subTest(argv=argv):
+                result = self.run_qg_process(*argv)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(destination.exists())
+
+    def test_shared_generator_resumed_by_later_test_is_credited_to_that_test(self) -> None:
+        self.write_config(pytest_config(run='["{python}", "-m", "pytest", "-q", "tests"]'))
+        self.add_file(
+            "a.py",
+            "def shared_steps():\n    yield 'first'\n    yield 'second'\n",
+        )
+        self.add_file(
+            "tests/test_gen.py",
+            "import pytest\n"
+            "from a import shared_steps\n\n"
+            "@pytest.fixture(scope='module')\n"
+            "def stream():\n"
+            "    return shared_steps()\n\n"
+            "def test_first(stream) -> None:\n"
+            "    assert next(stream) == 'first'\n\n"
+            "def test_second(stream) -> None:\n"
+            "    assert next(stream) == 'second'\n",
+        )
+        self.commit_all("initial")
+        document = self.write_test_map()
+        tests = report_object(document["tests"])
+        first = report_object(tests["tests/test_gen.py::test_first"])
+        second = report_object(tests["tests/test_gen.py::test_second"])
+        self.assertEqual(first.get("a.py"), ["shared_steps"])
+        self.assertEqual(second.get("a.py"), ["shared_steps"])

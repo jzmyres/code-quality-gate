@@ -152,3 +152,24 @@ are recorded independently of memory. Opaque Python commands still get run-level
   interpreter with a fresh data directory, the source root, the pinned coverage
   install, the gate-owned coverage configuration path and the registry
   directory.
+
+
+## Pytest test maps
+
+`check --full --test-map PATH` enables the gate's pytest function recorder for a
+successful local full run from a clean checkout. `--test-map` cannot share a
+destination path with `--map`. The recorder claims a free `sys.monitoring` tool ID
+distinct from coverage's and observes `PY_START` and `PY_RESUME`. Each callback
+disables its event site. At every pytest setup, the plugin activates that node ID
+and restarts events, so a shared function or suspended generator resumed by a later
+test is measured for each test that enters or resumes it. Recording ends with the
+test protocol, after teardown. Imports,
+collection before setup, and functions run in child Python processes (such as
+`subprocess` or `{python-prefix}` invocations) have no recorded test owner; a
+planner treats those files like the import-time gap. Static import ownership covers
+import-time changes, and a gap in static ownership calls for running the whole suite.
+
+The controller merges the reports from local xdist workers and rejects duplicate
+test IDs. Every recorded pytest suite must pass; if an advisory pytest suite fails,
+the gate refuses to publish a partial map and names that check and its outcome.
+See [pytest test maps](../SCHEMA.md#pytest-test-maps) for the artifact schema.

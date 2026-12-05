@@ -983,6 +983,32 @@ A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`
 `start_line` and `end_line`, or null when the source locations are incomplete.
 Baseline errors carry `error`.
 
+#### Pytest test maps
+
+A successful local `check --full --test-map PATH` writes a separate UTF-8 JSON object.
+`commit` is the full Git commit ID of the clean worktree that ran the tests.
+`policy_sha256` is the SHA-256 digest of the loaded policy bytes.
+`tests` maps pytest node IDs to objects keyed by repository-relative source path.
+Each value is an array of distinct code-object qualified names from that path.
+
+```json
+{
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "policy_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "tests": {
+    "tests/test_item.py::test_item": {
+      "pkg/item.py": ["Item.read"],
+      "tests/test_item.py": ["test_item"]
+    }
+  }
+}
+```
+
+A changed file can be matched to every test with an entry for that path.
+Each local xdist worker contributes its own node records. Duplicate node IDs are
+an error, and every recorded pytest suite must pass before a map is published.
+Code executed before test setup or inside child Python processes has no node ID.
+
 #### Failing-first test evidence
 
 `fails_first` is an enforced adapter with no layer or baseline. Its metric

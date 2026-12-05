@@ -493,6 +493,14 @@ decision as full verification with the same current inputs, judged change, and r
 evaluation date. Trusted full verification requires an explicit `--full` run in the trusted
 runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
 
+For a clean checkout with a pytest suite, a successful local
+`check --full --test-map PATH` writes the tested commit, the loaded policy SHA-256
+and the Python functions entered during each test. Local xdist workers contribute
+separate parts. A test ID reported twice or any recorded pytest suite that did not
+pass refuses to publish the map. Imports, collection before a test starts, and
+functions executed in child Python processes have no measured owner. The destination
+can be outside the checkout or under an ignored path. See [pytest test maps](docs/SCHEMA.md#pytest-test-maps).
+
 When a finalized check has a resolved base, `change_cost` reports additions and removals
 from that commit to the candidate revision. It counts lines, definitions, files, modules,
 outgoing import edges, policy keys, environment reads, and tool pins.
