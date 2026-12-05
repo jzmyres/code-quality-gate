@@ -794,4 +794,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=True,
     measures="tree",
     layer="no_debt",
+    full_measurement_reason="Python suite runtime dependencies have no measurement contract",
 )

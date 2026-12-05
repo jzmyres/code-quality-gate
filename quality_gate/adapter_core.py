@@ -64,6 +64,8 @@ class AdapterDescriptor:
     sampled: bool = False
     run_alone: Callable[[AdapterContext, str], CheckResult] | None = None
     subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
+    full_measurement_reason: str | None = None
+    read_only_graph: bool = False
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

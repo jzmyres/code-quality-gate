@@ -243,4 +243,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.DETAIL_LAYER,
+    full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
 )

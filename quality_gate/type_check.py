@@ -89,4 +89,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.INTERFACE_LAYER,
+    full_measurement_reason="mypy requires the full Python batch and its imports",
 )

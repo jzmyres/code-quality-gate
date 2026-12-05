@@ -5,11 +5,11 @@ import io
 import subprocess
 import unittest
 from dataclasses import replace
-from pathlib import Path
 from unittest import mock
 
 from support import (
     BASE_CONFIG,
+    GATE,
     FixtureCase,
     output,
     report_array,
@@ -27,6 +27,7 @@ from quality_gate.trust import RevisionPolicyView, read_revision_config, revisio
 __all__ = ()
 
 ORDER = ("elimination", "architecture", "interface", "shape", "detail")
+GENERIC_MODULES = ("quality_gate/ratchet.py", "quality_gate/checks.py")
 CHECKS = r"""
 [checks.tree]
 adapter = "module_graph"
@@ -747,12 +748,14 @@ class LayerRegistryTests(FixtureCase):
 
 
 class RatchetArchitectureTests(unittest.TestCase):
-    def test_ratchet_names_no_adapter(self) -> None:
-        tree = ast.parse(Path(ratchet.__file__).read_text(encoding="utf-8"))
-        references = sorted(
-            node.lineno for node in ast.walk(tree)
-            if (isinstance(node, ast.Name) and node.id == "AdapterName")
-            or (isinstance(node, ast.Attribute) and node.attr == "AdapterName")
-            or (isinstance(node, ast.alias) and node.name == "AdapterName")
-        )
-        self.assertEqual(references, [])
+    def test_generic_modules_name_no_adapter(self) -> None:
+        for module in GENERIC_MODULES:
+            with self.subTest(module=module):
+                tree = ast.parse((GATE / module).read_text(encoding="utf-8"))
+                references = sorted(
+                    node.lineno for node in ast.walk(tree)
+                    if (isinstance(node, ast.Name) and node.id == "AdapterName")
+                    or (isinstance(node, ast.Attribute) and node.attr == "AdapterName")
+                    or (isinstance(node, ast.alias) and node.name == "AdapterName")
+                )
+                self.assertEqual(references, [])

@@ -172,4 +172,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.INTERFACE_LAYER,
+    full_measurement_reason="interface dependencies require the full source corpus",
 )

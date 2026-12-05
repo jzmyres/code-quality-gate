@@ -80,7 +80,6 @@ from .guidance import Guidance, fix_lines, load_guidance, run_guidance
 from .json_input import optional_field
 from .policy import (
     HYGIENE,
-    AdapterName,
     CheckDef,
     Config,
     INVENTORY,
@@ -557,10 +556,6 @@ def _run_selected_check(
     )
 
 
-def _read_only_graph_check(adapter: str) -> bool:
-    return adapter == AdapterName.MODULE_GRAPH
-
-
 def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str], cache: GraphCache) -> None:
     """Resolve deferred inventory languages before a check can change the checkout."""
     if not isinstance(classes, InventoryClasses):
@@ -712,7 +707,7 @@ def _independent_batches(units: Iterator[_Unit], closures: dict[str, set[str]]) 
 
 
 def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> Iterator[list[_Unit]]:
-    groups = groupby(checks, lambda check: True if _read_only_graph_check(check.adapter) else check.id)
+    groups = groupby(checks, lambda check: True if _check_descriptor(check).read_only_graph else check.id)
     units = (tuple(group) for _, group in groups)
     for alone, group in groupby(units, _unit_runs_alone):
         if alone:
@@ -1254,21 +1249,11 @@ def _state_decision(config: Config, results: list[CheckResult], *, partial: bool
     return state
 
 
-_FULL_MEASUREMENT_REASONS = {
-    AdapterName.API_SHAPE: "interface dependencies require the full source corpus",
-    AdapterName.COMMAND: "command runtime dependencies have no measurement contract",
-    AdapterName.PYTHON_TESTS: "Python suite runtime dependencies have no measurement contract",
-    AdapterName.ELISP_TESTS: "ERT suite runtime dependencies have no measurement contract",
-    AdapterName.LINT: "lint configuration and Emacs load inputs require the full batch",
-    AdapterName.TYPES: "mypy requires the full Python batch and its imports",
-    AdapterName.CLONES: "the pinned detector requires the complete clone corpus",
-}
-
-
 def _full_measurement_reason(result: CheckResult) -> str | None:
     if result.execution == "not_run" or result.outcome == NOT_APPLICABLE:
         return None
-    return _FULL_MEASUREMENT_REASONS.get(result.adapter)
+    descriptor = adapter_for(result.adapter)
+    return descriptor.full_measurement_reason if descriptor is not None else None
 
 
 def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
@@ -1288,7 +1273,8 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
         reason = _full_measurement_reason(result)
         if reason:
             scope.reasons.append(f"{result.id}: {reason}")
-        if _read_only_graph_check(result.adapter):
+        descriptor = adapter_for(result.adapter)
+        if descriptor is not None and descriptor.read_only_graph:
             _bounded_graph_result(result, scope)
 
 

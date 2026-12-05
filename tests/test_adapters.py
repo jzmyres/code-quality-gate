@@ -817,6 +817,30 @@ class AdapterRegistrationTests(unittest.TestCase):
             with self.subTest(adapter=name):
                 self.assertEqual(descriptor.measures, "tree")
 
+    def test_descriptors_declare_their_full_measurement_reason(self) -> None:
+        expected_phrases = {
+            "api_shape": "interface dependencies",
+            "command": "command runtime dependencies",
+            "python_tests": "Python suite runtime dependencies",
+            "elisp_tests": "ERT suite runtime dependencies",
+            "lint": "lint configuration and Emacs load inputs",
+            "types": "full Python batch and its imports",
+            "clones": "complete clone corpus",
+        }
+        reasons = {
+            name: descriptor.full_measurement_reason
+            for name, descriptor in adapters.ADAPTERS.items()
+            if descriptor.full_measurement_reason is not None
+        }
+        self.assertEqual(reasons.keys(), expected_phrases.keys())
+        for name, phrase in expected_phrases.items():
+            with self.subTest(adapter=name):
+                self.assertIn(phrase, reasons[name])
+        self.assertEqual(
+            {name for name, descriptor in adapters.ADAPTERS.items() if descriptor.read_only_graph},
+            {"module_graph"},
+        )
+
     def test_lint_registration(self) -> None:
         descriptor = adapters.ADAPTERS["lint"]
         assert descriptor.parse is not None

@@ -998,4 +998,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer=policy.INTERFACE_LAYER,
     subject_path_rule=SubjectPathRule.LISTED_FILES,
+    full_measurement_reason="the pinned detector requires the complete clone corpus",
 )

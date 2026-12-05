@@ -499,4 +499,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer="configured",
     subject_path_rule=SubjectPathRule.NONE,
+    full_measurement_reason="command runtime dependencies have no measurement contract",
 )

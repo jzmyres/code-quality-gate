@@ -991,4 +991,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer="no_debt",
     run_alone=_run_alone,
+    full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
 )
