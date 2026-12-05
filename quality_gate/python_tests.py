@@ -388,14 +388,21 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     )
 
 
-def _pytest_result_report(path: Path | None) -> test_results.UnittestEvidence:
+def _pytest_result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
     assert path is not None
     try:
         rows = array(load_json(path.read_text(encoding="utf-8")), "pytest results")
-        return [
+        records = [
             _pytest_record(mapping(row, f"pytest result {index}"), index)
             for index, row in enumerate(rows)
-        ], None
+        ]
+        if only is not None:
+            names = [record.name for record in records]
+            if names != [only]:
+                raise ValueError(
+                    f"--only {only!r}: expected one row for the selected pytest node ID, got {names!r}"
+                )
+        return records, None
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         return None, f"{path}: invalid pytest result report: {error}"
 
@@ -568,7 +575,7 @@ def _run_alone(context: AdapterContext, name: str) -> CheckResult:
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     _, kind, _ = _probe_command(context.root, spec.run)
-    if kind in ("shards", "unittest"):
+    if kind in ("shards", "unittest", suite_probe.PYTEST):
         return _run_python_tests(context, only=name)
     raise MeasurementUnavailableError(
         f"expected a suite that can run one test alone, got adapter {context.check.adapter} ({kind})"
@@ -649,13 +656,17 @@ def _run_suite(
     )
 
 
+def _is_pytest_report(report: Path | None) -> bool:
+    return report is not None and report.name == "pytest-results.json"
+
+
 def _suite_translator(
     context: AdapterContext, report: Path | None, *, only: str | None = None,
 ) -> _Translator:
+    if _is_pytest_report(report):
+        return _pytest_result_report if only is None else partial(_pytest_result_report, only=only)
     if only is not None:
         return partial(result_report, only=only)
-    if report is not None and report.name == "pytest-results.json":
-        return _pytest_result_report
     return deferred_measurement(context.language_drivers, "suite_translation", "python")
 
 
@@ -699,7 +710,7 @@ def _finish_python_tests(
         ),
         report_files=test_results.PythonReportFiles(
             report=evidence.report, temporary_reason=evidence.temporary_reason,
-            driver="pytest" if translate is _pytest_result_report else "unittest",
+            driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
         ),
     )
 

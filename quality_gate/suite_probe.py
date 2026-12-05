@@ -423,12 +423,41 @@ def _probe_main(argv: list[str]) -> None:
     request.report.write_text(json.dumps(evidence), encoding="utf-8")
 
 
+class _PytestSelection:
+    def __init__(self, node_id: str) -> None:
+        self.node_id = node_id
+
+    def pytest_configure(self, config: _PytestConfig) -> None:
+        """Disable distribution before xdist's configure hook consults dist."""
+        options = vars(config.option)
+        options["numprocesses"] = None
+        options["dist"] = "no"
+
+    def pytest_sessionstart(self, session: _PytestSession) -> None:
+        session.config.args[:] = [self.node_id]
+        vars(session.config.option)["pyargs"] = False
+
+    def pytest_collection_finish(self, session: _PytestSession) -> None:
+        session.items[:] = [item for item in session.items if item.nodeid == self.node_id]
+
+
 def _pytest_run(argv: list[str]) -> int:
     report, *arguments = argv
+    only = None
+    if arguments[:1] == ["--only"]:
+        only, arguments = arguments[1], arguments[2:]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(1, str(Path.cwd()))
     pytest = import_module("pytest")
-    return int(pytest.main(["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, *arguments]))
+    plugins: list[_PytestSelection] = []
+    if only is not None:
+        pytest.hookimpl(tryfirst=True)(_PytestSelection.pytest_configure)
+        pytest.hookimpl(tryfirst=True)(_PytestSelection.pytest_collection_finish)
+        plugins.append(_PytestSelection(only))
+    return int(pytest.main(
+        ["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, *arguments],
+        plugins=plugins,
+    ))
 
 
 if __name__ == "__main__":

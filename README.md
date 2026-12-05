@@ -1162,6 +1162,7 @@ Notes:
   reports the judged commit and its source.
 * A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
   with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets).
+  Test-cost confirmation runs a single pytest node ID in a fresh process without xdist workers.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that

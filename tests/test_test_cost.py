@@ -12,6 +12,7 @@ from unittest import mock
 
 from support import FixtureCase, GATE, output, report_field, report_rows, report_value
 from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
+from support_pytest import create_pytest_venv
 from support_python_tests import tests_config
 
 from quality_gate import elisp_tests
@@ -471,6 +472,51 @@ class TestCostTests(FixtureCase):
         self.assertIsNone(report_value(cost, "measurement", "median_cpu_seconds"))
         self.assertIn("tests", str(suite["reason"]))
         self.assertIn("per-test", str(suite["reason"]))
+
+    def test_over_budget_pytest_test_is_confirmed_by_a_rerun(self) -> None:
+        """Confirm an over-budget changed pytest test by re-running that node alone."""
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        (self.repo / "a.py").unlink(missing_ok=True)
+        config = tests_config(
+            run='["{python}", "-m", "pytest", "-q", "tests"]',
+            tests_pattern=r"(\d+) passed",
+        ).replace('checks = ["tests"]', 'checks = ["tests", "test-cost"]')
+        self.write_config(config + textwrap.dedent("""
+            [checks.test-cost]
+            adapter = "test_cost"
+            tier = 1
+            enforcement = "enforced"
+            max_test_cost_medians = 255.0
+            reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"
+            """) + _CHANGED_CEILING)
+        base_tests = (
+            "def test_fast_one() -> None:\n    assert True\n\n"
+            "def test_fast_two() -> None:\n    assert True\n\n"
+            "def test_fast_three() -> None:\n    assert True\n"
+        )
+        self.add_file("tests/test_sample.py", base_tests)
+        self.commit_all()
+        self.add_file(
+            "tests/test_sample.py",
+            base_tests + "\n"
+            "def test_expensive() -> None:\n"
+            "    from time import process_time as now\n"
+            "    deadline = now() + 0.12\n"
+            "    while now() < deadline:\n"
+            "        pass\n"
+            "    assert True\n",
+        )
+        with mock.patch.object(sys, "executable", str(pytest_python)):
+            cost = self._measure(1, "--diff-base", "HEAD")
+        self.assertEqual(cost["outcome"], "fail", cost)
+        self.assertEqual(
+            report_value(cost, "measurement", "confirmation"),
+            {"candidates": 1, "rerun": 1, "confirmed": 1, "not_measured": 0},
+        )
+        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual(finding["subject"], "tests:tests/test_sample.py::test_expensive")
+        self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
+        self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
 
 
 if __name__ == "__main__":

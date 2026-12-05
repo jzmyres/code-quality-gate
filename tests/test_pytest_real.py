@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import sysconfig
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -97,3 +99,54 @@ class PytestRealTests(FixtureCase):
             self.assertIsInstance(row["duration_seconds"], (int, float))
             self.assertIsInstance(row["cpu_seconds"], (int, float))
             self.assertIsInstance(row["worker_pid"], int)
+
+    def test_one_pytest_node_runs_alone(self) -> None:
+        """A single pytest node ID can run alone without executing sibling tests."""
+        from quality_gate import adapters, python_tests
+        from quality_gate.adapter_core import AdapterContext
+        from quality_gate.policy import load_config
+        from quality_gate.test_results import reported_test_rows
+
+        self.write_config(pytest_config(run='["{python}", "-m", "pytest", "-n", "2", "-q", "tests"]'))
+        self.add_file(
+            "tests/test_sample.py",
+            "import os\n\n"
+            "def test_selected() -> None:\n"
+            "    assert 'PYTEST_XDIST_WORKER' not in os.environ\n\n"
+            "def test_unselected() -> None:\n"
+            "    raise AssertionError('sibling test must not run')\n",
+        )
+        config = load_config(self.repo, adapters=adapters.ADAPTERS)
+        evidence_dir = self.base / "alone-evidence"
+        evidence_dir.mkdir()
+        context = AdapterContext(
+            root=self.repo,
+            config=config,
+            check=config.checks["tests"],
+            files=["tests/test_sample.py"],
+            classes={"tests/test_sample.py": "test"},
+            prefix="check: tests (alone)",
+            prior={},
+            evidence_dir=evidence_dir,
+            inventory_files=["tests/test_sample.py"],
+            language_drivers=adapters.LANGUAGE_DRIVERS,
+        )
+        run_alone = python_tests.ADAPTER.run_alone
+        assert run_alone is not None
+        with mock.patch.object(sys, "executable", str(self.pytest_python)):
+            result = run_alone(context, "tests/test_sample.py::test_selected")
+        self.assertEqual(result.outcome, "pass", result.reason)
+        rows = reported_test_rows(result)
+        self.assertEqual([row["id"] for row in rows], ["tests/test_sample.py::test_selected"])
+        self.assertEqual(rows[0]["outcome"], "passed")
+        self.assertIsInstance(rows[0].get("cpu_seconds"), (int, float))
+
+        stale = "tests/test_sample.py::test_renamed"
+        stale_evidence = self.base / "stale-evidence"
+        stale_evidence.mkdir()
+        with mock.patch.object(sys, "executable", str(self.pytest_python)):
+            rejected = run_alone(replace(context, evidence_dir=stale_evidence), stale)
+        self.assertEqual(rejected.outcome, "fail", rejected.reason)
+        self.assertEqual(reported_test_rows(rejected), [])
+        self.assertIn(f"--only {stale!r}: expected one row for the selected pytest node ID, got []",
+                      rejected.reason or "")

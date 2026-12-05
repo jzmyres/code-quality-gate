@@ -91,8 +91,9 @@ Failing occurrences and fixture errors produce findings, with subtest failures
 attributed to their parent case. A missing or invalid report fails the check and
 the reason names the report and any identifiable occurrence. The configured
 summary patterns still supply aggregate counts for verification and other consumers.
-The gate also collects per-case timing for `python -m unittest` and pytest. Custom Python and
-command suites use their configured summary patterns.
+The gate also collects per-case timing for `python -m unittest` and pytest, and runs a single
+pytest node ID alone through `--_qg-pytest-run` with `--only` for test-cost confirmation. Custom
+Python and command suites use their configured summary patterns.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
