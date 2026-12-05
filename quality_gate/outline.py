@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from .json_input import JsonObject, array, field, load_json, mapping
+from .json_input import JsonObject, JsonValue, array, field, load_json, mapping
 from .policy import UsageError
 
 _SNAPSHOT_TYPES = (
@@ -23,7 +23,7 @@ def _children(row: JsonObject) -> list[JsonObject]:
     return [mapping(child, "row") for child in array(row.get("children", []), "children")]
 
 
-def _snapshot_rows(source: str) -> list[JsonObject]:
+def _snapshot_rows(source: str) -> tuple[list[JsonObject], JsonObject]:
     snapshot = mapping(load_json(source), "snapshot")
     schema = snapshot.get("schema")
     if schema != "repo-map/1":
@@ -32,7 +32,8 @@ def _snapshot_rows(source: str) -> list[JsonObject]:
         for key in keys:
             if (value := snapshot.get(key)) is not None:
                 field(value, expected, key)
-    return [mapping(row, "row") for row in array(snapshot.get("rows"), "rows")]
+    rows = [mapping(row, "row") for row in array(snapshot.get("rows"), "rows")]
+    return rows, mapping(snapshot.get("row_layouts", {}), "row_layouts")
 
 
 def _node_row(rows: list[JsonObject], node: JsonObject) -> JsonObject | None:
@@ -85,10 +86,28 @@ def _opened(row: JsonObject, level: int, depth: int | None) -> bool:
     return field(row.get("open"), bool, "row.open") if depth is None else level < depth
 
 
-def _text(row: JsonObject, *, addressed: bool, opened: bool) -> str:
+def _plain_column_text(kind: JsonValue, roles: list[JsonValue], parts: list[str]) -> str:
+    if kind == "finding":
+        return "  ".join(filter(None, parts))
+    if roles == ["name", "status", "count"] and parts[1:] == ["", ""]:
+        return parts[0]
+    return "  ".join(parts)
+
+
+def _column_text(row: JsonObject, layouts: JsonObject) -> str:
+    parts = [field(column, str, "row.columns[]") for column in array(row["columns"], "row.columns")]
+    layout = field(row.get("layout"), str, "row.layout")
+    roles = array(layouts.get(layout), f"row_layouts.{layout}")
+    if "preview" in row and roles[-1:] == ["detail"] and parts:
+        *heading, reason = parts
+        return "  ".join(heading) + (f" — {reason}" if reason else "")
+    return _plain_column_text(row.get("kind"), roles, parts)
+
+
+def _text(row: JsonObject, layouts: JsonObject, *, addressed: bool, opened: bool) -> str:
     if addressed and "addressed_text" in row:
         return field(row["addressed_text"], str, "row.addressed_text")
-    text = field(row.get("text"), str, "row.text")
+    text = _column_text(row, layouts) if "columns" in row else field(row.get("text"), str, "row.text")
     if not opened:
         text += field(row.get("folded_suffix", ""), str, "row.folded_suffix")
     return text
@@ -102,23 +121,24 @@ def _visible_children(row: JsonObject, depth: int | None, *, opened: bool) -> li
 
 
 def _lines(
-    row: JsonObject, indent: int, level: int, depth: int | None,
+    row: JsonObject, layouts: JsonObject, indent: int, level: int, depth: int | None,
 ) -> Iterator[str]:
     if row.get("kind") == "graph":
         return
     opened = _opened(row, level, depth)
-    yield "  " * indent + _text(row, addressed=level == 0, opened=opened)
+    yield "  " * indent + _text(row, layouts, addressed=level == 0, opened=opened)
     child_level = level if row.get("inline") is True else level + 1
     for child in _visible_children(row, depth, opened=opened):
-        yield from _lines(child, indent + 1, child_level, depth)
+        yield from _lines(child, layouts, indent + 1, child_level, depth)
 
 
 def _render(
-    rows: list[JsonObject], section: int | None, module: str | None, file: str | None, depth: int | None,
+    rows: list[JsonObject], layouts: JsonObject,
+    address: tuple[int | None, str | None, str | None], depth: int | None,
 ) -> list[str]:
-    if section is not None or module is not None or file is not None:
-        return list(_lines(_addressed_row(rows, section, module, file), 0, 0, depth))
-    return [line for row in rows for line in _lines(row, 0, 1, depth)]
+    if address != (None, None, None):
+        return list(_lines(_addressed_row(rows, *address), layouts, 0, 0, depth))
+    return [line for row in rows for line in _lines(row, layouts, 0, 1, depth)]
 
 
 def command_outline(
@@ -129,8 +149,8 @@ def command_outline(
         raise UsageError(f"outline: --depth must be at least 1, got {depth}")
     try:
         with open(path, encoding="utf-8") as source:
-            rows = _snapshot_rows(source.read())
-        lines = _render(rows, section, module, file, depth)
+            rows, layouts = _snapshot_rows(source.read())
+        lines = _render(rows, layouts, (section, module, file), depth)
     except (OSError, ValueError, RecursionError) as error:
         raise UsageError(f"outline: {path}: {error}") from error
     print("\n".join(lines))

@@ -5,8 +5,9 @@ import contextlib
 import io
 import json
 from pathlib import Path
+from unittest import mock
 
-from quality_gate import checks, gate_result
+from quality_gate import checks, gate_result, python_crap
 from quality_gate.adapters import ADAPTERS
 from support import (
     GATE,
@@ -19,6 +20,7 @@ from support import (
     report_field,
     report_object,
     report_rows,
+    report_strings,
     report_text,
     report_value,
 )
@@ -107,6 +109,18 @@ allowed_dependencies = []
 """
 
 
+def _row_text(row: dict[str, object], layouts: dict[str, object]) -> str:
+    parts = report_strings(row, "columns")
+    roles = report_strings(layouts, report_text(row, "layout"))
+    if "preview" in row:
+        reason = parts.pop()
+        return "  ".join(parts) + (f" — {reason}" if reason else "")
+    unlayered = roles == ["name", "status", "count"] and parts[1:] == ["", ""]
+    if row["kind"] == "finding" or unlayered:
+        parts = [part for part in parts if part]
+    return "  ".join(parts)
+
+
 class RepoMapTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
@@ -143,6 +157,7 @@ class RepoMapTests(FixtureCase):
         path, snapshot = self.outline_snapshot("--only", "tree")
         self.assertIn("rows", snapshot)
         sections = report_rows(snapshot, "rows")
+        layouts = report_object(snapshot, "row_layouts")
         lines: list[str] = []
         nodes: list[dict[str, object]] = []
 
@@ -151,7 +166,7 @@ class RepoMapTests(FixtureCase):
                 if row["kind"] == "graph":
                     self.assertNotIn("text", row)
                     continue
-                lines.append("  " * indent + report_text(row, "text"))
+                lines.append("  " * indent + _row_text(row, layouts))
                 if "node" in row:
                     nodes.append(report_object(row, "node"))
                 if "children" in row:
@@ -169,22 +184,106 @@ class RepoMapTests(FixtureCase):
     def test_node_rows_carry_their_label(self) -> None:
         _, snapshot = self.outline_snapshot("--only", "tree")
         rows = report_rows(snapshot, "rows")
+        layouts = report_object(snapshot, "row_layouts")
         modules = report_rows(rows[2], "children")
         module = next(row for row in modules if row.get("node") == {"module": "pkg"})
         folder = next(row for row in report_rows(module, "children")
-                      if report_text(row, "text").startswith("pkg/  CRAP "))
+                      if _row_text(row, layouts).startswith("pkg/  CRAP "))
 
         def check_labels(rows: list[dict[str, object]]) -> None:
             for row in rows:
                 if "cells" in row or row is folder:
                     self.assertIn("label", row.keys())
-                    self.assertTrue(report_text(row, "text").startswith(report_text(row, "label")))
+                    self.assertTrue(_row_text(row, layouts).startswith(report_text(row, "label")))
                 if "children" in row:
                     check_labels(report_rows(row, "children"))
 
         check_labels(rows)
         self.assertEqual(report_text(module, "label"), "pkg  (2 files)")
         self.assertEqual(report_text(folder, "label"), "pkg/")
+
+    def test_rows_carry_columns_that_rebuild_their_text(self) -> None:
+        path, snapshot = self.outline_snapshot("--only", "tree")
+        self.assertIn("row_layouts", snapshot.keys())
+        layouts = report_object(snapshot, "row_layouts")
+        lines: list[str] = []
+
+        def check_columns(rows: list[dict[str, object]], indent: int) -> None:
+            for row in rows:
+                if row["kind"] == "graph":
+                    self.assertNotIn("columns", row)
+                    self.assertNotIn("layout", row)
+                    continue
+                self.assertIn("columns", row.keys())
+                self.assertNotIn("text", row.keys())
+                columns = report_strings(row, "columns")
+                layout = report_text(row, "layout")
+                self.assertIn(layout, layouts)
+                roles = report_strings(layouts, layout)
+                self.assertTrue(roles)
+                self.assertEqual(len(roles), len(columns))
+                self.assertLessEqual(set(roles), {"status", "name", "count", "value", "detail"})
+                self.assertEqual(roles.count("detail"), int(roles[-1] == "detail"))
+                lines.append("  " * indent + _row_text(row, layouts))
+                if "children" in row:
+                    check_columns(report_rows(row, "children"), indent + 1)
+
+        check_columns(report_rows(snapshot, "rows"), 0)
+        self.assertEqual(lines, self.outline_lines(path, "--depth", "99"))
+
+    def test_sibling_rows_share_a_column_layout(self) -> None:
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        hygiene = self.check_by_id(document, "hygiene")
+        hygiene.update(satisfied=False, reason="fixture failure", findings=[
+            {"subject": "located", "blocking": True, "value": 3, "locations": [
+                {"path": "pkg/loader.py", "start_line": 1, "end_line": 1},
+            ]},
+            {"subject": "unlocated", "blocking": True},
+        ])
+        snapshot = self._map_document(document)
+        verdict, _, modules, _ = report_rows(snapshot, "rows")
+        group = next(row for row in report_rows(verdict, "children")
+                     if "hygiene" in str(row.get("folded_suffix", "")))
+        checks = [row for row in report_rows(group, "children") if "preview" in row]
+        self.assertGreater(len(checks), 1)
+        self.assertIn("layout", checks[0].keys())
+        layouts = report_object(snapshot, "row_layouts")
+        check = next(row for row in checks if "  hygiene  " in _row_text(row, layouts))
+        findings = [row for row in report_rows(check, "children") if row["kind"] == "finding"]
+        self.assertIn(" — fixture failure", _row_text(check, layouts))
+
+        for siblings in (checks, findings, report_rows(modules, "children")):
+            self.assertGreater(len(siblings), 1)
+            names = {report_text(row, "layout") for row in siblings}
+            self.assertEqual(len(names), 1, names)
+
+        self.assert_survey_row_size()
+
+    def assert_survey_row_size(self) -> None:
+        checkout = self.base / "gate"
+        clone = self.git("clone", "--quiet", "--shared", str(GATE), str(checkout))
+        self.assertEqual(clone.returncode, 0, output(clone))
+        path = self.base / "gate-survey.json"
+        with mock.patch.object(python_crap, "_function_complexity", new=lambda node, module_tables: 1):
+            result = self.run_qg("survey", "--map", str(path), repo=checkout, env={"TMPDIR": str(self.base)})
+        self.assertEqual(result.returncode, 0, output(result))
+        survey = report_object(json.loads(path.read_text(encoding="utf-8")))
+        layouts = report_object(survey, "row_layouts")
+        del survey["row_layouts"]
+
+        def restore_text(rows: list[dict[str, object]]) -> None:
+            for row in rows:
+                if row["kind"] != "graph":
+                    row["text"] = _row_text(row, layouts)
+                    del row["columns"], row["layout"]
+                if "children" in row:
+                    restore_text(report_rows(row, "children"))
+
+        restore_text(report_rows(survey, "rows"))
+        text_path = self.base / "gate-survey-text.json"
+        with text_path.open("w", encoding="utf-8") as stream:
+            gate_result._write_repository_map_document(survey, stream)
+        self.assertLessEqual(path.stat().st_size * 10, text_path.stat().st_size * 11)
 
     def test_rows_carry_link_targets(self) -> None:
         source, target = "tests/test_sample.py", "pkg/loader.py"
@@ -202,6 +301,7 @@ class RepoMapTests(FixtureCase):
         })
         self.add_guidance(document)
         snapshot = self._map_document(document)
+        layouts = report_object(snapshot, "row_layouts")
         modules = report_rows(snapshot, "rows")[2]
         module = next(row for row in report_rows(modules, "children")
                       if row.get("node") == {"module": "tests"})
@@ -209,16 +309,16 @@ class RepoMapTests(FixtureCase):
 
         for check, node in (("tree", {"file": source, "line": 2}), ("change-hub", {"file": source})):
             with self.subTest(row="finding", check=check):
-                group = next(row for row in children if report_text(row, "text").startswith(f"{check}  "))
+                group = next(row for row in children if _row_text(row, layouts).startswith(f"{check}  "))
                 finding = next(row for row in report_rows(group, "children") if row["kind"] == "finding")
                 self.assertEqual(finding.get("node"), node)
 
         with self.subTest(row="uses"):
-            uses = next(row for row in children if report_text(row, "text").startswith("Uses  "))
+            uses = next(row for row in children if _row_text(row, layouts).startswith("Uses  "))
             self.assertIn("links", uses)
             link, = report_rows(uses, "links")
             start, end = report_field(link, int, "start"), report_field(link, int, "end")
-            self.assertEqual(report_text(uses, "text")[start:end], "pkg")
+            self.assertEqual(_row_text(uses, layouts)[start:end], "pkg")
             self.assertEqual(link["node"], {"module": "pkg"})
 
     def test_outline_reads_saved_rows(self) -> None:
@@ -228,10 +328,11 @@ class RepoMapTests(FixtureCase):
         from quality_gate.json_input import mapping
         from quality_gate.map_rows import build_map_rows
 
-        original = report_text(report_rows(snapshot, "rows")[0], "text")
-        report_rows(snapshot, "rows")[0]["text"] = "Edited saved heading"
+        heading = report_rows(snapshot, "rows")[0]
+        original = report_strings(heading, "columns")
+        heading["columns"] = ["Edited saved heading"]
         rebuilt = build_map_rows(mapping(snapshot, "snapshot"))
-        self.assertEqual(report_text(rebuilt[0], "text"), original)
+        self.assertEqual(report_strings(rebuilt[0], "columns"), original)
         path.write_text(json.dumps(snapshot), encoding="utf-8")
         self.assertEqual(self.outline_lines(path)[0], "Edited saved heading")
         self.assertIn(f"    Diff base  {head}", self.outline_lines(path, "--section", "4", "--depth", "2"))

@@ -19,6 +19,7 @@ from typing import (
     NotRequired,
     Protocol,
     Sequence,
+    TextIO,
     TypedDict,
     TypeGuard,
     Unpack,
@@ -2976,13 +2977,17 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
     return {**snapshot, "rows": rows}
 
 
+def _write_repository_map_document(document: _Record, stream: TextIO) -> None:
+    json.dump(document, stream, separators=(",", ":"), allow_nan=False)
+    stream.write("\n")
+
+
 def write_repository_map(path: str, snapshot: _Record) -> None:
     """Write a repository map to the requested path."""
     try:
         document = _repository_map_with_rows(snapshot)
         with Path(path).open("w", encoding="utf-8") as stream:
-            json.dump(document, stream, indent=2, allow_nan=False)
-            stream.write("\n")
+            _write_repository_map_document(document, stream)
     except OSError as error:
         raise UsageError(f"map: cannot write {path}: {error}") from error
     except ValueError as error:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from .json_input import JsonObject, JsonValue, array, field, mapping
 
@@ -207,39 +207,55 @@ def _plain(text: str) -> str:
     )
 
 
+_Role = Literal["status", "name", "count", "value", "detail"]
+_Column = tuple[_Role, str | None]
+
+
 class _LinkText:
-    def __init__(self, text: str) -> None:
-        self.text = text
+    def __init__(self, *prefix: _Column) -> None:
+        self.prefix = prefix
+        self.offset = sum(len(value or "") + 2 for _, value in prefix)
+        self.text = ""
         self.links: list[JsonValue] = []
 
     def add_link(self, target: str, name: str | None) -> None:
-        start = len(self.text)
+        start = self.offset + len(self.text)
         self.text += _MISSING if name is None else name
         if name:
-            self.links.append({"start": start, "end": len(self.text), "node": {target: name}})
+            self.links.append({"start": start, "end": self.offset + len(self.text),
+                               "node": {target: name}})
 
 
 class _View:
-    def __init__(self, rows: list[JsonValue]) -> None:
+    def __init__(self, rows: list[JsonValue], layouts: JsonObject) -> None:
         self.rows = rows
+        self.layouts = layouts
 
-    def line(self, text: str, *, kind: str = "detail", links: list[JsonValue] | None = None) -> None:
-        row: JsonObject = {"text": _plain(text), "open": False, "kind": kind}
+    def _row_fields(self, columns: tuple[_Column, ...], *, opened: bool, kind: str) -> JsonObject:
+        layout = "".join(role[0] for role, _ in columns)
+        self.layouts.setdefault(layout, [role for role, _ in columns])
+        return {"columns": [_plain(value or "") for _, value in columns], "layout": layout,
+                "open": opened, "kind": kind}
+
+    def line(self, *columns: _Column, kind: str = "detail", links: list[JsonValue] | None = None) -> None:
+        row = self._row_fields(columns, opened=False, kind=kind)
         if links:
             row["links"] = links
         self.rows.append(row)
 
-    def linked_line(self, text: _LinkText) -> None:
-        self.line(text.text, links=text.links)
+    def linked_line(self, text: _LinkText, role: _Role = "detail") -> None:
+        self.line(*text.prefix, (role, text.text), links=text.links)
 
     def row(
-        self, title: str, *, opened: bool = False, kind: str = "heading", **fields: JsonValue,
+        self, *columns: _Column, opened: bool = False, kind: str = "heading",
+        **fields: JsonValue,
     ) -> _View:
         children: list[JsonValue] = []
         self.rows.append({
-            "text": _plain(title), "open": opened, "kind": kind, "children": children, **fields,
+            **self._row_fields(columns, opened=opened, kind=kind),
+            "children": children, **fields,
         })
-        return _View(children)
+        return _View(children, self.layouts)
 
 
 def _prune_empty(rows: list[JsonValue]) -> None:
@@ -260,9 +276,9 @@ def _status_kind(status: str | None, *, default: str = "detail") -> str:
 
 def _evidence_collection(view: _View, label: str, members: list[tuple[str, _Data]]) -> None:
     if not members:
-        view.line(f"{label}  0")
+        view.line(("name", label), ("count", "0"))
         return
-    body = view.row(f"{label}  ({len(members)})")
+    body = view.row(("name", label), ("count", f"({len(members)})"))
     for key, member in members:
         _evidence(body, key, member)
 
@@ -270,7 +286,7 @@ def _evidence_collection(view: _View, label: str, members: list[tuple[str, _Data
 def _evidence(view: _View, label: str, record: _Data) -> None:
     match record.value:
         case {"status": str() as status, "reason": _} if status in (_MISSING, "not applicable"):
-            view.line(f"{label}  {status}: {record.get('reason').text()}", kind=status)
+            view.line(("name", label), ("detail", f"{status}: {record.get('reason').text()}"), kind=status)
         case dict():
             _evidence_collection(view, label, record.entries())
         case list():
@@ -278,9 +294,9 @@ def _evidence(view: _View, label: str, record: _Data) -> None:
                 (str(index), item) for index, item in enumerate(record.items(), 1)
             ])
         case None:
-            view.line(f"{label}  {_MISSING}", kind=_MISSING)
+            view.line(("name", label), ("status", _MISSING), kind=_MISSING)
         case _:
-            view.line(f"{label}  {_scalar(record.value)}")
+            view.line(("name", label), ("value", _scalar(record.value)))
 
 
 def _evidence_fields(view: _View, record: _Data, excluded: tuple[str, ...] = ()) -> None:
@@ -338,14 +354,13 @@ def _cells(node: _Data) -> JsonObject:
     return {key: _metric(metrics.get(key), scale) for key, _, scale in _METRICS}
 
 
-def _heading(name: str, cells: JsonObject) -> str:
-    values = (f"{label} {mapping(cells[key], key)['text']}" for key, label, _ in _METRICS)
-    return "  ".join((name, *values))
+def _metric_columns(cells: JsonObject) -> tuple[tuple[_Role, str], ...]:
+    return tuple(("value", f"{label} {mapping(cells[key], key)['text']}") for key, label, _ in _METRICS)
 
 
-def _location(record: _Data) -> str:
+def _location(record: _Data, *, missing: str = "No source location") -> str:
     if record.value is None:
-        return "No source location"
+        return missing
     path = record.get("path").text()
     start, end = record.get(_START_LINE).integer(), record.get(_END_LINE).integer()
     if start is None:
@@ -385,11 +400,11 @@ def _measure_label(check: str, finding: _Data) -> str:
     return f"{measure} ({', '.join(limits)})" if limits else measure
 
 
-def _finding_heading(check: str, kind: str, finding: _Data, location: _Data) -> str:
-    source = _location(location) if location.value is not None else ""
+def _finding_detail(finding: _Data, location: _Data) -> str | None:
+    source = _location(location, missing="")
     subject = finding.get(_SUBJECT).string() or ""
     label = "" if subject == source else _without_path(subject, location)
-    return "  ".join(filter(None, (kind, _measure_label(check, finding), source, label)))
+    return "  ".join(filter(None, (source, label))) or None
 
 
 def _finding_details(view: _View, finding: _Data) -> None:
@@ -404,7 +419,7 @@ def _finding_measurement(view: _View, finding: _Data) -> None:
     reserved = (*_FINDING_METADATA, "code", "message", _MEASUREMENT)
     measurement.update((key, value) for key, value in finding.entries() if key not in reserved)
     if measurement:
-        detail = view.row("Measurement", opened=True, inline=True)
+        detail = view.row(("name", "Measurement"), opened=True, inline=True)
         for key, value in measurement.items():
             _evidence(detail, key, value)
 
@@ -412,7 +427,7 @@ def _finding_measurement(view: _View, finding: _Data) -> None:
 def _finding_message(view: _View, finding: _Data) -> None:
     for label in ("code", "message"):
         if message := finding.get(label).string():
-            view.line(f"{label.capitalize()}  {message}")
+            view.line(("name", label.capitalize()), ("detail", message))
 
 
 def _first_location(location: _Data, locations: list[_Data]) -> _Data:
@@ -425,16 +440,17 @@ def _finding(view: _View, check: str, item: _Data) -> None:
     locations = item.get(_LOCATIONS).items()
     location = _first_location(item.get(_LOCATION), locations)
     body = view.row(
-        _finding_heading(check, kind, finding, location), kind="finding", **_location_node(location),
+        ("status", kind or None), ("name", _measure_label(check, finding) or None),
+        ("detail", _finding_detail(finding, location)), kind="finding", **_location_node(location),
     )
     covered = finding.get(_COVERED_BY_BASELINE).flag()
-    body.line(f"Check  {check}")
+    body.line(("name", "Check"), ("value", check))
     _finding_message(body, finding)
-    body.line(f"Status  {kind}")
+    body.line(("name", "Status"), ("status", kind))
     baseline = True if kind == _BASELINED else bool(covered)
-    body.line(f"Baseline covers finding  {_scalar(baseline)}")
+    body.line(("name", "Baseline covers finding"), ("value", _scalar(baseline)))
     for span in locations or [location]:
-        body.line(f"Source  {_location(span)}")
+        body.line(("name", "Source"), ("detail", _location(span)))
     _finding_details(body, finding)
 
 
@@ -451,48 +467,49 @@ def _finding_rows(view: _View, check: str, problems: list[_Data], measurements: 
     for item in problems:
         _finding(view, check, item)
     if measurements:
-        body = view.row(_count(len(measurements), _MEASUREMENT))
+        body = view.row(("count", _count(len(measurements), _MEASUREMENT)))
         for item in measurements:
             _finding(body, check, item)
 
 
 def _node_finding_group(view: _View, check: str, overlay: _Data) -> bool:
     if (unavailable := overlay.unavailable()) is not None:
-        view.line(f"{check}  {unavailable}", kind=_status_kind(unavailable.partition(":")[0]))
+        view.line(
+            ("name", check), ("detail", unavailable), kind=_status_kind(unavailable.partition(":")[0]),
+        )
         return True
     entries = overlay.get("items")
     if entries.value is None:
-        view.line(f"{check}  {_MISSING}", kind=_MISSING)
+        view.line(("name", check), ("status", _MISSING), kind=_MISSING)
         return True
     items = entries.items()
     if not items:
         return False
     problems, measurements = _partition(items)
-    title = (f"{check}  {_count(len(problems), 'problem')}"
-             f" · {_count(len(measurements), _MEASUREMENT)}")
-    _finding_rows(view.row(title, opened=True), check, problems, measurements)
+    counts = f"{_count(len(problems), 'problem')} · {_count(len(measurements), _MEASUREMENT)}"
+    _finding_rows(view.row(("name", check), ("count", counts), opened=True), check, problems, measurements)
     return True
 
 
 def _node_findings(view: _View, record: _Data) -> None:
     if record.value is None:
-        view.line(f"Findings  {_MISSING}")
+        view.line(("name", "Findings"), ("status", _MISSING))
         return
     shown = [_node_finding_group(view, check, overlay) for check, overlay in record.entries()]
     if not any(shown):
-        view.line("Findings  0")
+        view.line(("name", "Findings"), ("count", "0"))
 
 
 def _node_details(view: _View, record: _Data, excluded: tuple[str, ...]) -> None:
     details = [(key, item) for key, item in record.entries() if key not in excluded]
     if details:
-        body = view.row("Details")
+        body = view.row(("name", "Details"))
         for key, value in details:
             _evidence(body, key, value)
 
 
 def _node_evidence(view: _View, record: _Data, shown: tuple[str, ...] | None = None) -> None:
-    body = view.row("Node evidence")
+    body = view.row(("name", "Node evidence"))
     for key in _NODE_EVIDENCE:
         if key in record.object():
             _evidence(body, key, record.get(key))
@@ -504,50 +521,51 @@ def _file_applicability(view: _View, overlays: _Data) -> None:
     inapplicable = [check for check, overlay in overlays.entries()
                     if overlay.get("status").string() == "not applicable"]
     if inapplicable:
-        view.line(f"Not applicable: {', '.join(inapplicable)}", kind="not applicable")
+        view.line(("detail", f"Not applicable: {', '.join(inapplicable)}"), kind="not applicable")
 
 
 def _file_checks(view: _View, file: _Data, snapshot: _Data) -> None:
     classes = snapshot.get(_CLASSES)
     if (unavailable := classes.unavailable()) is not None:
-        view.line(f"Checks  {unavailable}")
+        view.line(("name", "Checks"), ("detail", unavailable))
         return
     name = file.get("class").text()
-    body = view.row(f"Checks  {name}")
+    body = view.row(("name", "Checks"), ("value", name))
     class_checks = classes.get("items").get(name).get(_CHECKS)
     states = snapshot.get(_CHECK_STATES)
     if class_checks.value is None:
-        body.line(_MISSING)
+        body.line(("status", _MISSING))
     for check in class_checks.items():
         check_id = check.text()
         status = states.get(check_id).get(_STATE).text()
-        body.line(f"{check_id}  {status}", kind=_status_kind(status))
+        body.line(("name", check_id), ("status", status), kind=_status_kind(status))
     _file_applicability(body, file.get(_CRAP))
 
 
 def _file(view: _View, name: str, path: str, file: _Data, snapshot: _Data) -> None:
     cells = _cells(file)
     title = _plain(name)
+    metrics = _metric_columns(cells)
     body = view.row(
-        _heading(title, cells), label=title, node={"file": path}, cells=cells,
-        addressed_text=_plain(_heading(path, cells)),
+        ("name", title), *metrics, label=title, node={"file": path}, cells=cells,
+        addressed_text=_plain("  ".join((path, *(value for _, value in metrics)))),
     )
     for label, key in (("Imports", "imports"), ("Imported by", "imported_by")):
-        text = _LinkText(f"{label}  ")
+        text = _LinkText(("name", label))
         _relations(text, file.get(key), "file")
         body.linked_line(text)
-    changes = _LinkText("Changes with  ")
+    changes = _LinkText(("name", "Changes with"))
     _relations(changes, file.get("changes_with"), "file", _shared)
     body.linked_line(changes)
     functions = file.get("functions")
     if functions.value is None:
-        body.line(f"Functions  {_MISSING}")
+        body.line(("name", "Functions"), ("status", _MISSING))
     for function in functions.items():
         function_name = _plain(function.get("name").text())
         function_cells = _cells(function)
         function_node: JsonObject = {"function": function.get(_SUBJECT).text(), "file": path}
         function_view = body.row(
-            _heading(function_name, function_cells),
+            ("name", function_name), *_metric_columns(function_cells),
             label=function_name, node=function_node, cells=function_cells,
         )
         _node_findings(function_view, function.get(_FINDINGS))
@@ -562,14 +580,14 @@ def _file(view: _View, name: str, path: str, file: _Data, snapshot: _Data) -> No
 
 def _tree(view: _View, children: _Data, snapshot: _Data, files: dict[str, _Data]) -> None:
     if children.value is None:
-        view.line(f"Tree  {_MISSING}")
+        view.line(("name", "Tree"), ("status", _MISSING))
     for child in children.items():
         name = child.get("name").text()
         if child.get("kind").string() == "folder":
             title = _plain(name)
-            body = view.row(_heading(title, _cells(child)), label=title)
+            body = view.row(("name", title), *_metric_columns(_cells(child)), label=title)
             _tree(body, child.get("children"), snapshot, files)
-            body.line("Folder  Derived from file paths")
+            body.line(("name", "Folder"), ("detail", "Derived from file paths"))
         else:
             path = child.get("path").text()
             _file(view, name, path, files.get(path, _Data(None, child.label)), snapshot)
@@ -583,11 +601,15 @@ def _module_size(module: _Data) -> tuple[int | None, int | None]:
 def _module(view: _View, module: _Data, snapshot: _Data) -> None:
     name = module.get("name").text()
     files, _ = _module_size(module)
-    title = f"{_plain(name)}  ({_count(files, 'file')})"
+    title = _plain(name)
+    count = f"({_count(files, 'file')})"
     cells = _cells(module)
-    body = view.row(_heading(title, cells), label=title, node={"module": name}, cells=cells)
+    body = view.row(
+        ("name", title), ("count", count), *_metric_columns(cells),
+        label=f"{title}  {count}", node={"module": name}, cells=cells,
+    )
     for label, key in (("Uses", "uses"), ("Used by", "used_by")):
-        text = _LinkText(f"{label}  ")
+        text = _LinkText(("name", label))
         _relations(text, module.get(key), "module")
         body.linked_line(text)
     _tree(body, module.get("tree"), snapshot, _index(module.get("files"), "path"))
@@ -599,37 +621,37 @@ def _module(view: _View, module: _Data, snapshot: _Data) -> None:
 
 def _guidance(view: _View, record: _Data) -> None:
     if record.value is None:
-        view.line(f"Why: {_MISSING}")
-        view.line(f"Fix: {_MISSING}")
-        view.line(f"Do not: {_MISSING}")
+        view.line(("detail", f"Why: {_MISSING}"))
+        view.line(("detail", f"Fix: {_MISSING}"))
+        view.line(("detail", f"Do not: {_MISSING}"))
         return
-    view.line(f"Why: {record.get('principle').text()}")
+    view.line(("detail", f"Why: {record.get('principle').text()}"))
     fixes = record.get("fixes")
     fix = " · ".join(f"{number}. {item.text()}" for number, item in enumerate(fixes.items(), 1))
-    view.line(f"Fix: {_MISSING if fixes.value is None else fix}")
+    view.line(("detail", f"Fix: {_MISSING if fixes.value is None else fix}"))
     refusals = record.get("refused")
     refused = " · ".join(item.text() for item in refusals.items())
-    view.line(f"Do not: {_MISSING if refusals.value is None else refused}")
+    view.line(("detail", f"Do not: {_MISSING if refusals.value is None else refused}"))
 
 
 def _approach(view: _View, snapshot: _Data) -> None:
     general = snapshot.get(_GUIDANCE).get("general")
     order = general.get("order")
     if order.value is None:
-        view.line(f"Order: {_MISSING}", kind=_MISSING)
+        view.line(("detail", f"Order: {_MISSING}"), kind=_MISSING)
     else:
-        body = view.row("Order:", opened=True, inline=True)
+        body = view.row(("name", "Order:"), opened=True, inline=True)
         for number, item in enumerate(order.items(), 1):
-            body.line(f"{number}. {item.text()}")
+            body.line(("detail", f"{number}. {item.text()}"))
     for label, key in (("Principles", "principles"), ("Never", "refused")):
         entries = general.get(key)
         if entries.value is None:
-            view.line(f"{label}  {_MISSING}")
+            view.line(("name", label), ("status", _MISSING))
         else:
             items = entries.items()
-            body = view.row(f"{label}  {len(items)}")
+            body = view.row(("name", label), ("count", str(len(items))))
             for item in items:
-                body.line(item.text())
+                body.line(("detail", item.text()))
 
 
 def _check_counts(record: _Data) -> tuple[str, str]:
@@ -658,9 +680,9 @@ def _check_findings(view: _View, snapshot: _Data, check: str) -> None:
     located = snapshot.get(_CHECK_FINDINGS).get(check)
     unlocated = snapshot.get(_UNLOCATED_FINDINGS)
     if located.value is None:
-        view.line(f"Located findings  {_MISSING}")
+        view.line(("name", "Located findings"), ("status", _MISSING))
     if unlocated.value is None:
-        view.line(f"Unlocated findings  {_MISSING}")
+        view.line(("name", "Unlocated findings"), ("status", _MISSING))
     problems, measurements = _partition(located.items() + _for_check(unlocated, check))
     _finding_rows(view, check, problems, measurements)
 
@@ -686,15 +708,14 @@ def _check(view: _View, snapshot: _Data, check: str, report: _Data) -> None:
     state = snapshot.get(_CHECK_STATES).get(check)
     status, reason = state.get(_STATE).text(), state.get("reason").string()
     heading_counts, body_counts = _check_counts(snapshot.get(_FINDING_TOTALS).get(check))
-    suffix = f" — {reason}" if reason else ""
     body = view.row(
-        f"{status}  {check}  {heading_counts}{suffix}", kind=_status_kind(status, default="heading"),
-        preview=0 if status == "pass" else 3,
+        ("status", status), ("name", check), ("count", heading_counts), ("detail", reason or None),
+        kind=_status_kind(status, default="heading"), preview=0 if status == "pass" else 3,
     )
     adapter = report.get("adapter").string() or ""
     guidance = snapshot.get(_GUIDANCE).get("adapters").get(adapter)
     _guidance(body, guidance)
-    body.line(f"Findings  {body_counts}")
+    body.line(("name", "Findings"), ("count", body_counts))
     _check_report(body, report, reason)
     _check_baselines(body, snapshot, check)
     _check_findings(body, snapshot, check)
@@ -718,14 +739,17 @@ def _ranked(view: _View, rows: list[_Data]) -> None:
         score = _number(row.get("churn_x_value").number())
         location = row.get(_LOCATION).string()
         display = location or "No source location"
-        body = view.row(f"{rank:2}  {check:16} {score:>8}  {display}", **_ranked_node(row, location))
+        body = view.row(
+            ("count", f"{rank:2}"), ("name", f"{check:16} {score:>8}"), ("detail", display),
+            **_ranked_node(row, location),
+        )
         _evidence_fields(body, row, (_FINDINGS,))
 
 
 def _fix_first(view: _View, layer: _Data) -> None:
     rows = [item for check in layer.get(_CHECKS).items() for item in check.get("top_items").items()]
     if rows:
-        _ranked(view.row("Fix first:", opened=True, inline=True), rows)
+        _ranked(view.row(("name", "Fix first:"), opened=True, inline=True), rows)
 
 
 def _debt(debt: _Data) -> str:
@@ -742,17 +766,18 @@ def _group_open(group: _Data) -> bool:
     return clean.flag() is False
 
 
-def _group_heading(group: _Data) -> str:
+def _group_columns(group: _Data) -> tuple[_Column, ...]:
     name = group.get("layer").string()
-    title = "Not layered"
-    if name is not None:
-        title = f"{name}  {group.get('status').text()}  debt {_debt(group.get('debt'))}"
-    return title
+    if name is None:
+        return (("name", "Not layered"), ("status", None), ("count", None))
+    return (
+        ("name", name), ("status", group.get("status").text()), ("count", f"debt {_debt(group.get('debt'))}"),
+    )
 
 
 def _group_checks(view: _View, checks: _Data, snapshot: _Data, reports: dict[str, _Data]) -> None:
     if checks.value is None:
-        view.line(f"Checks  {_MISSING}")
+        view.line(("name", "Checks"), ("status", _MISSING))
     for entry in checks.items():
         check = entry.text()
         _check(view, snapshot, check, reports.get(check, _Data(None, _CHECKS)))
@@ -765,7 +790,7 @@ def _group(
     identifiers = [check.text() for check in checks.items()]
     opened = _group_open(group)
     folded = {"folded_suffix": _plain("  ·  " + ", ".join(identifiers))} if identifiers else {}
-    body = view.row(_group_heading(group), opened=opened, **folded)
+    body = view.row(*_group_columns(group), opened=opened, **folded)
     _group_checks(body, checks, snapshot, reports)
     if active.value is not None and group.get("layer").string() == active.get("name").string():
         _fix_first(body, active)
@@ -774,7 +799,7 @@ def _group(
 def _groups(view: _View, snapshot: _Data) -> None:
     groups = snapshot.get(_CHECK_GROUPS)
     if groups.value is None:
-        view.line(f"Check groups  {_MISSING}")
+        view.line(("name", "Check groups"), ("status", _MISSING))
     reports = _index(snapshot.get(_CHECKS), "id")
     plan = snapshot.get(_PLAN)
     layers = _index(plan.get(_LAYERS), "name")
@@ -785,7 +810,7 @@ def _groups(view: _View, snapshot: _Data) -> None:
 
 def _verdict(view: _View, snapshot: _Data) -> None:
     survey = snapshot.get(_SURVEY).flag()
-    view.line("Survey (no project policy)" if survey else "Quality gate run")
+    view.line(("name", "Survey (no project policy)" if survey else "Quality gate run"))
     decision = "survey"
     if not survey:
         decision = f"{snapshot.get(_DECISION).text()}  ·  tree {snapshot.get(_STATE).text()}"
@@ -793,7 +818,8 @@ def _verdict(view: _View, snapshot: _Data) -> None:
     cleanliness = _MISSING if dirty is None else ("dirty" if dirty else "clean")
     revision = snapshot.get(_REVISION).string()
     revision_text = _MISSING if revision is None else revision[:12]
-    view.line(f"{decision}  ·  {snapshot.get(_SCOPE).text()} scope  ·  {cleanliness}  ·  {revision_text}")
+    scope = snapshot.get(_SCOPE).text()
+    view.line(("status", f"{decision}  ·  {scope} scope  ·  {cleanliness}  ·  {revision_text}"))
     _groups(view, snapshot)
     _approach(view, snapshot)
 
@@ -820,18 +846,18 @@ def _isolated(view: _View, record: _Data) -> None:
     isolated = record.get("isolated")
     names = isolated.items()
     if isolated.value is None:
-        view.line(f"No recorded dependencies: {_MISSING}")
+        view.line(("detail", f"No recorded dependencies: {_MISSING}"))
     elif names:
-        body = view.row("No recorded dependencies:", opened=True, inline=True)
+        body = view.row(("name", "No recorded dependencies:"), opened=True, inline=True)
         for name in names:
-            text = _LinkText("")
+            text = _LinkText()
             text.add_link("module", name.string())
-            body.linked_line(text)
+            body.linked_line(text, "name")
 
 
 def _dependency_row(record: _Data, modules: dict[str, _Data]) -> _LinkText:
     components = record.get("components")
-    text = _LinkText(f"{_number(record.get('row').integer())}  ")
+    text = _LinkText(("count", _number(record.get("row").integer())))
     if components.value is None:
         text.text += _MISSING
     for index, component in enumerate(components.items()):
@@ -842,14 +868,14 @@ def _dependency_row(record: _Data, modules: dict[str, _Data]) -> _LinkText:
 
 
 def _rows(view: _View, record: _Data, modules: dict[str, _Data]) -> None:
-    body = view.row("Rows", opened=True)
+    body = view.row(("name", "Rows"), opened=True)
     if (unavailable := record.unavailable()) is not None:
         status, _, reason = unavailable.partition(": ")
-        body.line(f"{status.capitalize()}  {reason or _MISSING}", kind=_status_kind(status))
+        body.line(("status", status.capitalize()), ("detail", reason or _MISSING), kind=_status_kind(status))
         return
     rows = record.get("rows")
     if rows.value is None:
-        body.line(_MISSING)
+        body.line(("status", _MISSING))
     for row in rows.items():
         body.linked_line(_dependency_row(row, modules))
     _isolated(body, record)
@@ -857,18 +883,18 @@ def _rows(view: _View, record: _Data, modules: dict[str, _Data]) -> None:
 
 def _coupling(view: _View, record: _Data) -> None:
     if (unavailable := record.unavailable()) is not None:
-        view.line(f"History coupling pairs  {unavailable}")
+        view.line(("name", "History coupling pairs"), ("detail", unavailable))
         return
     entries = record.get("pairs")
     if entries.value is None:
-        view.line(f"History coupling pairs  {_MISSING}")
+        view.line(("name", "History coupling pairs"), ("status", _MISSING))
         return
     pairs = entries.items()
-    body = view.row(_count(len(pairs), "history coupling pair"))
+    body = view.row(("count", _count(len(pairs), "history coupling pair")))
     for pair in pairs:
         degree = _percent(pair.get("degree").number(), 0)
         shared = _number(pair.get("shared_revisions").integer())
-        text = _LinkText(f"{degree:>6}  {shared:>4} shared  ")
+        text = _LinkText(("value", f"{degree:>6}"), ("count", f"{shared:>4} shared"))
         text.add_link("file", pair.get("left").string())
         text.text += " ↔ "
         text.add_link("file", pair.get("right").string())
@@ -896,40 +922,42 @@ def _plan_reason(reason: _Data) -> str:
 
 def _plan_checks(view: _View, entries: _Data) -> None:
     if entries.value is None:
-        view.line(f"Checks  {_MISSING}")
+        view.line(("name", "Checks"), ("status", _MISSING))
     for entry in entries.items():
-        body = view.row(f"{entry.get('check').text()}  ({_number(entry.get('count').integer())})")
+        count = _number(entry.get("count").integer())
+        body = view.row(("name", entry.get("check").text()), ("count", f"({count})"))
         for reason in entry.get("reasons").items():
-            body.line(_plan_reason(reason))
+            body.line(("detail", _plan_reason(reason)))
         rows = entry.get("top_items").items()
         if rows:
-            _ranked(body.row(_count(len(rows), "top item")), rows)
+            _ranked(body.row(("count", _count(len(rows), "top item"))), rows)
 
 
 def _plan_layer(view: _View, layer: _Data, groups: dict[str, _Data], active: str | None) -> None:
     name, status = layer.get("name").text(), layer.get("status").text()
     group = groups.get(name, _Data(None, _CHECK_GROUPS))
     debt = _debt(group.get("debt"))
-    body = view.row(f"{name:18} {status:8} debt {debt}", opened=name == active)
+    body = view.row(("name", f"{name:18} {status:8} debt {debt}"), opened=name == active)
     _plan_checks(body, layer.get(_CHECKS))
     worklist = layer.get("worklist").items()
     if worklist:
-        _ranked(body.row(f"Ranked worklist  ({_count(len(worklist), 'item')})"), worklist)
+        count = _count(len(worklist), "item")
+        _ranked(body.row(("name", "Ranked worklist"), ("count", f"({count})")), worklist)
 
 
 def _plan(view: _View, snapshot: _Data) -> None:
     plan = snapshot.get(_PLAN)
     if plan.value is None:
-        view.line(f"Clean-up plan  {_MISSING}")
+        view.line(("name", "Clean-up plan"), ("status", _MISSING))
         return
-    body = view.row("Clean-up plan")
+    body = view.row(("name", "Clean-up plan"))
     groups = _index(snapshot.get(_CHECK_GROUPS), "layer")
     active = plan.get(_ACTIVE_LAYER).string()
     for layer in plan.get(_LAYERS).items():
         _plan_layer(body, layer, groups, active)
     unlayered = plan.get("unlayered_checks")
     if unlayered.items():
-        _plan_checks(body.row("Unlayered checks"), unlayered)
+        _plan_checks(body.row(("name", "Unlayered checks")), unlayered)
     _evidence(body, "Ranking churn", plan.get(_CHURN))
 
 
@@ -943,9 +971,9 @@ def _records(view: _View, snapshot: _Data) -> None:
     for label, key in _RECORD_FIELDS:
         _evidence(view, label, snapshot.get(key))
     _evidence(view, "Classes", snapshot.get(_CLASSES))
-    body = view.row("Run details")
-    body.line(f"Revision  {snapshot.get(_REVISION).text()}")
-    body.line(f"Diff base  {snapshot.get(_DIFF_BASE).get('commit').text()}")
+    body = view.row(("name", "Run details"))
+    body.line(("name", "Revision"), ("value", snapshot.get(_REVISION).text()))
+    body.line(("name", "Diff base"), ("value", snapshot.get(_DIFF_BASE).get("commit").text()))
     _evidence(body, "Findings", snapshot.get(_FINDING_TOTALS))
     for key in _RUN_FIELDS:
         _evidence(body, key, snapshot.get(key))
@@ -956,7 +984,7 @@ def _records(view: _View, snapshot: _Data) -> None:
 def _modules(view: _View, snapshot: _Data) -> None:
     modules = snapshot.get(_MODULES)
     if modules.value is None:
-        view.line(_MISSING)
+        view.line(("status", _MISSING))
     for module in modules.items():
         _module(view, module, snapshot)
 
@@ -970,11 +998,13 @@ _SECTIONS = (
 
 
 def build_map_rows(snapshot: JsonObject) -> list[JsonValue]:
-    """Build the four saved row trees from the derived map evidence."""
+    """Build the four row trees and add their shared layout table to the snapshot."""
     rows: list[JsonValue] = []
-    view = _View(rows)
+    layouts: JsonObject = {}
+    view = _View(rows, layouts)
     record = _Data(snapshot, "snapshot")
     for number, (title, opened, render) in enumerate(_SECTIONS, 1):
-        render(view.row(title, opened=opened, node={"section": number}), record)
+        render(view.row(("name", title), opened=opened, node={"section": number}), record)
     _prune_empty(rows)
+    snapshot["row_layouts"] = layouts
     return rows

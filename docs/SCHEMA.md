@@ -1517,6 +1517,7 @@ Survey exits 0 whenever it writes the snapshot.
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code-class obligations and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
 | `rows` | The four ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
+| `row_layouts` | Layout names mapped to the ordered arrays of column roles used by `rows`. |
 
 Overlay statuses include `measured`, `not measured`, and `not applicable`.
 The `not measured` and `not applicable` statuses carry a string `reason`.
@@ -1613,8 +1614,31 @@ counts. For older results, windowed churn supports ranking for paths in the save
 ### Repository map outline
 
 `qg.py outline SNAPSHOT` prints the saved `rows` in order and works outside a checkout.
-Each row has `text` without tree indentation, `open` for its default fold state,
-and a `kind` for styling. A row with descendants has an ordered `children` array.
+Each row has `open` for its default fold state and a `kind` for styling.
+A row with descendants has an ordered `children` array.
+
+Each row other than `graph` has `columns`, an ordered array of strings, and `layout`,
+the name of its layout. Look up the name in the snapshot's `row_layouts` table to
+get the role at each column index. A layout can repeat a role, such as `value` for
+each displayed metric. The roles are:
+
+| Role | Contents |
+| --- | --- |
+| `status` | A result or state, such as `pass`, `fail`, or `not measured`. |
+| `name` | A check, module, file, function, or label. |
+| `count` | A number or formatted counts. |
+| `value` | A measured value, metric, or other scalar field. |
+| `detail` | Free text such as a reason, guidance, message, or evidence path. |
+
+Rows with `columns` omit the row-level `text` field. Join the column texts with
+two spaces to render or copy the row without tree indentation. A check heading
+(a row with `preview`) uses ` — ` before its reason. Empty optional columns reserve
+positions for alignment and contribute neither text nor a separator. These
+positions are the check reason, absent finding fields, and the status and debt
+of the `Not layered` group. Each layout has at most one `detail`, in the last position.
+Sibling rows of the same type share a layout. Check headings use `status`,
+`name`, `count`, `detail`. Finding headings use `status`, `name`, `detail`. Module
+headings use `name`, `count`, and one `value` per metric in the displayed order.
 
 | Kind | Use |
 | --- | --- |
@@ -1628,7 +1652,7 @@ and a `kind` for styling. A row with descendants has an ordered `children` array
 | `error` | A check with an execution error. |
 | `unsupported` | A check that reports an unsupported outcome. |
 | `finding` | A blocking, baselined, or measurement finding. |
-| `graph` | The graph's position in Structure. This row has no `text` and prints no line. |
+| `graph` | The graph's position in Structure. This row omits `columns` and `layout` and prints no line. |
 
 Addressable rows have one of these `node` objects.
 
@@ -1647,23 +1671,25 @@ a location omit `node`.
 Relation lines for Uses, Used by, Imports, Imported by, Changes with, Rows,
 and history coupling pairs have a `links` array when they name a module or file.
 Each entry has a `node` of `{"module": NAME}` or `{"file": PATH}` and zero-based
-`start` and exclusive `end` offsets measured in Unicode code points of the row's
-`text`. The span covers the displayed name. Each occurrence has its own entry,
-in text order.
+`start` and exclusive `end` offsets measured in Unicode code points of the
+joined column text. The span covers the displayed name. Each occurrence has its
+own entry, in text order.
 
 Module, folder, file, and function rows have a `label` with the displayed name at
-the start of `text`. A module label includes the file count, as in `pkg  (2 files)`.
+the start of the joined column text. A module label includes the file count, as
+in `pkg  (2 files)`.
 
 Module, file, and function rows also have `cells`, keyed by `crap`, `complexity`,
 `coverage`, `churn`, `hotspot`, `findings`, and `lines`. Each cell has
 `text` for display and a numeric `value` from the saved metric, or null when
-unavailable. The row's `text` includes the formatted CRAP cell and the other
+unavailable. The row's columns include the formatted CRAP cell and the other
 labelled metric values.
 
 A file may supply `addressed_text` for its heading when opened directly. A group
 may supply a `folded_suffix` for its folded heading. An `inline: true` row indents
 its children without increasing the folding depth. A check with a `preview`
 shows that many initial children when folded in the default view.
+Outline also reads older snapshots that supply row-level `text` in place of `columns`.
 
 The editor keeps its History section locally. The saved Structure section still
 includes the recorded history coupling measurements.
