@@ -151,12 +151,29 @@ class MapChecks(TypedDict):
 type RankedMapRow = dict[str, JsonValue | list[MapFinding]]
 
 
-class PlanLayer[Entry](TypedDict):
+class PlanReason(TypedDict):
+    """A counted reason for including a check in the plan."""
+
+    kind: str
+    count: int
+    reason: str
+
+
+class PlanCheck(TypedDict):
+    """A check's reasons and highest ranked rows."""
+
+    check: str
+    count: int
+    reasons: list[PlanReason]
+    top_items: list[RankedMapRow]
+
+
+class PlanLayer(TypedDict):
     """A plan layer with its check explanations and optional ranked worklist."""
 
     name: str
     status: str
-    checks: list[Entry]
+    checks: list[PlanCheck]
     worklist: NotRequired[list[RankedMapRow]]
 
 
@@ -213,8 +230,8 @@ def _passes(checks: list[str], states: dict[str, _CheckState]) -> bool:
     return all(states[check]["state"] == "pass" for check in checks)
 
 
-def _layer_group[Entry](
-    layer: PlanLayer[Entry], ledger: JsonObject, checks: list[str], states: dict[str, _CheckState],
+def _layer_group(
+    layer: PlanLayer, ledger: JsonObject, checks: list[str], states: dict[str, _CheckState],
 ) -> _CheckGroup:
     debt = ledger.get("debt")
     if type(debt) is not int:
@@ -225,8 +242,8 @@ def _layer_group[Entry](
                        debt=debt, clean=debt == 0 and _passes(checks, states))
 
 
-def _check_groups[Entry](
-    plan: list[PlanLayer[Entry]], ledger: dict[str, JsonObject], members: dict[str, list[str]],
+def _check_groups(
+    plan: list[PlanLayer], ledger: dict[str, JsonObject], members: dict[str, list[str]],
     states: dict[str, _CheckState],
 ) -> list[_CheckGroup]:
     groups = [_layer_group(layer, ledger[layer["name"]], members[layer["name"]], states) for layer in plan]
@@ -245,13 +262,20 @@ def _matches(row: RankedMapRow, item: MapFinding) -> bool:
     )
 
 
-def _match_worklists[Entry](
-    plan: list[PlanLayer[Entry]], findings: dict[str, list[MapFinding]],
+def _attach_ranked_findings(row: RankedMapRow, findings: list[MapFinding]) -> None:
+    row["findings"] = [item for item in findings if _matches(row, item)]
+
+
+def _match_worklists(
+    plan: list[PlanLayer], findings: dict[str, list[MapFinding]],
 ) -> None:
     for layer in plan:
         for row in layer.get("worklist", []):
             check = field(row["check"], str, "plan.layers.worklist.check")
-            row["findings"] = [item for item in findings[check] if _matches(row, item)]
+            _attach_ranked_findings(row, findings[check])
+        for entry in layer["checks"]:
+            for row in entry["top_items"]:
+                _attach_ranked_findings(row, findings[entry["check"]])
 
 
 def _located_findings(findings: dict[str, list[MapFinding]]) -> dict[str, list[MapFinding]]:
@@ -666,11 +690,11 @@ def _attach_coupling(
     return {"status": "not measured", "reason": field(evidence.history["reason"], str, "history reason")}
 
 
-def derive_map[Entry](
-    reports: MapChecks, layers: list[JsonObject], plan: list[PlanLayer[Entry]],
+def derive_map(
+    reports: MapChecks, layers: list[JsonObject], plan: list[PlanLayer],
     findings: dict[str, list[MapFinding]], relations: MapRelationInput,
 ) -> _DerivedMap:
-    """Attach node and worklist evidence and return the derived check and relation fields."""
+    """Attach node and ranked-row evidence and return the derived check and relation fields."""
     ledger = {field(row["name"], str, "layers.name"): row for row in layers}
     members = {name: _layer_members(row) for name, row in ledger.items()}
     states = _check_states(reports, members)

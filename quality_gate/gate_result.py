@@ -45,7 +45,7 @@ from .map_derived import MapFunction as _FunctionNode
 from .map_derived import MapNode as _Node
 from .map_derived import (
     CheckOmission, MapChecks, MapEdges, MapFile, MapModule, MapRelationInput, ModuleGraphEdges,
-    PlanLayer, RankedMapRow, derive_map,
+    PlanCheck, PlanLayer, PlanReason, RankedMapRow, derive_map,
     finding_counts, located_row, locations_by, node_finding_counts,
 )
 from .policy import (
@@ -2690,18 +2690,12 @@ def _plan_count(layer: JsonObject, field: str, check: str) -> int:
     return _map_integer(counts, check) if check in counts else 0
 
 
-class _PlanReason(TypedDict):
-    kind: str
-    count: int
-    reason: str
-
-
-def _plan_counted_reasons(identifier: str, counts: dict[str, int], layer: JsonObject) -> list[_PlanReason]:
+def _plan_counted_reasons(identifier: str, counts: dict[str, int], layer: JsonObject) -> list[PlanReason]:
     blocking = counts[_BLOCKING]
     baselined = max(counts[_BASELINED], _plan_count(layer, "baseline_entries", identifier))
     advisory = _plan_count(layer, "advisory_findings", identifier) - blocking
     return [
-        _PlanReason(kind=kind, count=count, reason=reason)
+        PlanReason(kind=kind, count=count, reason=reason)
         for kind, count, reason in (
             (_BLOCKING, blocking, "blocking findings"),
             ("baseline", baselined, "baseline entries"),
@@ -2717,22 +2711,22 @@ def _plan_failed_check(identifier: str, check: _MapCheck | None, layer: JsonObje
 
 def _plan_status_reason(
     identifier: str, check: _MapCheck | None, *, required: bool, unexplained_failure: bool,
-) -> _PlanReason | None:
+) -> PlanReason | None:
     if not required:
         return None
     if check is None:
-        return _PlanReason(kind="not measured", count=0,
-                           reason=f"not selected. Run check --only {identifier} or check --full.")
+        return PlanReason(kind="not measured", count=0,
+                          reason=f"not selected. Run check --only {identifier} or check --full.")
     if _measurement_failed(check):
-        return _PlanReason(kind="not measured", count=0, reason=_check_reason(check))
+        return PlanReason(kind="not measured", count=0, reason=_check_reason(check))
     if unexplained_failure:
-        return _PlanReason(kind="check failure", count=0, reason=_check_reason(check))
+        return PlanReason(kind="check failure", count=0, reason=_check_reason(check))
     return None
 
 
 def _plan_reasons(
     identifier: str, check: _MapCheck | None, counts: dict[str, int], layer: JsonObject,
-) -> list[_PlanReason]:
+) -> list[PlanReason]:
     reasons = _plan_counted_reasons(identifier, counts, layer)
     failed = _plan_failed_check(identifier, check, layer)
     unmeasured = _map_list(layer.get("unmeasured_advisory", []), str, "layers.unmeasured_advisory")
@@ -2749,13 +2743,14 @@ _PLAN_TOP_ITEMS = 5
 
 
 def _plan_check(
-    identifier: str, reasons: list[_PlanReason], ranked: list[WorklistRow],
-) -> _Record:
+    identifier: str, reasons: list[PlanReason], ranked: list[WorklistRow],
+) -> PlanCheck:
     return {
         "check": identifier,
         "count": sum(reason["count"] for reason in reasons),
         "reasons": reasons,
-        "top_items": [row.to_json() for row in ranked[:_PLAN_TOP_ITEMS]],
+        "top_items": [{**mapping(row.to_json(), "plan.layers.checks.top_items")}
+                      for row in ranked[:_PLAN_TOP_ITEMS]],
     }
 
 
@@ -2766,7 +2761,7 @@ class _PlanEvidence:
     ranked: dict[str, list[WorklistRow]]
 
 
-def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _PlanEvidence) -> list[_Record]:
+def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _PlanEvidence) -> list[PlanCheck]:
     entries = []
     empty_counts = finding_counts(())
     for identifier in identifiers:
@@ -2784,15 +2779,15 @@ def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list
 
 class _MapPlan(TypedDict):
     active_layer: str | None
-    layers: list[PlanLayer[_Record]]
+    layers: list[PlanLayer]
     churn: _Record
-    unlayered_checks: list[_Record]
+    unlayered_checks: list[PlanCheck]
 
 
 def _plan_layer(
     layer: JsonObject, identifiers: list[str], evidence: _PlanEvidence, *,
     active: str | None, after_active: bool,
-) -> PlanLayer[_Record]:
+) -> PlanLayer:
     name = _map_text(layer, NAME_FIELD)
     issues = _plan_entries(identifiers, layer, evidence)
     if name == active:
@@ -2804,8 +2799,8 @@ def _plan_layer(
     return PlanLayer(name=name, status=status, checks=issues)
 
 
-def _plan_layers(source: _MapInput, evidence: _PlanEvidence) -> tuple[list[PlanLayer[_Record]], set[str]]:
-    layers: list[PlanLayer[_Record]] = []
+def _plan_layers(source: _MapInput, evidence: _PlanEvidence) -> tuple[list[PlanLayer], set[str]]:
+    layers: list[PlanLayer] = []
     assigned: set[str] = set()
     after_active = False
     for layer in source.layers:

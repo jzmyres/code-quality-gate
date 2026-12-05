@@ -482,7 +482,7 @@ reasons.commits = "include the documentation-only fixture commit"
 
         from quality_gate import map_derived
 
-        legacy_plan: list[map_derived.PlanLayer[str]] = [
+        legacy_plan: list[map_derived.PlanLayer] = [
             {"name": "shape", "status": "done", "checks": []},
             {"name": "detail", "status": "waiting", "checks": []},
         ]
@@ -534,6 +534,25 @@ reasons.commits = "include the documentation-only fixture commit"
                     and matched["location"] in [span["path"] for span in report_rows(item, "locations")]]
         self.assertEqual(len(expected), 1)
         self.assertEqual(matches, expected)
+        self.assertEqual(unmatched["findings"], [])
+
+    def test_map_matches_top_items_to_their_findings(self) -> None:
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        path = "pkg/loader.py"
+        document["worklist_churn"] = {"files": {path: 2}, "errors": {}}
+        span = {"path": path, "start_line": 1, "end_line": 1}
+        self.check_by_id(document, "tree")["findings"] = [
+            {"subject": "located", "value": 4, "blocking": True, "locations": [span, span]},
+            {"subject": "unlocated", "value": 3, "blocking": True, "location": path, "locations": []},
+        ]
+        snapshot = self._map_document(document)
+
+        entry = next(check for layer in report_rows(snapshot, "plan", "layers")
+                     for check in report_rows(layer, "checks") if check["check"] == "tree")
+        matched, unmatched = report_rows(entry, "top_items")
+        self.assertEqual([matched["subject"], unmatched["subject"]], ["located", "unlocated"])
+        expected, = report_rows(snapshot, "check_findings", "tree")
+        self.assertEqual(matched["findings"], [expected])
         self.assertEqual(unmatched["findings"], [])
 
     def test_plan_keeps_layer_order_failures_and_ranked_debt(self) -> None:
@@ -593,7 +612,9 @@ reasons.commits = "include the documentation-only fixture commit"
         self.assertEqual(baseline["count"], 2)
         reason, = report_rows(baseline, "reasons")
         self.assertEqual(reason["kind"], "baseline")
-        self.assertEqual(baseline["top_items"], worklist["rows"])
+        top_items = [{key: value for key, value in row.items() if key != "findings"}
+                     for row in report_rows(baseline, "top_items")]
+        self.assertEqual(top_items, worklist["rows"])
 
     def test_saved_result_rejects_an_unknown_decision(self) -> None:
         source = self.base / "result.json"
