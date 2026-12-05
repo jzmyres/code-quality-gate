@@ -26,6 +26,7 @@ from support import (
 )
 
 from quality_gate import adapter_core, adapters, tools
+from quality_gate.gate_result import CheckResult
 
 __all__ = ()
 
@@ -206,8 +207,7 @@ class CommandCheckTests(FixtureCase):
         self.assertIn("0 files (no files selected", result.stderr)
         self.assertIn("check: failed (obligation empty tier 1)", result.stderr)
 
-    def test_command_adapter_rejects_empty_file_input_on_direct_dispatch(self) -> None:
-        self.write_config(with_command('["missing-command", "{files}"]'))
+    def run_lint_adapter(self) -> CheckResult:
         config = adapters.load_config(self.repo)
         check = config.checks["lint"]
         context = adapter_core.AdapterContext(
@@ -217,10 +217,59 @@ class CommandCheckTests(FixtureCase):
         )
         descriptor = adapters.ADAPTERS[check.adapter]
         assert descriptor.run is not None
-        result = descriptor.run(context)
+        return descriptor.run(context)
+
+    def test_command_adapter_rejects_empty_file_input_on_direct_dispatch(self) -> None:
+        self.write_config(with_command('["missing-command", "{files}"]'))
+        result = self.run_lint_adapter()
         self.assertEqual(result.outcome, "fail")
         self.assertIn("no files selected (classes: python)", result.reason or "")
         self.assertIsNone(result.diagnostics.argv)
+
+    def test_workers_token_expands_in_a_command(self) -> None:
+        recorded_path = self.base / "workers.txt"
+        script = (
+            "import sys; "
+            f"open({str(recorded_path)!r}, 'w', encoding='utf-8').write(sys.argv[1])"
+        )
+        self.write_config(
+            with_command(json.dumps(["python3", "-c", script, "{workers}"]))
+        )
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_lint_outcome(document, "pass")
+        self.assertEqual(
+            recorded_path.read_text(encoding="utf-8"),
+            str(runner.default_workers()),
+        )
+
+    def test_command_workers_token_reports_an_unreadable_cpu_quota(self) -> None:
+        self.write_config(with_command('["missing-command", "{workers}"]'))
+        cgroups = self.base / "cgroups"
+        cpu_max = cgroups / "cpu.max"
+        cpu_max.mkdir(parents=True)
+        membership = self.add_file("cgroup", "0::/\n")
+
+        with (
+            mock.patch.object(runner, "CGROUP_ROOT", cgroups),
+            mock.patch.object(runner, "CGROUP_MEMBERSHIP", membership),
+        ):
+            result = self.run_lint_adapter()
+
+        self.assertEqual(result.outcome, "error")
+        self.assertIn(f"{cpu_max}: expected readable CPU quota", result.reason or "")
+
+    def test_workers_token_inside_a_longer_argument_is_a_usage_error(self) -> None:
+        for bad_arg in ("-n{workers}", "--workers={workers}"):
+            with self.subTest(bad_arg=bad_arg):
+                self.write_config(
+                    with_command(json.dumps(["python3", "-c", "print('ok')", bad_arg]))
+                )
+                result, document = self.run_json()
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(document["decision"], "error")
+                self.assertIn("standalone {workers}", result.stderr)
+                self.assertIn(bad_arg, result.stderr)
 
     def test_unknown_tool_is_unsupported(self) -> None:
         self.write_config(with_command('["{tool:mystery}"]'))

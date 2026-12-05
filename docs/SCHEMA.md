@@ -25,7 +25,9 @@ diagnostic naming the file and expected field.
 
 The gate divides the budget in bytes by `runner.default_workers()` and rounds down. It lowers the
 process's soft and hard `RLIMIT_DATA` to that share or its smaller inherited limit. Every
-descendant inherits the cap on private writable memory.
+descendant inherits the cap on private writable memory. In a `python_tests` or `command` check's
+`run` list, the standalone argument `{workers}` expands to that worker count; embedding `{workers}`
+inside a longer argument is a usage error.
 
 The startup log on stderr contains one line,
 `memory: <N> MiB per process (<A> MiB available / <W> workers)`. When the inherited limit is

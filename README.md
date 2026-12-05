@@ -1116,7 +1116,8 @@ Notes:
   of every class that lists this check, as separate arguments. A selected path beginning with `-` is
   passed as `./PATH`, so it cannot become a tool option. The token `{tool:NAME}` expands to the binary
   of a tool pinned in `tools.lock.toml`; an unknown or unfetched tool makes the check `unsupported`
-  and names `qg.py tools fetch`. A check using `{files}` with no selected files fails: zero inputs is
+  and names `qg.py tools fetch`. The standalone token `{workers}` expands to the gate's worker count;
+  embedding `{workers}` inside a longer argument is a usage error. A check using `{files}` with no selected files fails: zero inputs is
   not a pass. A command check without `tests_pattern` produces `static` evidence; with a one-group
   `tests_pattern` it produces `tests` evidence, counts executed tests as `ran - skipped`, and fails when
   none executed. Its recorded ran and skipped counts are available to verification.
@@ -1130,7 +1131,7 @@ Notes:
   `changed` scope, the caller's judged-diff override replaces `base`. The check's measurement
   reports the judged commit and its source.
 * A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
-  with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets).
+  with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets), and standalone `{workers}` expands to the gate's worker count.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that

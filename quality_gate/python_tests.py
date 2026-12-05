@@ -120,6 +120,13 @@ def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
     return _coverage_prefix_values(root, data_dir)
 
 
+def _expand_workers(arguments: tuple[str, ...]) -> tuple[str, ...]:
+    if policy.WORKERS_TOKEN not in arguments:
+        return arguments
+    count = str(default_workers())
+    return tuple(count if argument == policy.WORKERS_TOKEN else argument for argument in arguments)
+
+
 def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> list[str]:
     expanded: list[str] = []
     for argument in run:
@@ -595,6 +602,7 @@ def _run_suite(
         argv, result_report = _test_command(
             root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, only=only,
         )
+        argv = _expand_workers(argv)
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.run: {error}"
         return tests_result(
@@ -754,6 +762,7 @@ def probe_suite(
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
+    arguments = _expand_workers(arguments)
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)

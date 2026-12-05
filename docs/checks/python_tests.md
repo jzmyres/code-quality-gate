@@ -118,3 +118,6 @@ are recorded independently of memory. Opaque Python commands still get run-level
   interpreter with a fresh data directory, the source root, the pinned coverage
   install, the gate-owned coverage configuration path and the registry
   directory.
+* The standalone `{workers}` token expands to the gate's worker count (for
+  example, `"-n", "{workers}"`). Embedding `{workers}` inside a longer
+  argument is a usage error.

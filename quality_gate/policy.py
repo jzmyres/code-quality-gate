@@ -19,6 +19,7 @@ DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_BUDGET_SECONDS = 600
 DEFAULT_TESTS_BUDGET_SECONDS = 900
 DEFAULT_PYTHON_IMPORT_ROOTS = (".",)
+WORKERS_TOKEN = "{workers}"
 SUPPORTED_SCHEMA = 2
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
@@ -955,7 +956,7 @@ def parse_rules(document: dict[str, object], path: Path) -> tuple[Rule, ...]:
 def command_argv(
     parent: dict[str, object], path: Path, check_key: str,
 ) -> tuple[str, ...]:
-    """Validate the run array for a check and reject arguments containing NUL."""
+    """Validate the run array for a check and reject embedded NUL or inline {workers}."""
     full_key = f"{check_key}.run"
     values = string_list(parent, "run", path, full_key)
     for index, value in enumerate(values):
@@ -965,6 +966,13 @@ def command_argv(
                 f"{full_key}[{index}]",
                 "an argument without NUL",
                 "embedded NUL",
+            )
+        if WORKERS_TOKEN in value and value != WORKERS_TOKEN:
+            raise config_error(
+                path,
+                f"{full_key}[{index}]",
+                f"standalone {WORKERS_TOKEN}",
+                repr(value),
             )
     return values
 
