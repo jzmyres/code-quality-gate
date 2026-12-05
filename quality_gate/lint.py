@@ -43,7 +43,6 @@ from .policy import (
 class LintSpec:
     """Carry the tool configuration, load directories and budget for lint."""
     load_path: tuple[str, ...]
-    emacs: str
     budget_seconds: int
     ruff_config: str | None = None
 
@@ -210,21 +209,18 @@ def validate_relative_path(root: Path | None, value: str, path: Path, key: str, 
 
 def common_spec(
     raw: RawTable, root: Path | None, path: Path, key: str
-) -> tuple[tuple[str, ...], str, int]:
-    """Read normalized Emacs load directories, executable and budget shared by lint and test checks."""
+) -> tuple[tuple[str, ...], int]:
+    """Read normalized Emacs load directories and budget shared by lint and test checks."""
     load_path = optional_string_list(raw, "load_path", path, f"{key}.load_path")
     for index, directory in enumerate(load_path):
         validate_relative_path(root, directory, path, f"{key}.load_path[{index}]", "directory")
-    emacs = string(raw, "emacs", path, f"{key}.emacs") if "emacs" in raw else "emacs"
-    if "\0" in emacs:
-        raise config_error(path, f"{key}.emacs", "a command without NUL", repr(emacs))
     budget = integer(
                  raw,
                  "budget_seconds",
                  path,
                  f"{key}.budget_seconds",
                  bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1))
-    return load_path, emacs, budget
+    return load_path, budget
 
 
 def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
@@ -237,7 +233,7 @@ def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.LINT,
-    ("baseline", "load_path", "emacs", "budget_seconds", "ruff_config"),
+    ("baseline", "load_path", "budget_seconds", "ruff_config"),
     _lint_spec,
     _run,
     location_coverage="complete",

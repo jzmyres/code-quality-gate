@@ -21,8 +21,9 @@ its recorded Edebug evidence.
 Subjects are top-level `defun`, `defsubst`, `defmacro` and `cl-defun` forms in the selected files.
 The subject is `PATH:NAME`, using Emacs `symbol-name`, and the location is the form's first line.
 Other top-level forms are not subjects. Two definitions with the same identity in one file fail,
-with both lines reported. A batch Emacs using the required check's `emacs` reads the source without
-evaluating or instrumenting it; an unreadable form fails the check and names the file and error.
+with both lines reported. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
+contains Emacs Lisp files. The complexity reader reads the source without evaluating or instrumenting
+it. An unreadable form fails the check and names the file and error.
 
 Complexity is 1 plus decisions in the body after the argument list. The table below is the
 Emacs Lisp default; nested functions and lambdas contribute to their enclosing subject.

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -25,10 +26,13 @@ from support_trust import TrustCase
 __all__ = ()
 
 
-def write_complexity_wrapper(wrapper: Path, command: str) -> None:
+def write_complexity_wrapper(wrapper: Path, command: str) -> dict[str, str]:
     """Intercept the complexity helper while forwarding other Emacs invocations."""
+    emacs = shutil.which("emacs")
+    assert emacs is not None
     wrapper.write_text(
         '#!/bin/sh\n'
+        f'real_emacs={shlex.quote(emacs)}\n'
         'intercept() {\n'
         '    while [ "$#" -ge 4 ]; do\n'
         '        case "$1:$2:$3" in\n'
@@ -38,10 +42,11 @@ def write_complexity_wrapper(wrapper: Path, command: str) -> None:
         '    done\n'
         '}\n'
         'intercept "$@"\n'
-        'exec emacs "$@"\n',
+        'exec "$real_emacs" "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
+    return {"PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"}
 
 
 COMPLEXITY_SOURCE = """\
@@ -154,9 +159,9 @@ class ElispCrapTests(FixtureCase):
         self.write_config(crap_config())
 
     def run_crap(
-        self, *args: str
+        self, *args: str, env: dict[str, str] | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        result, document = self.run_json(*args)
+        result, document = self.run_json(*args, env=env)
         return result, document, self.check_by_id(document, "crap")
 
     def test_evidence_is_removed_with_the_run_directory(self) -> None:
@@ -500,19 +505,16 @@ checks = ["crap"]
 (defun qg-elisp-complexity-run (_root _files result)
   (with-temp-file result (insert "{\\"definitions\\":[{}]}")))
 ''', encoding="utf-8")
-        wrapper = self.base / "emacs-wrapper"
+        wrapper = self.base / "emacs"
         cases = (
-            ("exec emacs -Q --batch --eval '(kill-emacs 3)'", "unsupported", "exit 3"),
-            (f'exec emacs -Q --batch -l {shlex.quote(str(bad_helper))} --eval "$4"',
+            ("""exec "$real_emacs" -Q --batch --eval '(kill-emacs 3)'""", "unsupported", "exit 3"),
+            (f'exec "$real_emacs" -Q --batch -l {shlex.quote(str(bad_helper))} --eval "$4"',
              "error", "expected valid complexity definitions"),
         )
         for command, outcome, reason in cases:
             with self.subTest(outcome=outcome):
-                write_complexity_wrapper(wrapper, command)
-                text = crap_config().replace('suite = "tests/suite.el"',
-                                             f'suite = "tests/suite.el"\nemacs = {json.dumps(str(wrapper))}')
-                self.write_config(text)
-                result, _document, check = self.run_crap()
+                env = write_complexity_wrapper(wrapper, command)
+                result, _document, check = self.run_crap(env=env)
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertEqual(check["outcome"], outcome)
                 self.assertIn(reason, result.stderr)
@@ -534,13 +536,11 @@ checks = ["crap"]
         helper = self.base / "duplicate-helper.el"
         helper.write_text('(defun qg-elisp-complexity-run (_root _files result) '
                           f'(with-temp-file result (insert {json.dumps(report)})))\n', encoding="utf-8")
-        wrapper = self.base / "emacs-wrapper"
-        write_complexity_wrapper(
-            wrapper, f'exec emacs -Q --batch -l {shlex.quote(str(helper))} --eval "$4"',
+        wrapper = self.base / "emacs"
+        env = write_complexity_wrapper(
+            wrapper, f'exec "$real_emacs" -Q --batch -l {shlex.quote(str(helper))} --eval "$4"',
         )
-        self.write_config(crap_config().replace('suite = "tests/suite.el"',
-                          f'suite = "tests/suite.el"\nemacs = {json.dumps(str(wrapper))}'))
-        result, _document, check = self.run_crap()
+        result, _document, check = self.run_crap(env=env)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
         self.assertIn("expected a complexity JSON result", report_text(check, "reason"))

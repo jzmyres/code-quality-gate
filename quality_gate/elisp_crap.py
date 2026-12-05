@@ -16,7 +16,7 @@ from .adapter_core import (
     adapter_selection,
     deferred_measurement,
 )
-from .elisp_tests import ElispTestsSpec, ert_temporary_directory, lisp_string, probe_version
+from .elisp_tests import BATCH_PREFIX, ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
     measurement_payload,
@@ -55,7 +55,7 @@ def _parse_spec(
 
 
 def _command(
-    emacs: str, root: Path, files: list[str], result: Path, rules: dict[str, tuple[str, ...]],
+    root: Path, files: list[str], result: Path, rules: dict[str, tuple[str, ...]],
 ) -> list[str]:
     helper = Path(__file__).with_name("elisp") / "qg-elisp-complexity.el"
     names = " ".join(lisp_string(name) for name in files)
@@ -66,7 +66,7 @@ def _command(
     form = (f"(let ((qg-elisp-complexity--rules `({rule_forms}))) "
             f"(qg-elisp-complexity-run {lisp_string(str(root) + os.sep)} '({names}) "
             f"{lisp_string(str(result))}))")
-    return [emacs, "-Q", "--batch", "-l", str(helper), "--eval", form]
+    return [*BATCH_PREFIX, "-l", str(helper), "--eval", form]
 
 
 class _Definition(TypedDict):
@@ -296,12 +296,10 @@ def _complexity(
 ) -> tuple[list[_Definition] | None, CheckResult | None]:
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
-    required = context.config.checks[spec.requires].spec
-    assert isinstance(required, ElispTestsSpec)
     with ert_temporary_directory() as temporary:
         result = RunState(Path(temporary)).result
         mark_step("Emacs complexity command")
-        child = run(_command(required.emacs, context.root, selected, result, spec.decision_rules),
+        child = run(_command(context.root, selected, result, spec.decision_rules),
                     cwd=context.root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if child.execution != COMPLETED:
             return None, _child_failure(context, start, child)
@@ -312,7 +310,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     """Index function names in the selected files without executing their definitions."""
     with ert_temporary_directory() as temporary:
         result = RunState(Path(temporary)).result
-        child = run(_command("emacs", root, selected, result, {}),
+        child = run(_command(root, selected, result, {}),
                     cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if (child.execution, child.returncode) != (COMPLETED, 0):
             reason = f"{child.execution} (exit {child.returncode}) {child.stderr_text.strip()}".rstrip()
@@ -386,11 +384,7 @@ def _finish_scores(
 def _run_elisp_crap(context: AdapterContext) -> CheckResult:
     """Read complexity once and score it against an earlier Edebug run."""
     measure: _ComplexityDriver = deferred_measurement(context.language_drivers, "crap", "lisp")
-    spec = context.check.spec
-    assert isinstance(spec, ElispCrapSpec)
-    required = context.config.checks[spec.requires].spec
-    assert isinstance(required, ElispTestsSpec)
-    _version, failure = probe_version(context, required.emacs)
+    _version, failure = probe_version(context)
     if failure is not None:
         return failure
     return _run_crap(context, measure=measure)

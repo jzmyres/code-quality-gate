@@ -14,6 +14,8 @@ and for a satisfied entry. A result produced with `--policy-from` adds a
 `trust` object and declares `schema = 4`; a result without it is schema 3 and
 has no `trust` key.
 
+Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
+
 ## Process memory budget
 
 Each `qg.py` command measures the budget once, before any subprocess starts. It takes the
@@ -82,7 +84,6 @@ tier = 1
 enforcement = "enforced"
 # baseline = "quality-gate-lint.toml"
 # load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
-# emacs = "emacs"                     # optional command or path
 # budget_seconds = 900                # optional
 
 [api_shape]
@@ -123,7 +124,6 @@ tier = 1
 enforcement = "enforced"
 suite = "tests/config-tests.el"     # required repository-relative regular file
 load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
-emacs = "emacs"                     # optional command or path
 budget_seconds = 900                # optional
 reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 

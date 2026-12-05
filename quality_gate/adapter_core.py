@@ -276,10 +276,9 @@ def adapter_selection(context: AdapterContext) -> _AdapterSelection:
 
 @dataclass(frozen=True)
 class ElispTestsSpec:
-    """Keep the suite file, load directories, Emacs command and execution budget from policy."""
+    """Keep the suite file, load directories and execution budget from policy."""
     suite: str
     load_path: tuple[str, ...]
-    emacs: str
     budget_seconds: int
 
 

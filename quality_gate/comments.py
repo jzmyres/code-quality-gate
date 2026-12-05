@@ -136,7 +136,6 @@ class CommentSource:
     root: Path
     parse_shell: ShellCommentParser
     remaining_budget: Callable[[float], float]
-    emacs: str
     budget: int
 
 
@@ -503,7 +502,7 @@ def _run_comments(context: AdapterContext) -> CheckResult:
     _spec, start, selected, _classes = adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     findings, errors = _measure(
-        CommentSource(context.root, parse_shell, remaining_budget, "emacs", 30),
+        CommentSource(context.root, parse_shell, remaining_budget, 30),
         selected, languages, driver_for=driver_for,
     )
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}

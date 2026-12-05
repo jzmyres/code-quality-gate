@@ -462,7 +462,7 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Env
         with temporary_directory(prefix="qg-env-surface-") as temporary:
             report = RunState(Path(temporary)).result
             form = f"(qg-env-surface-run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
-            command = batch_command("emacs", helper, form)
+            command = batch_command(helper, form)
             read_child(command, cwd=root, budget=budget)
             document = read_result(report, json.loads)
         return [EnvironmentFinding(**row) for row in document["findings"]], document["errors"]

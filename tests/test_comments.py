@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -87,14 +88,14 @@ enforcement = "enforced"
 
     def test_comments_none_unavailable_emacs_names_selected_file(self) -> None:
         self.add_file("sample.el", "(message \"ok\")\n")
-        rows, errors = comments._measure(
-            comments.CommentSource(self.repo, shell_syntax.parse_shell, runner.remaining_budget,
-                                   str(self.repo / "missing-emacs"), 30),
-            ["sample.el"], {"sample.el": "lisp"},
-            driver_for=languages.driver_lookup(
-                adapters.language_drivers(), "comments", lambda record: record.comments,
-            ),
-        )
+        with mock.patch.dict(os.environ, PATH=str(self.base)):
+            rows, errors = comments._measure(
+                comments.CommentSource(self.repo, shell_syntax.parse_shell, runner.remaining_budget, 30),
+                ["sample.el"], {"sample.el": "lisp"},
+                driver_for=languages.driver_lookup(
+                    adapters.language_drivers(), "comments", lambda record: record.comments,
+                ),
+            )
         self.assertEqual(rows, [])
         self.assertEqual(len(errors), 1)
         self.assertEqual(errors[0].path, "sample.el")
@@ -627,7 +628,7 @@ reason = "Unmeasured configuration"
 
     def test_config_comment_drivers_report_decode_errors_with_paths(self) -> None:
         source = comments.CommentSource(
-            self.repo, shell_syntax.parse_shell, runner.remaining_budget, "emacs", 30,
+            self.repo, shell_syntax.parse_shell, runner.remaining_budget, 30,
         )
         for path, measure in (("rules.mk", comments.measure_make), ("settings.toml", comments.measure_toml)):
             with self.subTest(path=path):
@@ -650,7 +651,7 @@ reason = "Unmeasured configuration"
             for path in files
         }
         findings, errors = comments._measure(
-            comments.CommentSource(GATE, shell_syntax.parse_shell, runner.remaining_budget, "emacs", 30),
+            comments.CommentSource(GATE, shell_syntax.parse_shell, runner.remaining_budget, 30),
             files,
             classified,
             driver_for=languages.driver_lookup(

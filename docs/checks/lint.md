@@ -7,7 +7,6 @@
     tier = 1
     enforcement = "enforced"
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
-    emacs = "emacs"                      # optional command or path
     budget_seconds = 900                 # optional
     reasons.budget_seconds = "allow up to 15 minutes for the configured command"
     # baseline = "quality-gate-lint.toml"
@@ -21,7 +20,8 @@ regular and self-contained, and `pyproject.toml` must contain `[tool.ruff]`. For
 the batch byte compiler and Checkdoc with the configured `load_path`. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
 errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
-selected Elisp batch. Shell inputs are reported as `bash: lint not measured`.
+selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
+contains Emacs Lisp files. Shell inputs are reported as `bash: lint not measured`.
 
 Lint uses a threshold of zero and supports an optional baseline with metric version `lint/1`.
 With a trusted policy, the gate resolves the baseline from the policy root and validates
@@ -57,8 +57,8 @@ the command help. The self policy uses no lint baseline.
   config must be self-contained and cannot use `extend`. Omitting `ruff_config`
   uses `ruff.toml`. Emacs Lisp runs batch byte compilation and Checkdoc.
   The optional `load_path` lists repository-relative directories in lookup
-  order, `emacs` selects a command or path, and `budget_seconds` is a positive
-  integer. The defaults are an empty load path, `emacs` and 900 seconds.
+  order. The optional `budget_seconds` is a positive integer. The defaults
+  are an empty load path and 900 seconds.
   With a trusted policy, baseline resolution uses the policy root and
   `load_path` validation uses the candidate tree.
   A tool that cannot run or produces malformed output fails with its name and

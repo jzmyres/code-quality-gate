@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import unittest
 from collections.abc import Callable, Mapping, Sequence
@@ -107,6 +108,7 @@ def executed_entry(bound: int) -> dict[str, object]:
 class ElispTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
+        self.emacs = shutil.which("emacs")
         (self.repo / "a.py").unlink()
         self.add_file("src/core.el", MODULE)
         self.add_file("tests/suite.el", SUITE)
@@ -543,11 +545,22 @@ requires = "legacy-tests"
         self.assert_outcome("fail", "tests/suite.el", "bad suite")
 
     def test_missing_emacs_is_unsupported(self) -> None:
-        self.write_config(config('emacs = "no-qg-such-emacs-command"'))
-        self.assert_outcome("unsupported", "no-qg-such-emacs-command", "expected")
+        for program in ("git", "python3"):
+            executable = shutil.which(program)
+            assert executable is not None
+            (self.base / program).symlink_to(executable)
+        with mock.patch.dict(os.environ, PATH=str(self.base)):
+            self.assert_outcome("unsupported", "No such file or directory: 'emacs'", "expected")
+
+    def emacs_wrapper(self) -> Path:
+        wrapper = self.base / "emacs"
+        if not wrapper.exists():
+            path = f"{self.base}{os.pathsep}{os.environ['PATH']}"
+            self.enterContext(mock.patch.dict(os.environ, PATH=path))
+        return wrapper
 
     def version_probe(self, version: str) -> tuple[Path, Path]:
-        wrapper = self.base / "emacs"
+        wrapper = self.emacs_wrapper()
         log = self.base / "emacs-calls"
         log.unlink(missing_ok=True)
         wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> ' + shlex.quote(str(log)) + '\n'
@@ -557,9 +570,8 @@ requires = "legacy-tests"
                            '  *) echo "unexpected suite or measurement command" >&2; exit 99;;\n'
                            'esac\n', encoding="utf-8")
         wrapper.chmod(0o755)
-        option = f'emacs = {json.dumps(str(wrapper))}'
-        text = config(option).replace('checks = ["legacy-tests"]',
-                                      'checks = ["legacy-tests", "crap", "lint"]')
+        text = config().replace('checks = ["legacy-tests"]',
+                                'checks = ["legacy-tests", "crap", "lint"]')
         text += '''
 [checks.crap]
 adapter = "elisp_crap"
@@ -568,12 +580,11 @@ enforcement = "enforced"
 requires = "legacy-tests"
 baseline = "crap.toml"
 '''
-        text += f"""
+        text += """
 [checks.lint]
 adapter = "lint"
 tier = 1
 enforcement = "enforced"
-{option}
 """
         self.write_config(text)
         self.add_file("crap.toml", baseline_text([], check="crap", metric_version="elisp-edebug/1"))
@@ -600,7 +611,7 @@ enforcement = "enforced"
         """Exercise the integer limit, component bound and total text bound separately."""
         for version in ("999999999" * 5000 + ".1", "1234567890.1", "1." * 64 + "1", "garbage"):
             with self.subTest(version=version[:32]):
-                wrapper, log = self.version_probe(version)
+                _wrapper, log = self.version_probe(version)
                 result, document = self.run_json()
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertNotIn("Traceback", result.stderr)
@@ -610,14 +621,14 @@ enforcement = "enforced"
                         outcome = "fail" if name == "lint" else "unsupported"
                         self.assertEqual(check["outcome"], outcome, output(result))
                         reason = report_text(check, "reason")
-                        self.assertIn(str(wrapper), reason)
+                        self.assertIn("'emacs'", reason)
                         shown = version[:128] + ("..." if len(version) > 128 else "")
                         self.assertIn(repr(shown), reason)
-                        self.assertLess(len(reason), len(str(wrapper)) + 288)
+                        self.assertLess(len(reason), len("emacs") + 288)
                 self.assertEqual(log.read_text().splitlines(),
                                  ["-Q --batch --eval (princ emacs-version)"] * 3)
 
-    def assert_probe_refused(self, wrapper: Path, log: Path, shown: str,
+    def assert_probe_refused(self, log: Path, shown: str,
                             *, truncated: bool = False, exit_code: int = 0) -> None:
         result, document = self.run_json()
         self.assertEqual(log.read_text().splitlines(),
@@ -630,8 +641,8 @@ enforcement = "enforced"
                 self.assertIn(shown, reason)
                 outcome = "fail" if name == "lint" else "unsupported"
                 self.assertEqual(check["outcome"], outcome, output(result))
-                self.assertIn(str(wrapper), reason)
-                self.assertLess(len(reason), len(str(wrapper)) + 288)
+                self.assertIn("'emacs'", reason)
+                self.assertLess(len(reason), len("emacs") + 288)
                 if name == "lint":
                     self.assertIn("Emacs for src/core.el", reason)
                 else:
@@ -651,66 +662,65 @@ enforcement = "enforced"
 
         for capture_limit in (None, 128):
             with self.subTest(capture_limit=capture_limit):
-                wrapper, log = self.version_probe(version)
+                _wrapper, log = self.version_probe(version)
                 shown = version[:128] + ("..." if capture_limit is None else "")
                 limited = partial(limited_capture, desired=capture_limit)
                 with mock.patch.object(gate_runner, "_capture_process", side_effect=limited):
-                    self.assert_probe_refused(wrapper, log, repr(shown), truncated=True)
+                    self.assert_probe_refused(log, repr(shown), truncated=True)
 
     def test_emacs_version_size_is_bounded_before_stripping_whitespace(self) -> None:
         for version in ("30.1" + " " * 125, " " * 125 + "30.1"):
             with self.subTest(version=version):
-                wrapper, log = self.version_probe(version)
-                self.assert_probe_refused(wrapper, log, repr(version[:128] + "..."))
+                _wrapper, log = self.version_probe(version)
+                self.assert_probe_refused(log, repr(version[:128] + "..."))
 
     def test_failed_emacs_version_probe_has_a_bounded_reason_for_every_check(self) -> None:
         wrapper, log = self.version_probe("9" * 45000)
         text = wrapper.read_text(encoding="utf-8")
         wrapper.write_text(text.replace(";;", "; exit 7;;", 1), encoding="utf-8")
         self.assert_probe_refused(
-            wrapper, log, "9" * 128 + "...", truncated=True, exit_code=7
+            log, "9" * 128 + "...", truncated=True, exit_code=7
         )
 
     def test_invalid_emacs_version_probe_is_unsupported(self) -> None:
-        wrapper = self.base / "emacs"
+        wrapper = self.emacs_wrapper()
         for command in ("printf garbage", "exit 7", "exit 0"):
             with self.subTest(command=command):
                 wrapper.write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8")
                 wrapper.chmod(0o755)
-                self.write_config(config(f'emacs = {json.dumps(str(wrapper))}'))
                 self.assert_outcome("unsupported", "expected", "got", "version")
 
     def test_emacs_version_probe_has_the_check_budget(self) -> None:
-        wrapper = self.base / "emacs"
+        wrapper = self.emacs_wrapper()
         wrapper.write_text("#!/bin/sh\nexec sleep 20\n", encoding="utf-8")
         wrapper.chmod(0o755)
         self.write_config(config(
-            f'emacs = {json.dumps(str(wrapper))}\nbudget_seconds = 1\n'
+            'budget_seconds = 1\n'
             'reasons.budget_seconds = "exercise timeout during startup"'
         ))
         _result, check = self.assert_outcome("fail", "version", "budget")
         self.assertEqual(check["execution"], "budget")
 
     def test_emacs_minimum_compares_numeric_versions(self) -> None:
-        wrapper = self.base / "emacs"
+        assert self.emacs is not None
+        wrapper = self.emacs_wrapper()
         for version, outcome in (("30.0", "unsupported"), ("30.1", "pass"),
                                  ("30.10", "pass"), ("31.0", "pass")):
             with self.subTest(version=version):
                 wrapper.write_text('#!/bin/sh\nif [ "$4" = "(princ emacs-version)" ]; then\n'
-                                   f'  printf "{version}"\nelse\n  exec emacs -Q --batch '
+                                   f'  printf "{version}"\nelse\n  exec {shlex.quote(self.emacs)} -Q --batch '
                                    f"--eval '(setq emacs-version {json.dumps(version)})' \"$@\"\nfi\n",
                                    encoding="utf-8")
                 wrapper.chmod(0o755)
-                self.write_config(config(f'emacs = {json.dumps(str(wrapper))}'))
                 self.assert_outcome(outcome)
 
     def report_version(self, version: object, *, exit_code: int = 0) -> None:
-        wrapper = self.base / "report-emacs"
+        assert self.emacs is not None
+        wrapper = self.emacs_wrapper()
         wrapper.write_text('#!/bin/sh\nif [ "$4" = "(princ emacs-version)" ]; then\n'
                            '  printf "30.1"\n  exit 0\nfi\n'
-                           f'emacs "$@"\nexit {exit_code}\n', encoding="utf-8")
+                           f'{shlex.quote(self.emacs)} "$@"\nexit {exit_code}\n', encoding="utf-8")
         wrapper.chmod(0o755)
-        self.write_config(config(f'emacs = {json.dumps(str(wrapper))}'))
         document = {"emacs_version": version, "selected": 1, "passed": 1, "failed": 0,
                     "skipped": 0, "selected_ids": ["passing"],
                     "test_results": [PASSING_RESULT], "definitions": []}
@@ -986,6 +996,18 @@ enforcement = "enforced"
         self.assertIn("qg-elisp-child--before", definitions)
         self.assertGreater(report_field(definitions["qg-elisp-child--before"], int, "reached"), 0)
 
+    def test_elisp_tests_policy_refuses_the_emacs_key(self) -> None:
+        self._assert_configuration_error(config('emacs = "emacs"'), "emacs")
+
+    def _assert_configuration_error(self, text: str, *messages: str) -> None:
+        self.write_config(text)
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn("checks.legacy-tests", result.stderr)
+        for message in messages:
+            self.assertIn(message, result.stderr)
+
     def test_bad_configuration_names_check_key_and_expected_actual(self) -> None:
         cases = [
             (config("bogus = 1"), "bogus"),
@@ -1006,11 +1028,4 @@ enforcement = "enforced"
         ]
         for text, key in cases:
             with self.subTest(key=key, text=text):
-                self.write_config(text)
-                result, document = self.run_json()
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(document["decision"], "error")
-                self.assertIn("checks.legacy-tests", result.stderr)
-                self.assertIn(key, result.stderr)
-                self.assertIn("expected", result.stderr)
-                self.assertIn("got", result.stderr)
+                self._assert_configuration_error(text, key, "expected", "got")

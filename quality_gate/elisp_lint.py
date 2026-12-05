@@ -8,7 +8,8 @@ from typing import Literal, TypedDict, TypeGuard
 
 from .elisp_batch import batch_command
 from .elisp_tests import (
-    ELISP_MINIMUM_VERSION, lisp_string, ert_temporary_directory, validate_report_version, version_reason,
+    BATCH_PREFIX, ELISP_MINIMUM_VERSION, EMACS, lisp_string, ert_temporary_directory,
+    validate_report_version, version_reason,
 )
 from .json_input import JsonObject, load_json
 from .lint import Diagnostic, LintSpec, LintToolError
@@ -37,7 +38,7 @@ def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, rep
     extra = lisp_string(str(output)) + " " if mode == "compile" else ""
     form = f"(qg-elisp-lint-{mode} '({names}) {extra}{lisp_string(str(report))})"
     helper = Path(__file__).with_name("elisp") / "qg-elisp-lint.el"
-    return batch_command(spec.emacs, helper, form, spec.load_path)
+    return batch_command(helper, form, spec.load_path)
 
 
 def _issue_location(issue: JsonObject, files: list[str]) -> bool:
@@ -120,7 +121,7 @@ def _batch_diagnostics(
         if document["failed"]:
             return _compile_diagnostics(files[0], child)
     except ValueError as error:
-        raise LintToolError(f"Emacs {mode} ({spec.emacs})", files, str(error)) from error
+        raise LintToolError(f"Emacs {mode} ({EMACS})", files, str(error)) from error
     return [
         Diagnostic(issue["file"], issue["line"], "checkdoc", issue["message"])
         for issue in document["issues"]
@@ -130,9 +131,9 @@ def _batch_diagnostics(
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run isolated byte compilation and Checkdoc, returning diagnostics with file and line information."""
     mark_step("Emacs lint version check")
-    child = run([spec.emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
+    child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
                 cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds))
-    reason = version_reason(child, spec.emacs, ELISP_MINIMUM_VERSION)
+    reason = version_reason(child, ELISP_MINIMUM_VERSION)
     if reason is not None:
         raise LintToolError("Emacs", files, reason)
     version = child.combined_text.strip()

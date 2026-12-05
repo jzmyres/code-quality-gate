@@ -154,7 +154,7 @@ def _run_names(context: AdapterContext) -> CheckResult:
     )
     return _run(
         context,
-        source=comments.CommentSource(context.root, parse_shell, remaining_budget, "emacs", 30),
+        source=comments.CommentSource(context.root, parse_shell, remaining_budget, 30),
         driver_for=driver_for,
     )
 

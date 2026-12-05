@@ -235,7 +235,7 @@ print(json.dumps([
 ]))
 raise SystemExit(1)
 """)
-        spec = LintSpec(load_path=(), emacs="emacs", budget_seconds=10)
+        spec = LintSpec(load_path=(), budget_seconds=10)
         with mock.patch.object(python_lang, "tool_binary", return_value=binary):
             diagnostics = python_lang.measure_lint(self.repo, ["a.py"], spec)
         self.assertEqual(len(diagnostics), 12_000)
@@ -278,8 +278,9 @@ if failed:
         print(f"sample.el:{line}:1: Warning: reference to free variable 'missing-variable'",
               file=sys.stderr)
 """)
-        spec = LintSpec(load_path=(), emacs=str(binary), budget_seconds=10)
-        diagnostics = elisp_lint.measure(self.repo, ["sample.el"], spec)
+        spec = LintSpec(load_path=(), budget_seconds=10)
+        with mock.patch.dict(os.environ, PATH=f"{binary.parent}{os.pathsep}{os.environ['PATH']}"):
+            diagnostics = elisp_lint.measure(self.repo, ["sample.el"], spec)
         self.assertEqual(len(diagnostics), 16_000)
 
 

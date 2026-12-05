@@ -53,9 +53,9 @@ class BindingReaderTests(FixtureCase):
         self.add_file(path, BINDINGS)
         files = [path]
         source = speculative_generality.Source(
-            self.repo, self.unused_shell_parser, float, "emacs", 30, (), speculative_generality.Policy(),
+            self.repo, self.unused_shell_parser, float, 30, (), speculative_generality.Policy(),
         )
-        shims = compat_shims.Source(self.repo, self.unused_shell_parser, float, "emacs", 30, ())
+        shims = compat_shims.Source(self.repo, self.unused_shell_parser, float, 30, ())
         generality = speculative_generality.Measurement()
         graph = GraphSource(self.repo, files, {path: path}, DependencyEvidence(), None, None, 30)
 
@@ -69,7 +69,7 @@ class BindingReaderTests(FixtureCase):
             ),
             "environment surface": lambda: env_surface._elisp_findings(self.repo, files, 30)[1],
             "complexity": partial(self.complexity_error, files),
-            "compile and checkdoc": partial(elisp_lint.measure, self.repo, files, LintSpec((), "emacs", 30)),
+            "compile and checkdoc": partial(elisp_lint.measure, self.repo, files, LintSpec((), 30)),
         }
         for name, read_errors in error_readers.items():
             with self.subTest(reader=name):
@@ -97,7 +97,7 @@ class BindingReaderTests(FixtureCase):
 
     def complexity_error(self, files: list[str]) -> str | None:
         report = self.base / "complexity.json"
-        command = elisp_crap._command("emacs", self.repo, files, report, DEFAULT_RULES)
+        command = elisp_crap._command(self.repo, files, report, DEFAULT_RULES)
         read_child(command, cwd=self.repo, budget=30)
         return elisp_crap._read_result(report, files)[1]
 

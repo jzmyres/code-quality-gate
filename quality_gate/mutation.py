@@ -17,6 +17,7 @@ from typing import Protocol, TypedDict, runtime_checkable
 
 from . import command, elisp_tests, languages, policy, python_lang, shape
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .elisp_tests import BATCH_PREFIX
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX,
     DiffBase,
@@ -1500,7 +1501,7 @@ def _ert_mutation_verified(result: RunResult) -> bool:
 def _ert_mutation_suite(spec: elisp_tests.ElispTestsSpec) -> _Suite:
     load_path = tuple(argument for path in spec.load_path for argument in ("-L", path))
     return _Suite(
-        (spec.emacs, "-Q", "--batch", *load_path, "-l", spec.suite, "-f", "ert-run-tests-batch-and-exit"),
+        (*BATCH_PREFIX, *load_path, "-l", spec.suite, "-f", "ert-run-tests-batch-and-exit"),
         (spec.suite,), failure_exit=1, verified=_ert_mutation_verified,
     )
 

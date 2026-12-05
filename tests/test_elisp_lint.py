@@ -1,7 +1,7 @@
 """Exercise the Emacs driver of the unified lint check."""
 from __future__ import annotations
 
-import json
+import os
 import shlex
 import shutil
 from pathlib import Path
@@ -23,10 +23,18 @@ class ElispLintTests(FixtureCase):
         self.add_file("src/lint-sample.el", CLEAN_MODULE)
         self.write_config(config())
 
-    def check_lint(self, expected: int) -> dict[str, object]:
-        result, document = self.run_json()
+    def check_lint(self, expected: int, *, env: dict[str, str] | None = None) -> dict[str, object]:
+        result, document = self.run_json(env=env)
         self.assertEqual(result.returncode, expected, output(result))
         return self.check_by_id(document, "lint")
+
+    def test_lint_policy_refuses_the_emacs_key(self) -> None:
+        self.write_config(config('emacs = "emacs"\n'))
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn("checks.lint", result.stderr)
+        self.assertIn("emacs", result.stderr)
 
     def test_lint_leaves_git_directory_unchanged(self) -> None:
         self.commit_all()
@@ -41,7 +49,7 @@ class ElispLintTests(FixtureCase):
 
     def test_batch_command_disables_vc_before_loading_helper(self) -> None:
         form = "(message \"fixture\")"
-        command = batch_command("emacs", Path("helper.el"), form)
+        command = batch_command(Path("helper.el"), form)
         self.assertIn("(setq vc-handled-backends nil)", command)
         vc_index = command.index("(setq vc-handled-backends nil)")
         self.assertEqual(command[vc_index - 1], "--eval")
@@ -83,7 +91,17 @@ reason = "Dependency fixture"
         self.assertEqual(list(self.repo.rglob("*.elc")), [])
 
     def test_missing_emacs_and_invalid_child_reports_fail(self) -> None:
-        wrapper = self.base / "bad-emacs-report"
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        for program in ("git", "python3"):
+            executable = shutil.which(program)
+            assert executable is not None
+            (bin_dir / program).symlink_to(executable)
+        check = self.check_lint(1, env={"PATH": str(bin_dir)})
+        self.assertIn("No such file or directory: 'emacs'", report_text(check, "reason"))
+        self.assertIn("src/lint-sample.el", report_text(check, "reason"))
+
+        wrapper = bin_dir / "emacs"
         wrapper.write_text(
             '#!/bin/sh\nif [ "$4" = "(princ emacs-version)" ]; then\n'
             f'  exec {shlex.quote(self.emacs or "")} "$@"\nfi\n'
@@ -91,18 +109,13 @@ reason = "Dependency fixture"
             encoding="utf-8",
         )
         wrapper.chmod(0o755)
-        self.write_config(config('emacs = "no-such-qg-emacs"\n'))
-        check = self.check_lint(1)
-        self.assertIn("no-such-qg-emacs", report_text(check, "reason"))
-        self.assertIn("src/lint-sample.el", report_text(check, "reason"))
-
         fixture = wrapper.with_suffix(".fixture")
-        self.write_config(config(f"emacs = {json.dumps(str(wrapper))}\n"))
+        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
         for status, message in ((0, "JSON lint report"), (7, "exit 7")):
             with self.subTest(status=status):
                 fixture.write_text(f"#!/bin/sh\nexit {status}\n", encoding="utf-8")
                 fixture.chmod(0o755)
-                check = self.check_lint(1)
+                check = self.check_lint(1, env=env)
                 self.assertEqual(check["outcome"], "fail")
                 self.assertIn("Emacs compile", report_text(check, "reason"))
                 self.assertIn("src/lint-sample.el", report_text(check, "reason"))

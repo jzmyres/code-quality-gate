@@ -77,7 +77,7 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
     )
     _spec, start, selected, _classes = adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
-    source = CommentSource(context.root, parse_shell, remaining_budget, "emacs", 30)
+    source = CommentSource(context.root, parse_shell, remaining_budget, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
     problems = [error.text for error in errors]

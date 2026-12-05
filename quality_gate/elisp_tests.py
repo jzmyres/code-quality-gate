@@ -66,6 +66,8 @@ from quality_gate.test_results import (
     temporary_test_directory,
 )
 
+EMACS = "emacs"
+BATCH_PREFIX = (EMACS, "-Q", "--batch")
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
 _ERT_SKIPPED = "ert-test-skipped"
@@ -78,6 +80,7 @@ _ERT_OUTCOMES = {
     "ert-test-aborted-with-non-local-exit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
 }
 
+
 def _numeric_version(version: str) -> bool:
     """Bound total parsing work and each integer conversion independently of Python's limit."""
     return (len(version) <= _VERSION_TEXT_LIMIT
@@ -88,43 +91,43 @@ def _version_excerpt(version: str) -> str:
     return version[:_VERSION_TEXT_LIMIT] + ("..." if len(version) > _VERSION_TEXT_LIMIT else "")
 
 
-def _version_probe_reason(child: RunResult, emacs: str) -> str | None:
+def _version_probe_reason(child: RunResult) -> str | None:
     if child.execution != COMPLETED or child.returncode != 0:
         shown = _version_excerpt(child.error or child.combined_text)
-        return (f"expected Emacs command {emacs!r} to report its version, got "
+        return (f"expected Emacs command {child.argv[0]!r} to report its version, got "
                 f"exit {child.returncode}, execution {child.execution}: {shown}")
     if child.output_truncated or len(child.combined_text) > _VERSION_TEXT_LIMIT:
         shown = _version_excerpt(child.combined_text)
         return (f"expected complete Emacs version output of at most {_VERSION_TEXT_LIMIT} characters "
-                f"from command {emacs!r}, got {shown!r}")
+                f"from command {child.argv[0]!r}, got {shown!r}")
     return None
 
 
-def version_reason(child: RunResult, emacs: str, minimum: str) -> str | None:
+def version_reason(child: RunResult, minimum: str) -> str | None:
     """Explain why an Emacs version probe failed or failed to establish the minimum version."""
-    failure = _version_probe_reason(child, emacs)
+    failure = _version_probe_reason(child)
     if failure is not None:
         return failure
     version = child.combined_text.strip()
     if not _numeric_version(version):
         shown = _version_excerpt(version)
-        return (f"expected a numeric Emacs version from command {emacs!r}, got {shown!r}; "
+        return (f"expected a numeric Emacs version from command {child.argv[0]!r}, got {shown!r}; "
                 f"minimum required is {minimum}")
     if tuple(map(int, version.split("."))) < tuple(map(int, minimum.split("."))):
         return f"found Emacs {version}; minimum required is Emacs {minimum}"
     return None
 
 
-def probe_version(context: AdapterContext, emacs: str) -> tuple[str | None, CheckResult | None]:
+def probe_version(context: AdapterContext) -> tuple[str | None, CheckResult | None]:
     """Return the accepted Emacs version or a preflight failure before loading measured code."""
     start = time.monotonic()
     descriptor = context.check.descriptor
     assert descriptor is not None
     budget = descriptor.budget_seconds(context.check.spec)
     mark_step("Emacs version check")
-    child = run([emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
+    child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
                 cwd=context.root, limits=RunLimits(budget_seconds=budget))
-    reason = version_reason(child, emacs, ELISP_MINIMUM_VERSION)
+    reason = version_reason(child, ELISP_MINIMUM_VERSION)
     if reason is None:
         return child.combined_text.strip(), None
     print(f"{context.prefix}: {reason}", file=sys.stderr)
@@ -154,7 +157,7 @@ def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, re
     paths = " ".join(lisp_string(name) for name in files)
     form = (f"(qg-elisp-stage-run {lisp_string(str(root) + os.sep)} '({paths}) "
             f"{lisp_string(spec.suite)} {lisp_string(str(result))})")
-    return [spec.emacs, "-Q", "--batch", *directories, "-l", str(stage), "--eval", form]
+    return [*BATCH_PREFIX, *directories, "-l", str(stage), "--eval", form]
 
 
 class _ErtResult(TypedDict):
@@ -614,7 +617,7 @@ class _ChildProcessError(GateError):
         self.outcome = outcome
 
 
-def _require_child_execution(child: RunResult, command: str) -> None:
+def _require_child_execution(child: RunResult) -> None:
     execution = execution_outcome(child.execution)
     if execution.budget:
         raise _ChildProcessError("Emacs exceeded its budget", "fail")
@@ -622,7 +625,7 @@ def _require_child_execution(child: RunResult, command: str) -> None:
         assert child.returncode is not None
         raise _ChildProcessError(f"Emacs terminated by signal {-child.returncode}")
     if execution.error:
-        raise _ChildProcessError(f"expected Emacs command {command!r}, got {child.error}")
+        raise _ChildProcessError(f"expected Emacs command {child.argv[0]!r}, got {child.error}")
 
 
 def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObject | None:
@@ -641,7 +644,7 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObje
 def _child_document(
     shards: _Shards, child: RunResult, first: _ErtReport | None, *, identity: _ErtShard,
 ) -> _ErtReport:
-    _require_child_execution(child, shards.spec.emacs)
+    _require_child_execution(child)
     report = RunState(shards.workdir(identity.index)).result
     document = _read_child_document(report, child, identity.version)
     if _error_document(document):
@@ -809,7 +812,7 @@ def _run_suite(
     start = time.monotonic()
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
-    version, failure = probe_version(context, spec.emacs)
+    version, failure = probe_version(context)
     if failure is not None:
         return failure
     assert version is not None
@@ -979,7 +982,7 @@ def _elisp_tests_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.ELISP_TESTS,
-    ("suite", "load_path", "emacs", "budget_seconds"),
+    ("suite", "load_path", "budget_seconds"),
     _elisp_tests_spec,
     _run_tests,
     budget=spec_budget,

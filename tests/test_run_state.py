@@ -28,7 +28,7 @@ class RunStateTests(FixtureCase):
         self.assertEqual(manifest, self.base / "files.json")
         self.assertEqual(manifest.read_text(encoding="utf-8"), '["source-é.el"]')
         form = f"(progn (require 'json) {READ_MANIFEST} (princ (json-encode (qg-reader-manifest))))"
-        command = [*batch_command("emacs", None, form), str(manifest)]
+        command = [*batch_command(None, form), str(manifest)]
         self.assertEqual(json.loads(read_child(command, cwd=self.repo, budget=30)), files)
         manifest.unlink()
         with self.assertRaisesRegex(OSError, r"Opening input file.*files\.json"):
@@ -100,7 +100,7 @@ class RunStateTests(FixtureCase):
             '(ert-run-tests-batch-and-exit t)\n'
         ))
         self.add_file(other, "(ert-deftest excluded () (should nil))\n")
-        spec = ElispTestsSpec(suite=suite, load_path=(), emacs="emacs", budget_seconds=30)
+        spec = ElispTestsSpec(suite=suite, load_path=(), budget_seconds=30)
         discovery = probe_suite(self.repo, spec, self.base, None)
         self.assertEqual(discovery.collection_errors, {})
         self.assertEqual(discovery.tests, {"picked": suite, "excluded": other})

@@ -159,7 +159,7 @@ def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
         state = RunState(Path(directory))
         report = state.result
         manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
-        command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
+        command = elisp_batch.batch_command(None, elisp_batch.MODULE_GRAPH_READER)
         child = run(
             [*command, str(manifest), str(report)],
             cwd=root,
@@ -243,7 +243,7 @@ def _elisp_suite_definitions(
     assert isinstance(spec, adapter_core.ElispTestsSpec)
     sources = [path for path in files if path.endswith(".el")]
     if sources:
-        for name in elisp_lang.definition_names(root, sources, spec.emacs, spec.budget_seconds):
+        for name in elisp_lang.definition_names(root, sources, spec.budget_seconds):
             yield name, ""
 
 

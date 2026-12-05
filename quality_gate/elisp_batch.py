@@ -1,16 +1,17 @@
 """Build invocations of trusted helpers in a clean batch Emacs."""
 from pathlib import Path
 
+from .elisp_tests import BATCH_PREFIX
 from .run_state import READ_MANIFEST
 
 
 def batch_command(
-    emacs: str, helper: Path | None, form: str, load_path: tuple[str, ...] = (),
+    helper: Path | None, form: str, load_path: tuple[str, ...] = (),
 ) -> list[str]:
     """Invoke a trusted Lisp helper in a clean batch Emacs."""
     if not load_path and helper is not None and helper.is_absolute():
         load_path = (str(helper.parent),)
-    command = [emacs, "-Q", "--batch", "--eval", "(setq vc-handled-backends nil)"]
+    command = [*BATCH_PREFIX, "--eval", "(setq vc-handled-backends nil)"]
     for directory in load_path:
         command.extend(("-L", directory))
     if helper is not None:

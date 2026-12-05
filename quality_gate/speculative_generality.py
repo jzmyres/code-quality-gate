@@ -197,7 +197,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, Policy)
     languages = source_languages(context.root, selected, context.config, context.classes)
     source = Source(
-        context.root, parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots, spec,
+        context.root, parse_shell, remaining_budget, 30, context.config.python_import_roots, spec,
     )
     result = _measure(source, languages, driver_for=driver_for)
     problems = [error.text for error in result.errors]

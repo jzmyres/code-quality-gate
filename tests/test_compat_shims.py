@@ -249,7 +249,7 @@ class CompatShimReadersTests(unittest.TestCase):
     def test_shell_reader_preserves_the_deadline(self) -> None:
         from quality_gate import compat_shims
 
-        context = compat_shims.Source(Path("."), mock.Mock(return_value={}), lambda _: 0, "emacs", 30, (".",))
+        context = compat_shims.Source(Path("."), mock.Mock(return_value={}), lambda _: 0, 30, (".",))
         source = mock.Mock()
         with mock.patch.object(shell_lang, "_shell_nodes", return_value=()):
             with self.assertRaisesRegex(ValueError, "shfmt deadline exceeded"):
@@ -258,7 +258,7 @@ class CompatShimReadersTests(unittest.TestCase):
     def test_elisp_reader_preserves_manifest_errors(self) -> None:
         from quality_gate import compat_shims
 
-        context = compat_shims.Source(Path("."), mock.Mock(), lambda budget: budget, "emacs", 30, (".",))
+        context = compat_shims.Source(Path("."), mock.Mock(), lambda budget: budget, 30, (".",))
         with mock.patch.object(elisp_lang, "_form_batch", return_value=b"[]"):
             rows, errors = elisp_lang.measure_compat_shims(context, ["sample.el"])
         self.assertEqual(rows, [])

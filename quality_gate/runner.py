@@ -261,8 +261,6 @@ def emacs_scratch_command(argv: tuple[str, ...], directory: Path) -> tuple[str, 
 def _scratch_command(command: tuple[str, ...], active: _Scratch) -> tuple[str, ...]:
     if command[1:3] == ("-Q", "--batch"):
         return emacs_scratch_command(command, active.directory)
-    if "--batch" in command and Path(command[0]).name.startswith("emacs"):
-        return emacs_scratch_command(command, active.directory)
     return command
 
 

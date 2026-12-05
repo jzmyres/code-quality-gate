@@ -8,10 +8,10 @@
     enforcement = "enforced"
     suite = "tests/config-tests.el"       # required repository-relative file
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
-    emacs = "emacs"                       # optional command on PATH or path; the default
     budget_seconds = 900                  # optional; the default
     reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
+Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
 All Emacs Lisp checks require Emacs 30.1 or later. An older Emacs makes the check `unsupported`,
 naming the version found and the minimum, before any suite or source file is loaded.
 Truncated version-probe output or output over 128 characters before whitespace is stripped also

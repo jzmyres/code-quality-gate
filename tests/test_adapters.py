@@ -777,7 +777,7 @@ requires = "python-suite"
         ])
 
     def test_lint_refuses_invalid_ruff_json(self) -> None:
-        spec = lint.LintSpec((), "emacs", 20)
+        spec = lint.LintSpec((), 20)
         for payload, reason in (
             (b"", "Expecting value"),
             (b"{}", "expected complete Ruff JSON"),
@@ -990,7 +990,7 @@ class CheckDependencyTests(unittest.TestCase):
 
 class MutationAdapterTests(unittest.TestCase):
     def test_suite_paths_include_only_the_required_matching_language_suite(self) -> None:
-        ert = elisp_tests.ElispTestsSpec("tests/suite.el", (), "emacs", 10)
+        ert = elisp_tests.ElispTestsSpec("tests/suite.el", (), 10)
         required = (fixture_check("unit", "python_tests"), fixture_check("ert", "elisp_tests", ert))
         context = fixture_context()
         self.assertEqual(mutation._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})

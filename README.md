@@ -1135,13 +1135,14 @@ Notes:
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that
   list it.
-* An `elisp_tests` check needs a repository-relative `suite` file; `load_path`, `emacs` and
-  `budget_seconds` are optional. Its measured files come from the classes that list it.
+* An `elisp_tests` check needs a repository-relative `suite` file. The `load_path` and
+  `budget_seconds` settings are optional. Its measured files come from the classes that list it.
 * `lint` selects files from the classes that list it. It accepts `baseline`, `budget_seconds`,
-  and the Emacs settings `load_path` and `emacs`.
+  and the Emacs Lisp setting `load_path`.
 * An `elisp_crap` check needs `requires`, naming an earlier `elisp_tests` check, and may name a
   `baseline` path, which must exist; without one it accepts no baseline entries. Its `threshold`
   defaults to 6 and must be finite. Every selected file's class must list both checks.
+  Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
 * A `shell_crap` check needs `requires`, naming an earlier `python_tests` check. Every selected
   file's class must list both checks. Its finite `threshold` defaults to 6, and an optional
   `baseline` names an existing file.

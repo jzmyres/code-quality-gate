@@ -79,7 +79,7 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
     _spec, start, selected, _classes = adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     source = Source(
-        context.root, parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots,
+        context.root, parse_shell, remaining_budget, 30, context.config.python_import_roots,
     )
     findings, errors = _measure(source, languages, driver_for=driver_for)
     return _shim_result(context, start, findings, errors)

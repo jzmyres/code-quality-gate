@@ -21,7 +21,7 @@ class SuiteResultsTests(unittest.TestCase):
         check = CheckDef(
             id="tests", adapter="elisp_tests", tier=1, enforcement="enforced",
             metric_version="test-count/1", evidence=("tests",),
-            spec=elisp_tests.ElispTestsSpec("suite.el", (), "emacs", 60), threshold=None, baseline=None,
+            spec=elisp_tests.ElispTestsSpec("suite.el", (), 60), threshold=None, baseline=None,
         )
         context = SimpleNamespace(check=check, prefix="check: tests")
         run = RunResult(argv=(), execution="completed", returncode=0)
