@@ -1516,6 +1516,7 @@ Survey exits 0 whenever it writes the snapshot.
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code-class obligations and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
+| `rows` | The four ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
 
 Overlay statuses include `measured`, `not measured`, and `not applicable`.
 The `not measured` and `not applicable` statuses carry a string `reason`.
@@ -1611,15 +1612,53 @@ counts. For older results, windowed churn supports ranking for paths in the save
 
 ### Repository map outline
 
-`qg.py outline SNAPSHOT` renders a saved `repo-map/1` snapshot in this order.
-It preserves the order of the snapshot's lists and renders the same map outside a checkout.
+`qg.py outline SNAPSHOT` prints the saved `rows` in order and works outside a checkout.
+Each row has `text` without tree indentation, `open` for its default fold state,
+and a `kind` for styling. A row with descendants has an ordered `children` array.
+
+| Kind | Use |
+| --- | --- |
+| `heading` | A section, tree item, group, or collection heading. |
+| `detail` | A value or explanatory line. |
+| `pass` | A passing check. |
+| `fail` | A failing check. |
+| `not measured` | A missing value or unavailable measurement. |
+| `not applicable` | A check or measurement outside its applicable scope. |
+| `not run` | A check that did not run. |
+| `error` | A check with an execution error. |
+| `unsupported` | A check that reports an unsupported outcome. |
+| `finding` | A blocking, baselined, or measurement finding. |
+| `graph` | The graph's position in Structure. This row has no `text` and prints no line. |
+
+Addressable rows have one of these `node` objects.
+
+| Row | Node |
+| --- | --- |
+| Section | `{"section": N}` |
+| Module | `{"module": NAME}` |
+| File | `{"file": PATH}` |
+| Function | `{"function": SUBJECT, "file": PATH}` |
+
+Module, file, and function rows also have `cells`, keyed by `crap`, `complexity`,
+`coverage`, `churn`, `hotspot`, `findings`, and `lines`. Each cell has
+`text` for display and a numeric `value` from the saved metric, or null when
+unavailable. The row's `text` includes the formatted CRAP cell and the other
+labelled metric values.
+
+A file may supply `addressed_text` for its heading when opened directly. A group
+may supply a `folded_suffix` for its folded heading. An `inline: true` row indents
+its children without increasing the folding depth. A check with a `preview`
+shows that many initial children when folded in the default view.
+
+The editor keeps its History section locally. The saved Structure section still
+includes the recorded history coupling measurements.
 
 | Section | Rows and snapshot fields |
 | --- | --- |
 | 1 Verdict and next steps | The title uses `survey`. The run line uses `decision`, `state`, `scope`, `dirty`, and the first 12 characters of `revision`. A survey uses its survey label. |
 | | Layer headings and member order come from `check_groups`, including the final Not layered group when present. Folded groups include their check IDs. Check headings use `check_states` and `finding_totals`. Check bodies use `checks`, `baseline_entries`, `check_findings`, and matching `unlocated_findings`. Non-passing checks show Why, Fix, and Do not after the heading, from `guidance.adapters`. Passing checks show that guidance in their bodies. |
 | | Fix first lists the `top_items` from each check in the active plan layer in order. Order, Principles, and Never use `guidance.general`. |
-| 2 Structure | The graph line reads `Graph needs a graphical frame`. Rows uses `module_rows.rows` and `isolated`, with each member's `size` and `uses`. A component with multiple members is marked `cycle`. History coupling lists `coupling.pairs`. Clone groups uses `clone_groups`. |
+| 2 Structure | The graph has a `graph` row. Rows uses `module_rows.rows` and `isolated`, with each member's `size` and `uses`. A component with multiple members is marked `cycle`. History coupling lists `coupling.pairs`. Clone groups uses `clone_groups`. |
 | 3 Modules | The module names and file counts come from `modules[].name` and `size.files`. File and folder names come from `tree` and its `children`. Function rows use `functions[].name`. The seven labelled values on each row come from `metrics`. A directly addressed file displays its full `path`. |
 | | Module bodies show `uses`, `used_by`, the tree, and `findings`. File bodies show `imports`, `imported_by`, `changes_with`, functions, the class's checks from `classes.items` and `check_states`, and `findings`. Function bodies show their `findings`. Node evidence shows saved structural and measurement fields, and Details shows remaining module and file fields. |
 | 4 Records | In order, Module graph edges uses `module_graph_edges`, Unresolved edges uses `unresolved_edges`, Inventory uses `inventory`, Baseline entries uses `baseline_entries`, Unlocated findings uses `unlocated_findings`, Fix guidance uses `guidance`, and Classes uses `classes`. Run details displays the revision, diff base, per-check `finding_totals`, scope and base fields, active layer, unreported findings, and hotspot formula. Layer ledger uses `layers`. Clean-up plan uses `plan` for its ordered layers, check reasons, top items, worklist, and churn evidence, and `check_groups` for layer debt. |
@@ -1635,20 +1674,6 @@ with ties away from zero. Coverage is displayed as a percentage.
 
 Absent and null values print `not measured`. Unavailable overlays also give
 their reason as `not measured: REASON` or `not applicable: REASON`.
-Older snapshots display unavailable derived fields without recalculating them.
-
-| Case | Editor today | Outline |
-| --- | --- | --- |
-| Missing value | `not given` | `not measured` |
-| Tree metrics | The active metric, Find, and Lines | All seven metrics, each labelled |
-| Every file in a container is inapplicable | `n/m` | `not applicable` |
-| Module or folder Churn | Blank | `not applicable` |
-| Folder Find | Sum of its file counts | Saved distinct-finding count |
-| Unavailable relation | `—` | `not measured: REASON` |
-| `unassigned` module | Sorted by name | Last, in snapshot order |
-| Fix first row body | Saved row fields and matched findings | Saved row fields. Matched findings appear under their files in section 3. |
-| History | Editor-local records | `History  not measured: kept by the editor` |
-| Snapshot without `guidance` | Refuses to open it | Prints the map with guidance marked `not measured` |
 
 ## Versions and superseded proposals
 

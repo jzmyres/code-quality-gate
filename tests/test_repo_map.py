@@ -139,6 +139,48 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         return result.stdout.splitlines()
 
+    def test_snapshot_rows_are_what_outline_prints(self) -> None:
+        path, snapshot = self.outline_snapshot("--only", "tree")
+        self.assertIn("rows", snapshot)
+        sections = report_rows(snapshot, "rows")
+        lines: list[str] = []
+        nodes: list[dict[str, object]] = []
+
+        def collect(rows: list[dict[str, object]], indent: int) -> None:
+            for row in rows:
+                if row["kind"] == "graph":
+                    self.assertNotIn("text", row)
+                    continue
+                lines.append("  " * indent + report_text(row, "text"))
+                if "node" in row:
+                    nodes.append(report_object(row, "node"))
+                if "children" in row:
+                    collect(report_rows(row, "children"), indent + 1)
+
+        collect(sections, 0)
+        self.assertEqual(lines, self.outline_lines(path, "--depth", "99"))
+        self.assertEqual([row["node"] for row in sections],
+                         [{"section": number} for number in range(1, 5)])
+        for module in report_rows(snapshot, "modules"):
+            self.assertIn({"module": module["name"]}, nodes)
+            for source in report_rows(module, "files"):
+                self.assertIn({"file": source["path"]}, nodes)
+
+    def test_outline_reads_saved_rows(self) -> None:
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        path, snapshot = self.outline_snapshot("--only", "tree", "--diff-base", head)
+        self.assertIn("rows", snapshot)
+        from quality_gate.json_input import mapping
+        from quality_gate.map_rows import build_map_rows
+
+        original = report_text(report_rows(snapshot, "rows")[0], "text")
+        report_rows(snapshot, "rows")[0]["text"] = "Edited saved heading"
+        rebuilt = build_map_rows(mapping(snapshot, "snapshot"))
+        self.assertEqual(report_text(rebuilt[0], "text"), original)
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        self.assertEqual(self.outline_lines(path)[0], "Edited saved heading")
+        self.assertIn(f"    Diff base  {head}", self.outline_lines(path, "--section", "4", "--depth", "2"))
+
     def test_outline_prints_no_graph_line_and_counts_one_file(self) -> None:
         path, _ = self.outline_snapshot("--only", "tree")
         lines = self.outline_lines(path)
@@ -177,7 +219,7 @@ class RepoMapTests(FixtureCase):
         ranked = {"check": check, "subject": function["subject"], "location": file_path,
                   "churn": 2, "value": score, "churn_x_value": 2 * score, "bound": None}
         plan_check["top_items"] = [ranked]
-        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        gate_result.write_repository_map(str(path), snapshot)
 
         lines = self.outline_lines(path)
         from quality_gate.outline import command_outline
@@ -271,7 +313,7 @@ class RepoMapTests(FixtureCase):
             {"row": 0, "components": [[middle, low]]},
         ]
         snapshot["module_rows"] = {"status": "measured", "rows": rows, "isolated": isolated}
-        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        gate_result.write_repository_map(str(path), snapshot)
 
         lines = self.outline_lines(path)
         start = lines.index("  Rows")
@@ -283,7 +325,7 @@ class RepoMapTests(FixtureCase):
 
         overlay = {"status": "not measured", "reason": "no graph evidence in this snapshot"}
         snapshot["module_rows"] = overlay
-        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        gate_result.write_repository_map(str(path), snapshot)
         self.assertIn(f"    Not measured  {overlay['reason']}", self.outline_lines(path))
 
     def test_outline_prints_not_measured_for_absent_fields(self) -> None:
@@ -294,7 +336,7 @@ class RepoMapTests(FixtureCase):
         del module["metrics"]
         del report_object(other, "metrics", "lines")["value"]
         churn = report_object(other, "metrics", "churn")
-        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        gate_result.write_repository_map(str(path), snapshot)
 
         lines = self.outline_lines(path)
         self.assertTrue(any(

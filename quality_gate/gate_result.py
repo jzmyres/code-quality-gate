@@ -48,6 +48,7 @@ from .map_derived import (
     PlanCheck, PlanLayer, PlanReason, RankedMapRow, derive_map,
     finding_counts, located_row, locations_by, node_finding_counts,
 )
+from .map_rows import build_map_rows
 from .policy import (
     HYGIENE,
     INVENTORY,
@@ -2961,8 +2962,8 @@ def _validate_public_definitions(public_definitions: JsonObject) -> None:
              field="module public_definitions count")
 
 
-def _format_repository_map(snapshot: _Record) -> str:
-    """Validate and serialize a repository map."""
+def _repository_map_with_rows(snapshot: _Record) -> _Record:
+    """Validate the snapshot and add its rendered rows."""
     for module in _map_list(snapshot.get("modules"), dict, "modules"):
         ownership = mapping(module.get("ownership"), "module ownership")
         _require(
@@ -2972,13 +2973,17 @@ def _format_repository_map(snapshot: _Record) -> str:
         _validate_module_interface(mapping(module.get(_MODULE_INTERFACE_FIELD), "module interface"))
         _validate_module_fan_in(mapping(module.get("fan_in"), "module fan_in"))
         _validate_public_definitions(mapping(module.get("public_definitions"), "module public_definitions"))
-    return json.dumps(snapshot, indent=2, allow_nan=False) + "\n"
+    rows = build_map_rows(mapping(snapshot, "snapshot"))
+    return {**snapshot, "rows": rows}
 
 
 def write_repository_map(path: str, snapshot: _Record) -> None:
     """Write a repository map to the requested path."""
     try:
-        Path(path).write_text(_format_repository_map(snapshot), encoding="utf-8")
+        document = _repository_map_with_rows(snapshot)
+        with Path(path).open("w", encoding="utf-8") as stream:
+            json.dump(document, stream, indent=2, allow_nan=False)
+            stream.write("\n")
     except OSError as error:
         raise UsageError(f"map: cannot write {path}: {error}") from error
     except ValueError as error:

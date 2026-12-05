@@ -876,7 +876,7 @@ It carries findings with source spans and measured CRAP, cyclomatic
 complexity and coverage. The map reads measurement fields declared by each adapter. Paths and
 messages are literal JSON strings.
 
-`outline` reads a saved snapshot and prints the editor's Repository Map rows as plain text.
+`outline` prints the Repository Map rows saved in the snapshot as plain text.
 For example, from this repository:
 
 ```sh

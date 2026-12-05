@@ -248,7 +248,8 @@ class ArchitectureTests(unittest.TestCase):
     def test_core_imports_only_core_modules(self) -> None:
         core = {
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
-            "graph_evidence", "guidance", "json_input", "map_derived", "outline", "output_patterns",
+            "graph_evidence", "guidance", "json_input", "map_derived", "map_rows", "outline",
+            "output_patterns",
             "payload", "policy",
             "ratchet", "regexrun", "runner", "shell_syntax", "static_findings", "survey", "tools", "trust",
             "worklist",
