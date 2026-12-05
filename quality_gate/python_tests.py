@@ -28,8 +28,8 @@ from .coverage_tool import (
 )
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    ERROR, TESTS_FIELD, CheckResult, MeasurementValue, TestEvidence, TimedCheck, combined_reason,
-    tests_result,
+    ERROR, PASS, TESTS_FIELD, CheckResult, MeasurementValue, TestEvidence, TimedCheck,
+    combined_reason, tests_result,
 )
 from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
@@ -50,6 +50,7 @@ from .policy import (
 from .run_state import RunState
 from .runner import Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step
 from .runner import run as run
+from .test_map import load_test_function_parts
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_tool_args, tool_cache_dir
 
@@ -645,9 +646,10 @@ def _run_suite(
     start = time.monotonic()
     deadline = start + spec.budget_seconds
     evidence_dir = context.evidence_dir
+    data_dir = evidence_dir / "data"
     try:
         argv, result_report = _test_command(
-            root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, only=only,
+            root, spec.run, data_dir, trusted=context.config.trusted_policy, only=only,
         )
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.run: {error}"
@@ -657,7 +659,13 @@ def _run_suite(
             evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=reason)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
-    shards = result_report == evidence_dir / "data" / "test-results.json"
+    function_report = None
+    if context.record_test_map and only is None and _is_pytest_report(result_report):
+        function_report = data_dir / "pytest-functions.json"
+        option_end = argv.index("--") if "--" in argv else len(argv)
+        plugin = ("-p", "quality_gate.pytest_map", "--qg-function-map", str(function_report))
+        argv = (*argv[:option_end], *plugin, *argv[option_end:])
+    shards = result_report == data_dir / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
     trace_shell = _needs_shell_trace(context)
@@ -689,7 +697,7 @@ def _run_suite(
     temporary_reason = read_cleanup_errors(temporary_paths)
 
     required_workers: set[str] = set()
-    return _finish_python_tests(
+    result = _finish_python_tests(
         context,
         run_result,
         start,
@@ -703,6 +711,23 @@ def _run_suite(
             required_workers=required_workers,
         ),
     )
+
+    if function_report is not None:
+        result.recorded_test_functions = True
+        _attach_function_report(result, function_report)
+    return result
+
+
+def _attach_function_report(result: CheckResult, path: Path) -> None:
+    if result.outcome != PASS:
+        return
+    try:
+        result.test_functions = load_test_function_parts(path)
+    except (OSError, ValueError, RecursionError) as error:
+        reason = f"{path}: expected a valid pytest function report: {error}"
+        result.outcome = ERROR
+        result.execution = ERROR
+        result.reason = reason
 
 
 def _is_pytest_report(report: Path | None) -> bool:

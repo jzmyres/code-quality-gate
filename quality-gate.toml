@@ -191,6 +191,7 @@ files = [
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
+    "quality_gate/test_map.py",
     "quality_gate/test_results.py",
     "quality_gate/tools.py",
     "quality_gate/type_check.py",
@@ -219,6 +220,7 @@ entry_points = [
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
+    "quality_gate/test_map.py",
     "quality_gate/test_results.py",
     "quality_gate/tools.py",
     "quality_gate/type_check.py",
@@ -358,7 +360,7 @@ entry_points = ["quality_gate/shell_crap.py"]
 allowed_dependencies = ["policy", "runner", "core", "crap"]
 
 [modules.python-tests]
-files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
+files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/pytest_map.py", "quality_gate/test_shards.py"]
 entry_points = ["quality_gate/python_tests.py", "quality_gate/test_shards.py"]
 allowed_dependencies = ["policy", "runner", "core", "python-crap"]
 
@@ -456,6 +458,7 @@ boundary = [
     "quality_gate/elisp_shards.py",
     "quality_gate/env_surface.py",
     "quality_gate/policy.py",
+    "quality_gate/pytest_map.py",
     "quality_gate/ratchet.py",
     "quality_gate/regexrun.py",
     "quality_gate/run_state.py",

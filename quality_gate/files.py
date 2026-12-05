@@ -370,7 +370,7 @@ def split_nul(raw: bytes) -> list[str]:
     ]
 
 
-def _changed_paths(root: Path, commit: str, operation: str) -> set[str]:
+def changed_paths(root: Path, commit: str, operation: str) -> set[str]:
     """Combine committed, staged and working-tree changes while honoring hidden index flags."""
     names = set()
     options = [
@@ -520,7 +520,7 @@ class _ChangeEvidence:
 
     def paths(self, root: Path, commit: str, operation: str) -> frozenset[str]:
         """Return the full Git path union used to plan the run."""
-        tracked = _path_sample(self.union, commit, lambda: _changed_paths(root, commit, operation))
+        tracked = _path_sample(self.union, commit, lambda: changed_paths(root, commit, operation))
         return tracked | self._untracked(root, operation)
 
     def live_paths(self, root: Path, commit: str, *, include_untracked: bool) -> frozenset[str]:

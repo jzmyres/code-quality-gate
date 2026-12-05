@@ -85,6 +85,7 @@ from .runner import (
     execution_outcome,
     mark_step,
 )
+from .test_map import TestFunctions
 
 PASS = "pass"
 FAIL = "fail"
@@ -318,6 +319,8 @@ class CheckResult:
     excluded_lines: dict[str, tuple[int, ...]] | None = None
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
+    test_functions: TestFunctions | None = None
+    recorded_test_functions: bool = False
 
     def is_satisfied(self) -> bool:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""

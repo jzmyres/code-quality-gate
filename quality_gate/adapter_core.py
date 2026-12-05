@@ -291,6 +291,7 @@ class AdapterContext:
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
     affected: AffectedScope | None = field(default=None, kw_only=True)
+    record_test_map: bool = field(default=False, kw_only=True)
 
 
 class _AdapterSelection(NamedTuple):
