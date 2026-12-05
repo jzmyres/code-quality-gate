@@ -94,6 +94,13 @@ summary patterns still supply aggregate counts for verification and other consum
 The gate also collects per-case timing for `python -m unittest` and pytest, and runs a single
 pytest node ID alone through `--_qg-pytest-run` with `--only` for test-cost confirmation. Custom
 Python and command suites use their configured summary patterns.
+Pytest records carry each item's repository-relative defining file and one-based line. File-level
+items use the first line. When a test's defining file lies outside the repository, the record uses
+line 1 of the item's collecting test file. Findings for failed or errored items use those
+locations. When an xdist worker stops without reporting results, the gate retains the collected
+node IDs and their repository-relative collecting paths from collection finish and reports findings
+at line 1 of each unreported item's collecting test file. A missing test file path invalidates the
+pytest report.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields

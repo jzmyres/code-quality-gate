@@ -375,16 +375,23 @@ def result_report(path: Path | None, *, only: str | None = None) -> test_results
 def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
+    path = row.get("path")
+    if not isinstance(path, str) or "\x00" in path or {"", ".", ".."}.intersection(path.split("/")):
+        raise ValueError(f"{label} ({name!r}).path: expected a repository-relative test file, got {path!r}")
+    line = row.get("line")
+    if type(line) is not int or line < 1:
+        raise ValueError(f"{label} ({name!r}).line: expected a positive integer, got {line!r}")
+    source = (path, line)
     outcome = test_results.Outcome(field(row["outcome"], str, label))
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
     if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
-        return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
+        return test_results.TestRecord(name, outcome, None, condition, outcome.value, position, source=source)
     if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
         raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
     interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     return test_results.TestRecord(
-        name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu,
+        name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu, source=source,
     )
 
 
@@ -805,5 +812,6 @@ ADAPTER = AdapterDescriptor(
     runs_suite=True,
     measures="tree",
     preflight=PreflightPart.NOT_COVERED,
+    location_coverage="partial",
     layer="no_debt",
 )
