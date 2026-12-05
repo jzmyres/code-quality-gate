@@ -15,7 +15,7 @@ from typing import Final
 from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
-    AdapterDescriptor,
+    AdapterDescriptor, PreflightPart,
     adapter_selection,
     language_measurement,
     occurrence_spec,
@@ -533,5 +533,6 @@ ADAPTER = AdapterDescriptor(
     _run_comments,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer=policy.DETAIL_LAYER,
 )

@@ -8,7 +8,7 @@ from pathlib import Path
 from support import stub_check_result
 
 from quality_gate import adapter_core, adapters, gate_result, policy
-from quality_gate.adapter_core import AdapterContext
+from quality_gate.adapter_core import PreflightPart, AdapterContext
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ParsedSpec
 
@@ -54,6 +54,7 @@ FLOOR_STUB = adapters.AdapterDescriptor(
     run_stub,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     default_direction="max",
     budget=lambda spec: 3,
     entry_direction=floor_entry_direction,
@@ -132,5 +133,6 @@ SLEEP_STUB = adapters.AdapterDescriptor(
     _run_sleep,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     budget=adapter_core.spec_budget,
 )

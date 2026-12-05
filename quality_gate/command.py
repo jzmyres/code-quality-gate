@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Final, TypedDict, Unpack
 
 from . import output_patterns, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor, spec_budget, adapter_selection
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, spec_budget, adapter_selection
 from .files import format_class_names
 from .gate_result import (
     ERROR,
@@ -496,5 +496,6 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     runs_suite=True,
     measures="tree",
+    preflight=PreflightPart.NOT_COVERED,
     layer="configured",
 )

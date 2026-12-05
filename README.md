@@ -456,6 +456,8 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --json
     python3 -I qg.py check --base main --json
     python3 -I qg.py check --only lint clones
+    python3 -I qg.py check --preflight --diff-base REV
+    python3 -I qg.py check --preflight --diff-base REV --policy-from DIR
     python3 -I qg.py check --prune clones
     python3 -I qg.py check --prune clones --prune verification
     python3 -I qg.py check --prune all
@@ -530,6 +532,19 @@ is a usage error. `--full` excludes `--only` and `--base`. `--only` also exclude
 `--prune`. Pruning uses complete measurements and reports `scope: prune`,
 including when combined with `--full`.
 
+`check --preflight --diff-base REV` runs inventory and hygiene, then every configured check whose
+adapter takes part in a preflight (non-suite checks that do not require suite evidence), in policy
+order. `--diff-base REV` is required; omitting it is a usage error naming the flag. `--preflight`
+works with and without `--policy-from DIR` (under `--policy-from`, classes, checks and thresholds
+come from the trusted policy) and excludes `--base`, `--full`, `--only`, `--prune` and `--record`. A preflight
+evaluates no obligations and never reports `accepted` or `accepted_with_exceptions`; its decision is
+`rejected` (exit 1) when a covered check fails, `blocked` (exit 1) when an unauthorized protected
+input changed under `--policy-from`, `error` (exit 2) on a configuration or usage error, and
+`preflight` (exit 0) otherwise. Its result carries a `preflight` object with `affected_files`,
+`not_covered` (each skipped check id and its reason, or an empty list), `widened` (true or false)
+and `widened_reason`. The section records the gate checkout commit in `gate_commit` and the
+effective `tools.lock.toml` SHA-256 in `tools_lock_sha256`.
+
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.
@@ -537,8 +552,10 @@ subprocesses, Git-configured external helpers, partial-clone lazy fetching, and 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
-`checks`, `obligations` and `prune`; a `decision = "error"` document also has `error`, and a
-`check --only` document has `selected`.
+`checks`, `obligations` and `prune`; a `decision = "error"` document also has `error`, a
+finalized `check --only` document has `selected`, and a finalized `check --preflight` document has
+`preflight` (early `decision = "error"` documents that fail before preflight planning, such as
+usage errors or missing `--diff-base`, keep `scope = "preflight"` and omit `preflight`).
 
 `checks` contains inventory, hygiene, and the configured
 checks, in that order. Each check has `id`,
@@ -749,9 +766,10 @@ its limit, when the run directory cannot be removed, or when a test check cannot
 suite directory, `rejected` (exit 1) when
 inventory, hygiene, any enforced check or any obligation is not satisfied,
 `partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
+checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and covered enforced
 checks, and `accepted_with_exceptions` (exit 0) when every obligation and enforced check is
 satisfied but at least one finding passes only through a baseline entry or an advisory check does
-not pass, and `accepted` (exit 0) otherwise. A partial run evaluates no obligations. The checks
+not pass, and `accepted` (exit 0) otherwise. Partial and preflight runs evaluate no obligations. The checks
 that ran and the layer-order rule determine its rejection. With `--json`,
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.

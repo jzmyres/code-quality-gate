@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from . import gate_result, module_graph, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart
 from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
 from .files import GitInspectionError, InventoryClasses, git_argv
 from .files import run_git as run_git
@@ -578,5 +578,5 @@ def _run_change_hub(context: AdapterContext) -> gate_result.CheckResult:
 
 CHANGE_HUB_ADAPTER = AdapterDescriptor(
     policy.AdapterName.CHANGE_HUB, (_MIN_CROSS_MODULE_CHANGES, "baseline"), _change_hub_spec, _run_change_hub,
-    runs_suite=False, measures="history", layer=policy.ARCHITECTURE_LAYER,
+    runs_suite=False, measures="history", preflight=PreflightPart.WHOLE, layer=policy.ARCHITECTURE_LAYER,
 )

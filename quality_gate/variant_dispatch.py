@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Final
 
 from . import languages, module_graph, policy, python_lang, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, LanguageRegistry
 from .files import (
     DiffBase,
     diff_base,
@@ -618,5 +618,6 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer=policy.INTERFACE_LAYER,
 )

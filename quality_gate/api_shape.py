@@ -12,7 +12,7 @@ from typing import TypedDict
 from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
-    AdapterDescriptor,
+    AdapterDescriptor, PreflightPart,
     adapter_selection,
     language_measurement,
 )
@@ -171,5 +171,6 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer=policy.INTERFACE_LAYER,
 )

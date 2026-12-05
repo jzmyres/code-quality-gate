@@ -16,7 +16,7 @@ from typing import NotRequired, TypedDict, TypeGuard
 from quality_gate import lint, policy, resources, test_results
 from quality_gate.adapter_core import (
     AdapterContext,
-    AdapterDescriptor,
+    AdapterDescriptor, PreflightPart,
     deferred_measurement,
     spec_budget,
     suite_spec,
@@ -986,6 +986,7 @@ ADAPTER = AdapterDescriptor(
     parse_candidate_inputs=True,
     runs_suite=True,
     measures="tree",
+    preflight=PreflightPart.NOT_COVERED,
     layer="no_debt",
     run_alone=_run_alone,
 )

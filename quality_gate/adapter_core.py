@@ -5,9 +5,18 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import (
+    Callable,
+    NamedTuple,
+    NotRequired,
+    Protocol,
+    TypedDict,
+    Unpack,
+    runtime_checkable,
+)
 
 from . import policy, ratchet
 from .files import DiffBaseOverride, MeasurementUnavailableError, select_files
@@ -35,6 +44,13 @@ from .policy import (
 from .runner import mark_step
 
 
+class PreflightPart(StrEnum):
+    """Classify how an adapter participates in a preflight check."""
+
+    WHOLE = "whole"
+    NOT_COVERED = "not_covered"
+
+
 @dataclass(frozen=True)
 class AdapterDescriptor:
     """Describe an adapter. A sampled measurement can vary on reruns of the same tree."""
@@ -57,6 +73,7 @@ class AdapterDescriptor:
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
+    preflight: PreflightPart = field(kw_only=True)
     layer: str | None = None
     map_fields: tuple[str, ...] = ()
     change_check: bool = False
@@ -120,6 +137,16 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
         raise ValueError(f"{label}: budget must be callable")
     if descriptor.measures not in ("tree", "history"):
         raise ValueError(f"{label}: measures must be 'tree' or 'history'")
+    if descriptor.preflight not in PreflightPart:
+        raise ValueError(f"{label}: preflight must be 'whole' or 'not_covered'")
+    if (
+        descriptor.runs_suite
+        or descriptor.requires_tests
+        or descriptor.requires_adapter is not None
+    ) and descriptor.preflight != PreflightPart.NOT_COVERED:
+        raise ValueError(
+            f"{label}: preflight must be 'not_covered' when adapter runs a suite or requires suite evidence"
+        )
     ADAPTERS[name] = descriptor
     return descriptor
 

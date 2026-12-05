@@ -41,7 +41,7 @@ from support_adapters import SLEEP_STUB
 from support_crap import crap_config
 
 from quality_gate import elisp_lint, python_lang, python_types
-from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
+from quality_gate.adapter_core import PreflightPart, AdapterContext, AdapterDescriptor
 from quality_gate.checks import _UnitDelivery
 from quality_gate.files import InventoryClasses
 from quality_gate.gate_result import CheckResult
@@ -83,6 +83,7 @@ REQUIRES_STUB = adapters.AdapterDescriptor(
     "requires-stub", ("requires",), _parse_requires, _run_requires,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
 )
 
 
@@ -715,11 +716,13 @@ class ConcurrentCheckTests(TrustCase):
             return result
 
         pooled = adapters.AdapterDescriptor(
-            "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree",
+            "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree", preflight=PreflightPart.WHOLE,
         )
         self.enterContext(mock.patch.dict(adapters.ADAPTERS, {
             "pooled-stub": pooled,
-            "suite-stub": dataclasses.replace(pooled, name="suite-stub", runs_suite=True),
+            "suite-stub": dataclasses.replace(
+                pooled, name="suite-stub", runs_suite=True, preflight=PreflightPart.NOT_COVERED,
+            ),
             "module_graph": dataclasses.replace(adapters.ADAPTERS["module_graph"], run=run_logged),
             REQUIRES_STUB.name: dataclasses.replace(REQUIRES_STUB, run=run_logged),
             "test_cost": dataclasses.replace(adapters.ADAPTERS["test_cost"], run=run_logged),

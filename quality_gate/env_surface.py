@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final, TypedDict, TypeGuard
 
 from . import policy, ratchet, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, adapter_selection, language_measurement
 from .comments import ShellCommentParser
 from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
@@ -639,5 +639,6 @@ ADAPTER = AdapterDescriptor(
     _run_env_surface,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer=policy.INTERFACE_LAYER,
 )

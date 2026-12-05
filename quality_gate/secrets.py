@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from . import digest_fields
-from .adapter_core import AdapterContext, AdapterDescriptor
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart
 from .digest_fields import RecordValue, is_record_value
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
 from .gate_result import (
@@ -1409,5 +1409,6 @@ ADAPTER = AdapterDescriptor(
     _run_secrets,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer="no_debt",
 )

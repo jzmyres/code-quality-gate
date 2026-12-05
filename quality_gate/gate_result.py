@@ -1241,6 +1241,7 @@ def _obligation_entry(
     config: Config,
     *,
     partial: bool,
+    preflight: bool,
     checks: _ObligationChecks,
     requirement: _ClassObligation,
 ) -> Obligation:
@@ -1248,9 +1249,9 @@ def _obligation_entry(
     tier = requirement.tier
     required = TIER_EVIDENCE[tier]
     entry = Obligation(class_name, tier, list(required))
-    if partial:
+    if partial or preflight:
         entry.status = "not_evaluated"
-        entry.reason = "partial run"
+        entry.reason = "preflight run" if preflight else "partial run"
         return entry
     if (class_name, tier) in checks.reasons:
         entry.status = "exempted"
@@ -1269,9 +1270,9 @@ def _obligation_entry(
 
 
 def _obligation_inputs(
-    config: Config, results: Iterable[CheckResult], *, partial: bool,
+    config: Config, results: Iterable[CheckResult], *, unevaluated: bool,
 ) -> tuple[dict[str, CheckResult], dict[tuple[str, int], str]]:
-    if partial:
+    if unevaluated:
         return {}, {}
     by_id = {result.id: result for result in results}
     reasons = {
@@ -1282,15 +1283,20 @@ def _obligation_inputs(
 
 
 def obligations(
-    config: Config, results: Iterable[CheckResult], *, partial: bool = False,
+    config: Config,
+    results: Iterable[CheckResult],
+    *,
+    partial: bool = False,
+    preflight: bool = False,
 ) -> list[Obligation]:
     """One assurance obligation per code class and required tier."""
-    by_id, reasons = _obligation_inputs(config, results, partial=partial)
+    by_id, reasons = _obligation_inputs(config, results, unevaluated=partial or preflight)
     tiers = sorted(set(config.required_tiers))
     return [
         _obligation_entry(
             config,
             partial=partial,
+            preflight=preflight,
             checks=_ObligationChecks(by_id=by_id, reasons=reasons),
             requirement=_ClassObligation(class_name=class_name, tier=tier, class_def=class_def),
         )
@@ -1348,11 +1354,14 @@ def decision(
     obligations: Iterable[Obligation],
     *,
     partial: bool = False,
+    preflight: bool = False,
 ) -> str:
     """Derive the publication decision from available check outcomes and required obligations."""
     results = list(results)
-    if not _run_passes(results, [] if partial else obligations):
+    if not _run_passes(results, [] if (partial or preflight) else obligations):
         return REJECTED
+    if preflight:
+        return "preflight"
     if partial:
         return "partial"
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
@@ -1502,6 +1511,31 @@ class _ClassReport(TypedDict):
     description: str
 
 
+class PreflightUncovered(TypedDict):
+    """Describe one configured check that a preflight run did not execute."""
+    id: str
+    reason: str
+
+
+def preflight_identity(lock: Path) -> tuple[str, str]:
+    """Return the checkout commit and effective tool lock digest at preflight start."""
+    try:
+        digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+    except OSError as error:
+        raise UsageError(f"{lock}: cannot read the preflight tool lock: {error}") from error
+    return gate_version(), digest
+
+
+class PreflightReport(TypedDict):
+    """Report affected files, uncovered checks and widening state for a preflight run."""
+    gate_commit: str
+    tools_lock_sha256: str
+    affected_files: list[str]
+    not_covered: list[PreflightUncovered]
+    widened: bool
+    widened_reason: str | None
+
+
 class RunDocument(ScopeReport, LayerReport, total=False):
     """Represent the versioned JSON payload emitted after checks or policy errors."""
     schema: int
@@ -1521,6 +1555,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     record: RecordReport
     error: str | None
     selected: list[str]
+    preflight: PreflightReport
     change_cost: dict[str, int | dict[str, str]]
     layer_order: LayerOrderReport
     trust: TrustReport
@@ -1632,7 +1667,7 @@ MAP_CRAP_FIELDS = ("function_measurements",)
 MAP_RECORD_SCOPE: Final = "record"
 MAP_SCOPES = {
     "full": "full", "prune": "full", MAP_RECORD_SCOPE: "full",
-    "partial": "targeted", "targeted": "targeted",
+    "partial": "targeted", "targeted": "targeted", "preflight": "targeted",
 }
 
 

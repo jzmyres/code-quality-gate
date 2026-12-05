@@ -12,3 +12,4 @@
 * A command check may also declare `tests_pattern` and `skipped_pattern`.
   It then has `tests` evidence and counts executed tests the same way:
   `executed = ran - skipped`, and zero executed tests fail.
+* Preflight lists a command check as uncovered because it runs an external command.

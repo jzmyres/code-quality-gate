@@ -38,7 +38,7 @@ from support import (
 from support_crap import crap_config
 
 from quality_gate import python_tests, runner
-from quality_gate.adapter_core import AdapterContext
+from quality_gate.adapter_core import PreflightPart, AdapterContext
 from quality_gate.adapters import load_config
 from quality_gate.checks import (
     CheckInventory,
@@ -100,6 +100,7 @@ CHAIN_STUB = adapters.AdapterDescriptor(
     "chain-stub", ("requires",), _parse_chain, _run_chain,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
 )
 
 
@@ -144,6 +145,7 @@ TEST_CHAIN_STUB = adapters.AdapterDescriptor(
     "test-chain-stub", ("requires",), _parse_test_chain, _run_chain,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
 )
 
 

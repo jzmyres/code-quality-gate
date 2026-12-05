@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from . import policy
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, LanguageRegistry
 from .files import (
     GitInspectionError,
     INTERPRETER_LANGUAGE,
@@ -1199,5 +1199,6 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer=policy.SHAPE_LAYER,
 )

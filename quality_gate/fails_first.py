@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
-from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
+from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor, PreflightPart
 from .files import (
     DiffBaseOverride,
     GitExecution,
@@ -901,6 +901,7 @@ ADAPTER = AdapterDescriptor(
     _run,
     runs_suite=True,
     measures="tree",
+    preflight=PreflightPart.NOT_COVERED,
     location_coverage="partial",
     layer="no_debt",
     change_check=True,

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import policy
-from .adapter_core import AdapterContext, AdapterDescriptor
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart
 from .files import select_files, source_languages
 from .gate_result import (
     CheckResult,
@@ -410,5 +410,6 @@ ADAPTER = AdapterDescriptor(
     entry_direction=_verification_entry_direction,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.NOT_COVERED,
     layer=policy.DETAIL_LAYER,
 )

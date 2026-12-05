@@ -11,7 +11,7 @@ from typing import TypedDict
 from . import policy, static_findings
 from .adapter_core import (
     AdapterContext,
-    AdapterDescriptor,
+    AdapterDescriptor, PreflightPart,
     adapter_selection,
     language_measurement,
     spec_budget,
@@ -246,5 +246,6 @@ ADAPTER = AdapterDescriptor(
     parse_candidate_inputs=True,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer=policy.DETAIL_LAYER,
 )

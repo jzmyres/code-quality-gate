@@ -8,7 +8,7 @@ from functools import partial
 from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
-    AdapterDescriptor,
+    AdapterDescriptor, PreflightPart,
     adapter_selection,
     language_measurement,
     occurrence_spec,
@@ -104,6 +104,7 @@ ADAPTER = AdapterDescriptor(
     _run_swallowed_errors,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     default_direction="max",
     layer=policy.DETAIL_LAYER,
 )

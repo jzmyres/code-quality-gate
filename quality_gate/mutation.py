@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol, TypedDict, runtime_checkable
 
 from . import command, elisp_tests, languages, policy, python_lang, shape
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, LanguageRegistry
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX,
     DiffBase,
@@ -1579,5 +1579,6 @@ ADAPTER = AdapterDescriptor(
     requires_tests=True,
     runs_suite=True,
     measures="tree",
+    preflight=PreflightPart.NOT_COVERED,
     layer=policy.DETAIL_LAYER,
 )

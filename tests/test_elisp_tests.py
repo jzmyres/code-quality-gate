@@ -37,7 +37,7 @@ from support_elisp_tests import MODULE, SUITE, config
 from quality_gate import adapters, policy
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
-from quality_gate.adapter_core import AdapterContext
+from quality_gate.adapter_core import PreflightPart, AdapterContext
 from quality_gate.gate_result import CheckResult
 
 __all__ = ()
@@ -351,6 +351,7 @@ requires = "legacy-tests"
             _evidence_consumer_run, requires_adapter="elisp_tests",
             runs_suite=False,
             measures="tree",
+            preflight=PreflightPart.NOT_COVERED,
         )
         with mock.patch.dict(adapters.ADAPTERS, {"evidence_consumer": descriptor}):
             result = self.run_qg("check", "--json")

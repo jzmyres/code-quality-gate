@@ -16,7 +16,7 @@ from typing import TypedDict, TypeGuard
 
 from . import languages, output_patterns, policy, resources, shell_syntax, suite_probe, test_results
 from . import test_shards as test_shards
-from .adapter_core import AdapterContext, AdapterDescriptor, deferred_measurement, spec_budget, suite_spec
+from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, deferred_measurement, spec_budget, suite_spec
 from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
@@ -793,5 +793,6 @@ ADAPTER = AdapterDescriptor(
     run_alone=_run_alone,
     runs_suite=True,
     measures="tree",
+    preflight=PreflightPart.NOT_COVERED,
     layer="no_debt",
 )

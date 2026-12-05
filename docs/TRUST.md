@@ -11,6 +11,7 @@ commit a protected change that the trusted gate did not apply.
 ```
 python3 -I qg.py check --full --policy-from DIR
 python3 -I qg.py check --only CHECK --policy-from DIR
+python3 -I qg.py check --preflight --diff-base REV --policy-from DIR
 python3 -I qg.py check --full --policy-from DIR --allow-protected PATH
 ```
 

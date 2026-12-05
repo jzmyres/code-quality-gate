@@ -61,7 +61,7 @@ from quality_gate import (
     verification,
     worklist,
 )
-from quality_gate.adapter_core import occurrence_spec
+from quality_gate.adapter_core import PreflightPart, occurrence_spec
 from quality_gate.adapters import _evaluate, _load_baseline, load_config
 from quality_gate.runner import Diagnostics, RunResult
 
@@ -77,6 +77,7 @@ STUB = adapters.AdapterDescriptor(
     run_stub,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     display=lambda value: f"{value:.2f}",
     budget=lambda spec: 3,
     entry_direction=floor_entry_direction,
@@ -951,6 +952,7 @@ class CheckDependencyTests(unittest.TestCase):
             "stub", (), parse_stub, run_stub, requires_tests=requires_tests,
             runs_suite=False,
             measures="tree",
+            preflight=PreflightPart.NOT_COVERED if requires_tests else PreflightPart.WHOLE,
         )
 
     def test_test_dependencies_use_the_configured_check(self) -> None:

@@ -39,7 +39,7 @@ from support_verification import (
 )
 
 from quality_gate import adapters, checks, policy, worklist
-from quality_gate.adapter_core import AdapterContext
+from quality_gate.adapter_core import PreflightPart, AdapterContext
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult, check_result
 
@@ -258,7 +258,7 @@ def _no_threshold_run(_context: AdapterContext) -> Never:
 
 NO_THRESHOLD = adapters.AdapterDescriptor(
     "no-threshold", ("baseline",), _no_threshold_parse, _no_threshold_run,
-    runs_suite=False, measures="tree", layer="detail",
+    runs_suite=False, measures="tree", preflight=PreflightPart.WHOLE, layer="detail",
 )
 
 
@@ -770,6 +770,7 @@ class WorklistMinimumTests(FixtureCase):
             "bridge", ("requires",), _bridge_parse, _bridge_run,
             runs_suite=False,
             measures="tree",
+            preflight=PreflightPart.NOT_COVERED,
             requires_adapter="python_tests",
         )
         bridge = ('[checks.bridge]\nadapter = "bridge"\ntier = 1\n'

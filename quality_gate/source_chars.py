@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TypedDict, TypeVar
 
 from . import policy
-from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor
+from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, PreflightPart
 from .files import (
     DiffBase,
     diff_base,
@@ -349,5 +349,6 @@ ADAPTER = AdapterDescriptor(
     failure_wording=OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
     measures="tree",
+    preflight=PreflightPart.WHOLE,
     layer=policy.DETAIL_LAYER,
 )

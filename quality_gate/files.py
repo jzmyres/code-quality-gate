@@ -541,9 +541,16 @@ class CheckSelection:
 
 
 def requested_scope(
-    *, full: bool = False, only: list[str] | None = None, base: str | None = None, prune: bool = False,
+    *,
+    full: bool = False,
+    only: list[str] | None = None,
+    base: str | None = None,
+    prune: bool = False,
+    preflight: bool = False,
 ) -> CheckScope:
     """Derive the initial evaluation scope from CLI selectors and prune intent."""
+    if preflight:
+        return CheckScope("preflight")
     if prune:
         return CheckScope("prune")
     if full:
@@ -556,6 +563,14 @@ def requested_scope(
 def resolve_scope(root: Path, scope: CheckScope, explicit_base: str | None, judged: str | None) -> None:
     """Resolve the judged commit and changed files, widening when Git evidence is incomplete."""
     scope.judged = resolve_diff_base(root, judged)
+    if scope.name == "preflight":
+        if scope.judged.error is not None:
+            raise UsageError(str(scope.judged.error))
+        if scope.judged.base is not None:
+            operation = f"check: --preflight --diff-base {judged!r}: changed-file selection"
+            scope.commit = scope.judged.base.commit
+            scope.changed = _scope_paths(root, scope.commit, operation)
+        return
     if scope.reference is None:
         return
     commit, problem = _verified_commit(root, scope.reference)

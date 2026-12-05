@@ -26,7 +26,7 @@ from typing import Final, Literal, TextIO
 
 from . import gate_result as gate_result
 from . import runner
-from .adapter_core import AdapterContext
+from .adapter_core import AdapterContext, PreflightPart
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
@@ -118,7 +118,7 @@ from .runner import (
     publication_directory,
     temporary_directory,
 )
-from .tools import TOOL_RESOLUTIONS, ResolvedTool
+from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path
 from .trust import (
     RevisionPolicyError,
     RevisionPolicyView,
@@ -273,6 +273,7 @@ class _ResultEvidence:
 class _ResultSelection:
     prune: gate_result.PruneReport
     selected: list[str] | None = None
+    preflight: gate_result.PreflightReport | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -282,6 +283,8 @@ class _FinalizeSelection:
     scope: CheckScope
     baselines: gate_result.Baselines | None
     layer_order: gate_result.LayerOrderReport
+    only_selected: list[str] | None = None
+    preflight: gate_result.PreflightReport | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -435,11 +438,14 @@ def _check_budget(check: CheckDef) -> int:
     return _check_descriptor(check).budget_seconds(check.spec)
 
 
+_INVENTORY_SKIP_REASON = "skipped because inventory failed"
+
+
 def _skipped(check: CheckDef) -> CheckResult:
     budget = _check_budget(check)
     return check_result(
         check, None, "unsupported", execution=gate_result.ERROR, budget_seconds=budget,
-        reason="skipped because inventory failed",
+        reason=_INVENTORY_SKIP_REASON,
     )
 
 
@@ -1026,12 +1032,18 @@ def _result_document(
     identity = gate_result.consumer_identity(root)
     document = gate_result.RunDocument(
         schema=3,
-        gate_version=gate_result.gate_version(),
+        gate_version=(selection.preflight["gate_commit"]
+                      if selection.preflight is not None else gate_result.gate_version()),
         revision=identity["revision"],
         dirty=identity["dirty"],
         policy_sha256=config.policy_sha256,
         decision=evidence.decision,
-        state=_state_decision(config, evidence.results, partial=selection.selected is not None),
+        state=_state_decision(
+            config,
+            evidence.results,
+            partial=selection.selected is not None,
+            preflight=selection.preflight is not None,
+        ),
         classes={
             name: {"code": item.code, "checks": list(item.checks), "description": item.description}
             for name, item in config.classes.items()
@@ -1042,6 +1054,8 @@ def _result_document(
     )
     if selection.selected is not None:
         document["selected"] = list(selection.selected)
+    if selection.preflight is not None:
+        document["preflight"] = selection.preflight
     return document
 
 
@@ -1161,6 +1175,7 @@ DECISION_MESSAGES = {
     "accepted": "check: passed",
     _ACCEPTED_WITH_EXCEPTIONS: "check: passed with exceptions",
     "partial": "check: partial run passed",
+    "preflight": "check: preflight passed",
 }
 
 
@@ -1235,23 +1250,31 @@ def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.
 def _check_decision(
     results: list[CheckResult],
     obligations: list[gate_result.Obligation],
-    *, partial: bool,
+    *,
+    partial: bool,
+    preflight: bool = False,
 ) -> tuple[str, str | None]:
     for result in results:
         if result.configuration_error:
             return "error", result.reason
     if any(result.execution == "not_run" for result in results):
         return "rejected", None
-    return gate_result.decision(results, obligations, partial=partial), None
+    return gate_result.decision(results, obligations, partial=partial, preflight=preflight), None
 
 
-def _state_decision(config: Config, results: list[CheckResult], *, partial: bool) -> str:
+def _state_decision(
+    config: Config,
+    results: list[CheckResult],
+    *,
+    partial: bool,
+    preflight: bool = False,
+) -> str:
     state_results = [
         result for result in results
         if result.kind != "check" or not _check_descriptor(config.checks[result.id]).change_check
     ]
-    obligations = gate_result.obligations(config, state_results, partial=partial)
-    state, _ = _check_decision(state_results, obligations, partial=partial)
+    obligations = gate_result.obligations(config, state_results, partial=partial, preflight=preflight)
+    state, _ = _check_decision(state_results, obligations, partial=partial, preflight=preflight)
     return state
 
 
@@ -1310,7 +1333,11 @@ def _finalize_check(
         root,
         config,
         evidence=evidence,
-        selection=_ResultSelection(prune=prune_document, selected=selection.selected),
+        selection=_ResultSelection(
+            prune=prune_document,
+            selected=selection.only_selected,
+            preflight=selection.preflight,
+        ),
     )
     if configuration_error is not None:
         document["error"] = configuration_error
@@ -1334,6 +1361,68 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
     require_distinct("check", only_ids)
     _reject_unknown_checks(config, only_ids)
     return needed_order(config, [config.checks[name] for name in only_ids])
+
+
+def _preflight_plan(
+    config: Config, scope: CheckScope,
+) -> tuple[list[str], gate_result.PreflightReport]:
+    closures = _requirement_closures(config)
+    uncovered: dict[str, str] = {}
+    for check_id, check in config.checks.items():
+        descriptor = _check_descriptor(check)
+        if descriptor.preflight == PreflightPart.NOT_COVERED:
+            if descriptor.requires_tests or descriptor.requires_adapter is not None:
+                uncovered[check_id] = "requires suite evidence"
+            elif check.adapter == AdapterName.COMMAND:
+                uncovered[check_id] = "runs an external command"
+            else:
+                uncovered[check_id] = "runs a test suite"
+    for check_id in config.checks:
+        if check_id in uncovered:
+            continue
+        missing = [dep for dep in config.checks if dep in closures[check_id] and dep in uncovered]
+        if missing:
+            uncovered[check_id] = f"requires uncovered check {', '.join(missing)}"
+    covered = [check_id for check_id in config.checks if check_id not in uncovered]
+    not_covered = [
+        gate_result.PreflightUncovered(id=check_id, reason=uncovered[check_id])
+        for check_id in config.checks
+        if check_id in uncovered
+    ]
+    gate_commit, tools_lock_sha256 = gate_result.preflight_identity(default_lock_path())
+    report = gate_result.PreflightReport(
+        gate_commit=gate_commit,
+        tools_lock_sha256=tools_lock_sha256,
+        affected_files=sorted(scope.changed) if scope.changed is not None else [],
+        not_covered=not_covered,
+        widened=True,
+        widened_reason="covered checks measure the whole tree",
+    )
+    return covered, report
+
+
+def _reconcile_preflight_not_covered(
+    config: Config,
+    results: list[CheckResult],
+    preflight_report: gate_result.PreflightReport | None,
+) -> None:
+    if preflight_report is None:
+        return
+    uncovered = {entry["id"]: entry["reason"] for entry in preflight_report["not_covered"]}
+    by_id = {result.id: result for result in results}
+    for check_id in config.checks:
+        if check_id in uncovered:
+            continue
+        result = by_id.get(check_id)
+        if result is None:
+            uncovered[check_id] = "not dispatched"
+        elif result.outcome == "unsupported" and result.reason == _INVENTORY_SKIP_REASON:
+            uncovered[check_id] = _INVENTORY_SKIP_REASON
+    preflight_report["not_covered"] = [
+        gate_result.PreflightUncovered(id=check_id, reason=uncovered[check_id])
+        for check_id in config.checks
+        if check_id in uncovered
+    ]
 
 
 def _run_builtins(
@@ -1532,7 +1621,17 @@ def _run_check_engine(
         code, document = _prune_option_error(config, requested, problem)
         gate_result.add_scope(document, scope)
         return code, document
-    selected = _selected_check_ids(config, selection.only_ids)
+    preflight = scope.name == "preflight"
+    selected: list[str] | None
+    only_selected: list[str] | None
+    preflight_report: gate_result.PreflightReport | None
+    if preflight:
+        selected, preflight_report = _preflight_plan(config, scope)
+        only_selected = None
+    else:
+        selected = _selected_check_ids(config, selection.only_ids)
+        only_selected = selected
+        preflight_report = None
     scope.judged.pin(root, _policy_diff_references(config, selected))
     day = datetime.date.today()
     scope.evaluation_date = day.isoformat()
@@ -1549,13 +1648,22 @@ def _run_check_engine(
             else:
                 order = comparison
             finalize_selection = _FinalizeSelection(
-                prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
+                prune_ids=requested,
+                selected=selected,
+                only_selected=only_selected,
+                preflight=preflight_report,
+                scope=scope,
+                baselines=baselines,
+                layer_order=order,
             )
             owners = _check_command(root, config, results, selection=finalize_selection)
+            _reconcile_preflight_not_covered(config, results, preflight_report)
             _assign_causes(config, results)
-            partial = selected is not None
-            obligations = gate_result.obligations(config, results, partial=partial)
-            decision, configuration_error = _check_decision(results, obligations, partial=partial)
+            partial = only_selected is not None
+            obligations = gate_result.obligations(config, results, partial=partial, preflight=preflight)
+            decision, configuration_error = _check_decision(
+                results, obligations, partial=partial, preflight=preflight,
+            )
             code, document = _finalize_check(
                 root,
                 config,

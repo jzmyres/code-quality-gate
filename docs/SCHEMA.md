@@ -697,9 +697,9 @@ Top-level keys:
   `--policy-from` and an unauthorized candidate policy, this is the trusted
   directory's policy; an authorized replacement is the candidate's.
 * `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
-  `rejected`, `blocked` or `error`.
+  `preflight`, `rejected`, `blocked` or `error`.
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
-  `partial`, `rejected` or `error`. The same decision rule evaluates built-in results,
+  `partial`, `preflight`, `rejected` or `error`. The same decision rule evaluates built-in results,
   checks without the adapter's change-check designation, and the tier obligations using those results.
   Change checks and layer order are excluded. This field is required, including in error
   documents. A result reader refuses an input with missing `state`.
@@ -713,15 +713,25 @@ Top-level keys:
   `refused` array, regardless of the check's outcome. It includes the guidance for
   baselined findings used in the cleanup plan.
 * `obligations` - one entry per effective policy code class and required tier.
-  In finalized partial runs, every pair, including each configured exemption,
+  In finalized partial and preflight runs, every pair, including each configured exemption,
   has `status: "not_evaluated"`, the tier's evidence names in `required`,
-  `checks: []`, `caused_by: null`, and `reason: "partial run"`.
+  `checks: []`, `caused_by: null`, and `reason: "partial run"` or `"preflight run"`.
   Preflight error documents have an empty array.
 * `selected` - present only on a `check --only` result (including with `--policy-from`). Lists the requested check IDs and
   prerequisites in policy order.
+* `preflight` - present only on a finalized `check --preflight` result; absent on early
+  `decision = "error"` documents that fail before preflight planning (such as missing `--diff-base`
+  or conflicting flags, where `scope` is still `"preflight"` and `error` describes the failure).
+  Holds `affected_files` (sorted paths changed since `--diff-base`), `not_covered` (array of
+  `{id, reason}` objects for configured checks that did not run or were skipped because inventory
+  failed, or `[]`), `widened` (boolean), and `widened_reason` (string or null).
+  `gate_commit` is the gate checkout commit (the same value as `gate_version`, including its
+  unknown value for installs without a checkout). `tools_lock_sha256` is the SHA-256 hex digest
+  of the effective `tools.lock.toml` bytes.
+  The flag requires `--diff-base` and excludes `--base`, `--full`, `--only`, `--prune` and `--record`.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
-  and `partial` for `--only`.
+  `partial` for `--only`, and `preflight` for `--preflight`.
   The requested scope survives widening and errors.
 * `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
   its resolved merge base with HEAD, and the sorted path union against that merge base.
@@ -1490,7 +1500,7 @@ Survey exits 0 whenever it writes the snapshot.
 | `survey` | Boolean. True for `survey --map` and false for `check --map`. |
 | `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
-| `scope` | `full` for full, prune or record runs, and `targeted` for targeted or partial runs. |
+| `scope` | `full` for full, prune or record runs, and `targeted` for targeted, partial or preflight runs. |
 | `result_scope` | The original scope spelling from the gate. |
 | `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |
