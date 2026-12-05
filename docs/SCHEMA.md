@@ -560,11 +560,10 @@ pre-write measurement. Run the second command to verify the resulting baselines.
 ### Fixed debt burn-down order
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
-Each adapter declares its layer and measures the checked-out tree or its Git history.
-The `change_hub` adapter measures Git history. The `python_tests`,
-`elisp_tests` and `secrets` adapters are correctness checks, and either a baseline or advisory
-enforcement on one of them is a configuration error. A `command` check with a baseline or advisory
-enforcement requires a `layer` key set to one of the five layer names.
+Each adapter declares its layer and measurement source.
+The `python_tests`, `elisp_tests` and `secrets` adapters are correctness checks, and either a
+baseline or advisory enforcement on one of them is a configuration error. A `command` check with a
+baseline or advisory enforcement requires a `layer` key set to one of the five layer names.
 
 `check --json`, `debt --json` and the default `worklist --json` report `active_layer` and `layers`.
 Each layer has the following fields.
@@ -733,7 +732,7 @@ Top-level keys:
   `commit` and `source`, or null. Policy base spellings and their resolved commits are
   reported separately.
 * `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
-* `history` - Git churn, change coupling and cross-module changes for the measured revision. See [history measurement](#history-measurement).
+* `history` - Git churn and change coupling for the measured revision. See [history measurement](#history-measurement).
 * `worklist_churn` - saved ranking input for the repository map. `files` maps each
   rankable finding's path to its complete rename-following Git revision count, or null when
   Git reports zero revisions. `errors` maps paths whose churn could not be read to their
@@ -1456,20 +1455,12 @@ output, `command` with the Git argument array. The reason for an omitted policy 
 | `range` | `newest` and `oldest` are inclusive commit IDs. `commits` is the actual number read, including empty commits. |
 | `follow_renames` | Always `false`. Churn follows literal paths. |
 | `files` | Object keyed by Git path. Each row has `revisions` (commits touching the path), `added` and `deleted` (totals from numstat). A binary change increments revisions and contributes zero lines. |
-| `files.*.cross_module_changes` | Number of eligible commits touching the path and at least one path owned by another module. A path without an owner counts eligible commits touching it and at least one owned path. |
-| `hub` | `status: "measured"` when module ownership is available. Otherwise it has `status: "not measured"` and a string `reason`, and file rows omit `cross_module_changes`. |
 | `functions` | Array keyed by each CRAP row's `path`, `subject`, `start_line` and `end_line`, including module subjects if scored. The inclusive line span is in the same coordinates as CRAP. |
 | `functions[].revisions` | Number of commits with a zero-context diff hunk touching the mapped span. Multiple hunks in one commit count once. A whole span that was removed and reinserted with a unique exact match is mapped to its prior location. |
 | `functions[].added`, `functions[].deleted` | Number of added lines in the span and deleted lines in the touching hunks. For a deletion-only hunk, its boundary must be inside the span. |
 | `functions[].stopped` | Null when mapping can continue through the window. Otherwise an object with `commit` and `reason`. A deletion, whole-range replacement or binary change can end mapping. The stopping commit counts when a hunk touches the span. A null `commit` marks a stop in the uncommitted changes used to align CRAP to the measured revision. |
 | `coupling` | Array of pairs meeting all thresholds, sorted by the `left` and `right` paths. `shared_revisions` counts eligible commits touching both paths. `degree` is `floor(100 × shared revisions / mean(revisions of left, revisions of right))`. |
-| `skipped_large_changesets` | Number of commits touching more than `max_changeset_size` files. Coupling and cross-module counts exclude these commits. Churn includes them. |
-
-The measurement uses the run's module assignments for paths throughout the window.
-Declared modules use the same ownership rules as `module-graph`. In their absence, the
-gate derives ownership from the top-level folders of inventoried code files and uses
-`root` for top-level code files. A survey derives ownership from every tracked file,
-using the same assignments as its map.
+| `skipped_large_changesets` | Number of commits touching more than `max_changeset_size` files. Coupling excludes these commits. Churn includes them. |
 
 ## Repository map
 
@@ -1562,7 +1553,6 @@ satisfied. Remaining findings have kind `measurement`.
 | File or function | `crap` | Object keyed by recorded check IDs whose adapters declare function measurements. A file whose policy class omits the check and all its functions have `status: "not applicable"` with reason `class CLASS does not take check CHECK`. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason, including when the file has no known policy class. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |
 | File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
 | File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
-| File | `hub` | `status: "measured"` with integer `cross_module_changes`, including for files without functions. An untouched file has zero when the measurement is available. Otherwise `status: "not measured"` and `reason` explain the missing history, hub evidence or ownership. |
 | Module, file, or function | `findings` | Object keyed by check ID. Each entry has `status: "measured"` and `items`. Each item contains `kind`, the original `finding`, all `locations` for the node and the first of those locations in `location`. Each location gives `path`, `start_line`, and `end_line`. A module receives each finding that touches one of its files once, with locations restricted to its files. A function receives each finding with at least one overlapping span once. A missing key means `not measured` for this overlay. |
 | File or function | `clone_groups`, `baseline_entries` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items include the finding fields above and `check`. |
 | Module, folder, file, or function | `metrics` | The seven summary overlays below. Each measured overlay has a numeric `value`. An unavailable overlay carries an input reason or names the missing input. |

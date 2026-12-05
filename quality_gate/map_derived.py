@@ -74,7 +74,6 @@ class MapFile(MapNode, _InventoryFields):
     kind: NotRequired[str]
     functions: dict[tuple[int, int, str], MapFunction] | list[MapFunction]
     finding_counts: NotRequired[dict[str, int]]
-    hub: NotRequired[_Record]
     imports: NotRequired[_Record | _Unavailable]
     imported_by: NotRequired[_Record | _Unavailable]
     changes_with: NotRequired[_Record | _Unavailable]

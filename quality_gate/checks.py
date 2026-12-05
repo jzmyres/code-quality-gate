@@ -34,7 +34,6 @@ from .adapters import (
     adapter_for,
     bounded_graph_report,
     empty_class_selection,
-    history_owners,
     language_drivers,
     measure_change_cost,
     measure_history,
@@ -1351,11 +1350,10 @@ def _check_command(
     results: list[CheckResult],
     *,
     selection: _FinalizeSelection,
-) -> dict[str, str]:
+) -> None:
     files, classes, code = _run_builtins(root, config, results)
     if selection.selected is not None and "module-graph" not in selection.selected:
         validate_contract_selection(config, classes)
-    owners = history_owners(config, files, classes) if config.history is not None and code == 0 else {}
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
     try:
         run_policy_checks(
@@ -1370,7 +1368,6 @@ def _check_command(
         )
     finally:
         _PRUNE_TARGETS.reset(token)
-    return owners
 
 
 @contextlib.contextmanager
@@ -1551,7 +1548,7 @@ def _run_check_engine(
             finalize_selection = _FinalizeSelection(
                 prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
             )
-            owners = _check_command(root, config, results, selection=finalize_selection)
+            _check_command(root, config, results, selection=finalize_selection)
             _assign_causes(config, results)
             partial = selected is not None
             obligations = gate_result.obligations(config, results, partial=partial)
@@ -1566,9 +1563,7 @@ def _run_check_engine(
             code = _finish_check_layers(
                 config, results, document, code=code, selection=finalize_selection,
             )
-            document["history"] = measure_history(
-                root, config.history, document["revision"], results, owners=owners,
-            )
+            document["history"] = measure_history(root, config.history, document["revision"], results)
             _attach_run_measurements(root, document, results, selection=selection)
             return code, document
     finally:

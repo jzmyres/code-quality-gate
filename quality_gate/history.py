@@ -1,20 +1,17 @@
-"""Git churn, change coupling, and change hubs for the repository map."""
+"""Git churn and change coupling for the repository map."""
 from __future__ import annotations
 
 import ast
 import re
-import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 from typing import TypeVar
 
-from . import gate_result, module_graph, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor
 from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
-from .files import GitInspectionError, InventoryClasses, git_argv
+from .files import GitInspectionError, git_argv
 from .files import run_git as run_git
 from .gate_result import (
     CRAP_ADAPTERS,
@@ -24,7 +21,6 @@ from .gate_result import (
     FileChurn,
     FunctionChurn,
     HistoryCoupling,
-    HistoryHubStatus,
     HistoryMeasurement,
     HistoryRange,
     HistoryStop,
@@ -32,7 +28,7 @@ from .gate_result import (
 )
 from .json_input import JsonValue, array, mapping
 from .json_input import field as json_field
-from .policy import INVENTORY, Config, GateError, HistorySpec, ParsedSpec
+from .policy import HistorySpec
 from .runner import mark_step
 
 HISTORY_DIFF_OPTIONS = (*GIT_DIFF_OPTIONS, "--no-relative", "--no-color")
@@ -104,18 +100,12 @@ def _parse_log(log_bytes: bytes, limit: int) -> list[_Commit]:
     return commits
 
 
-def _file_churn(commits: list[_Commit], hubs: Counter[str] | None) -> dict[str, FileChurn]:
+def _file_churn(commits: list[_Commit]) -> dict[str, FileChurn]:
     files: dict[str, _Churn] = {}
     for commit in commits:
         for path, counts in commit.files.items():
             files.setdefault(path, _Churn()).record(*(counts or (0, 0)))
-    report: dict[str, FileChurn] = {}
-    for path in sorted(files):
-        row = files[path].report()
-        if hubs is not None:
-            row["cross_module_changes"] = hubs[path]
-        report[path] = row
-    return report
+    return {path: files[path].report() for path in sorted(files)}
 
 
 def _shared_revisions(
@@ -129,17 +119,6 @@ def _shared_revisions(
 
 def _eligible_commits(commits: list[_Commit], maximum: int) -> list[_Commit]:
     return [commit for commit in commits if len(commit.files) <= maximum]
-
-
-def _cross_module_changes(commits: list[_Commit], owners: Mapping[str, str]) -> Counter[str]:
-    changes: Counter[str] = Counter()
-    for commit in commits:
-        modules = {owners[path] for path in commit.files if path in owners}
-        if len(modules) > 1:
-            changes.update(commit.files.keys())
-        elif modules:
-            changes.update(commit.files.keys() - owners.keys())
-    return changes
 
 
 def _coupling(eligible: list[_Commit], spec: HistorySpec) -> list[HistoryCoupling]:
@@ -466,23 +445,15 @@ def _function_churn(
 
 def _measure(
     root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult],
-    *, owners: Mapping[str, str],
 ) -> HistoryMeasurement:
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
     commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     eligible = _eligible_commits(commits, spec.max_changeset_size)
-    hub: HistoryHubStatus = {"status": "measured"}
-    counts = None
-    if owners:
-        counts = _cross_module_changes(eligible, owners)
-    else:
-        hub = {"status": "not measured", "reason": "module ownership is unavailable"}
     return HistoryMeasurement(
         status="measured",
         range=HistoryRange(newest=commits[0].sha, oldest=commits[-1].sha, commits=len(commits)),
         follow_renames=False,
-        files=_file_churn(commits, counts),
-        hub=hub,
+        files=_file_churn(commits),
         functions=_function_churn(root, commits, results),
         coupling=_coupling(eligible, spec),
         skipped_large_changesets=len(commits) - len(eligible),
@@ -491,92 +462,11 @@ def _measure(
 
 def measure(
     root: Path, spec: HistorySpec | None, revision: str | None, results: Iterable[CheckResult],
-    *, owners: Mapping[str, str] | None = None,
 ) -> HistoryMeasurement | HistoryUnavailable:
-    """Measure churn and hubs, deriving ownership from the survey inventory when omitted."""
+    """Measure file churn, function churn, and change coupling."""
     if spec is None:
         return HistoryUnavailable(status="not measured", reason="the policy declares no [history]")
-    results = tuple(results)
-    if owners is None:
-        owners = _survey_owners(results)
     try:
-        return _measure(root, spec, revision or "HEAD", results, owners=owners)
+        return _measure(root, spec, revision or "HEAD", results)
     except GitInspectionError as error:
         return HistoryUnavailable(status="not measured", reason=str(error), command=error.argv)
-
-
-def _survey_owners(results: Iterable[CheckResult]) -> dict[str, str]:
-    for result in results:
-        if result.id == INVENTORY and result.measurement is not None:
-            paths = (
-                json_field(mapping(row, "survey inventory row")[PATH_FIELD], str, PATH_FIELD)
-                for row in array(result.measurement[INVENTORY], "survey inventory")
-            )
-            return gate_result.derive_module_owners(paths)
-    return {}
-
-
-def history_owners(config: Config, files: list[str], classes: dict[str, str]) -> dict[str, str]:
-    """Resolve the recorded or derived module owners from the run's inventory."""
-    if not isinstance(classes, InventoryClasses):
-        return {}
-    if config.modules_declared:
-        owners, _ = module_graph.resolve_ownership(config.modules, files, classes.code_paths)
-        return owners
-    return gate_result.derive_module_owners(classes.code_paths)
-
-
-@dataclass(frozen=True)
-class _ChangeHubSpec:
-    minimum: int
-
-
-_MIN_CROSS_MODULE_CHANGES = "min_cross_module_changes"
-
-
-def _change_hub_spec(raw: policy.RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    ceiling = policy.zero_ceiling_spec(raw, path, key, "change-hub/1")
-    minimum = policy.integer(
-        raw, _MIN_CROSS_MODULE_CHANGES, path, f"{key}.{_MIN_CROSS_MODULE_CHANGES}",
-        bounds=policy.IntegerBounds(minimum=1),
-    )
-    return replace(ceiling, spec=_ChangeHubSpec(minimum), baseline=policy.baseline_path(raw, root, path, key))
-
-
-def _hub_findings(report: gate_result.HistoryMeasurement, minimum: int) -> list[ratchet.Finding]:
-    findings = []
-    for path, row in report["files"].items():
-        count = row["cross_module_changes"]
-        if count >= minimum:
-            findings.append(ratchet.Finding(
-                subject=path, value=1, location=path,
-                measurement={gate_result.CROSS_MODULE_CHANGES: count, _MIN_CROSS_MODULE_CHANGES: minimum},
-            ))
-    return findings
-
-
-def _run_change_hub(context: AdapterContext) -> gate_result.CheckResult:
-    start = time.monotonic()
-    check = context.check
-    spec = check.spec
-    assert isinstance(spec, _ChangeHubSpec)
-    owners = history_owners(context.config, context.inventory_files, context.classes)
-    report = measure(context.root, context.config.history, None, (), owners=owners)
-    if report["status"] == "not measured":
-        return gate_result.ratchet_error(check, start, context.prefix, GateError(report["reason"]))
-    if report["hub"]["status"] == "not measured":
-        return gate_result.ratchet_error(check, start, context.prefix, GateError(report["hub"]["reason"]))
-    findings = _hub_findings(report, spec.minimum)
-    return gate_result.finish_ratchet(
-        check, context.prefix, start, f"{len(findings)} change hubs",
-        record=gate_result.RatchetRecord(
-            findings=findings, entries=gate_result.load_check_baseline(check), domain=ratchet.Domain.all(),
-            measurement=gate_result.measurement_payload({"value": len(findings)}),
-        ),
-    )
-
-
-CHANGE_HUB_ADAPTER = AdapterDescriptor(
-    policy.AdapterName.CHANGE_HUB, (_MIN_CROSS_MODULE_CHANGES, "baseline"), _change_hub_spec, _run_change_hub,
-    runs_suite=False, measures="history", layer=policy.ARCHITECTURE_LAYER,
-)

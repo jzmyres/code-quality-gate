@@ -327,8 +327,8 @@ class RepoMapTests(FixtureCase):
             {"path": source, "start_line": 2, "end_line": 3},
         ]}]
         report_array(document, "checks").append({
-            **tree, "id": "change-hub", "adapter": "change_hub", "measurement": {},
-            "findings": [{"subject": source, "blocking": True}],
+            **tree, "id": "file-finding", "adapter": "lint", "measurement": {},
+            "findings": [{"subject": "fixture file finding", "blocking": True, "path": source}],
         })
         self.add_guidance(document)
         snapshot = self._map_document(document)
@@ -338,7 +338,7 @@ class RepoMapTests(FixtureCase):
                       if row.get("node") == {"module": "tests"})
         children = report_rows(module, "children")
 
-        for check, node in (("tree", {"file": source, "line": 2}), ("change-hub", {"file": source})):
+        for check, node in (("tree", {"file": source, "line": 2}), ("file-finding", {"file": source})):
             with self.subTest(row="finding", check=check):
                 group = next(row for row in children if _row_text(row, layouts).startswith(f"{check}  "))
                 finding = next(row for row in report_rows(group, "children") if row["kind"] == "finding")
@@ -566,29 +566,6 @@ class RepoMapTests(FixtureCase):
                 self.assertTrue(result.stderr.startswith("outline:"), result.stderr)
                 for part in parts:
                     self.assertIn(part, result.stderr)
-
-    def test_change_hub_overlay_explains_missing_module_ownership(self) -> None:
-        for path in ("pkg/a:literal.py", "pkg/loader.py", "tests/test_sample.py"):
-            (self.repo / path).unlink()
-        self.write_config(MAP_CONFIG + """
-
-[history]
-commits = 1
-reasons.commits = "include the documentation-only fixture commit"
-""")
-        self.add_file("README.md", "# Documentation-only change\n")
-        self.commit_all()
-
-        _, snapshot = self.snapshot("--only", "tree")
-
-        readme = next(
-            file for module in report_rows(snapshot, "modules") for file in report_rows(module, "files")
-            if file["path"] == "README.md"
-        )
-        hub = report_object(readme, "hub")
-        self.assertEqual(hub["status"], "not measured")
-        self.assertIn("ownership", report_text(hub, "reason"))
-        self.assertNotIn("cross_module_changes", hub)
 
     def _map_saved(self, source: Path) -> dict[str, object]:
         destination = self.base / "snapshot.json"

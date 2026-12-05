@@ -352,6 +352,20 @@ enforcement = "advisory"
         ):
             load_config(self.repo)
 
+    def test_change_hub_adapter_is_unknown(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[checks.x]
+adapter = "change_hub"
+tier = 1
+enforcement = "enforced"
+min_cross_module_changes = 1
+reasons.min_cross_module_changes = "configure the retired check on main"
+""")
+        with self.assertRaisesRegex(
+            policy.ConfigError, r"checks[.]x[.]adapter: expected one of .*got str 'change_hub'",
+        ):
+            load_config(self.repo)
+
     def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
         name = "swallowed_errors"
         config_text = STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
@@ -799,10 +813,9 @@ requires = "python-suite"
 
 class AdapterRegistrationTests(unittest.TestCase):
     def test_adapters_declare_what_they_measure(self) -> None:
-        measures = {name: descriptor.measures for name, descriptor in adapters.ADAPTERS.items()}
-        for name in sorted(measures.keys() | {"change_hub"}):
+        for name, descriptor in adapters.ADAPTERS.items():
             with self.subTest(adapter=name):
-                self.assertEqual(measures.get(name), "history" if name == "change_hub" else "tree")
+                self.assertEqual(descriptor.measures, "tree")
 
     def test_lint_registration(self) -> None:
         descriptor = adapters.ADAPTERS["lint"]
