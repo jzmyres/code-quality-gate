@@ -14,6 +14,7 @@ from support import (
     baseline_text,
     output,
     report_array,
+    report_field,
     report_object,
     report_rows,
     report_text,
@@ -287,9 +288,9 @@ reasons.commits = "include the documentation-only fixture commit"
             {"name": "detail", "status": "waiting", "checks": []},
         ]
         legacy = map_derived.derive_map(
-            {"checks": [], "failed_checks": []}, {"not_run": [], "not_measured": []},
+            {"checks": [], "failed_checks": [], "not_run": [], "not_measured": []},
             [{"name": "detail", "checks": ["unreported"]}, {"name": "shape", "checks": [], "debt": 0}],
-            legacy_plan, {},
+            legacy_plan, {}, [],
         )
         self.assertEqual(legacy["check_states"]["unreported"], {
             "state": "not measured", "reason": "no check report in result",
@@ -557,6 +558,77 @@ allowed_dependencies = []
             self.assertEqual(module.get("interface"), {
                 "status": "not measured", "reason": "no declared entry points",
             })
+
+    def test_map_rolls_up_node_metrics_and_folders(self) -> None:
+        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.add_file("pkg/a:literal.py", "def choose():\n    return 1\n\n"
+                      "def decide(flag):\n    return 2 if flag else 3\n")
+        self.commit_all()
+        document, _ = self.snapshot("--full")
+        first_path, second_path = "deep/chain/first.txt", "deep/chain/second.txt"
+        graph = self.check_by_id(document, "module-graph")
+        owners = report_object(graph, "measurement", "owners")
+        inventory = report_array(self.check_by_id(document, "inventory"), "measurement", "inventory")
+        for path in (first_path, second_path):
+            owners[path] = "application"
+            inventory.append({"path": path, "class": "doc", "kind": "text", "lines": 3})
+        owners["pkg/loader.py"] = "application"
+        locations = [{"path": path, "start_line": 1, "end_line": 1}
+                     for path in (first_path, second_path, "tests/test_sample.py")]
+        finding = {"subject": "shared finding", "blocking": True, "locations": locations}
+        report_array(graph, "findings").append(finding)
+
+        snapshot = self._map_document(document)
+        application, library, _ = report_rows(snapshot, "modules")
+        files = report_rows(application, "files")
+        file = next(row for row in files if row["path"] == "pkg/a:literal.py")
+        functions = report_rows(file, "functions")
+        function = next(row for row in functions if report_text(row, "subject").endswith(":choose"))
+        with self.subTest(node="function"):
+            self.assertEqual(function.get("name"), report_text(function, "subject").removeprefix(
+                report_text(file, "path") + ":",
+            ))
+            length = report_field(function, int, "end_line") - report_field(function, int, "start_line") + 1
+            self.assertEqual(report_value(function, "metrics", "lines"),
+                             {"status": "measured", "value": length})
+            self.assertEqual(report_value(function, "metrics", "crap", "value"),
+                             report_value(function, "crap", "crap", "value"))
+        with self.subTest(node="file"):
+            self.assertIsNotNone(file.get("metrics"), "file metrics are missing")
+            scores = [report_object(row, "crap", "crap") for row in functions]
+            for metric, expected in (
+                ("crap", max(report_field(row, float, "value") for row in scores)),
+                ("complexity", sum(report_field(row, int, "measurement", "cc") for row in scores)),
+                ("coverage", min(report_field(row, float, "measurement", "coverage") for row in scores)),
+            ):
+                self.assertEqual(report_value(file, "metrics", metric),
+                                 {"status": "measured", "value": expected})
+        with self.subTest(node="module"):
+            self.assertIsNotNone(application.get("metrics"), "module metrics are missing")
+            counts = report_object(application, "finding_counts")
+            count = report_field(counts, int, "blocking") + report_field(counts, int, "baselined")
+            self.assertEqual(report_value(application, "metrics", "findings", "value"), count)
+            self.assertEqual(report_value(application, "metrics", "lines", "value"),
+                             report_value(application, "size", "lines"))
+            self.assertEqual(report_value(library, "metrics", "crap", "status"), "not applicable")
+            for module, spans in ((application, locations[:2]), (library, locations[2:])):
+                rows = report_rows(module, "findings", "module-graph", "items")
+                shared = [row for row in rows if row["finding"] == finding]
+                self.assertEqual(shared, [{"kind": "blocking", "finding": finding,
+                                          "locations": spans, "location": spans[0]}])
+        with self.subTest(node="folder"):
+            self.assertIsNotNone(application.get("tree"), "module tree is missing")
+            folder = report_rows(application, "tree")[0]
+            self.assertEqual((folder["kind"], folder["path"], folder["name"]),
+                             ("folder", "deep/chain/", "deep/chain/"))
+            self.assertEqual(report_rows(folder, "children"), [
+                {"kind": "file", "path": path, "name": path.rsplit("/", 1)[-1]}
+                for path in (first_path, second_path)
+            ])
+            self.assertEqual(report_value(folder, "finding_counts", "blocking"), 1)
+            self.assertEqual(report_value(folder, "metrics", "lines", "value"),
+                             sum(report_field(row, int, "lines") for row in files
+                                 if row["path"] in (first_path, second_path)))
 
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)

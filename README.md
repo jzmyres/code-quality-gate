@@ -877,6 +877,8 @@ complexity and coverage. The map reads measurement fields declared by each adapt
 messages are literal JSON strings.
 The snapshot carries `check_states`, `check_groups`, `check_findings`, and matching
 `findings` on each ranked row in a layer's worklist.
+It also carries `metrics` for modules, folders, files, and functions, `tree` and
+`findings` for each module, `finding_counts` for folders, and a `name` for each function.
 
 Each check's `findings` array supplies its finding total. A finding appears once per distinct
 file it names and once per function overlapping any of its spans in that file. Findings without

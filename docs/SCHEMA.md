@@ -1538,18 +1538,39 @@ satisfied. Remaining findings have kind `measurement`.
 | Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. A survey module with no source files selected for graph measurement reports an empty `modules` list. Otherwise, if `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
 | Module | `interface` | Required report-only object with `status: "measured"`, integer `entry_files`, and integer `files` from `measurement.module_interfaces`. The counts satisfy `0 <= entry_files <= files`. Derived modules, including all survey modules, report `status: "not measured"` with reason `no declared entry points` when module ownership is not declared. If the graph check did not run, a check map reports the run's reason. Older saved results with declared ownership and no width measurement report `no interface width in the saved result`. |
 | Module | `public_definitions` | Required report-only object with `status: "measured"` and an integer `count` of CRAP function rows with `public: true` when every function row in the module has a `public` flag. A module with no function rows reports zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. Survey counts source definitions by the language's public-name rule and reports `not measured` when a source has no public-name rule or the definitions could not be read. |
-| File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
+| Module, folder, or file | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file, folder, and module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
+| Module | `tree` | File and folder children in name order. A chain of folders with only one folder child is collapsed into a single entry. |
+| Folder or file tree entry | `kind` | `folder` or `file`. |
+| Folder or file tree entry | `path` | The repository-relative path. Folder paths end in `/`. |
+| Folder or file tree entry | `name` | The path relative to its parent, including any collapsed folder components. |
+| Folder | `children` | File and folder children in name order, using the same shape as `tree`. |
 | File | `path` | Literal path from the result. |
 | File | `class`, `lines`, `kind` | Class, line count and kind from the inventory row. In survey maps, `kind: "unmeasured"` and null `lines` mark the checkout policy and unreadable content. |
 | File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
 | Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
+| Function | `name` | The subject with the leading file path and `:` removed when present. |
 | File or function | `crap` | Object keyed by recorded check IDs whose adapters declare function measurements. A file whose policy class omits the check and all its functions have `status: "not applicable"` with reason `class CLASS does not take check CHECK`. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason, including when the file has no known policy class. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |
 | File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
 | File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
 | File | `hub` | `status: "measured"` with integer `cross_module_changes`, including for files without functions. An untouched file has zero when the measurement is available. Otherwise `status: "not measured"` and `reason` explain the missing history, hub evidence or ownership. |
-| File or function | `findings` | Object keyed by check ID. Each entry has `status: "measured"` and `items`. Each item contains `kind`, the original `finding`, all `locations` for the node and the first of those locations in `location`. Each location gives `path`, `start_line`, and `end_line`. A function receives each finding with at least one overlapping span once. A missing key means `not measured` for this overlay. |
+| Module, file, or function | `findings` | Object keyed by check ID. Each entry has `status: "measured"` and `items`. Each item contains `kind`, the original `finding`, all `locations` for the node and the first of those locations in `location`. Each location gives `path`, `start_line`, and `end_line`. A module receives each finding that touches one of its files once, with locations restricted to its files. A function receives each finding with at least one overlapping span once. A missing key means `not measured` for this overlay. |
 | File or function | `clone_groups`, `baseline_entries` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items include the finding fields above and `check`. |
+| Module, folder, file, or function | `metrics` | The seven summary overlays below. Each measured overlay has a numeric `value`. An unavailable overlay carries an input reason or names the missing input. |
+| `metrics` | `crap` | The maximum measured CRAP score over a function's CRAP overlays, a file's functions, or a module or folder's files. |
+| `metrics` | `complexity` | The maximum measured `cc` over a function's CRAP overlays, or the sum of measured values over a file's functions or a module or folder's files. |
+| `metrics` | `coverage` | The minimum measured coverage over a function's CRAP overlays, a file's functions, or a module or folder's files. |
+| `metrics` | `churn` | `revisions` from a file or function's `churn` overlay. For a module or folder, `not applicable` with reason `churn is measured per file and function`. |
+| `metrics` | `hotspot` | `score` from a file or function's `hotspot` overlay. Modules and folders sum the measured scores of their files. |
+| `metrics` | `findings` | The sum of blocking and baselined findings. Modules, folders, and files use `finding_counts`. Functions count their own `findings` items. |
+| `metrics` | `lines` | A function's inclusive span length, a file's inventory `lines`, a module's `size.lines`, or the sum of a folder's text file line counts. A folder with unavailable inventory reports a reason. |
+
+When a function or file has no measured CRAP, complexity, or coverage value for a metric,
+it uses the first applicable entry in its own `crap` overlay, or the first entry if they
+are all inapplicable. Module and folder rollups for CRAP, complexity, coverage, and
+hotspot omit inapplicable files. If all files are inapplicable, the overlay gives
+`not applicable` with a reason naming the node. If no eligible file has a value,
+the first eligible file supplies the unavailable reason.
 
 Paths, subjects and diagnostic text are literal strings. Locations use structured path and line
 fields from the result.

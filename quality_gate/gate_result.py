@@ -41,7 +41,12 @@ from .json_input import field as json_field
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
 from .map_derived import LocationRange as _LocationRange
 from .map_derived import MapFinding as _MapFinding
-from .map_derived import CheckOmission, CheckOmissions, CheckReports, PlanLayer, RankedMapRow, derive_map
+from .map_derived import MapFunction as _FunctionNode
+from .map_derived import MapNode as _Node
+from .map_derived import (
+    CheckOmission, MapChecks, MapFile, MapModule, PlanLayer, RankedMapRow, derive_map,
+    finding_counts, located_row, locations_by, node_finding_counts,
+)
 from .policy import (
     HYGIENE,
     INVENTORY,
@@ -102,7 +107,7 @@ _GRAPH_SOURCE_FIELD = "source"
 _COMPLEXITY_FIELD = "cc"
 OWNERS_FIELD = "owners"
 MODULE_INTERFACES_FIELD = "module_interfaces"
-_MODULE_INTERFACE_FIELD = "interface"
+_MODULE_INTERFACE_FIELD: Final = "interface"
 
 
 def change_cost_base(scope: CheckScope) -> str | None:
@@ -1816,7 +1821,12 @@ def _missing_measurement_reason(check: _MapCheck) -> str | None:
     return _check_reason(check) if _measurement_failed(check) else None
 
 
-def _omissions(checks: list[_MapCheck], layers: list[JsonObject]) -> CheckOmissions:
+class _CheckOmissions(TypedDict):
+    not_run: list[CheckOmission]
+    not_measured: list[CheckOmission]
+
+
+def _omissions(checks: list[_MapCheck], layers: list[JsonObject]) -> _CheckOmissions:
     return {
         "not_run": [_check_omission(check) for check in checks if check["execution"] == "not_run"]
         + _not_selected(checks, layers),
@@ -1835,7 +1845,6 @@ def _map_locations[Value](finding: Mapping[str, Value]) -> list[_LocationRange]:
 _BLOCKING = "blocking"
 _BASELINED = "baselined"
 _MEASUREMENT = "measurement"
-_FINDING_KINDS = (_BLOCKING, _BASELINED, _MEASUREMENT)
 _WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
 
 
@@ -1915,58 +1924,13 @@ def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
     return _MEASUREMENT
 
 
-def _located_row(row: _MapFinding, locations: list[_LocationRange]) -> _MapFinding:
-    return _MapFinding(finding=row["finding"], kind=row["kind"],
-                       location=locations[0], locations=locations)
-
-
-def _finding_counts(rows: Iterable[_MapFinding]) -> dict[str, int]:
-    counts = dict.fromkeys(_FINDING_KINDS, 0)
-    for row in rows:
-        counts[row["kind"]] += 1
-    return counts
-
-
-class _FindingOverlay(TypedDict):
-    status: str
-    items: list[_MapFinding]
-
-
-class _Node(TypedDict):
-    crap: dict[str, _Record]
-    findings: dict[str, _FindingOverlay]
-    clone_groups: NotRequired[_Record]
-    baseline_entries: NotRequired[_Record]
-    churn: NotRequired[_Record]
-    hotspot: NotRequired[_Record]
-
-
-class _FunctionNode(_Node):
-    subject: str
-    start_line: int
-    end_line: int
-
-
-_InventoryFields = TypedDict(
-    "_InventoryFields", {"class": str | None, "lines": int | None}, total=False,
-)
-
-
-class _FileNode(_Node, _InventoryFields):
-    path: str
-    kind: NotRequired[str]
-    functions: dict[tuple[int, int, str], _FunctionNode] | list[_FunctionNode]
-    finding_counts: NotRequired[dict[str, int]]
-    hub: NotRequired[_Record]
-
-
-def _file_functions(file: _FileNode) -> dict[tuple[int, int, str], _FunctionNode]:
+def _file_functions(file: MapFile) -> dict[tuple[int, int, str], _FunctionNode]:
     functions = file["functions"]
     assert isinstance(functions, dict)
     return functions
 
 
-def _file_node(files: dict[str, _FileNode], path: str) -> _FileNode:
+def _file_node(files: dict[str, MapFile], path: str) -> MapFile:
     _require(condition=isinstance(path, str), field="evidence path")
     return files.setdefault(path, {PATH_FIELD: path, "functions": {}, "crap": {}, "findings": {}})
 
@@ -2034,13 +1998,10 @@ def measure_worklist_churn(root: Path, revision: str | None, checks: Iterable[Ch
     return {"files": files, "errors": errors}
 
 
-def _attach_findings(files: dict[str, _FileNode], check: str, findings: list[_MapFinding]) -> None:
+def _attach_findings(files: dict[str, MapFile], check: str, findings: list[_MapFinding]) -> None:
     for row in findings:
-        by_path: dict[str, list[_LocationRange]] = defaultdict(list)
-        for location in row["locations"]:
-            by_path[location["path"]].append(location)
-        for path, locations in by_path.items():
-            _finding_rows(_file_node(files, path), check).append(_located_row(row, locations))
+        for path, locations in locations_by(row, lambda path: path).items():
+            _finding_rows(_file_node(files, path), check).append(located_row(row, locations))
 
 
 def _finding_rows(node: _Node, check: str) -> list[_MapFinding]:
@@ -2061,7 +2022,7 @@ def _validate_crap_row(row: _Record) -> None:
     _require(condition=type(row.get("public", False)) is bool, field="function public flag")
 
 
-def _function_node[Value](file: _FileNode, row: Mapping[str, Value]) -> _FunctionNode:
+def _function_node[Value](file: MapFile, row: Mapping[str, Value]) -> _FunctionNode:
     subject = _map_text(row, SUBJECT_FIELD)
     start, end = _map_integer(row, "start_line"), _map_integer(row, "end_line")
     _require(condition=0 < start <= end, field="function location")
@@ -2083,7 +2044,7 @@ def _map_graph_paths(check: _MapCheck) -> list[str]:
     return _map_list(paths, str, "measurement.modules")
 
 
-def _add_measured_paths(files: dict[str, _FileNode], check: _MapCheck) -> None:
+def _add_measured_paths(files: dict[str, MapFile], check: _MapCheck) -> None:
     for path in _map_graph_paths(check):
         _finding_rows(_file_node(files, path), check["id"])
     selection = mapping(check.get("selection", {}), "selection")
@@ -2133,16 +2094,12 @@ def _overlaps(location: _LocationRange, function: _FunctionNode) -> bool:
     return start <= function["end_line"] and end >= function["start_line"]
 
 
-def _function_findings(file: _FileNode, function: _FunctionNode) -> None:
+def _function_findings(file: MapFile, function: _FunctionNode) -> None:
     for check, overlay in file["findings"].items():
         for row in overlay["items"]:
             locations = [location for location in row["locations"] if _overlaps(location, function)]
             if locations:
-                _finding_rows(function, check).append(_located_row(row, locations))
-
-
-def _file_finding_counts(file: _FileNode) -> dict[str, int]:
-    return _finding_counts(row for overlay in file["findings"].values() for row in overlay["items"])
+                _finding_rows(function, check).append(located_row(row, locations))
 
 
 def _inapplicable_crap(
@@ -2156,14 +2113,14 @@ def _inapplicable_crap(
     }
 
 
-def _finish_files(files: dict[str, _FileNode], source: _MapInput) -> None:
+def _finish_files(files: dict[str, MapFile], source: _MapInput) -> None:
     missing = _unknown_crap(source.checks)
     adapters = {check["id"]: check["adapter"] for check in source.checks}
     classes = source.classes or {}
     for file in files.values():
         inapplicable = _inapplicable_crap(file.get("class"), classes, missing)
         file["crap"] = {**missing, **file["crap"], **inapplicable}
-        file["finding_counts"] = _file_finding_counts(file)
+        file["finding_counts"] = node_finding_counts(file)
         _node_overlays(file, adapters)
         by_span = _file_functions(file)
         functions = [by_span[span] for span in sorted(by_span)]
@@ -2203,7 +2160,7 @@ def _history_measurement(document: JsonObject) -> JsonObject:
     return report
 
 
-def _attach_history(files: dict[str, _FileNode], measurement: JsonObject) -> None:
+def _attach_history(files: dict[str, MapFile], measurement: JsonObject) -> None:
     if measurement["status"] == "not measured":
         return
     churn = mapping(measurement["files"], "history files")
@@ -2218,7 +2175,7 @@ def _attach_history(files: dict[str, _FileNode], measurement: JsonObject) -> Non
         node["churn"] = {**_churn_overlay(row), "stopped": row["stopped"]}
 
 
-def _attach_hubs(files: dict[str, _FileNode], history: JsonObject) -> None:
+def _attach_hubs(files: dict[str, MapFile], history: JsonObject) -> None:
     if history["status"] == "not measured":
         status = history
     else:
@@ -2252,7 +2209,7 @@ def _hotspot(churn: _Record, complexity: int | None) -> _Record:
     return {"status": "measured", "score": _map_integer(churn, _REVISIONS_FIELD) * complexity}
 
 
-def _finish_history(file: _FileNode, functions: list[_FunctionNode], history: JsonObject) -> None:
+def _finish_history(file: MapFile, functions: list[_FunctionNode], history: JsonObject) -> None:
     if history["status"] == "measured":
         file.setdefault("churn", _churn_overlay(dict.fromkeys(CHURN_FIELDS, 0)))
         missing = _map_missing("no function history in result for this node")
@@ -2397,9 +2354,9 @@ def _module_findings(
 
 
 def _module_files(
-    files: dict[str, _FileNode], source: _MapInput,
-) -> dict[str | None, list[_FileNode]]:
-    by_module: dict[str | None, list[_FileNode]] = defaultdict(list)
+    files: dict[str, MapFile], source: _MapInput,
+) -> dict[str | None, list[MapFile]]:
+    by_module: dict[str | None, list[MapFile]] = defaultdict(list)
     for path in sorted(files):
         by_module[source.owners.get(path)].append(files[path])
     if not by_module and source.ownership == _DERIVED_OWNERSHIP:
@@ -2407,7 +2364,7 @@ def _module_files(
     return by_module
 
 
-def _module_size(files: list[_FileNode]) -> _Record:
+def _module_size(files: list[MapFile]) -> _Record:
     text_lines = [_map_integer(file, "lines") for file in files if file.get(KIND_FIELD) == "text"]
     return {
         "status": "measured", "files": len(files), "text_files": len(text_lines), "lines": sum(text_lines),
@@ -2445,12 +2402,12 @@ def _map_module_interfaces(source: _MapInput) -> tuple[dict[str, _Record], _Reco
 
 
 def _map_modules(
-    files: dict[str, _FileNode],
+    files: dict[str, MapFile],
     findings: dict[str, list[_MapFinding]],
     source: _MapInput,
     edges: _ModuleGraphEdges,
     definitions: Mapping[str | None, _Record],
-) -> list[_Record]:
+) -> list[MapModule]:
     by_module, debt = _module_findings(source.owners, findings, source.layers)
     incoming = _incoming_modules(edges, source.owners) if isinstance(edges, list) else {}
     by_name = _module_files(files, source)
@@ -2458,14 +2415,14 @@ def _map_modules(
     interfaces, missing_interface = _map_module_interfaces(source)
     return [
         {
-            NAME_FIELD: name if name is not None else "unassigned",
+            "name": name if name is not None else "unassigned",
             "ownership": source.ownership.copy(),
             "layer_debt": {"status": "measured", "counts": dict(debt[name])},
             "size": _module_size(by_name[name]),
             _MODULE_INTERFACE_FIELD: interfaces.get(name or "", missing_interface).copy(),
             "fan_in": _module_fan_in(name, edges, incoming, definitions, survey=source.survey),
             "public_definitions": definitions.get(name, {"status": "measured", "count": 0}),
-            "finding_counts": _finding_counts(by_module[name]),
+            "finding_counts": finding_counts(by_module[name]),
             "files": by_name[name],
         }
         for name in names
@@ -2508,7 +2465,7 @@ def _inventory_lines(row: JsonObject, path: str, kind: str) -> int | None:
 
 
 def _attach_inventory(
-    files: dict[str, _FileNode], inventory: list[JsonObject], *, survey: bool,
+    files: dict[str, MapFile], inventory: list[JsonObject], *, survey: bool,
 ) -> None:
     kinds = {"text", "binary", "gitlink", "not_regular"}
     if survey:
@@ -2529,8 +2486,8 @@ def _attach_inventory(
 def _map_tree(
     source: _MapInput, findings: dict[str, list[_MapFinding]], edges: _ModuleGraphEdges,
     survey_definitions: Mapping[str, int | None] | None,
-) -> list[_Record]:
-    files: dict[str, _FileNode] = {}
+) -> list[MapModule]:
+    files: dict[str, MapFile] = {}
     function_rows: dict[str | None, list[tuple[str, _Record]]] = defaultdict(list)
     owners = source.owners
     for path in [*source.changed_paths, *owners]:
@@ -2549,7 +2506,7 @@ def _map_tree(
 
 
 def _attach_function_measurements(
-    files: dict[str, _FileNode], check: _MapCheck, owners: Mapping[str, str],
+    files: dict[str, MapFile], check: _MapCheck, owners: Mapping[str, str],
     function_rows: dict[str | None, list[tuple[str, _Record]]],
 ) -> None:
     key = check["id"]
@@ -2818,7 +2775,7 @@ class _PlanEvidence:
 
 def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _PlanEvidence) -> list[_Record]:
     entries = []
-    empty_counts = dict.fromkeys(_FINDING_KINDS, 0)
+    empty_counts = finding_counts(())
     for identifier in identifiers:
         counts = evidence.counts.get(identifier, empty_counts)
         reasons = _plan_reasons(identifier, evidence.checks.get(identifier), counts, layer)
@@ -2872,7 +2829,7 @@ def _map_plan(source: _MapInput, findings: dict[str, list[_MapFinding]]) -> _Map
     checks = {row["id"]: row for row in source.checks}
     evidence = _PlanEvidence(
         checks=checks,
-        counts={identifier: _finding_counts(rows) for identifier, rows in findings.items()},
+        counts={identifier: finding_counts(rows) for identifier, rows in findings.items()},
         ranked={identifier: _plan_rankings(check, findings[identifier], churn)
                 for identifier, check in checks.items()},
     )
@@ -2888,13 +2845,14 @@ def _map_finding_summary(findings: dict[str, list[_MapFinding]]) -> _Record:
     totals: dict[str, dict[str, int]] = {}
     unlocated: list[_Record] = []
     for check, rows in findings.items():
-        totals[check] = {"total": len(rows), **_finding_counts(rows)}
+        totals[check] = {"total": len(rows), **finding_counts(rows)}
         unlocated.extend({"check": check, **row} for row in rows if not row["locations"])
     return {"finding_totals": totals, "unlocated_findings": unlocated}
 
 
-def _map_check_reports(checks: list[_MapCheck]) -> CheckReports:
+def _map_check_reports(checks: list[_MapCheck], layers: list[JsonObject]) -> MapChecks:
     return {
+        **_omissions(checks, layers),
         "failed_checks": [check["id"] for check in checks if not check["satisfied"]],
         "checks": [_check_summary(check) for check in checks],
     }
@@ -2921,15 +2879,13 @@ def _project_map(
     edges = _map_edges(checks, history)
     if survey_definitions is not None and not survey_definitions:
         edges["module_graph_edges"] = []
-    omissions = _omissions(checks, layers)
-    reports = _map_check_reports(checks)
+    reports = _map_check_reports(checks, layers)
     plan = _map_plan(parsed, findings)
     snapshot: _Record = {
         SCHEMA_FIELD: "repo-map/1",
         "survey": survey_definitions is not None,
         **parsed.run,
         "classes": _map_class_overlay(parsed),
-        **omissions,
         **reports,
         **_map_finding_summary(findings),
         "unresolved_edges": _unresolved(checks),
@@ -2942,9 +2898,10 @@ def _project_map(
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
         **edges,
         "hotspot_formula": dict(HOTSPOT_FORMULA),
-        "modules": _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions),
     }
-    snapshot.update(derive_map(reports, omissions, layers, plan["layers"], findings))
+    modules = _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions)
+    snapshot["modules"] = modules
+    snapshot.update(derive_map(reports, layers, plan["layers"], findings, modules))
     return snapshot
 
 
