@@ -1129,6 +1129,10 @@ Notes:
   reports the judged commit and its source.
 * A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
   with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets).
+  Coverage defaults to `coverage = "line"`. Set `coverage = "branch"` to score untaken branches
+  in the dependent Python CRAP check. The tests result reports the coverage mode and the cores used,
+  or gives a reason when the core registry cannot be read. Python CRAP baselines use
+  `python-lines/1` for line coverage and `python-lines-branches/1` for branch coverage.
   Test-cost confirmation runs a single pytest node ID in a fresh process without xdist workers.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline

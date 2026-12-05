@@ -57,7 +57,7 @@ expands in place to a prefix that starts the current interpreter under coverage:
 `covrun.py`, a fresh data directory, the source root, the pinned coverage install, that install's
 version and payload digest from the effective tool lock, the gate-owned coverage configuration path,
 and the registry directory. The adapter writes and every child uses one
-gate-owned coverage configuration (line mode, `branch = False`, `sigterm = true`, `source` the
+gate-owned coverage configuration (`branch` from the policy, `sigterm = true`, `source` the
 repository root, `exclude_lines` exactly `#[ \t]*pragma:[ \t]*no cover`) for collection,
 combination and analysis. Coverage matches that expression against the whole source text, so the
 pattern's whitespace never crosses a line break; because the match is not limited to Python
@@ -80,6 +80,13 @@ runner with a measured script that reports every `quality_gate` module in its `s
 one parses `covrun.py` for a `quality_gate` import. With `--policy-from`, the version and payload
 digest are the authorized effective lock's, so the parent and the coverage runner agree on an
 authorized coverage upgrade.
+
+`coverage = "line"` is the default. With `coverage = "branch"`, the suite also measures arcs.
+Both modes request the sysmon core and let coverage choose the tracer for the interpreter and
+requested mode. The result always reports `measurement.coverage_mode` from policy and lists the
+actual tracers in `measurement.coverage_cores`. If the registry cannot be read, the cores are null
+and `measurement.coverage_cores_reason` names the affected path and the cause. A missing dataset
+is reported by path. A branch dataset without arcs fails and names the interpreter and coverage core.
 
 When `run` starts with `{python}` immediately followed by this gate installation's
 `test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh

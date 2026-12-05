@@ -116,6 +116,74 @@ class PythonCrapTests(FixtureCase):
             findings[row["subject"]] = row
         return findings
 
+    def test_branch_mode_scores_an_untaken_branch_above_line_mode(self) -> None:
+        self.add_file(
+            "pkg/choice.py", "def choose(flag):\n    if flag:\n        flag = True\n    return int(flag)\n",
+        )
+        self.add_tests(
+            "    def test_choice(self):\n"
+            "        from pkg.choice import choose\n"
+            "        self.assertEqual(choose(True), 1)\n"
+        )
+        config = crap_config(threshold=2)
+        self.write_config(config)
+        line_result, _, line = self.run_crap()
+        self.assertEqual(line_result.returncode, 0, output(line_result))
+        self.write_config(config.replace('[checks.tests]', '[checks.tests]\ncoverage = "branch"'))
+        self.add_file(
+            "quality-gate-crap.toml",
+            baseline_text([], check="crap", metric_version="python-lines-branches/1"),
+        )
+        _, document, branch = self.run_crap()
+        tests = self.check_by_id(document, "tests")
+        self.assertEqual(tests["outcome"], "pass", tests.get("reason"))
+        self.assertEqual(line["metric_version"], "python-lines/1")
+        self.assertEqual(branch["metric_version"], "python-lines-branches/1")
+        subject = "pkg/choice.py:choose"
+        self.assertEqual(self.findings(line)[subject]["value"], 2.0)
+        self.assertEqual(self.findings(branch)[subject]["value"], 2.5)
+        self.assertEqual(branch["outcome"], "fail")
+
+    def test_line_mode_is_the_default_and_ignores_arcs(self) -> None:
+        self.add_file(
+            "pkg/choice.py", "def choose(flag):\n    if flag:\n        flag = True\n    return int(flag)\n",
+        )
+        self.add_tests(
+            "    def test_choice(self):\n"
+            "        from pkg.choice import choose\n"
+            "        self.assertEqual(choose(True), 1)\n"
+        )
+        _, default, default_crap = self.run_crap()
+        self.assertEqual(
+            report_value(self.check_by_id(default, "tests"), "measurement", "coverage_mode"), "line"
+        )
+        self.write_config(crap_config().replace('[checks.tests]', '[checks.tests]\ncoverage = "line"'))
+        result, _, explicit_crap = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self.findings(default_crap), self.findings(explicit_crap))
+        measurement = self.findings(default_crap)["pkg/choice.py:choose"]["measurement"]
+        self.assertNotIn("branches", measurement)
+
+    def test_crap_rejects_a_baseline_from_the_other_coverage_mode(self) -> None:
+        self.add_file("pkg/one.py", "def one():\n    return 1\n")
+        self.add_default_test()
+        config = crap_config()
+        for mode, expected, actual in (
+            ("branch", "python-lines-branches/1", "python-lines/1"),
+            ("line", "python-lines/1", "python-lines-branches/1"),
+        ):
+            with self.subTest(mode=mode):
+                self.add_file(
+                    "quality-gate-crap.toml",
+                    baseline_text([], check="crap", metric_version=actual),
+                )
+                self.write_config(config.replace(
+                    "[checks.tests]", f'[checks.tests]\ncoverage = "{mode}"'
+                ))
+                result, _ = self.run_json(env=self.default_tool_env())
+                self.assertIn(f"metric_version: expected '{expected}'", result.stderr)
+                self.assertIn(f"got '{actual}'", result.stderr)
+
     def test_evidence_is_removed_with_the_run_directory(self) -> None:
         self.add_file("pkg/one.py", "def one():\n    return 1\n")
         self.add_tests("    def test_one(self):\n        from pkg.one import one\n"

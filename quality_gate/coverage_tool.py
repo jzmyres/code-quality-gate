@@ -11,6 +11,7 @@ import errno
 import os
 import stat
 import sys
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -33,7 +34,7 @@ _COVERAGE_FILE_KINDS = {
 }
 
 
-def coverage_config_text(root: Path) -> str:
+def coverage_config_text(root: Path, *, branch: bool = False) -> str:
     """The one gate-owned coverage configuration for collection and analysis.
 
     Coverage splits at commas and line feeds, substitutes variables and
@@ -51,7 +52,7 @@ def coverage_config_text(root: Path) -> str:
             )
     return (
         "[run]\n"
-        "branch = False\n"
+        f"branch = {branch}\n"
         "sigterm = true\n"
         f"source =\n    {source}\n"
         "[report]\n"
@@ -142,12 +143,12 @@ def coverage_config_problem(data_dir: Path, settings: str) -> str | None:
     return None
 
 
-def write_coverage_config(data_dir: Path, root: Path) -> Path:
-    """Write canonical line-coverage settings and return the settings used for analysis."""
+def write_coverage_config(data_dir: Path, root: Path, *, branch: bool = False) -> Path:
+    """Write the gate-owned settings and return their path."""
     path = coverage_config_path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(coverage_config_text(root), encoding="utf-8")
+        path.write_text(coverage_config_text(root, branch=branch), encoding="utf-8")
     except OSError as error:
         raise GateError(
             f"cannot write coverage configuration at {path}: {error}"
@@ -198,15 +199,38 @@ def _registry_dataset(path: Path, fields: JsonObject) -> str:
     return dataset
 
 
-def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
+def _registry_text(path: Path, fields: JsonObject, key: str) -> str:
+    value = fields.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise UnsupportedError(
+            f"coverage registry record {path}: expected a non-empty {key}, got {value!r}"
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class _Dataset:
+    invocation: str
+    program: str
+    path: Path
+    interpreter: str
+    core: str
+
+
+def _registered_datasets(data_dir: Path) -> list[_Dataset]:
     """Every dataset a registered invocation will write."""
     directory = registry_dir(data_dir)
-    records = sorted(directory.glob("*.json"))
+    try:
+        records = sorted(path for path in directory.iterdir() if path.suffix == ".json")
+    except FileNotFoundError:
+        records = []
+    except OSError as error:
+        raise UnsupportedError(f"coverage registry {directory} is unreadable: {error}") from error
     if not records:
         raise UnsupportedError(
             f"no coverage invocation registered in {directory}"
         )
-    datasets: list[tuple[str, str, Path]] = []
+    datasets: list[_Dataset] = []
     for record in records:
         try:
             document = load_json(record.read_text(encoding="utf-8"))
@@ -214,25 +238,48 @@ def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
             raise UnsupportedError(
                 f"coverage registry record {record} is unreadable: {error}"
             ) from error
-        fields = document if isinstance(document, dict) else {}
-        dataset = _registry_dataset(record, fields)
-        datasets.append((record.stem, str(fields.get("program", "")), data_dir / dataset))
+        if not isinstance(document, dict):
+            raise UnsupportedError(
+                f"coverage registry record {record}: expected a JSON object, got {document!r}"
+            )
+        dataset = _registry_dataset(record, document)
+        datasets.append(_Dataset(
+            record.stem, _registry_text(record, document, "program"), data_dir / dataset,
+            _registry_text(record, document, "interpreter"), _registry_text(record, document, "core"),
+        ))
     return datasets
 
 
-def _check_datasets(datasets: list[tuple[str, str, Path]]) -> None:
+def _dataset_cores(datasets: list[_Dataset]) -> tuple[str, ...]:
+    return tuple(sorted({dataset.core for dataset in datasets}))
+
+
+def reported_coverage_cores(data_dir: Path) -> tuple[str, ...]:
+    """Read tracer names even when failing tests prevent coverage combination."""
+    return _dataset_cores(_registered_datasets(data_dir))
+
+
+def _check_datasets(datasets: list[_Dataset], *, branch: bool) -> None:
     coverage = import_coverage()
-    for invocation, program, path in datasets:
+    for dataset in datasets:
+        path = dataset.path
+        subject = f"coverage invocation {dataset.invocation} ({dataset.program})"
         if not path.is_file():
             raise UnsupportedError(
-                f"coverage invocation {invocation} ({program}) dataset "
+                f"{subject} dataset "
                 f"{path} is missing"
             )
         try:
-            coverage.CoverageData(str(path)).read()
+            measured = coverage.CoverageData(str(path))
+            measured.read()
+            if branch and not measured.has_arcs():
+                raise GateError(
+                    f"{subject} produced no branch data with {dataset.interpreter} "
+                    f"and coverage core {dataset.core}: {path}"
+                )
         except coverage.CoverageException as error:
             raise UnsupportedError(
-                f"coverage invocation {invocation} ({program}) dataset "
+                f"{subject} dataset "
                 f"{path} is corrupt: {error}"
             ) from error
 
@@ -241,10 +288,13 @@ def combine_coverage(
     data_dir: Path,
     combined_file: Path,
     settings: str,
-) -> None:
-    """Combine every registered dataset under DATA_DIR into COMBINED_FILE."""
+    *,
+    branch: bool = False,
+) -> tuple[str, ...]:
+    """Combine the run's datasets and report the cores that produced them."""
     coverage = import_coverage()
-    _check_datasets(_registered_datasets(data_dir))
+    datasets = _registered_datasets(data_dir)
+    _check_datasets(datasets, branch=branch)
     combined_file.parent.mkdir(parents=True, exist_ok=True)
     cover = coverage.Coverage(
         config_file=coverage_config_data(settings, combined_file)
@@ -256,3 +306,4 @@ def combine_coverage(
         raise GateError(
             f"cannot combine coverage data from {data_dir}: {error}"
         ) from error
+    return _dataset_cores(datasets)

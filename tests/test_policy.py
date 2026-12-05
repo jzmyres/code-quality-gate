@@ -577,6 +577,18 @@ allowed_dependencies = []
             "a string",
         )
 
+    def test_coverage_key_rejects_an_unknown_mode(self) -> None:
+        self.config_error(
+            BASE_CONFIG + '\n[checks.tests]\nadapter = "python_tests"\ntier = 1\n'
+            'enforcement = "enforced"\n'
+            'run = ["{python}", "-m", "unittest", "discover"]\n'
+            "tests_pattern = 'Ran (\\d+) tests'\n"
+            'coverage = "arcs"\n',
+            "checks.tests.coverage",
+            "'arcs'",
+            "'line' or 'branch'",
+        )
+
     def test_python_tests_rejects_workers_as_an_unknown_key(self) -> None:
         self.config_error(
             BASE_CONFIG
