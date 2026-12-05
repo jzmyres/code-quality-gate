@@ -139,6 +139,17 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         return result.stdout.splitlines()
 
+    def test_outline_prints_no_graph_line_and_counts_one_file(self) -> None:
+        path, _ = self.outline_snapshot("--only", "tree")
+        lines = self.outline_lines(path)
+
+        with self.subTest(section="Structure"):
+            self.assertEqual([line for line in lines if "graphical frame" in line], [])
+            self.assertEqual(lines[lines.index("2 Structure") + 1], "  Rows")
+        with self.subTest(module="tests"):
+            row = next(line for line in lines if line.startswith("  tests  ("))
+            self.assertIn("(1 file)", row)
+
     def test_outline_prints_the_open_map_and_opens_nodes_to_a_depth(self) -> None:
         path = self.base / "outline.json"
         result = self.run_qg("check", "--full", "--map", str(path), env=self.default_tool_env())
@@ -203,7 +214,9 @@ class RepoMapTests(FixtureCase):
         shared = pair["shared_revisions"]
         self.assertIn(f"    {degree:>6}  {shared:4} shared  {pair['left']} ↔ {pair['right']}", structure)
         for listed_module in report_rows(snapshot, "modules"):
-            prefix = f"  {listed_module['name']}  ({len(report_rows(listed_module, 'files'))} files)"
+            file_count = len(report_rows(listed_module, "files"))
+            files = "file" if file_count == 1 else "files"
+            prefix = f"  {listed_module['name']}  ({file_count} {files})"
             row, = [line for line in lines if line.startswith(prefix)]
             for label in ("CRAP", "Complexity", "Coverage", "Churn", "Hotspot", "Find", "Lines"):
                 self.assertIn(f"  {label} ", row)

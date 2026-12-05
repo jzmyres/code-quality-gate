@@ -511,7 +511,7 @@ def _module_size(module: _Data) -> tuple[int | None, int | None]:
 def _module(view: _View, module: _Data, snapshot: _Data, *, addressed: bool = False) -> None:
     name = module.get("name").text()
     files, _ = _module_size(module)
-    title = f"{name}  ({_number(files)} files)"
+    title = f"{name}  ({_count(files, 'file')})"
     body = view.row(_heading(title, module), opened=addressed)
     body.line(f"Uses  {_relations(module.get('uses'), _MODULES, 'module')}")
     body.line(f"Used by  {_relations(module.get('used_by'), _MODULES, 'module')}")
@@ -772,7 +772,6 @@ def _coupling(view: _View, record: _Data) -> None:
 
 
 def _structure(view: _View, snapshot: _Data) -> None:
-    view.line("Graph needs a graphical frame")
     _rows(view, snapshot.get(_MODULE_ROWS), _index(snapshot.get(_MODULES), "name"))
     _coupling(view, snapshot.get(_COUPLING))
     _evidence(view, "Clone groups", snapshot.get(_CLONE_GROUPS))
