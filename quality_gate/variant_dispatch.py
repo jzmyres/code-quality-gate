@@ -25,8 +25,10 @@ from typing import Final
 from . import languages, module_graph, policy, python_lang, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, LanguageRegistry
 from .files import (
+    Diff,
     DiffBase,
     diff_base,
+    diff_lines,
     is_python_program,
     partition_languages,
     select_files,
@@ -73,8 +75,6 @@ from .shape import (
     SCOPES,
     SECOND_FIELD,
     TREE_SCOPE,
-    Diff,
-    diff_lines,
     touched,
 )
 
@@ -467,7 +467,7 @@ def _measure(
         base = diff_base(
             context.root, spec.base, resolved=context.base_override
         )
-        diff = diff_lines(context.root, base.commit)
+        diff = diff_lines(context.root, base.commit, resolved=context.base_override)
     selected, _names = select_files(
         context.config, context.check, context.files, context.classes
     )

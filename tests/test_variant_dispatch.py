@@ -24,13 +24,12 @@ from support_json import report_object, report_rows
 
 from quality_gate import adapters, elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import load_config
-from quality_gate.files import DiffBase
+from quality_gate.files import Diff, DiffBase
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import JsonObject
 from quality_gate.languages import shape_suites as _shape_suites
 from quality_gate.module_graph import ImportBinding
 from quality_gate.runner import RunResult
-from quality_gate.shape import Diff
 from quality_gate.shell_syntax import GRAPH_SHELL_PARSER
 from quality_gate.variant_dispatch import _variant_driver
 

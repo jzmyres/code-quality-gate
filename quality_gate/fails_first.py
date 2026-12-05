@@ -14,16 +14,16 @@ from typing import Final, Literal, NotRequired, TypedDict
 
 from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor, PreflightPart
 from .files import (
+    CachedCandidateTests,
     DiffBaseOverride,
     GitExecution,
     MeasurementUnavailableError,
-    changed_paths,
     compare_hidden_paths,
     enumerate_entries,
     matching_rules,
     path_stamp,
-    untracked_files,
     worktree_blob,
+    worktree_changes,
 )
 from .files import (
     run_git as run_git,
@@ -643,8 +643,29 @@ def _candidate_evidence(suite: _Suite, root: Path) -> SuiteEvidence:
     return evidence
 
 
+def _cached_candidate_evidence(
+    suite: _Suite, root: Path, cache: dict[str, CachedCandidateTests | GateError] | None,
+) -> SuiteEvidence:
+    if cache is not None and suite.name in cache:
+        cached = cache[suite.name]
+        if isinstance(cached, GateError):
+            raise cached
+        assert isinstance(cached, SuiteEvidence)
+        return cached
+    try:
+        evidence = _candidate_evidence(suite, root)
+    except GateError as error:
+        if cache is not None:
+            cache[suite.name] = error
+        raise
+    if cache is not None:
+        cache[suite.name] = evidence
+    return evidence
+
+
 def _discover_changed(
     root: Path, candidate: list[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
+    *, candidate_cache: dict[str, CachedCandidateTests | GateError] | None = None,
 ) -> _DiscoveredChanges:
     groups = []
     seen: dict[str, set[str]] = {}
@@ -652,7 +673,7 @@ def _discover_changed(
     counts: Counter[_TestKind] = Counter()
     for suite in candidate:
         adapter = suite.adapter
-        candidate_evidence = _candidate_evidence(suite, root)
+        candidate_evidence = _cached_candidate_evidence(suite, root, candidate_cache)
         seen_ids = seen.setdefault(adapter, set())
         tests, setup = _changed_tests(candidate_evidence, historic.seen.get(adapter, {}), seen_ids)
         changed_ids = changed.setdefault(adapter, set())
@@ -765,25 +786,50 @@ def _discovery_suites(
     return _SuitePolicy({suite.adapter: drivers[suite.adapter] for suite in suites}), suites
 
 
-def discover_changed_tests(
-    context: AdapterContext, base: Path | str, *, names: tuple[str, ...] | None = None,
-    evidence: _Evidence | None = None,
-) -> _DiscoveredChanges:
-    """Classify new, assertion-altered and setup-changed native IDs by suite adapter."""
+def _base_discovery(
+    context: AdapterContext,
+    policy: _SuitePolicy,
+    suites: list[_Suite],
+    base: Path | str,
+    commit: str | None,
+) -> _HistoricDiscovery:
+    changes = context.base_override.changes if context.base_override is not None else None
+    key = (commit, tuple(sorted({suite.adapter for suite in suites}))) if commit is not None else None
+    if changes is not None and key is not None and key in changes.base_tests:
+        cached = changes.base_tests[key]
+        assert isinstance(cached, _HistoricDiscovery)
+        return cached
     if isinstance(base, str):
         with temporary_directory(prefix="qg-test-cost-base-") as directory:
             checkout = Path(directory) / "repo"
             _checkout(context.root, base, checkout)
-            return discover_changed_tests(context, checkout, names=names, evidence=evidence)
+            path = checkout / context.config.path.name
+            historic = policy.discover_base(path, _base_policy(path))
+    else:
+        path = base / context.config.path.name
+        historic = policy.discover_base(path, _base_policy(path))
+    if changes is not None and key is not None:
+        changes.base_tests[key] = historic
+    return historic
+
+
+def discover_changed_tests(
+    context: AdapterContext, base: Path | str, *, names: tuple[str, ...] | None = None,
+    evidence: _Evidence | None = None, commit: str | None = None,
+) -> _DiscoveredChanges:
+    """Classify new, assertion-altered and setup-changed native IDs by suite adapter."""
+    resolved_commit = base if isinstance(base, str) else commit
     policy, suites = _discovery_suites(context, names)
-    path = base / context.config.path.name
-    historic = policy.discover_base(path, _base_policy(path))
+    historic = _base_discovery(context, policy, suites, base, resolved_commit)
     if evidence is None:
         if historic.errors:
             raise MeasurementUnavailableError("; ".join(historic.errors))
         evidence = _Evidence()
     evidence.errors.extend(historic.errors)
-    return _discover_changed(context.root, suites, historic, evidence)
+    candidate_cache = context.base_override.changes.candidate_tests if context.base_override is not None else None
+    return _discover_changed(
+        context.root, suites, historic, evidence, candidate_cache=candidate_cache,
+    )
 
 
 def _measure(context: AdapterContext, sha: str, suites: list[_Suite]) -> _Evidence:
@@ -802,10 +848,9 @@ def _measure(context: AdapterContext, sha: str, suites: list[_Suite]) -> _Eviden
             raw = _base_policy(policy_path)
             historic_rules = parse_rules(raw, policy_path)
             operation = "fails-first changed files"
-            paths = changed_paths(context.root, sha, operation)
-            paths.update(untracked_files(context.root, operation))
+            paths = set(worktree_changes(context.root, sha, operation, resolved=context.base_override))
             evidence.test_only = _test_only_change(context, paths, spec.test_classes, historic_rules)
-            groups = discover_changed_tests(context, base, evidence=evidence).groups
+            groups = discover_changed_tests(context, base, evidence=evidence, commit=sha).groups
             if evidence.requires_replay():
                 if evidence.preserving:
                     tests = _classified_test_paths(context, paths, historic_rules, spec.test_classes)

@@ -533,6 +533,6 @@ ADAPTER = AdapterDescriptor(
     _run_comments,
     runs_suite=False,
     measures="tree",
-    preflight=PreflightPart.WHOLE,
+    preflight=PreflightPart.SCOPED,
     layer=policy.DETAIL_LAYER,
 )

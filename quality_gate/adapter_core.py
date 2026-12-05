@@ -43,11 +43,11 @@ from .policy import (
 )
 from .runner import mark_step
 
-
 class PreflightPart(StrEnum):
     """Classify how an adapter participates in a preflight check."""
 
     WHOLE = "whole"
+    SCOPED = "scoped"
     NOT_COVERED = "not_covered"
 
 
@@ -138,7 +138,7 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     if descriptor.measures not in ("tree", "history"):
         raise ValueError(f"{label}: measures must be 'tree' or 'history'")
     if descriptor.preflight not in PreflightPart:
-        raise ValueError(f"{label}: preflight must be 'whole' or 'not_covered'")
+        raise ValueError(f"{label}: preflight must be 'whole', 'scoped' or 'not_covered'")
     if (
         descriptor.runs_suite
         or descriptor.requires_tests

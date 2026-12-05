@@ -727,15 +727,18 @@ Top-level keys:
   sorted by file and line, and `graph_evaluated`, a boolean that is `false` when a whole-tree
   protected-input trigger widens the preflight before dependency graph extraction, leaving
   `dependent`, `owning_tests`, and `always_affected` empty). `affected_files` is the sorted union
-  of those file lists and the paths in `always_affected`. Also holds `checks` (mapping each covered check id to `{part, measured}`),
-  `not_covered` (array of `{id, reason}` objects for configured checks that did not run or were
-  skipped because inventory failed, or `[]`), `widened` (boolean), and `widened_reason` (string or
-  null). `gate_commit` is the gate checkout commit (the same value as `gate_version`, including its
-  unknown value for installs without a checkout). `tools_lock_sha256` is the SHA-256 hex digest of
-  the effective `tools.lock.toml` bytes. A changed protected input widens the measurement and names
-  the path in `widened_reason` (noting when a path is the gate's own root inside the evaluated
-  repository, equal to or under that root whether checked-in files or a submodule gitlink; a gate
-  outside the repository adds no path).
+  of those file lists and the paths in `always_affected`. Also holds `checks` (mapping each covered
+  check id to `{part, measured}`), `not_covered` (array of `{id, reason}` objects for configured
+  checks that did not run or were skipped because inventory failed, or `[]`), `widened` (boolean),
+  and `widened_reason` (string or null). `gate_commit` is the gate checkout commit (the same value
+  as `gate_version`, including its unknown value for installs without a checkout).
+  `tools_lock_sha256` is the SHA-256 hex digest of the effective `tools.lock.toml` bytes.
+  A check's `part` is `scoped` or `whole`. Its `measured` value is `affected` when a scoped check
+  measures its policy selection intersected with `affected_files`, and `tree` when it uses its full
+  policy selection. Whole checks and covered checks in a widened preflight report `tree`.
+  A changed protected input widens the measurement and names the path in `widened_reason` (noting
+  when a path is the gate's own root inside the evaluated repository, equal to or under that root
+  whether checked-in files or a submodule gitlink; a gate outside the repository adds no path).
   The flag requires `--diff-base` and excludes `--base`, `--full`, `--only`, `--prune` and `--record`.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,

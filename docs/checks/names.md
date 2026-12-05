@@ -58,3 +58,5 @@ The batch reader inspects the source without evaluating it.
 
 The first violation fails the check. A reader error also fails and names the
 file. Shell has no driver and reports `bash: names not measured`.
+
+Preflight checks names in the affected files selected by policy.

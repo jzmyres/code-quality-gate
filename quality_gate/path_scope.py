@@ -10,9 +10,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import policy, shape
+from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, adapter_selection
-from .files import DiffBaseOverride, read_regular
+from .files import Diff, DiffBaseOverride, diff_lines, read_regular
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
 from .policy import ConfigError, GateError, ParsedSpec, RawTable, optional_string_list
 from .ratchet import Location
@@ -83,7 +83,7 @@ def _file_findings(
 
 
 def _findings(
-    context: AdapterContext, selected: list[str], test_classes: frozenset[str], diff: shape.Diff | None,
+    context: AdapterContext, selected: list[str], test_classes: frozenset[str], diff: Diff | None,
 ) -> Iterator[RawTable]:
     root = context.root.resolve()
     for relative in selected:
@@ -103,7 +103,7 @@ def _measure(context: AdapterContext, selected: list[str], test_classes: frozens
     choice = context.base_override or DiffBaseOverride()
     if choice.error is not None:
         raise choice.error
-    diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)
+    diff = None if choice.base is None else diff_lines(context.root, choice.base.commit, resolved=choice)
     return list(_findings(context, selected, test_classes, diff))
 
 

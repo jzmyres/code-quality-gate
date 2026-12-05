@@ -68,3 +68,6 @@ exact native ID, for example `test_parser.ParserTests.test_empty` for unittest,
 for the second example in a doctest text file. Use one trailer per exempt
 test. The report names the test and the exempting commit. The check is
 enforced and has no debt layer or baseline.
+
+The check shares the gate's worktree-change selection and remains outside preflight
+coverage because it replays tests.

@@ -162,3 +162,6 @@ with `status = "not measured"` and a reason.
 `measurement.confirmation` gives four counts. `candidates` counts changed tests over their
 in-run limit. `rerun` counts tests re-run alone. `confirmed` counts re-runs that confirmed a
 violation. `not_measured` counts candidates for which the alone cost could not be judged.
+
+Changed-test costs use the same native test-ID comparison as the fails-first check.
+Preflight does not measure test cost because it requires suite evidence.

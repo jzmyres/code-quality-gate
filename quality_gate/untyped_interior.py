@@ -176,6 +176,6 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     measures="tree",
-    preflight=PreflightPart.WHOLE,
+    preflight=PreflightPart.SCOPED,
     layer=policy.INTERFACE_LAYER,
 )

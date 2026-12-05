@@ -20,10 +20,9 @@ from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDes
 from .files import (
     DiffBase,
     diff_base,
-    live_diff_paths,
+    live_source_changes,
     read_regular,
     select_files,
-    untracked_files,
 )
 from .gate_result import (
     PATH_FIELD,
@@ -278,13 +277,6 @@ def _domain_subjects(files: list[str], unscanned: set[str]) -> list[str]:
     return subjects
 
 
-def _changed_files(root: Path, spec: _SourceCharsSpec, base: DiffBase) -> list[str]:
-    names = live_diff_paths(root, base.commit, "source-character change selection", include_deleted=False)
-    if spec.include_untracked:
-        names.extend(untracked_files(root))
-    return list(dict.fromkeys(names))
-
-
 def _source_chars_measurement(
     context: AdapterContext,
 ) -> tuple[list[str], list[Finding], DiffBase | None]:
@@ -300,7 +292,10 @@ def _source_chars_measurement(
             context.root, spec.base,
             resolved=context.base_override,
         )
-        changed = set(_changed_files(context.root, spec, base))
+        changed = live_source_changes(
+            context.root, base.commit, include_untracked=spec.include_untracked,
+            resolved=context.base_override,
+        )
         selected = [relative for relative in selected if relative in changed]
     mark_step("source character scan")
     return selected, _measure_source_chars(context.root, selected), base
@@ -349,6 +344,6 @@ ADAPTER = AdapterDescriptor(
     failure_wording=OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
     measures="tree",
-    preflight=PreflightPart.WHOLE,
+    preflight=PreflightPart.SCOPED,
     layer=policy.DETAIL_LAYER,
 )

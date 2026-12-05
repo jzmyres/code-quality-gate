@@ -47,3 +47,6 @@ Each finding includes `path` for the source file, the one-based `line`, the offe
 `literal`, `locations`, and the `message`.
 
     FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable
+
+The check runs whole in preflight because resolving a relative path can depend
+on filesystem entries outside the file that names it.

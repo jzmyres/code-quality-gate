@@ -457,7 +457,7 @@ reasons.commits = "include the commits in the fixture history"
                 findings = self.check_by_id(report, "chars")["findings"]
                 self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/b.py:U+001B"])
                 self.add_file("pkg/b.py", "import pkg.a\n")
-                self.assertEqual(files.live_diff_paths(
+                self.assertEqual(files._live_diff_paths(
                     self.repo, self.revision, "fixture change selection", include_deleted=False,
                 ), [])
                 self.git("update-index", f"--no-{flag}", "pkg/b.py")

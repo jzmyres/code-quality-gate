@@ -163,3 +163,5 @@ and name. Its value counts matching occurrences and its message names the first 
 changed scope, the adapter reports a use when its line or the owning declaration is touched.
 For shared spellings among Python and Emacs Lisp declarations, ownership follows path and line
 order. Bash prefers a same-file declaration and uses the same order for reachable Bash tables.
+
+Changed-scope variant dispatch uses the shared judged-diff path and added-line evidence.

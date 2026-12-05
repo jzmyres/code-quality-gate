@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import FixtureCase, output, report_field, report_rows, report_text
 
-from quality_gate import adapters, elisp_crap, elisp_lang, languages, runner, shape
+from quality_gate import adapters, elisp_crap, elisp_lang, files, languages, runner, shape
 
 __all__ = ()
 
@@ -111,7 +111,7 @@ class SharedShapeTests(FixtureCase):
         self.commit_all()
         self.add_file(path, "keep\nnew\n")
 
-        diff = shape.diff_lines(self.repo, "HEAD")
+        diff = files.diff_lines(self.repo, "HEAD")
 
         self.assertEqual(diff.added, {path: frozenset({2})})
 

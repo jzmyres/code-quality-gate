@@ -96,3 +96,6 @@ from Bash's [Shell Variables table](https://www.gnu.org/software/bash/manual/htm
 `printenv NAME` is a read regardless of those exclusions. Bare `env` and
 `printenv` produce computed reads. The analysis is static and does not cover
 `eval`, computed `declare` operands, or writes from `printf -v`.
+
+Preflight measures the full policy selection. A shell assignment in any selected
+script can change how a parameter read in another script is classified.

@@ -557,6 +557,12 @@ preflight part and what it measured), `not_covered` (each skipped check id and i
 empty list), `widened` (true or false) and `widened_reason`. The section records the gate
 checkout commit in `gate_commit` and the effective `tools.lock.toml` SHA-256 in `tools_lock_sha256`.
 
+For file-local adapters, preflight intersects the affected files with each check's policy
+selection. The result reports these checks as `part: scoped`, `measured: affected`. Their
+findings match the full check's findings on those files, and baseline entries outside the
+affected set are unmeasured. A widened preflight uses the full selection
+(`measured: tree`). Checks that need the whole tree report `part: whole`.
+
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.

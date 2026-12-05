@@ -56,3 +56,5 @@ Both lists are required and may be empty. Omitting either produces a configurati
 error identifying the missing key. `object-annotation` flags a parameter, return
 or variable annotation containing bare `object`. `untyped-source` flags a call
 to a configured source. Emacs Lisp and Bash report `not measured`.
+
+Preflight checks untyped expressions in the affected files selected by policy.

@@ -15,14 +15,12 @@ import support_gate_delta
 import support_trust
 from support import (
     BASE_CONFIG, GATE, PYTHON_TEST_HEADER, baseline_text, fixture_mapping, output,
-    report_rows,
+    report_rows, report_value,
 )
 from support_adapters import FLOOR_STUB
-from support_gate_delta import (
-    CONFIG, CRAP,
-)
+from support_gate_delta import CONFIG, CRAP, _rows, _strings, _text
 
-from quality_gate import adapters, files, languages, module_graph, python_lang, trust
+from quality_gate import adapters, comments, files, languages, module_graph, python_lang, source_chars, trust
 from quality_gate.graph_evidence import Edge, GraphSource, ReaderRefusal
 
 __all__ = ()
@@ -46,7 +44,7 @@ class PreflightTests(support_gate_delta.GateDeltaFixture):
         self.assertIsNone(preflight["widened_reason"])
         self.assertEqual(
             fixture_mapping(preflight["checks"], "preflight.checks")["chars"],
-            {"part": "whole", "measured": "tree"},
+            {"part": "scoped", "measured": "affected"},
         )
         self.assertEqual(
             [row["id"] for row in report_rows(document, "checks")],
@@ -561,6 +559,296 @@ class PreflightTests(support_gate_delta.GateDeltaFixture):
             )
         self.assertEqual(code, 0)
         self.assertEqual(deps.call_count, 1)
+
+    def test_failure_planted_in_a_dependent_of_a_changed_file_is_caught(self) -> None:
+        policy = (
+            CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "comments"')
+            + '\n[checks.comments]\nadapter = "comments"\ntier = 1\nenforcement = "enforced"\n'
+        )
+        self.write_config(policy)
+        self.add_file("pkg/b.py", "import pkg.a  # finding in an untouched importer\n")
+        self.add_file(
+            "pkg/loader.py",
+            "import importlib\n\ndef load(name):\n    return importlib.import_module(name)  # load at runtime\n",
+        )
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+
+        result, document = self.run_gate("--preflight", "--diff-base", base)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        preflight = fixture_mapping(document["preflight"], "preflight")
+        self.assertFalse(preflight["widened"])
+        affected = fixture_mapping(preflight["affected"], "preflight.affected")
+        self.assertEqual(affected["changed"], ["pkg/a.py"])
+        self.assertEqual(affected["dependent"], ["pkg/b.py", "pkg/loader.py"])
+        measured = fixture_mapping(preflight["checks"], "preflight.checks")
+        self.assertEqual(measured["comments"], {"part": "scoped", "measured": "affected"})
+        check = self.check_by_id(document, "comments")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual([self._finding_path(row) for row in self._scoped_findings(check)], ["pkg/b.py", "pkg/loader.py"])
+
+    @staticmethod
+    def _finding_path(row: dict[str, object]) -> str:
+        if "path" in row:
+            return _text(row["path"])
+        locations = _rows(row.get("locations", []))
+        if locations:
+            return _text(locations[0]["path"])
+        return _text(row["subject"]).rpartition(":")[0]
+
+    @staticmethod
+    def _scoped_findings(check: dict[str, object]) -> list[dict[str, object]]:
+        rows = report_rows(check, "findings")
+        if rows:
+            return rows
+        return report_rows(check, "measurement", "findings")
+
+    def test_scoped_findings_equal_full_findings_restricted_to_the_affected_files(self) -> None:
+        scoped_adapters = {
+            name for name, descriptor in adapters.ADAPTERS.items()
+            if descriptor.preflight == "scoped"
+        }
+        cases = {
+            "source_chars": ('scope = "all"\n', '', "value = 1  # \x1b\n"),
+            "comments": ("", "", "value = 1  # fixture comment\n"),
+            "swallowed_errors": ("", "", "try:\n    value = 1\nexcept Exception:\n    pass\n"),
+            "names": ("", '\n[names]\nbanned = ["tmp"]\nmin_length = 2\n', "tmp = 1\n"),
+            "untyped_interior": (
+                'boundary = []\nsources = ["json.loads"]\n', "",
+                'import json\nvalue = json.loads("{}")\n',
+            ),
+        }
+        for adapter_name, (options, policy_suffix, bad_snippet) in cases.items():
+            with self.subTest(adapter=adapter_name):
+                policy = (
+                    CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "target"')
+                    + f'\n[checks.target]\nadapter = "{adapter_name}"\ntier = 1\nenforcement = "enforced"\n'
+                    + options + policy_suffix
+                )
+                self.write_config(policy)
+                self.add_file("pkg/b.py", "import pkg.a\n" + bad_snippet)
+                self.add_file("pkg/unrelated.py", bad_snippet)
+                self.commit_all()
+                base = self.git("rev-parse", "HEAD").stdout.strip()
+                self.add_file("pkg/a.py", "value = 2\n" + bad_snippet)
+
+                full_result, full_doc = self.run_gate("--full", "--diff-base", base)
+                pre_result, pre_doc = self.run_gate("--preflight", "--diff-base", base)
+                self.assertEqual(full_result.returncode, 1, output(full_result))
+                self.assertEqual(pre_result.returncode, 1, output(pre_result))
+                preflight = fixture_mapping(pre_doc["preflight"], "preflight")
+                affected = set(_strings(preflight["affected_files"]))
+                full = self._scoped_findings(self.check_by_id(full_doc, "target"))
+                preflight_rows = self._scoped_findings(self.check_by_id(pre_doc, "target"))
+                self.assertEqual(
+                    {self._finding_path(row) for row in full},
+                    {"pkg/a.py", "pkg/b.py", "pkg/unrelated.py"},
+                )
+                self.assertEqual(
+                    preflight_rows, [row for row in full if self._finding_path(row) in affected],
+                )
+        self.write_config(
+            CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "environment"')
+            + '\n[checks.environment]\nadapter = "env_surface"\ntier = 1\nenforcement = "enforced"\n'
+        )
+        self.add_file("pkg/a.py", "value = 1\n")
+        self.add_file("pkg/assign.sh", '#!/bin/bash\nFIXTURE_ENV_VAR=local\n')
+        self.add_file("pkg/read.sh", '#!/bin/bash\nprintf "%s\\n" "$FIXTURE_ENV_VAR"\n')
+        self.verify_base()
+        self.add_file("pkg/read.sh", '#!/bin/bash\nprintf "%s\\n" "${FIXTURE_ENV_VAR}"\n')
+        full_result, full_doc = self.run_gate("--full", "--diff-base", self.revision)
+        pre_result, pre_doc = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(full_result.returncode, 0, output(full_result))
+        self.assertEqual(pre_result.returncode, 0, output(pre_result))
+        self.assertEqual(report_value(pre_doc, "preflight", "checks", "environment"), {
+            "part": "whole", "measured": "tree",
+        })
+        self.assertEqual(scoped_adapters, cases.keys(), "case table must cover every scoped adapter")
+
+    def test_changed_checks_share_the_planned_live_set(self) -> None:
+        self.write_config(
+            CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "chars-again"')
+            + '\n[checks.chars-again]\nadapter = "source_chars"\ntier = 1\n'
+            + 'enforcement = "enforced"\nscope = "changed"\nbase = "HEAD"\n'
+        )
+        self.add_file("pkg/untouched.py", "# " + chr(27) + "\n")
+        self.verify_base()
+        self.add_file("pkg/a.py", "value = 1  # " + chr(27) + "\n")
+        with mock.patch.object(files, "_live_diff_paths", side_effect=[
+            ["pkg/a.py"], ["pkg/untouched.py"],
+        ]) as live_paths:
+            result, document = self.run_gate("--full", "--diff-base", self.revision)
+        self.assertEqual(result.returncode, 1, output(result))
+        for check_id in ("chars", "chars-again"):
+            findings = report_rows(self.check_by_id(document, check_id), "findings")
+            self.assertEqual([row["subject"] for row in findings], ["pkg/a.py:U+001B"])
+        live_paths.assert_called_once()
+
+    def test_scoped_check_reads_only_affected_files(self) -> None:
+        policy = (
+            CONFIG.replace('scope = "changed"\nbase = "HEAD"', 'scope = "all"')
+            .replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "comments"')
+            + '\n[checks.comments]\nadapter = "comments"\ntier = 1\nenforcement = "enforced"\n'
+        )
+        self.write_config(policy)
+        self.add_file("pkg/unrelated.py", "other = 1\n")
+        self.verify_base()
+        self.add_file("pkg/b.py", "import pkg.a\nvalue = 3\n")
+        with (
+            mock.patch.object(source_chars, "_scan_file", wraps=source_chars._scan_file) as scan,
+            mock.patch.object(
+                comments, "_python_findings", wraps=comments._python_findings,
+            ) as comment_read,
+        ):
+            result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "preflight")
+        self.assertEqual([call.args[1] for call in scan.call_args_list], ["pkg/b.py"])
+        self.assertEqual([call.args[1] for call in comment_read.call_args_list], ["pkg/b.py"])
+
+    def test_preflight_changed_source_chars_uses_the_net_live_diff(self) -> None:
+        original = "import pkg.a  # \x1b\n"
+        self.add_file("pkg/b.py", original)
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/b.py", "import pkg.a\n")
+        self.commit_all()
+        self.add_file("pkg/b.py", original)
+        self.git("add", "--", "pkg/b.py")
+
+        full, full_doc = self.run_gate("--full", "--diff-base", base)
+        preflight, preflight_doc = self.run_gate("--preflight", "--diff-base", base)
+        self.assertEqual(full.returncode, 0, output(full))
+        self.assertEqual(preflight.returncode, 0, output(preflight))
+        self.assertEqual(report_value(preflight_doc, "preflight", "affected_files"), ["pkg/b.py"])
+        for document in (full_doc, preflight_doc):
+            self.assertEqual(report_rows(self.check_by_id(document, "chars"), "findings"), [])
+
+    def test_preflight_scoped_baseline_reports_stale_and_keeps_present_unmeasured(self) -> None:
+        self.write_config(CONFIG.replace(
+            'scope = "changed"\nbase = "HEAD"', 'scope = "all"\nbaseline = "character-baseline.toml"',
+        ))
+        self.add_file("pkg/untouched.py", "value = 1\n")
+        removed = self.add_file("pkg/removed.py", "value = 1\n")
+        entries = [
+            {"subject": f"pkg/{name}.py:U+001B", "bound": 1, "reason": "fixture entry"}
+            for name in ("missing", "removed", "untouched")
+        ]
+        self.add_file("character-baseline.toml", baseline_text(
+            entries, check="chars", metric_version="source-chars/1",
+        ))
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        removed.unlink()
+
+        full, full_doc = self.run_gate("--full", "--diff-base", base)
+        preflight, preflight_doc = self.run_gate("--preflight", "--diff-base", base)
+        self.assertEqual(full.returncode, 1, output(full))
+        self.assertEqual(preflight.returncode, 1, output(preflight))
+        full_check = self.check_by_id(full_doc, "chars")
+        scoped_check = self.check_by_id(preflight_doc, "chars")
+        self.assertEqual(
+            {row["subject"] for row in report_rows(full_check, "findings")},
+            {"pkg/missing.py:U+001B", "pkg/removed.py:U+001B"},
+        )
+        self.assertEqual(
+            {row["subject"] for row in report_rows(scoped_check, "findings")},
+            {"pkg/missing.py:U+001B", "pkg/removed.py:U+001B"},
+        )
+        self.assertIn("pkg/untouched.py:U+001B", _strings(scoped_check["unmeasured_baseline_entries"]))
+
+    def test_stale_baseline_entry_outside_affected_files_is_still_caught(self) -> None:
+        self.write_config(CONFIG.replace(
+            'scope = "changed"\nbase = "HEAD"', 'scope = "all"\nbaseline = "character-baseline.toml"',
+        ))
+        self.add_file("character-baseline.toml", baseline_text(
+            [{"subject": "pkg/missing.py:U+001B", "bound": 1, "reason": "fixture entry"}],
+            check="chars", metric_version="source-chars/1",
+        ))
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/a.py", "value = 2\n")
+
+        full, full_doc = self.run_gate("--full", "--diff-base", base)
+        preflight, preflight_doc = self.run_gate("--preflight", "--diff-base", base)
+        self.assertEqual(full.returncode, 1, output(full))
+        self.assertEqual(full_doc["decision"], "rejected")
+        self.assertEqual(preflight.returncode, 1, output(preflight))
+        self.assertEqual(preflight_doc["decision"], "rejected")
+        for document in (full_doc, preflight_doc):
+            findings = report_rows(self.check_by_id(document, "chars"), "findings")
+            self.assertEqual([row["subject"] for row in findings], ["pkg/missing.py:U+001B"])
+            self.assertEqual(findings[0]["error"], "stale baseline entry")
+
+    def test_test_cost_and_fails_first_share_native_test_discovery(self) -> None:
+        from quality_gate import checks as checks_module
+        from quality_gate import fails_first, runner
+
+        policy = (
+            CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "cost", "fails"')
+            .replace('checks = ["tests"]', 'checks = ["tests", "cost", "fails"]')
+            + '\n[checks.cost]\nadapter = "test_cost"\ntier = 1\nenforcement = "enforced"\n'
+            + 'requires = "tests"\nmax_test_cost_medians = 10\n'
+            + 'reasons.max_test_cost_medians = "fixture"\n'
+            + '\n[checks.fails]\nadapter = "fails_first"\ntier = 1\nenforcement = "enforced"\n'
+            + 'test_classes = ["test"]\n'
+        )
+        self.write_config(policy)
+        self.verify_base()
+        self.add_file(
+            "tests/test_cases.py",
+            (self.repo / "tests/test_cases.py").read_text(encoding="utf-8")
+            + "\n    def test_extra(self):\n        self.assertEqual(1, 1)\n",
+        )
+        config = adapters.load_config(self.repo)
+        scope = files.requested_scope(full=True)
+        files.resolve_scope(self.repo, scope, None, self.revision)
+        original = fails_first._Suite.discover
+        calls = 0
+
+        def counting(suite_self: fails_first._Suite, root: Path) -> object:
+            nonlocal calls
+            calls += 1
+            return original(suite_self, root)
+
+        with (
+            mock.patch.object(fails_first._Suite, "discover", counting),
+            mock.patch.object(runner, "CHECK_POOL", 1),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            checks_module.command_check(
+                self.repo,
+                config,
+                options=checks_module.CheckOptions(scope=scope, json_output=True),
+            )
+        self.assertEqual(calls, 2)
+
+    def test_scoped_comments_check_catches_finding_through_symlink_alias(self) -> None:
+        policy = (
+            CONFIG
+            + '\n[classes.alias]\ncode = true\ndescription = "Alias sources"\nchecks = ["comments", "tests"]\n'
+            + '\n[[rule]]\npattern = "aliases/*.py"\nclass = "alias"\nreason = "Tracked symlink alias"\n'
+            + '\n[checks.comments]\nadapter = "comments"\ntier = 1\nenforcement = "enforced"\n'
+        )
+        self.write_config(policy)
+        self.add_file("pkg/real.py", "value = 1\n")
+        (self.repo / "aliases").mkdir()
+        (self.repo / "aliases/alias.py").symlink_to("../pkg/real.py")
+        self.verify_base()
+        self.add_file("pkg/real.py", "value = 1  # prohibited comment\n")
+
+        full, full_doc = self.run_gate("--full", "--diff-base", self.revision)
+        preflight, preflight_doc = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(full.returncode, 1, output(full))
+        self.assertEqual(preflight.returncode, 1, output(preflight))
+        self.assertEqual(preflight_doc["decision"], "rejected")
+        self.assertEqual(
+            [self._finding_path(row) for row in self._scoped_findings(self.check_by_id(preflight_doc, "comments"))],
+            ["aliases/alias.py"],
+        )
 
 
 class TrustedPreflightTests(support_trust.TrustCase):

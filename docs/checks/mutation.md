@@ -248,3 +248,6 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
   `>`/`>=`, `=`/`/=`, `eq`/negated `eq`, and `and`/`or`, drops `not`, swaps
   returned `t`/`nil`, and increments integers. Shell swaps `-eq`/`-ne`, `-lt`/`-le`,
   `=`/`!=`, `-z`/`-n`, `&&`/`||` and `exit 0`/`exit 1`, and drops `!`.
+
+Mutation uses the shared judged-diff path and added-line evidence. It requires
+test execution and is outside preflight coverage.

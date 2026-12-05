@@ -246,6 +246,7 @@ class BaselineScope:
 
 def baseline_scope(
     root: Path, adapter: str, entries: list[BaselineEntry], selected: set[str],
+    *, affected: frozenset[str] | None = None,
 ) -> BaselineScope:
     """Identify entries that reference missing files or lie outside this scan."""
     present, stale, unselected = [], [], set()
@@ -255,6 +256,9 @@ def baseline_scope(
             stale.append(entry)
             continue
         present.append(entry)
+        if affected is not None and paths and affected.isdisjoint(paths):
+            unselected.add(entry.subject)
+            continue
         if any(path not in selected for path in paths):
             unselected.add(entry.subject)
     return BaselineScope(present, stale, frozenset(unselected))

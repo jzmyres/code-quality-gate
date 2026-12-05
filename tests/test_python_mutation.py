@@ -33,7 +33,7 @@ from support_mutation import MutationCase, mutation_config
 
 from quality_gate import adapters, module_graph, mutation, python_lang, shape
 from quality_gate import mutation as engine
-from quality_gate.files import DiffBase
+from quality_gate.files import Diff, DiffBase
 from quality_gate.languages import FunctionShape, Mutation
 from quality_gate.policy import ClassDef
 from quality_gate.runner import RunResult
@@ -1939,7 +1939,7 @@ class ContractTests(unittest.TestCase):
         path = "pkg/app.py"
         historical = mock.Mock(paths={path})
         historical.blob.return_value = b"def first():\n    return 1\n"
-        diff = shape.Diff(frozenset({path}), {}, frozenset())
+        diff = Diff(frozenset({path}), {}, frozenset())
         spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
         measure = partial(
             engine._changed_functions, fixture_context(), spec, DiffBase("HEAD", "base"),
@@ -1947,7 +1947,7 @@ class ContractTests(unittest.TestCase):
             selected=engine._SelectedSources(),
         )
         with (
-            mock.patch.object(shape, "diff_lines", return_value=diff),
+            mock.patch.object(engine, "diff_lines", return_value=diff),
             mock.patch.object(shape, "BaseSources", return_value=historical),
             mock.patch.object(engine, "select_files", return_value=([path], ["python"])),
             mock.patch.object(engine, "source_languages", return_value={path: "python"}),

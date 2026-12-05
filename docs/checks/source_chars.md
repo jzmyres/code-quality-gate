@@ -43,3 +43,7 @@ A file that does not decode as UTF-8 is a finding, never a pass. It uses the sub
 `PATH:decode`, reports the first invalid byte offset and its line and column, and can be baselined
 like any other subject. Do not baseline a bare CR that changes line-ending behaviour: replace it
 with an explicit escape or remove it.
+
+Preflight intersects the configured file selection with the planner's affected files.
+With `scope = "changed"`, the check still uses the live diff against the judged base and
+honors `include_untracked`.

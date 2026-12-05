@@ -107,3 +107,5 @@ Any forbidden comment, parser error, timeout, or selected file without a driver 
 an outcome of `fail`. The reason includes each finding and each file error,
 sorted by repository-relative path and line. File errors sort at line 0.
 A complete scan with zero findings passes.
+
+Preflight checks comments in the affected files selected by policy.

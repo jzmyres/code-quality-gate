@@ -15,7 +15,7 @@ import sys
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from pathlib import Path, PurePosixPath
 from typing import NotRequired, Protocol, TypedDict, runtime_checkable
@@ -32,7 +32,7 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .runner import RunLimits, RunResult, execution_outcome
+from .runner import RunLimits, RunResult, execution_outcome, temporary_directory
 from .runner import run as run
 
 PYTHON_SUFFIX = ".py"
@@ -271,6 +271,7 @@ class DiffBaseOverride:
     base: DiffBase | None = None
     error: ConfigError | None = None
     policy_bases: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    changes: _ChangeEvidence = field(default_factory=lambda: _ChangeEvidence(), kw_only=True)
 
     def pin(self, root: Path, references: Iterable[str]) -> None:
         """Resolve requested comparison references before a check can move them."""
@@ -369,7 +370,7 @@ def split_nul(raw: bytes) -> list[str]:
     ]
 
 
-def changed_paths(root: Path, commit: str, operation: str) -> set[str]:
+def _changed_paths(root: Path, commit: str, operation: str) -> set[str]:
     """Combine committed, staged and working-tree changes while honoring hidden index flags."""
     names = set()
     options = [
@@ -431,7 +432,7 @@ def compare_hidden_paths(root: Path, commit: str, operation: str) -> dict[str, _
     return {path: _live_comparison(root, path, base.get(path), operation) for path in sorted(hidden)}
 
 
-def live_diff_paths(root: Path, commit: str, operation: str, *, include_deleted: bool) -> list[str]:
+def _live_diff_paths(root: Path, commit: str, operation: str, *, include_deleted: bool) -> list[str]:
     """Return the live changes against the judged commit, optionally retaining deletions."""
     options = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
     if not include_deleted:
@@ -443,6 +444,220 @@ def live_diff_paths(root: Path, commit: str, operation: str, *, include_deleted:
         else:
             names.pop(path, None)
     return list(names)
+
+
+def worktree_changes(
+    root: Path, commit: str, operation: str, *, resolved: DiffBaseOverride | None = None,
+) -> frozenset[str]:
+    """Return all committed, pending and untracked paths that may affect the run."""
+    evidence = resolved.changes if resolved is not None else _ChangeEvidence()
+    return evidence.paths(root, commit, operation)
+
+
+def live_source_changes(
+    root: Path, commit: str, *, include_untracked: bool, resolved: DiffBaseOverride | None,
+) -> frozenset[str]:
+    """Return live source changes against the judged commit, excluding deletions."""
+    evidence = resolved.changes if resolved is not None else _ChangeEvidence()
+    return evidence.live_paths(root, commit, include_untracked=include_untracked)
+
+
+@dataclass(frozen=True)
+class Diff:
+    """What the diff adds: its paths, its added lines and its new files."""
+
+    paths: frozenset[str]
+    added: dict[str, frozenset[int]]
+    whole: frozenset[str]
+    base_paths: frozenset[str] = frozenset()
+
+
+type _PathSample = frozenset[str] | GateError
+
+
+def _path_sample(
+    cache: dict[str, _PathSample], key: str, measure: Callable[[], Iterable[str]],
+) -> frozenset[str]:
+    if key not in cache:
+        try:
+            cache[key] = frozenset(measure())
+        except GateError as error:
+            cache[key] = error
+    sample = cache[key]
+    if isinstance(sample, GateError):
+        raise sample
+    return sample
+
+
+class _CachedBaseTests(Protocol):
+    """Cached base-revision suite discovery observation shared across checks."""
+
+    errors: list[str]
+
+
+class CachedCandidateTests(Protocol):
+    """Cached candidate-revision suite discovery observation shared across checks."""
+
+    @property
+    def tests(self) -> Mapping[str, str]:
+        ...
+
+
+@dataclass
+class _ChangeEvidence:
+    """Pin path and added-line observations per comparison commit for the run."""
+
+    untracked: dict[str, _PathSample] = field(default_factory=dict)
+    union: dict[str, _PathSample] = field(default_factory=dict)
+    live: dict[str, _PathSample] = field(default_factory=dict)
+    lines: dict[str, Diff | GateError] = field(default_factory=dict)
+    before: dict[str, _PathSample] = field(default_factory=dict)
+    base_tests: dict[tuple[str, tuple[str, ...]], _CachedBaseTests] = field(default_factory=dict)
+    candidate_tests: dict[str, CachedCandidateTests | GateError] = field(default_factory=dict)
+
+    def _untracked(self, root: Path, operation: str) -> frozenset[str]:
+        return _path_sample(self.untracked, "untracked", lambda: _untracked_files(root, operation))
+
+    def paths(self, root: Path, commit: str, operation: str) -> frozenset[str]:
+        """Return the full Git path union used to plan the run."""
+        tracked = _path_sample(self.union, commit, lambda: _changed_paths(root, commit, operation))
+        return tracked | self._untracked(root, operation)
+
+    def live_paths(self, root: Path, commit: str, *, include_untracked: bool) -> frozenset[str]:
+        """Return paths that differ in the live tree, excluding deletions."""
+        operation = "source-character change selection"
+        tracked = _path_sample(self.live, commit, lambda: _live_diff_paths(
+            root, commit, operation, include_deleted=False,
+        ))
+        return tracked | self._untracked(root, operation) if include_untracked else tracked
+
+    def line_changes(self, root: Path, commit: str, *, include_base_paths: bool) -> Diff:
+        """Return the shared live changed lines and optional historical paths."""
+        if commit not in self.lines:
+            try:
+                untracked = self._untracked(root, "shape untracked-file selection")
+                self.lines[commit] = _read_diff_lines(root, commit, untracked)
+            except GateError as error:
+                self.lines[commit] = error
+        lines = self.lines[commit]
+        if isinstance(lines, GateError):
+            raise lines
+        if not include_base_paths:
+            return lines
+        before = _path_sample(self.before, commit, lambda: _live_diff_paths(
+            root, commit, "shape base caller selection", include_deleted=True,
+        ))
+        return replace(lines, base_paths=before)
+
+
+def _after_path(header: str) -> str | None:
+    """The after path of a diff header, or None when the diff deletes the file.
+
+    Git appends a tab to unquoted headers for paths containing spaces.
+    """
+    if header == "/dev/null":
+        return None
+    if header.startswith('"'):
+        raise GateError(
+            f"shape diff: quoted path {header}; expected an unquoted path"
+        )
+    return header.removeprefix("b/").removesuffix("\t")
+
+
+def _added_lines(header: str) -> range:
+    """The added line numbers of one zero-context hunk header."""
+    after = header.split("+", 1)[1].split(" ", 1)[0]
+    start_text, _comma, count_text = after.partition(",")
+    start = int(start_text)
+    count = int(count_text) if count_text else 1
+    return range(start, start + count)
+
+
+def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
+    """The after paths of a zero-context diff and each one's added lines."""
+    paths: set[str] = set()
+    added: dict[str, set[int]] = {}
+    path: str | None = None
+    for line in raw.decode("utf-8", "surrogateescape").splitlines():
+        if line.startswith("+++ "):
+            path = _after_path(line[4:])
+            if path is not None:
+                paths.add(path)
+                added.setdefault(path, set())
+        elif path is not None and line.startswith("@@"):
+            added[path].update(_added_lines(line))
+    return paths, added
+
+
+def diff_base_blob(root: Path, base: str, path: str) -> bytes:
+    """Read a path's bytes from the judged commit."""
+    try:
+        return git(root, ["show", f"{base}:{path}"], "git show")
+    except GitInspectionError as error:
+        raise GateError(f"python-shape: base content for {path}: {error}") from error
+
+
+def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> set[int]:
+    previous = diff_base_blob(root, base, path)
+    with temporary_directory(prefix="qg-live-diff-") as directory:
+        before, after = Path(directory) / "before", Path(directory) / "after"
+        before.write_bytes(previous)
+        after.write_bytes(source_bytes)
+        patch = git(
+            root,
+            ["diff", "--no-index", "--unified=0", "--no-color", "--no-ext-diff", "--",
+             str(before), str(after)],
+            "shape live diff", success=(0, 1),
+        )
+    return {
+        number for line in patch.decode("utf-8", "surrogateescape").split("\n")
+        if line.startswith("@@") for number in _added_lines(line)
+    }
+
+
+def _overlay_live_diff(
+    root: Path, base: str, paths: set[str], added: dict[str, set[int]],
+) -> set[str]:
+    new_live_paths = set()
+    for path, live in compare_hidden_paths(root, base, "shape live diff").items():
+        paths.discard(path)
+        added.pop(path, None)
+        if live.changed and live.content is not None:
+            paths.add(path)
+            if live.base_mode in (None, "160000"):
+                new_live_paths.add(path)
+            else:
+                added[path] = _live_added_lines(root, base, path, live.content)
+    return new_live_paths
+
+
+def _read_diff_lines(root: Path, base: str, untracked: frozenset[str]) -> Diff:
+    raw = git(
+        root,
+        [
+            "-c", "core.quotePath=false",
+            "diff", "--unified=0", "--no-color", "--no-ext-diff",
+            "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRTUXB",
+            base, "--",
+        ],
+        "shape diff",
+    )
+    paths, added = _hunks(raw)
+    new_live_paths = _overlay_live_diff(root, base, paths, added)
+    return Diff(
+        frozenset(paths) | untracked,
+        {name: frozenset(lines) for name, lines in added.items()},
+        untracked | new_live_paths,
+    )
+
+
+def diff_lines(
+    root: Path, base: str, *, include_base_paths: bool = False,
+    resolved: DiffBaseOverride | None = None,
+) -> Diff:
+    """The added line numbers of every changed path, and new whole files."""
+    evidence = resolved.changes if resolved is not None else _ChangeEvidence()
+    return evidence.line_changes(root, base, include_base_paths=include_base_paths)
 
 
 ScopeReport = TypedDict("ScopeReport", {
@@ -572,7 +787,10 @@ def resolve_scope(root: Path, scope: CheckScope, explicit_base: str | None, judg
         if scope.judged.base is not None:
             operation = f"check: --preflight --diff-base {judged!r}: changed-file selection"
             scope.commit = scope.judged.base.commit
-            scope.changed = _scope_paths(root, scope.commit, operation)
+            try:
+                scope.changed = scope.judged.changes.paths(root, scope.commit, operation)
+            except GateError as error:
+                raise UsageError(str(error)) from error
         return
     if scope.reference is None:
         return
@@ -585,7 +803,7 @@ def resolve_scope(root: Path, scope: CheckScope, explicit_base: str | None, judg
     if scope.commit is None:
         scope.reason = f"scope merge base unavailable for {scope.reference!r}"
         return
-    scope.changed = _scope_paths(root, scope.commit, operation)
+    scope.changed = _scope_paths(root, scope.commit, operation, scope.judged)
 
 
 def _unresolved_scope(scope: CheckScope, explicit_base: str | None, problem: str) -> None:
@@ -603,15 +821,14 @@ def _merge_base(root: Path, commit: str, operation: str) -> str | None:
     raise GitInspectionError(f"{operation}: merge-base returned no revision", list(result.argv))
 
 
-def _scope_paths(root: Path, commit: str, operation: str) -> frozenset[str]:
+def _scope_paths(root: Path, commit: str, operation: str, resolved: DiffBaseOverride) -> frozenset[str]:
     try:
-        names = changed_paths(root, commit, operation)
-        return frozenset(names).union(untracked_files(root, operation))
+        return resolved.changes.paths(root, commit, operation)
     except GateError as error:
         raise UsageError(str(error)) from error
 
 
-def untracked_files(
+def _untracked_files(
     root: Path, what: str = "untracked-file selection"
 ) -> list[str]:
     """List repository paths outside the index while honoring standard ignore files."""
@@ -627,7 +844,7 @@ def untracked_files(
 def _untracked_entries(root: Path) -> list[_GitFile]:
     return [
         _GitFile(name, None)
-        for name in untracked_files(root, "file enumeration")
+        for name in _untracked_files(root, "file enumeration")
     ]
 
 

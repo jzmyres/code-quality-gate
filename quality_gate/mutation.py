@@ -19,8 +19,10 @@ from . import command, elisp_tests, languages, policy, python_lang, shape
 from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, LanguageRegistry
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX,
+    Diff,
     DiffBase,
     diff_base,
+    diff_lines,
     partition_languages,
     select_files,
     source_languages,
@@ -240,7 +242,7 @@ def _required_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
 
 
 def _source_groups(
-    context: AdapterContext, spec: _MutationSpec, diff: shape.Diff,
+    context: AdapterContext, spec: _MutationSpec, diff: Diff,
 ) -> dict[str | None, list[str]]:
     selected, _classes = select_files(context.config, context.check, context.files, context.classes)
     paths = shape.scoped_paths([path for path in selected if not is_test_path(path)], spec, diff)
@@ -251,7 +253,7 @@ def _changed_functions(
     context: AdapterContext, spec: _MutationSpec, base: DiffBase, *,
     drivers: _MutationDrivers, selected: _SelectedSources,
 ) -> _ChangedFunctions:
-    diff = shape.diff_lines(context.root, base.commit)
+    diff = diff_lines(context.root, base.commit, resolved=context.base_override)
     historical = shape.BaseSources(context.root, base.commit)
     changed = _ChangedFunctions([], {}, {}, set())
     suites = _required_checks(context)

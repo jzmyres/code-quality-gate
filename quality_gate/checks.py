@@ -42,7 +42,6 @@ from .adapters import (
     plan_preflight,
     validate_contract_selection,
 )
-from .graph_evidence import AffectedScope
 from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
@@ -80,6 +79,7 @@ from .gate_result import (
 from .gate_result import (
     CheckResult as CheckResult,
 )
+from .graph_evidence import AffectedScope
 from .guidance import Guidance, fix_lines, load_guidance, run_guidance
 from .json_input import optional_field
 from .policy import (
@@ -379,7 +379,15 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
     except GateError:
         return _measure_adapter(context, descriptor)
     selected, _ = select_files(context.config, check, context.files, context.classes)
-    scope = baseline_scope(context.root, check.adapter, entries, set(selected))
+    affected = context.affected
+    scope = baseline_scope(
+        context.root, check.adapter, entries, set(selected),
+        affected=(
+            frozenset(affected.affected_files())
+            if affected is not None and not affected.widened and descriptor.preflight == PreflightPart.SCOPED
+            else None
+        ),
+    )
     effective = replace(check, effective_baseline=tuple(scope.entries))
     token = UNSELECTED_SUBJECTS.set(scope.unselected)
     try:
@@ -401,11 +409,19 @@ def _adapter_runner(
 ) -> CheckResult:
     descriptor = _check_descriptor(check)
     effective = check if check.descriptor is descriptor else replace(check, descriptor=descriptor)
+    affected = execution.affected
+    scoped = affected is not None and not affected.widened and descriptor.preflight == PreflightPart.SCOPED
+    if scoped:
+        assert affected is not None
+        allowed = set(affected.affected_files())
+        measured_files = [path for path in workspace.files if path in allowed]
+    else:
+        measured_files = workspace.files
     context = AdapterContext(
         workspace.root,
         workspace.config,
         effective,
-        workspace.files,
+        measured_files,
         workspace.classes,
         destination.prefix,
         execution.prior or {},
@@ -414,7 +430,7 @@ def _adapter_runner(
         inventory_files=workspace.files,
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
-        affected=execution.affected,
+        affected=affected,
     )
     use_tree_baseline = check.baseline is not None and descriptor.measures == "tree"
     measure = _measure_baseline if use_tree_baseline else _measure_adapter
@@ -786,6 +802,7 @@ def _prepare_dispatch(
     base_override = selection.base_override
     if base_override is None:
         base_override = resolve_diff_base(workspace.root)
+    _prepare_change_evidence(workspace.root, selection.selected_checks, base_override)
     graph_cache = selection.graph_cache or _policy_graph_cache(
         workspace.root,
         workspace.config,
@@ -799,6 +816,26 @@ def _prepare_dispatch(
         {result.id: result for result in results if result.id == INVENTORY},
         _requirement_closures(workspace.config),
     )
+
+
+def _prepare_change_evidence(root: Path, checks: list[CheckDef], resolved: DiffBaseOverride) -> None:
+    """Measure each diff view up front, leaving cached errors for the consuming check."""
+    line_adapters = {AdapterName.SHAPE, AdapterName.MUTATION, AdapterName.PATH_SCOPE,
+                     AdapterName.VARIANT_DISPATCH}
+    for check in checks:
+        with contextlib.suppress(GateError):
+            base = resolved.for_scope(root, check.diff_reference) if check.diff_reference else resolved.base
+            if base is None:
+                continue
+            if check.adapter == AdapterName.SOURCE_CHARS and check.diff_reference:
+                resolved.changes.live_paths(root, base.commit, include_untracked=True)
+            elif check.adapter == "fails_first":
+                resolved.changes.paths(root, base.commit, "fails-first changed files")
+            elif check.adapter in line_adapters:
+                if check.diff_reference or check.adapter == AdapterName.PATH_SCOPE:
+                    resolved.changes.line_changes(
+                        root, base.commit, include_base_paths=check.adapter == AdapterName.SHAPE,
+                    )
 
 
 @contextlib.contextmanager
@@ -1420,13 +1457,14 @@ def _preflight_report(
     affected: AffectedScope,
     identity: tuple[str, str],
 ) -> gate_result.PreflightReport:
-    measurements = {
-        check_id: gate_result.PreflightCheckMeasurement(
-            part=_check_descriptor(config.checks[check_id]).preflight,
-            measured="tree",
+    measurements = {}
+    for check_id in covered:
+        part = _check_descriptor(config.checks[check_id]).preflight
+        measured = "affected" if (part == PreflightPart.SCOPED and not affected.widened) else "tree"
+        measurements[check_id] = gate_result.PreflightCheckMeasurement(
+            part=part,
+            measured=measured,
         )
-        for check_id in covered
-    }
     gate_commit, tools_lock_sha256 = identity
     return gate_result.PreflightReport(
         gate_commit=gate_commit,

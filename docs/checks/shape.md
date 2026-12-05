@@ -170,3 +170,6 @@ tree or blob is a configuration error that names the flag and its value.
   `no change from HEAD to judge on a clean tree; pass --diff-base`.
   The gate rejects the run, including when shape is advisory. An explicit base with an
   empty diff passes and records the commit and zero changed definitions in the measurement.
+
+Shape uses the shared judged-diff path and added-line evidence. Its measurements
+can depend on callers outside the affected files.

@@ -39,3 +39,5 @@ lists the measured constructs. Files with no driver fail with
 fail and name the path. For a whole-file exception, use a reasoned rule
 whose pattern is the exact path, and assign it to a class that omits this
 check. The adapter has no inline suppression syntax.
+
+Preflight checks swallowed errors in the affected files selected by policy.

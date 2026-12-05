@@ -22,25 +22,24 @@ from typing import Final, Protocol
 from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor, PreflightPart, LanguageRegistry
 from .files import (
-    GitInspectionError,
     INTERPRETER_LANGUAGE,
     SOURCE_LANGUAGE_BY_SUFFIX,
+    Diff,
     DiffBase,
     MeasurementUnavailableError,
     bounded_shebang,
-    compare_hidden_paths,
     diff_base,
+    diff_base_blob,
+    diff_lines,
     git,
     is_python_blob,
     is_python_program,
-    live_diff_paths,
     matching_rules,
     partition_languages,
     select_files,
     shebang_interpreter,
     source_languages,
     split_nul,
-    untracked_files,
 )
 from .gate_result import (
     ADDED_FIELD,
@@ -64,8 +63,8 @@ from .languages import (
     is_native_test_path,
     is_test_path,
 )
-from .languages import driver_lookup
 from .languages import shape_suites as _shape_suites
+from .languages import driver_lookup
 from .policy import (
     RULE_FIELD,
     AdapterName,
@@ -82,7 +81,7 @@ from .policy import (
     string,
 )
 from .ratchet import Domain, Finding, Location
-from .runner import mark_step, temporary_directory
+from .runner import mark_step
 
 METRIC_VERSION = "python-shape/1"
 CHANGED_SCOPE = "changed"
@@ -171,15 +170,6 @@ def _parse_spec(
 
 
 @dataclass(frozen=True)
-class Diff:
-    """What the diff adds: its paths, its added lines and its new files."""
-
-    paths: frozenset[str]
-    added: dict[str, frozenset[int]]
-    whole: frozenset[str]
-
-
-@dataclass(frozen=True)
 class _ShapeUses:
     calls: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     tests: frozenset[str] = frozenset()
@@ -197,109 +187,6 @@ class _ShapeInput:
     spec: _ShapeSpec
     limit: float
     paths: tuple[str, ...] = ()
-
-
-def _after_path(header: str) -> str | None:
-    """The after path of a diff header, or None when the diff deletes the file.
-
-    Git appends a tab to unquoted headers for paths containing spaces.
-    """
-    if header == "/dev/null":
-        return None
-    if header.startswith('"'):
-        raise GateError(
-            f"shape diff: quoted path {header}; expected an unquoted path"
-        )
-    return header.removeprefix("b/").removesuffix("\t")
-
-
-def _added_lines(header: str) -> range:
-    """The added line numbers of one zero-context hunk header."""
-    after = header.split("+", 1)[1].split(" ", 1)[0]
-    start_text, _comma, count_text = after.partition(",")
-    start = int(start_text)
-    count = int(count_text) if count_text else 1
-    return range(start, start + count)
-
-
-def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
-    """The after paths of a zero-context diff and each one's added lines."""
-    paths: set[str] = set()
-    added: dict[str, set[int]] = {}
-    path: str | None = None
-    for line in raw.decode("utf-8", "surrogateescape").splitlines():
-        if line.startswith("+++ "):
-            path = _after_path(line[4:])
-            if path is not None:
-                paths.add(path)
-                added.setdefault(path, set())
-        elif path is not None and line.startswith("@@"):
-            added[path].update(_added_lines(line))
-    return paths, added
-
-
-def _base_blob(root: Path, base: str, path: str) -> bytes:
-    try:
-        return git(root, ["show", f"{base}:{path}"], "git show")
-    except GitInspectionError as error:
-        raise GateError(f"python-shape: base content for {path}: {error}") from error
-
-
-def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> set[int]:
-    previous = _base_blob(root, base, path)
-    with temporary_directory(prefix="qg-live-diff-") as directory:
-        before, after = Path(directory) / "before", Path(directory) / "after"
-        before.write_bytes(previous)
-        after.write_bytes(source_bytes)
-        patch = git(
-            root,
-            ["diff", "--no-index", "--unified=0", "--no-color", "--no-ext-diff", "--",
-             str(before), str(after)],
-            "shape live diff", success=(0, 1),
-        )
-    return {
-        number for line in patch.decode("utf-8", "surrogateescape").split("\n")
-        if line.startswith("@@") for number in _added_lines(line)
-    }
-
-
-def _overlay_live_diff(
-    root: Path, base: str, paths: set[str], added: dict[str, set[int]],
-) -> set[str]:
-    new_live_paths = set()
-    for path, live in compare_hidden_paths(root, base, "shape live diff").items():
-        paths.discard(path)
-        added.pop(path, None)
-        if live.changed and live.content is not None:
-            paths.add(path)
-            if live.base_mode in (None, "160000"):
-                new_live_paths.add(path)
-            else:
-                added[path] = _live_added_lines(root, base, path, live.content)
-    return new_live_paths
-
-
-def diff_lines(root: Path, base: str) -> Diff:
-    """The added line numbers of every changed path, and new whole files."""
-    raw = git(
-        root,
-        [
-            "-c", "core.quotePath=false",
-            "diff", "--unified=0", "--no-color", "--no-ext-diff",
-            "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRTUXB",
-            base, "--",
-        ],
-        "shape diff",
-    )
-    paths, added = _hunks(raw)
-    new_live_paths = _overlay_live_diff(root, base, paths, added)
-    untracked = frozenset(untracked_files(root, "shape untracked-file selection"))
-    changed_paths = frozenset(paths) | untracked
-    return Diff(
-        changed_paths,
-        {name: frozenset(lines) for name, lines in added.items()},
-        untracked | new_live_paths,
-    )
 
 
 class BaseSources:
@@ -321,18 +208,7 @@ class BaseSources:
 
     def blob(self, relative: str) -> bytes:
         """Read a file from the pinned base tree without using working-tree contents."""
-        return _base_blob(self.root, self.base, relative)
-
-
-def _base_caller_paths(
-    sources: BaseSources, spec: _ShapeSpec, selected: dict[str, str], diff: Diff,
-) -> set[str]:
-    paths = selected.keys() & diff.paths
-    if spec.scope == CHANGED_SCOPE:
-        paths.update(live_diff_paths(
-            sources.root, sources.base, "shape base caller selection", include_deleted=True,
-        ))
-    return paths
+        return diff_base_blob(self.root, self.base, relative)
 
 
 def _blob_language(path: str, content: bytes) -> str | None:
@@ -707,12 +583,15 @@ def _shape_inputs(
     *,
     drivers: _ShapeDrivers,
 ) -> list[_ShapeInput]:
-    diff = diff_lines(context.root, base.commit)
+    diff = diff_lines(
+        context.root, base.commit, include_base_paths=spec.scope == CHANGED_SCOPE,
+        resolved=context.base_override,
+    )
     selected, classes = select_files(context.config, context.check, context.inventory_files, context.classes)
     kinds = _source_kinds(context, set(selected))
     selected_kinds = {path: kinds[path] for path in selected}
     sources = BaseSources(context.root, base.commit)
-    before_paths = _base_caller_paths(sources, spec, selected_kinds, diff)
+    before_paths = (selected_kinds.keys() & diff.paths) | diff.base_paths
     historical = _base_inputs(sources, before_paths, context, set(classes), selected_kinds)
     paths = _ShapePaths(partition_languages(selected_kinds), partition_languages(kinds), historical)
     active = set(selected_kinds.values()) or historical.keys() & {PYTHON}

@@ -104,7 +104,7 @@ ADAPTER = AdapterDescriptor(
     _run_swallowed_errors,
     runs_suite=False,
     measures="tree",
-    preflight=PreflightPart.WHOLE,
+    preflight=PreflightPart.SCOPED,
     default_direction="max",
     layer=policy.DETAIL_LAYER,
 )

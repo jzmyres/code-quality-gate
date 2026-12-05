@@ -69,7 +69,16 @@ from support import (
 from quality_gate import languages, policy, python_lang, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
-from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
+from quality_gate.files import (
+    SHEBANG_LIMIT,
+    Diff,
+    DiffBase,
+    _added_lines,
+    _after_path,
+    _hunks,
+    diff_lines,
+    is_python_blob,
+)
 from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes, ShapeSources
 from quality_gate.python_lang import (
     ShapeFunction,
@@ -89,10 +98,7 @@ from quality_gate.python_lang import (
 )
 from quality_gate.ratchet import Finding
 from quality_gate.shape import (
-    Diff,
     _added_functions,
-    _added_lines,
-    _after_path,
     _base_complexities,
     _chain_edges,
     _clone_finding,
@@ -101,7 +107,6 @@ from quality_gate.shape import (
     _cpf_targets,
     _crap_limit,
     _findings,
-    _hunks,
     _longest_common_run,
     _ltc_findings,
     _ptw_findings,
@@ -114,7 +119,6 @@ from quality_gate.shape import (
     _tree_selection,
     _uncalled_findings,
     _uses,
-    diff_lines,
     scoped_paths,
     touched,
 )
