@@ -1099,6 +1099,7 @@ class _StubResultFields(TypedDict, total=False):
     evidence_path: Path
     adapter_data: CoverageEvidence
     satisfied: bool
+    coverage_scored_functions: bool
 
 
 def stub_check_result(

@@ -79,6 +79,7 @@ from .shape import (
 )
 
 METRIC_VERSION = "variant-dispatch/3"
+_FAMILY = "variant"
 _VSD_HEADER = (
     'VSD variant-dispatch: {literals} are listed in {count} places: {places}\n'
     "Declare this vocabulary once, in one table, and read every per-variant "
@@ -514,7 +515,7 @@ def _individual_findings(candidates: list[_Candidate]) -> list[Finding]:
 def _finding_domain(candidates: list[_Candidate], *, tree_baseline: bool) -> tuple[list[Finding], Domain]:
     if tree_baseline:
         occurrences = map(_variant_occurrence, candidates)
-        return static_findings.aggregate("variant", occurrences), Domain.all()
+        return static_findings.aggregate(_FAMILY, occurrences), Domain.all()
     findings = _individual_findings(candidates)
     subjects = [finding.subject for finding in findings]
     findings.sort(key=lambda finding: finding.subject)
@@ -528,7 +529,7 @@ def _print_literal_violations(
     for candidate in candidates:
         finding = candidate.finding
         if finding.kind == _VOCABULARY_LITERAL:
-            if _variant_occurrence(candidate).subject("variant") in violations:
+            if _variant_occurrence(candidate).subject(_FAMILY) in violations:
                 print(f"{prefix}: {finding.subject}", file=sys.stderr)
 
 
@@ -619,4 +620,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.INTERFACE_LAYER,
+    relocatable_subject_family=_FAMILY,
 )

@@ -60,7 +60,6 @@ from .policy import (
     RATCHET_BUDGET_SECONDS,
     RULE_FIELD,
     TIER_FIELD,
-    AdapterName,
     BaselineEntry,
     CheckDef,
     ClassDef,
@@ -106,6 +105,7 @@ _GUIDANCE_FIELD = "guidance"
 OUTCOME_FIELD: Final = "outcome"
 TESTS_FIELD = "tests"
 _GRAPH_SOURCE_FIELD = "source"
+_MODULE_GRAPH_SOURCE = "module_graph"
 _COMPLEXITY_FIELD = "cc"
 OWNERS_FIELD = "owners"
 MODULE_INTERFACES_FIELD = "module_interfaces"
@@ -326,6 +326,8 @@ class CheckResult:
     excluded_lines: dict[str, tuple[int, ...]] | None = None
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
+    reports_function_measurements: bool = False
+    coverage_scored_functions: bool = False
 
     def is_satisfied(self) -> bool:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""
@@ -381,7 +383,7 @@ class CheckResult:
             document["tool"] = self.tool
         document = {**document, **self.report_fields}
         measurement = self.measurement
-        if self.adapter in (*CRAP_ADAPTERS, AdapterName.SHELL_CRAP):
+        if self.reports_function_measurements:
             measurement = {"function_measurements": [], **(measurement or {})}
         if measurement is not None:
             document["measurement"] = measurement
@@ -392,10 +394,6 @@ class CheckResult:
         if coverage == "complete" and _incomplete_locations(self):
             return "partial"
         return coverage
-
-
-def _location_coverage(descriptor: PolicyAdapter | None) -> str:
-    return descriptor.location_coverage if descriptor is not None else "none"
 
 
 def _incomplete_locations(result: CheckResult) -> bool:
@@ -668,12 +666,6 @@ def _baseline_growth(
     return f"{label}: baseline bound {entry.bound:g} to {new.bound:g}; a baseline bound cannot grow"
 
 
-_RELOCATABLE_FAMILIES = {
-    AdapterName.UNTYPED_INTERIOR: "untyped-interior",
-    AdapterName.VARIANT_DISPATCH: "variant",
-}
-
-
 def _new_fingerprints(
     entries: dict[str, BaselineEntry], other: dict[str, BaselineEntry], family: str,
 ) -> dict[str, list[BaselineEntry]]:
@@ -686,11 +678,8 @@ def _new_fingerprints(
 
 
 def _relocated_bounds(
-    adapter: str, before: dict[str, BaselineEntry], after: dict[str, BaselineEntry],
+    family: str, before: dict[str, BaselineEntry], after: dict[str, BaselineEntry],
 ) -> dict[str, BaselineEntry]:
-    family = _RELOCATABLE_FAMILIES.get(adapter)
-    if family is None:
-        return {}
     removed = _new_fingerprints(before, after, family)
     added = _new_fingerprints(after, before, family)
     return {
@@ -706,9 +695,11 @@ def _candidate_bounds_by_subject(
     previous: list[BaselineEntry], candidate: list[BaselineEntry],
 ) -> dict[str, BaselineEntry]:
     after = {entry.subject: entry for entry in candidate}
-    if prior.adapter == check.adapter:
+    descriptor = prior.descriptor
+    family = descriptor.relocatable_subject_family if descriptor is not None else None
+    if prior.adapter == check.adapter and family is not None:
         before = {entry.subject: entry for entry in previous}
-        after.update(_relocated_bounds(prior.adapter, before, after))
+        after.update(_relocated_bounds(family, before, after))
     return after
 
 
@@ -777,6 +768,7 @@ def check_result(
     **fields: Unpack[_CheckFields],
 ) -> CheckResult:
     """Initialize a standard adapter result from policy metadata and its execution fields."""
+    descriptor = check.descriptor
     return CheckResult(
         id=check.id,
         kind="check",
@@ -791,7 +783,9 @@ def check_result(
         budget_seconds=budget_seconds,
         threshold=check.threshold,
         baseline_path=check.baseline,
-        declared_location_coverage=_location_coverage(check.descriptor),
+        declared_location_coverage=descriptor.location_coverage if descriptor is not None else "none",
+        reports_function_measurements=descriptor is not None and descriptor.reports_function_measurements,
+        coverage_scored_functions=descriptor is not None and descriptor.coverage_scored_functions,
         **fields,
     )
 
@@ -1618,7 +1612,6 @@ def _finding_locations[Value, EdgeValue](
     return [_range(path, line, line)]
 
 
-CRAP_ADAPTERS = {AdapterName.PYTHON_CRAP, AdapterName.ELISP_CRAP}
 _GRAPH_UNRESOLVED = "unresolved"
 MAP_GRAPH_FIELDS = (GRAPH_MODULES_FIELD, GRAPH_EDGES_FIELD, _GRAPH_UNRESOLVED)
 MAP_CRAP_FIELDS = ("function_measurements",)
@@ -2206,7 +2199,7 @@ def _graph_edges(checks: list[_MapCheck]) -> list[_Record]:
     counts: Counter[tuple[str, str]] = Counter()
     for (left, right, _, _), count in occurrences.items():
         counts[left, right] += count
-    return [{_GRAPH_SOURCE_FIELD: AdapterName.MODULE_GRAPH, "from": left, "to": right, "count": count}
+    return [{_GRAPH_SOURCE_FIELD: _MODULE_GRAPH_SOURCE, "from": left, "to": right, "count": count}
             for (left, right), count in sorted(counts.items())]
 
 

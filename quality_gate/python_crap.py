@@ -1202,4 +1202,6 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
+    reports_function_measurements=True,
+    coverage_scored_functions=True,
 )

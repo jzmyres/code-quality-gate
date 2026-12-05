@@ -14,7 +14,6 @@ from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
 from .files import GitInspectionError, git_argv
 from .files import run_git as run_git
 from .gate_result import (
-    CRAP_ADAPTERS,
     PATH_FIELD,
     SUBJECT_FIELD,
     CheckResult,
@@ -284,7 +283,7 @@ def _read_subject(value: JsonValue) -> _FunctionHistory:
 def _subjects(results: Iterable[CheckResult]) -> dict[str, list[_FunctionHistory]]:
     subjects = {}
     for check in results:
-        if check.adapter not in CRAP_ADAPTERS or check.measurement is None:
+        if not check.coverage_scored_functions or check.measurement is None:
             continue
         for value in array(check.measurement.get("function_measurements", []), "function measurements"):
             row = _read_subject(value)

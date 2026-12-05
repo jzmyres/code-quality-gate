@@ -168,4 +168,5 @@ ADAPTER = AdapterDescriptor(
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
     subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
+    reports_function_measurements=True,
 )

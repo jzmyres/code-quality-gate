@@ -177,4 +177,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.INTERFACE_LAYER,
+    relocatable_subject_family=_FAMILY,
 )

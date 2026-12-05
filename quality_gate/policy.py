@@ -363,6 +363,21 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def reports_function_measurements(self) -> bool:
+        """Include the function measurement list even when there are no measurements."""
+        ...
+
+    @property
+    def coverage_scored_functions(self) -> bool:
+        """Declare that the check scores functions using coverage and supplies their history subjects."""
+        ...
+
+    @property
+    def relocatable_subject_family(self) -> str | None:
+        """Name the subject family whose baseline bounds follow moved definitions."""
+        ...
+
+    @property
     def map_fields(self) -> tuple[str, ...]:
         """Name the adapter's measurement fields understood by the repository map."""
         ...

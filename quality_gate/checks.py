@@ -173,8 +173,9 @@ def _check_descriptor(check: CheckDef) -> AdapterDescriptor:
     return descriptor
 
 
-def _empty_class_result(context: AdapterContext, budget: int) -> CheckResult | None:
+def _empty_class_result(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult | None:
     check = context.check
+    budget = descriptor.budget_seconds(check.spec)
     empty = empty_class_selection(context)
     if empty is None:
         return None
@@ -182,7 +183,7 @@ def _empty_class_result(context: AdapterContext, budget: int) -> CheckResult | N
     reason = f"0 files (no files selected, classes: {format_class_names(names)})"
     if detail:
         reason = f"{reason}. {detail}"
-        if check.adapter in gate_result.CRAP_ADAPTERS:
+        if descriptor.coverage_scored_functions:
             reason = f"{reason}; zero inputs is not a pass"
     outcome = gate_result.FAIL if detail else NOT_APPLICABLE
     print(f"{context.prefix}: {outcome}: {reason}", file=sys.stderr)
@@ -353,7 +354,7 @@ def _apply_stale_baseline(context: AdapterContext, result: CheckResult, scope: B
 
 def _measure_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult:
     assert descriptor.run is not None
-    result = _empty_class_result(context, descriptor.budget_seconds(context.check.spec))
+    result = _empty_class_result(context, descriptor)
     return descriptor.run(context) if result is None else result
 
 
@@ -405,6 +406,8 @@ def _adapter_runner(
     result = measure(context, descriptor)
     result.enforcement = check.enforcement
     result.declared_location_coverage = descriptor.location_coverage
+    result.reports_function_measurements = descriptor.reports_function_measurements
+    result.coverage_scored_functions = descriptor.coverage_scored_functions
     return result
 
 

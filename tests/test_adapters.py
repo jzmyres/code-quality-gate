@@ -817,6 +817,27 @@ class AdapterRegistrationTests(unittest.TestCase):
             with self.subTest(adapter=name):
                 self.assertEqual(descriptor.measures, "tree")
 
+    def test_descriptors_declare_their_result_facts(self) -> None:
+        self.assertEqual(
+            {
+                name for name, descriptor in adapters.ADAPTERS.items()
+                if descriptor.reports_function_measurements
+            },
+            {"python_crap", "elisp_crap", "shell_crap"},
+        )
+        self.assertEqual(
+            {name for name, descriptor in adapters.ADAPTERS.items() if descriptor.coverage_scored_functions},
+            {"python_crap", "elisp_crap"},
+        )
+        self.assertEqual(
+            {
+                name: descriptor.relocatable_subject_family
+                for name, descriptor in adapters.ADAPTERS.items()
+                if descriptor.relocatable_subject_family is not None
+            },
+            {"untyped_interior": "untyped-interior", "variant_dispatch": "variant"},
+        )
+
     def test_descriptors_declare_their_full_measurement_reason(self) -> None:
         expected_phrases = {
             "api_shape": "interface dependencies",

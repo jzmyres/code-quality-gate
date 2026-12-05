@@ -66,6 +66,9 @@ class AdapterDescriptor:
     subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
     full_measurement_reason: str | None = None
     read_only_graph: bool = False
+    reports_function_measurements: bool = False
+    coverage_scored_functions: bool = False
+    relocatable_subject_family: str | None = None
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

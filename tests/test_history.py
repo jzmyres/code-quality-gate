@@ -220,6 +220,7 @@ class Sample(unittest.TestCase):
         row = {"path": path, "subject": f"{path}:visit", "start_line": 11, "end_line": 12}
         results = [stub_check_result(
             fixture_check(adapter="python_crap"), 60, measurement={"function_measurements": [row]},
+            coverage_scored_functions=True,
         )]
         evidence = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
         commits = history._parse_log(evidence, 3)

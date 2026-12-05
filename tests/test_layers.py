@@ -27,7 +27,7 @@ from quality_gate.trust import RevisionPolicyView, read_revision_config, revisio
 __all__ = ()
 
 ORDER = ("elimination", "architecture", "interface", "shape", "detail")
-GENERIC_MODULES = ("quality_gate/ratchet.py", "quality_gate/checks.py")
+GENERIC_MODULES = ("quality_gate/ratchet.py", "quality_gate/checks.py", "quality_gate/gate_result.py")
 CHECKS = r"""
 [checks.tree]
 adapter = "module_graph"
@@ -650,7 +650,11 @@ class LayerOrderTests(FixtureCase):
                     config, stored, config, {"crap": [loosened]},
                 )
                 self.assertIn(expected, changes.growth[0])
-        check = replace(config.checks["crap"], adapter=AdapterName.UNTYPED_INTERIOR)
+        check = replace(
+            config.checks["crap"],
+            adapter=AdapterName.UNTYPED_INTERIOR,
+            descriptor=adapters.ADAPTERS[AdapterName.UNTYPED_INTERIOR],
+        )
         config = replace(config, checks={**config.checks, "crap": check})
         suffix = f"untyped-interior/{'a' * 64}"
         previous = BaselineEntry(f"app.py:{suffix}", 2, "fixture")
