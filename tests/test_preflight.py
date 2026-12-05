@@ -1,16 +1,20 @@
 """Exercise preflight selection, reporting, and verdicts."""
 from __future__ import annotations
 
+import ast
+import contextlib
 import dataclasses
 import hashlib
+import io
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
 import support_gate_delta
 import support_trust
 from support import (
-    BASE_CONFIG, GATE, fixture_mapping, output,
+    BASE_CONFIG, GATE, PYTHON_TEST_HEADER, baseline_text, fixture_mapping, output,
     report_rows,
 )
 from support_adapters import FLOOR_STUB
@@ -18,7 +22,8 @@ from support_gate_delta import (
     CONFIG, CRAP,
 )
 
-from quality_gate import adapters, files
+from quality_gate import adapters, files, languages, module_graph, python_lang, trust
+from quality_gate.graph_evidence import Edge, GraphSource, ReaderRefusal
 
 __all__ = ()
 
@@ -37,8 +42,12 @@ class PreflightTests(support_gate_delta.GateDeltaFixture):
             self.assertEqual(obligation["status"], "not_evaluated")
         preflight = fixture_mapping(document["preflight"], "preflight")
         self.assertEqual(preflight["affected_files"], ["pkg/b.py"])
-        self.assertTrue(preflight["widened"])
-        self.assertTrue(preflight["widened_reason"])
+        self.assertFalse(preflight["widened"])
+        self.assertIsNone(preflight["widened_reason"])
+        self.assertEqual(
+            fixture_mapping(preflight["checks"], "preflight.checks")["chars"],
+            {"part": "whole", "measured": "tree"},
+        )
         self.assertEqual(
             [row["id"] for row in report_rows(document, "checks")],
             ["inventory", "hygiene", "chars"],
@@ -57,7 +66,6 @@ class PreflightTests(support_gate_delta.GateDeltaFixture):
             preflight["tools_lock_sha256"],
             hashlib.sha256((GATE / "tools.lock.toml").read_bytes()).hexdigest(),
         )
-
 
     def test_preflight_never_reports_accepted(self) -> None:
         self.verify_base()
@@ -151,6 +159,408 @@ class PreflightTests(support_gate_delta.GateDeltaFixture):
                 self.assertIn("--preflight", text)
                 self.assertIn(flag, text)
                 self.assertNotIn("check: inventory", text)
+
+    def test_preflight_reports_changed_dependent_and_owning_test_files(self) -> None:
+        self.add_file("pkg/c.py", "import pkg.b\n")
+        self.add_file("pkg/unrelated.py", "other = 1\n")
+        self.add_file(
+            "tests/test_other.py",
+            PYTHON_TEST_HEADER + "\nfrom pkg import unrelated\n"
+            "class Other(unittest.TestCase):\n"
+            "    def test_other(self):\n        self.assertEqual(unrelated.other, 1)\n",
+        )
+        self.verify_base()
+        self.add_file("pkg/a.py", "value = 2\n")
+        result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "preflight")
+        preflight = fixture_mapping(document["preflight"], "preflight")
+        self.assertFalse(preflight["widened"])
+        self.assertIsNone(preflight["widened_reason"])
+        affected = fixture_mapping(preflight["affected"], "preflight.affected")
+        self.assertEqual(affected["changed"], ["pkg/a.py"])
+        self.assertEqual(affected["dependent"], ["pkg/b.py", "pkg/c.py"])
+        self.assertEqual(affected["owning_tests"], ["tests/test_cases.py"])
+        checks_measured = fixture_mapping(preflight["checks"], "preflight.checks")
+        self.assertIn("chars", checks_measured)
+
+    def assert_preflight_refused(self, *fragments: str) -> None:
+        result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        message = str(document.get("error", ""))
+        for fragment in fragments:
+            self.assertIn(fragment, message)
+        self.assertIn("full gate", message.lower())
+
+    def test_unresolved_import_is_always_affected(self) -> None:
+        self.add_file(
+            "pkg/loader.py",
+            "import importlib\n\ndef load(name):\n    return importlib.import_module(name)\n",
+        )
+        self.add_file("pkg/loader.sh", '#!/bin/bash\nsource "$path"\n')
+        self.add_file("README.md", "Before\n")
+        self.verify_base()
+        for path, content in (
+            (None, ""),
+            ("README.md", "After\n"),
+            ("pkg/a.py", "value = 2\n"),
+            ("pkg/loader.py", "import importlib\n\ndef use(name):\n    return importlib.import_module(name)\n"),
+            ("quality-gate.toml", CONFIG + "\n# policy change\n"),
+        ):
+            with self.subTest(path=path):
+                if path is not None:
+                    self.add_file(path, content)
+                result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+                if path is not None:
+                    self.git("checkout", "--", path)
+                self.assertEqual(result.returncode, 0, output(result))
+                preflight = fixture_mapping(document["preflight"], "preflight")
+                affected = fixture_mapping(preflight["affected"], "affected")
+                if path == "quality-gate.toml":
+                    self.assertTrue(preflight["widened"])
+                    self.assertFalse(affected["graph_evaluated"])
+                    self.assertEqual(report_rows(preflight, "affected", "always_affected"), [])
+                    continue
+                self.assertTrue(affected["graph_evaluated"])
+                affected_files = preflight["affected_files"]
+                assert isinstance(affected_files, list)
+                self.assertIn("pkg/loader.py", affected_files)
+                self.assertIn("pkg/loader.sh", affected_files)
+                self.assertEqual(report_rows(preflight, "affected", "always_affected"), [{
+                    "file": "pkg/loader.py",
+                    "line": 4,
+                    "reason": "module name must be a string literal",
+                }, {
+                    "file": "pkg/loader.sh",
+                    "line": 2,
+                    "reason": "path word is computed or cannot be verified",
+                }])
+
+    def test_changed_file_without_a_graph_reader_refuses_the_preflight(self) -> None:
+        self.write_config(
+            CONFIG.replace('patterns = ["*.py", "*.sh"]', 'patterns = ["*.py", "*.sh", "*.rb"]')
+        )
+        self.verify_base()
+        self.add_file("pkg/script.rb", "puts 1\n")
+        self.assert_preflight_refused("pkg/script.rb")
+
+    def test_policy_change_widens_the_preflight_to_the_whole_tree(self) -> None:
+        self.add_file("pkg/unrelated.py", "other = 1  # planted comment\n")
+        self.verify_base()
+        self.write_config(CONFIG.replace('description = "Sources"', 'description = "Source files"'))
+        clean_result, clean_doc = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(clean_result.returncode, 0, output(clean_result))
+        self.assertEqual(clean_doc["decision"], "preflight")
+        clean_preflight = fixture_mapping(clean_doc["preflight"], "preflight")
+        self.assertTrue(clean_preflight["widened"])
+        self.assertIn("quality-gate.toml", str(clean_preflight["widened_reason"]))
+
+        with_comments = (
+            CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "comments"')
+            + '\n[checks.comments]\nadapter = "comments"\ntier = 1\nenforcement = "enforced"\n'
+        )
+        self.write_config(with_comments)
+        fail_result, fail_doc = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(fail_result.returncode, 1, output(fail_result))
+        self.assertEqual(fail_doc["decision"], "rejected")
+        fail_preflight = fixture_mapping(fail_doc["preflight"], "preflight")
+        self.assertTrue(fail_preflight["widened"])
+        self.assertIn("quality-gate.toml", str(fail_preflight["widened_reason"]))
+        self.assertEqual(self.check_by_id(fail_doc, "comments")["outcome"], "fail")
+        self.assertIn("pkg/unrelated.py", output(fail_result))
+
+    def test_tool_lock_or_gate_code_change_widens_the_preflight_to_the_whole_tree(self) -> None:
+        extended = CONFIG + (
+            '\n[[rule]]\npattern = "qg.py"\nclass = "source"\nreason = "Gate entry"\n'
+            '\n[[rule]]\npattern = "quality_gate/*.py"\nclass = "source"\nreason = "Gate code"\n'
+        )
+        self.write_config(extended)
+        self.add_file("tools.lock.toml", "schema = 1\n")
+        self.add_file("qg.py", "version = 1\n")
+        self.add_file("quality_gate/sample.py", "flag = 1\n")
+        self.verify_base()
+        cases = (
+            ("tools.lock.toml", "schema = 2\n"),
+            ("qg.py", "version = 2\n"),
+            ("quality_gate/sample.py", "flag = 2\n"),
+        )
+        for path, content in cases:
+            with self.subTest(path=path):
+                self.add_file(path, content)
+                try:
+                    result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+                    self.assertEqual(result.returncode, 0, output(result))
+                    self.assertEqual(document["decision"], "preflight")
+                    preflight = fixture_mapping(document["preflight"], "preflight")
+                    self.assertTrue(preflight["widened"])
+                    self.assertIn(path, str(preflight["widened_reason"]))
+                finally:
+                    self.git("checkout", "--", path)
+
+    def _preflight_ok(self) -> dict[str, object]:
+        result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        return fixture_mapping(document["preflight"], "preflight")
+
+    def _preflight_at(self, gate: Path) -> dict[str, object]:
+        result, document = self.run_gate_at(gate, "--preflight", "--diff-base", self.revision)
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        return fixture_mapping(document["preflight"], "preflight")
+
+    def test_gate_submodule_pin_bump_widens_preflight_and_names_gate_root(self) -> None:
+        upstream, submodule = self.add_gate_submodule("tools/gate")
+        self.verify_base(run=lambda *args: self.run_gate_at(submodule, *args))
+        bumped = self.bump_gate_submodule(upstream, "tools/gate")
+        self.assertEqual(self.git("diff", "--name-only", self.revision, "HEAD").stdout.splitlines(), ["tools/gate"])
+
+        preflight = self._preflight_at(submodule)
+        self.assertTrue(preflight["widened"])
+        reason = str(preflight["widened_reason"])
+        self.assertIn("tools/gate", reason)
+        self.assertIn("gate's own root", reason)
+        self.assertEqual(preflight["gate_commit"], bumped)
+        self.assertEqual(
+            preflight["tools_lock_sha256"],
+            hashlib.sha256((submodule / "tools.lock.toml").read_bytes()).hexdigest(),
+        )
+
+    def test_gate_outside_repository_adds_no_protected_path(self) -> None:
+        upstream, _submodule = self.add_gate_submodule("tools/gate")
+        self.verify_base(run=lambda *args: self.run_gate_at(upstream, *args))
+        self.bump_gate_submodule(upstream, "tools/gate")
+        self.assertEqual(self.git("diff", "--name-only", self.revision, "HEAD").stdout.splitlines(), ["tools/gate"])
+
+        preflight = self._preflight_at(upstream)
+        self.assertEqual((preflight["widened"], preflight["widened_reason"]), (False, None))
+        self.assertEqual(trust.changed_protected_inputs(adapters.load_config(self.repo), ["tools/gate"]), [])
+
+    def test_deleted_module_with_importers_is_in_the_affected_set_or_refused(self) -> None:
+        self.verify_base()
+        (self.repo / "pkg/a.py").unlink()
+        self.assert_preflight_refused("pkg/a.py", "pkg/b.py")
+
+    def test_planner_refuses_a_source_it_cannot_read_or_parse(self) -> None:
+        from quality_gate import affected_scope
+
+        self.verify_base()
+        self.add_file("pkg/a.py", "def value():\n    return 1\n")
+        for raw, cause in ((None, "regular file"), (b"def (\n", "invalid syntax")):
+            with self.subTest(cause=cause):
+                with mock.patch.object(affected_scope, "read_regular", return_value=raw):
+                    self.assert_preflight_refused("pkg/a.py", cause)
+
+    def test_deleted_module_with_a_shebang_importer_is_refused(self) -> None:
+        self.add_file("pkg/runner", "#!/usr/bin/env python3\nimport pkg.a\n")
+        self.add_file("pkg/b.py", "value = 1\n")
+        self.write_case("", "self.assertTrue(True)")
+        self.verify_base()
+        (self.repo / "pkg/a.py").unlink()
+        self.assert_preflight_refused("pkg/a.py", "pkg/runner")
+
+    def test_changed_baseline_widens_and_rejects_an_untouched_file(self) -> None:
+        self.write_config(CONFIG.replace(
+            'scope = "changed"\nbase = "HEAD"', 'scope = "all"\nbaseline = "character-baseline.toml"',
+        ))
+        subject = "pkg/untouched.py:U+001B"
+        self.add_file("pkg/untouched.py", "# " + chr(27) + "\n")
+        baseline = "character-baseline.toml"
+        self.add_file(baseline, baseline_text(
+            [{"subject": subject, "bound": 1, "reason": "fixture entry"}],
+            check="chars", metric_version="source-chars/1",
+        ))
+        self.verify_base()
+        self.add_file(baseline, baseline_text([], check="chars", metric_version="source-chars/1"))
+        for scope in ("--preflight", "--full"):
+            with self.subTest(scope=scope):
+                result, document = self.run_gate(scope, "--diff-base", self.revision)
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertEqual(document["decision"], "rejected")
+                self.assertEqual(
+                    [row["subject"] for row in report_rows(self.check_by_id(document, "chars"), "findings")],
+                    [subject],
+                )
+                if scope == "--preflight":
+                    preflight = fixture_mapping(document["preflight"], "preflight")
+                    self.assertTrue(preflight["widened"])
+                    self.assertIn(baseline, str(preflight["widened_reason"]))
+
+    def test_preflight_uses_readers_for_unchanged_languages(self) -> None:
+        from quality_gate import affected_scope
+
+        self.write_config(CONFIG.replace('"*.py", "*.sh"', '"*.py", "*.sh", "*.el"'))
+        self.add_file("pkg/bridge.el", ";; an edge supplied by the language driver\n")
+        self.verify_base()
+        config = adapters.load_config(self.repo)
+        inventory_files, classes, violations = files.validate_inventory(self.repo, config)
+        self.assertEqual(violations, [])
+
+        def bridge_edges(_graph: GraphSource, sources: list[str], _prepared: object) -> Iterator[Edge]:
+            return (Edge(source, "pkg/a.py", 1) for source in sources)
+
+        drivers = dict(adapters.language_drivers())
+        drivers[languages.LISP] = dataclasses.replace(drivers[languages.LISP], module_edges=bridge_edges)
+        inputs = affected_scope.PlanInputs(
+            root=self.repo, config=config, inventory_files=inventory_files, classes=classes, drivers=drivers,
+        )
+        planned = affected_scope.plan_preflight(inputs, ["pkg/a.py"])
+        self.assertIn("pkg/bridge.el", planned.dependent)
+
+        def unreadable(graph: GraphSource, sources: list[str], _prepared: object) -> Iterator[Edge]:
+            graph.evidence.reader_refusals.extend(
+                ReaderRefusal(file=path, line=1, kind="reader-error", stage="reader", message="invalid form")
+                for path in sources
+            )
+            return iter(())
+
+        drivers[languages.LISP] = dataclasses.replace(drivers[languages.LISP], module_edges=unreadable)
+        with self.assertRaisesRegex(
+            affected_scope._PreflightRefusalError, r"pkg/bridge\.el:1: invalid form; run the full gate",
+        ):
+            affected_scope.plan_preflight(inputs, ["pkg/a.py"])
+
+    def test_mutation_keeps_matching_relative_imports(self) -> None:
+        source = "from .helpers import value\n"
+        test_path = "tests/test_imports.py"
+        self.add_file(test_path, source)
+        node = ast.parse("def value():\n    return 1\n").body[0]
+        assert isinstance(node, ast.FunctionDef)
+        function = python_lang.ShapeFunction(
+            "helpers.py:value", "helpers.py", "value", node, 1, 2, 1, "value",
+        )
+        imports = module_graph.PythonImports.from_repository(self.repo, (".",))
+        identities = imports.identities([function.path])
+        selected = python_lang._tests_by_function(self.repo, [function], [test_path], identities)
+        self.assertEqual(selected[function.identity], (test_path,))
+
+    def test_plan_preflight_direct_union_and_widening(self) -> None:
+        from quality_gate import affected_scope
+
+        self.verify_base()
+        config = adapters.load_config(self.repo)
+        inventory_files, classes, violations = files.validate_inventory(self.repo, config)
+        self.assertEqual(violations, [])
+        inputs = affected_scope.PlanInputs(
+            root=self.repo,
+            config=config,
+            inventory_files=inventory_files,
+            classes=classes,
+            drivers=adapters.language_drivers(),
+            protected_changes=trust.changed_protected_inputs,
+        )
+        planned = affected_scope.plan_preflight(inputs, ["pkg/a.py"])
+        self.assertEqual(planned.changed, ("pkg/a.py",))
+        self.assertEqual(planned.dependent, ("pkg/b.py",))
+        self.assertEqual(planned.owning_tests, ("tests/test_cases.py",))
+        self.assertEqual(planned.affected_files(), ("pkg/a.py", "pkg/b.py", "tests/test_cases.py"))
+        widened = affected_scope.plan_preflight(inputs, ["quality-gate.toml"])
+        self.assertTrue(widened.widened)
+        self.assertIn("quality-gate.toml", widened.widened_reason or "")
+
+    def test_gate_submodule_pin_bump_widens_even_when_git_ignores_submodules(self) -> None:
+        upstream, submodule = self.add_gate_submodule("tools/gate")
+        self.verify_base(run=lambda *args: self.run_gate_at(submodule, *args))
+        self.bump_gate_submodule(upstream, "tools/gate")
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        self.git("config", "diff.ignoreSubmodules", "all")
+
+        preflight = self._preflight_at(submodule)
+        self.assertTrue(preflight["widened"])
+        reason = str(preflight["widened_reason"])
+        self.assertIn("tools/gate", reason)
+        self.assertIn("gate's own root", reason)
+
+    def test_symlink_alias_and_its_importers_are_included_when_target_changes(self) -> None:
+        self.add_file("pkg/real.py", "value = 1\n")
+        (self.repo / "pkg/alias.py").symlink_to("real.py")
+        self.add_file("pkg/consumer.py", "import pkg.alias\n")
+        self.verify_base()
+        self.add_file("pkg/real.py", "value = 2\n")
+
+        result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(result.returncode, 0, output(result))
+        affected = fixture_mapping(document["preflight"], "preflight")["affected"]
+        assert isinstance(affected, dict)
+        self.assertIn("pkg/alias.py", affected["dependent"])
+        self.assertIn("pkg/consumer.py", affected["dependent"])
+
+    def test_protected_input_change_widens_before_graph_extraction(self) -> None:
+        self.add_file("pkg/broken.py", "def broken(:\n")
+        self.verify_base()
+        self.write_config(CONFIG + "\n# policy doc edit\n")
+
+        preflight = self._preflight_ok()
+        self.assertTrue(preflight["widened"])
+        self.assertIn("quality-gate.toml", str(preflight["widened_reason"]))
+        affected = fixture_mapping(preflight["affected"], "affected")
+        self.assertFalse(affected["graph_evaluated"])
+
+    def test_cross_root_rename_and_relative_shell_deletion_are_handled(self) -> None:
+        policy = (
+            CONFIG.replace(
+                'schema = 2',
+                'schema = 2\npython_import_roots = ["src", "lib", "."]',
+            )
+            + '\n[[rule]]\npattern = "src/mod/*.py"\nclass = "source"\nreason = "Primary root"\n'
+            + '\n[[rule]]\npattern = "lib/mod/*.py"\nclass = "source"\nreason = "Secondary root"\n'
+        )
+        self.write_config(policy)
+        self.add_file("src/mod/item.py", "value = 1\n")
+        self.add_file("src/mod/use.py", "import mod.item\n")
+        self.add_file("lib/mod/other.py", "other = 1\n")
+        self.add_file("pkg/lib.sh", "#!/bin/bash\nhelper() { :; }\n")
+        self.add_file("pkg/run.sh", "#!/bin/bash\nsource ./lib.sh\n")
+        self.verify_base()
+
+        with self.subTest(case="cross-root-rename"):
+            (self.repo / "src/mod/item.py").rename(self.repo / "lib/mod/item.py")
+            result, document = self.run_gate("--preflight", "--diff-base", self.revision)
+            self.assertEqual(result.returncode, 0, output(result))
+            self.assertEqual(document["decision"], "preflight")
+            (self.repo / "lib/mod/item.py").rename(self.repo / "src/mod/item.py")
+
+        with self.subTest(case="relative-shell-delete"):
+            (self.repo / "pkg/lib.sh").unlink()
+            self.assert_preflight_refused("pkg/lib.sh", "pkg/run.sh")
+
+    def test_preflight_reuses_planned_graph_cache_for_module_graph_check(self) -> None:
+        from quality_gate import checks as checks_module
+        from quality_gate import runner
+
+        policy = CONFIG.replace(
+            'checks = ["lint", "tests", "chars"]',
+            'checks = ["lint", "tests", "chars", "graph"]',
+        ).replace(
+            'checks = ["tests"]',
+            'checks = ["tests", "graph"]',
+        ) + (
+            '\n[checks.graph]\n'
+            'adapter = "module_graph"\n'
+            'tier = 1\n'
+            'enforcement = "enforced"\n'
+            'classes = ["source", "test"]\n'
+        )
+        self.write_config(policy)
+        self.verify_base()
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        config = adapters.load_config(self.repo)
+        scope = files.requested_scope(preflight=True)
+        files.resolve_scope(self.repo, scope, None, self.revision)
+        with (
+            mock.patch.object(
+                module_graph, "_dependencies", wraps=module_graph._dependencies,
+            ) as deps,
+            mock.patch.object(runner, "CHECK_POOL", 1),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = checks_module.command_check(
+                self.repo,
+                config,
+                options=checks_module.CheckOptions(scope=scope, json_output=True),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(deps.call_count, 1)
 
 
 class TrustedPreflightTests(support_trust.TrustCase):

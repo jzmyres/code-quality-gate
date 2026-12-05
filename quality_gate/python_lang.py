@@ -3918,7 +3918,7 @@ def _imported_modules(
     modules.update(_imported_from(node))
 
 
-def _test_references(
+def test_references(
     relative: str, source: str,
 ) -> tuple[set[str], set[str]]:
     """The names a test file mentions and the modules it imports."""
@@ -3941,7 +3941,7 @@ def _tests_by_function(
     read_source: Callable[[Path, str], str] = read_utf8,
 ) -> dict[str, tuple[str, ...]]:
     references = {
-        relative: _test_references(relative, read_source(root, relative))
+        relative: test_references(relative, read_source(root, relative))
         for relative in test_files
     }
     return {

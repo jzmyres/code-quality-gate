@@ -16,7 +16,7 @@ import posixpath
 import stat
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -53,6 +53,8 @@ from .tools import ResolvedTool, Tool, default_lock_path, load_tools
 
 POLICY_NAME = "quality-gate.toml"
 LOCK_NAME = "tools.lock.toml"
+_GATE_ENTRY = "qg.py"
+_GATE_PACKAGE = "quality_gate"
 RESULT_SCHEMA = 4
 REVISION_GIT_BUDGET_SECONDS = 60.0
 _BLOCKED = "blocked"
@@ -418,15 +420,48 @@ def _baseline_names(config: Config) -> set[str]:
     return names
 
 
+def _protected_patterns(*configs: Config) -> tuple[set[str], set[str], tuple[str, ...]]:
+    baselines = set().union(*(_baseline_names(config) for config in configs))
+    patterns = {pattern for config in configs for pattern in config.protect_paths}
+    literals = {POLICY_NAME, LOCK_NAME} | baselines
+    literals.update(pattern for pattern in patterns if not _has_magic(pattern))
+    return baselines, literals, tuple(pattern for pattern in patterns if _has_magic(pattern))
+
+
 def _protected_scope(
     root: Path, source: _TrustedTree, rev_config: Config, config: Config,
 ) -> dict[str, str]:
-    baselines = _baseline_names(rev_config) | _baseline_names(config)
-    patterns = {*rev_config.protect_paths, *config.protect_paths}
-    literals = {pattern for pattern in patterns if not _has_magic(pattern)}
-    globs = tuple(pattern for pattern in patterns if _has_magic(pattern))
-    paths = {POLICY_NAME, LOCK_NAME} | baselines | _expand_protect(literals, globs, root, source)
+    baselines, literals, globs = _protected_patterns(rev_config, config)
+    paths = _expand_protect(literals, globs, root, source)
     return {path: _input_kind(path, baselines) for path in sorted(paths)}
+
+
+def _gate_root_in_repo(repo_root: Path) -> str | None:
+    gate_root = Path(__file__).resolve().parent.parent.resolve()
+    resolved_repo = repo_root.resolve()
+    if gate_root == resolved_repo or not gate_root.is_relative_to(resolved_repo):
+        return None
+    return gate_root.relative_to(resolved_repo).as_posix()
+
+
+def changed_protected_inputs(config: Config, changed: Iterable[str]) -> list[str]:
+    """Find changed trust inputs, including paths removed from the checkout."""
+    _, literals, globs = _protected_patterns(config)
+    protected = {_normalise(path) for path in literals}
+    gate_root = _gate_root_in_repo(config.root)
+    triggers: list[str] = []
+    for path in sorted(changed):
+        normalised = _normalise(path)
+        if gate_root is not None and (normalised == gate_root or normalised.startswith(f"{gate_root}/")):
+            triggers.append(f"{path} (gate's own root)")
+        elif (
+            normalised in protected
+            or normalised == _GATE_ENTRY
+            or normalised.startswith(f"{_GATE_PACKAGE}/")
+            or any(fnmatch.fnmatch(normalised, pattern) for pattern in globs)
+        ):
+            triggers.append(path)
+    return triggers
 
 
 def _input_kind(path: str, baselines: set[str]) -> str:
@@ -773,8 +808,8 @@ def _effective_lock(
 
 
 def _gate_files(root: Path) -> list[Path]:
-    package = root / "quality_gate"
-    return [root / "qg.py", *sorted(
+    package = root / _GATE_PACKAGE
+    return [root / _GATE_ENTRY, *sorted(
         path for path in package.rglob("*")
         if "__pycache__" not in path.relative_to(package).parent.parts
     )]

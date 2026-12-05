@@ -36,6 +36,7 @@ from .files import (
     run_git,
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
+from .graph_evidence import PreflightAffected as PreflightAffected
 from .guidance import Guidance
 from .json_input import field as json_field
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
@@ -1517,6 +1518,12 @@ class PreflightUncovered(TypedDict):
     reason: str
 
 
+class PreflightCheckMeasurement(TypedDict):
+    """Describe what one covered check measured during a preflight run."""
+    part: str
+    measured: str
+
+
 def preflight_identity(lock: Path) -> tuple[str, str]:
     """Return the checkout commit and effective tool lock digest at preflight start."""
     try:
@@ -1527,10 +1534,13 @@ def preflight_identity(lock: Path) -> tuple[str, str]:
 
 
 class PreflightReport(TypedDict):
-    """Report affected files, uncovered checks and widening state for a preflight run."""
+    """Report affected files, covered measurements, uncovered checks and widening state."""
+
     gate_commit: str
     tools_lock_sha256: str
+    affected: PreflightAffected
     affected_files: list[str]
+    checks: dict[str, PreflightCheckMeasurement]
     not_covered: list[PreflightUncovered]
     widened: bool
     widened_reason: str | None

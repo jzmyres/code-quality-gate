@@ -31,6 +31,7 @@ from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
     GraphCache,
+    PlanInputs,
     adapter_for,
     bounded_graph_report,
     empty_class_selection,
@@ -38,8 +39,10 @@ from .adapters import (
     language_drivers,
     measure_change_cost,
     measure_history,
+    plan_preflight,
     validate_contract_selection,
 )
+from .graph_evidence import AffectedScope
 from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
@@ -123,6 +126,7 @@ from .trust import (
     RevisionPolicyError,
     RevisionPolicyView,
     Trust,
+    changed_protected_inputs,
     first_parent,
     layer_diff_base,
     read_revision_config,
@@ -212,6 +216,7 @@ class _CheckExecution:
     prior: dict[str, CheckResult] | None = None
     base_override: DiffBaseOverride | None = None
     graph_cache: GraphCache | None = None
+    affected: AffectedScope | None = None
 
 
 _DEFAULT_CHECK_EXECUTION = _CheckExecution()
@@ -238,6 +243,7 @@ class CheckInventory:
 class _DispatchDependencies:
     diff: DiffBaseOverride
     graph_cache: GraphCache
+    affected: AffectedScope | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -250,13 +256,17 @@ class _InventoryCodes:
 class _PolicySelection:
     selected_checks: list[CheckDef]
     base_override: DiffBaseOverride | None
+    affected: AffectedScope | None = None
+    graph_cache: GraphCache | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class CheckSelectionPlan:
-    """Choose the check IDs, comparison base."""
+    """Choose the check IDs, comparison base and optional preflight affected scope."""
     selected_ids: list[str] | None = None
     base_override: DiffBaseOverride | None = None
+    affected: AffectedScope | None = None
+    graph_cache: GraphCache | None = None
 
 
 _DEFAULT_CHECK_SELECTION_PLAN = CheckSelectionPlan()
@@ -404,6 +414,7 @@ def _adapter_runner(
         inventory_files=workspace.files,
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
+        affected=execution.affected,
     )
     use_tree_baseline = check.baseline is not None and descriptor.measures == "tree"
     measure = _measure_baseline if use_tree_baseline else _measure_adapter
@@ -558,7 +569,10 @@ def _run_selected_check(
             root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
         ),
         execution=_CheckExecution(
-            prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache
+            prior=prior,
+            base_override=dependencies.diff,
+            graph_cache=dependencies.graph_cache,
+            affected=dependencies.affected,
         ),
         destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
     )
@@ -679,7 +693,6 @@ class _ConfiguredDispatch:
     closures: dict[str, set[str]]
 
     def measure(self, unit: _Unit) -> Iterator[CheckResult]:
-        self.dependencies.graph_cache.clear()
         for check in unit:
             visible = (self.closures[check.id] | {INVENTORY}).intersection(self.completed)
             prior = {identifier: self.completed[identifier] for identifier in visible}
@@ -691,6 +704,9 @@ class _ConfiguredDispatch:
                 dependencies=self.dependencies,
             )
             self.completed[check.id] = outcome
+            descriptor = _check_descriptor(check)
+            if descriptor.runs_suite or check.adapter == AdapterName.COMMAND:
+                self.dependencies.graph_cache.clear()
             yield outcome
 
     def discard(self, unit: _Unit) -> None:
@@ -770,14 +786,16 @@ def _prepare_dispatch(
     base_override = selection.base_override
     if base_override is None:
         base_override = resolve_diff_base(workspace.root)
-    graph_cache = _policy_graph_cache(
+    graph_cache = selection.graph_cache or _policy_graph_cache(
         workspace.root,
         workspace.config,
         inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
     )
     return _ConfiguredDispatch(
         directory, workspace,
-        _DispatchDependencies(diff=base_override, graph_cache=graph_cache),
+        _DispatchDependencies(
+            diff=base_override, graph_cache=graph_cache, affected=selection.affected,
+        ),
         {result.id: result for result in results if result.id == INVENTORY},
         _requirement_closures(workspace.config),
     )
@@ -816,7 +834,10 @@ def run_policy_checks(
             directory,
             workspace=workspace,
             selection=_PolicySelection(
-                selected_checks=selected_checks, base_override=selection.base_override,
+                selected_checks=selected_checks,
+                base_override=selection.base_override,
+                affected=selection.affected,
+                graph_cache=selection.graph_cache,
             ),
             results=results,
         )
@@ -1363,9 +1384,9 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
     return needed_order(config, [config.checks[name] for name in only_ids])
 
 
-def _preflight_plan(
-    config: Config, scope: CheckScope,
-) -> tuple[list[str], gate_result.PreflightReport]:
+def _preflight_selection(
+    config: Config,
+) -> tuple[list[str], list[gate_result.PreflightUncovered]]:
     closures = _requirement_closures(config)
     uncovered: dict[str, str] = {}
     for check_id, check in config.checks.items():
@@ -1389,16 +1410,34 @@ def _preflight_plan(
         for check_id in config.checks
         if check_id in uncovered
     ]
-    gate_commit, tools_lock_sha256 = gate_result.preflight_identity(default_lock_path())
-    report = gate_result.PreflightReport(
+    return covered, not_covered
+
+
+def _preflight_report(
+    config: Config,
+    covered: list[str],
+    not_covered: list[gate_result.PreflightUncovered],
+    affected: AffectedScope,
+    identity: tuple[str, str],
+) -> gate_result.PreflightReport:
+    measurements = {
+        check_id: gate_result.PreflightCheckMeasurement(
+            part=_check_descriptor(config.checks[check_id]).preflight,
+            measured="tree",
+        )
+        for check_id in covered
+    }
+    gate_commit, tools_lock_sha256 = identity
+    return gate_result.PreflightReport(
         gate_commit=gate_commit,
         tools_lock_sha256=tools_lock_sha256,
-        affected_files=sorted(scope.changed) if scope.changed is not None else [],
+        affected=affected.to_json(),
+        affected_files=list(affected.affected_files()),
+        checks=measurements,
         not_covered=not_covered,
-        widened=True,
-        widened_reason="covered checks measure the whole tree",
+        widened=affected.widened,
+        widened_reason=affected.widened_reason,
     )
-    return covered, report
 
 
 def _reconcile_preflight_not_covered(
@@ -1423,6 +1462,8 @@ def _reconcile_preflight_not_covered(
         for check_id in config.checks
         if check_id in uncovered
     ]
+    for check_id in uncovered:
+        preflight_report["checks"].pop(check_id, None)
 
 
 def _run_builtins(
@@ -1440,10 +1481,34 @@ def _check_command(
     results: list[CheckResult],
     *,
     selection: _FinalizeSelection,
-) -> dict[str, str]:
+) -> tuple[dict[str, str], AffectedScope | None]:
     files, classes, code = _run_builtins(root, config, results)
     if selection.selected is not None and "module-graph" not in selection.selected:
         validate_contract_selection(config, classes)
+    affected: AffectedScope | None = None
+    graph_cache: GraphCache | None = None
+    if selection.scope.name == "preflight":
+        graph_cache = _policy_graph_cache(
+            root, config, inventory=_InventoryCodes(classes=classes, inventory_code=code),
+        )
+        changed_paths = selection.scope.changed or ()
+        if code == 0:
+            affected = plan_preflight(
+                PlanInputs(
+                    root=root,
+                    config=config,
+                    inventory_files=files,
+                    classes=classes,
+                    drivers=language_drivers(),
+                    graph_cache=graph_cache,
+                    protected_changes=changed_protected_inputs,
+                ),
+                changed_paths,
+            )
+        else:
+            affected = AffectedScope(
+                changed=tuple(sorted(changed_paths)), dependent=(), owning_tests=(),
+            )
     owners = history_owners(config, files, classes) if config.history is not None and code == 0 else {}
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
     try:
@@ -1454,12 +1519,14 @@ def _check_command(
             selection=CheckSelectionPlan(
                 selected_ids=selection.selected,
                 base_override=selection.scope.judged,
+                affected=affected,
+                graph_cache=graph_cache,
             ),
             results=results,
         )
     finally:
         _PRUNE_TARGETS.reset(token)
-    return owners
+    return owners, affected
 
 
 @contextlib.contextmanager
@@ -1622,16 +1689,16 @@ def _run_check_engine(
         gate_result.add_scope(document, scope)
         return code, document
     preflight = scope.name == "preflight"
+    identity = gate_result.preflight_identity(default_lock_path()) if preflight else None
     selected: list[str] | None
     only_selected: list[str] | None
-    preflight_report: gate_result.PreflightReport | None
+    not_covered: list[gate_result.PreflightUncovered] = []
     if preflight:
-        selected, preflight_report = _preflight_plan(config, scope)
+        selected, not_covered = _preflight_selection(config)
         only_selected = None
     else:
         selected = _selected_check_ids(config, selection.only_ids)
         only_selected = selected
-        preflight_report = None
     scope.judged.pin(root, _policy_diff_references(config, selected))
     day = datetime.date.today()
     scope.evaluation_date = day.isoformat()
@@ -1651,13 +1718,19 @@ def _run_check_engine(
                 prune_ids=requested,
                 selected=selected,
                 only_selected=only_selected,
-                preflight=preflight_report,
                 scope=scope,
                 baselines=baselines,
                 layer_order=order,
             )
-            owners = _check_command(root, config, results, selection=finalize_selection)
-            _reconcile_preflight_not_covered(config, results, preflight_report)
+            owners, affected = _check_command(root, config, results, selection=finalize_selection)
+            if preflight:
+                assert selected is not None and affected is not None and identity is not None
+                preflight_report = _preflight_report(config, selected, not_covered, affected, identity)
+                _reconcile_preflight_not_covered(config, results, preflight_report)
+                finalize_selection = replace(
+                    finalize_selection,
+                    preflight=preflight_report,
+                )
             _assign_causes(config, results)
             partial = only_selected is not None
             obligations = gate_result.obligations(config, results, partial=partial, preflight=preflight)

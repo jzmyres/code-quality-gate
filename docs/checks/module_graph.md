@@ -323,6 +323,11 @@ in that file remain measurable. Refusals produce a contract finding when `[modul
 declared and limit the graph's measured baseline domain. Inventory or policy failure can
 prevent extraction.
 
+Preflight uses dependency reader diagnostics to include any file with an unresolved or refused
+import in every affected set. The `preflight.affected.always_affected` rows report each import's
+file, line, and reader reason. The module graph check still runs on its full policy selection and
+applies its usual contract rules when preflight invokes it.
+
 ## Module contracts and consumer cutover
 
 With `[modules]` declared, `module-graph` assigns each inventoried code file exactly one module. It uses present tracked

@@ -11,6 +11,7 @@ from typing import NamedTuple, TypedDict, TypeGuard
 
 from . import (
     adapter_core,
+    affected_scope,
     api_shape,
     change_cost,
     clones,
@@ -81,6 +82,8 @@ _remove_adapter = adapter_core.remove_adapter
 bounded_graph_report = module_graph.bounded_report
 measure_history = history.measure
 history_owners = history.history_owners
+PlanInputs = affected_scope.PlanInputs
+plan_preflight = affected_scope.plan_preflight
 
 
 def _python_definitions(root: Path, path: str) -> list[str]:

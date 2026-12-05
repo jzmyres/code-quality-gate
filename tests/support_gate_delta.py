@@ -243,13 +243,13 @@ class GateDeltaFixture(support.SharedRepoCase):
         with mock.patch.object(resources.Sampler, "_sample", return_value=None):
             return self.run_json(*args)
 
-    def run_gate_process(self, *args: str) -> _CheckRun:
+    def run_gate_at(self, gate: Path, *args: str) -> _CheckRun:
         launch = (
             "import runpy, sys\n"
-            f"sys.path.insert(0, {str(self.gate)!r})\n"
+            f"sys.path.insert(0, {str(gate)!r})\n"
             "from quality_gate import resources\n"
             "resources.Sampler._sample = lambda self: None\n"
-            f"runpy.run_path({str(self.gate / 'qg.py')!r}, run_name='__main__')\n"
+            f"runpy.run_path({str(gate / 'qg.py')!r}, run_name='__main__')\n"
         )
         argv = [sys.executable, "-I", "-B", "-c", launch,
                 "--tools-dir", str(self.tools_dir), "--repo", str(self.repo)]
@@ -258,6 +258,49 @@ class GateDeltaFixture(support.SharedRepoCase):
             cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=120,
         )
         return child, self.parse_json(child)
+
+    def run_gate_process(self, *args: str) -> _CheckRun:
+        return self.run_gate_at(self.gate, *args)
+
+    def git_in(self, directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=directory,
+            env=self.env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+
+    def add_gate_submodule(self, relative: str = "tools/gate") -> tuple[Path, Path]:
+        upstream = self.fixture_gate()
+        self.git_in(upstream, "init", "-q")
+        self.git_in(upstream, "config", "user.name", "Fixture")
+        self.git_in(upstream, "config", "user.email", "fixture@example.invalid")
+        self.git_in(upstream, "add", "-A")
+        self.git_in(upstream, "commit", "-q", "-m", "initial gate")
+        self.write_config(
+            CONFIG.replace(
+                SHARD_COMMAND,
+                json.dumps(["{python}", "-m", "unittest", "discover", "-s", "tests"]),
+            )
+            + '\n[[rule]]\npattern = ".gitmodules"\nclass = "data"\nreason = "Submodule config"\n'
+            + f'\n[[rule]]\npattern = "{relative}"\nclass = "data"\nreason = "Gate submodule"\n'
+        )
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(upstream), relative)
+        return upstream, self.repo / relative
+
+    def bump_gate_submodule(self, upstream: Path, relative: str = "tools/gate") -> str:
+        (upstream / "NOTE.txt").write_text("pin bump\n", encoding="utf-8")
+        self.git_in(upstream, "add", "NOTE.txt")
+        self.git_in(upstream, "commit", "-q", "-m", "bump gate")
+        submodule = self.repo / relative
+        self.git_in(submodule, "-c", "protocol.file.allow=always", "pull", "-q", "--ff-only")
+        self.git("add", relative)
+        self.git("commit", "-q", "-m", "bump gate submodule")
+        return self.git_in(submodule, "rev-parse", "HEAD").stdout.strip()
 
     def verify_base(
         self, *, judged: str | None = None, run: Callable[..., _CheckRun] | None = None,

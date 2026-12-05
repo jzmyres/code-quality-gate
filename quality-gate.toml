@@ -227,8 +227,8 @@ entry_points = [
 allowed_dependencies = ["policy", "runner", "ratchet"]
 
 [modules.composition]
-files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
-entry_points = ["quality_gate/adapters.py", "quality_gate/test_cost.py"]
+files = ["quality_gate/adapters.py", "quality_gate/affected_scope.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
+entry_points = ["quality_gate/adapters.py", "quality_gate/affected_scope.py", "quality_gate/test_cost.py"]
 allowed_dependencies = [
     "policy", "runner", "core", "python", "elisp", "shell", "other-adapters", "ratchet", "python-crap",
     "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",

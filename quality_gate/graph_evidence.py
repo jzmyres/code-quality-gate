@@ -188,3 +188,48 @@ class GraphCache:
         """Discard cached graph measurements when a check may have mutated their inputs."""
         self.completed.clear()
         self.diagnosed.clear()
+
+
+class AlwaysAffectedImport(TypedDict):
+    """Locate an import whose dependencies the preflight could not resolve."""
+
+    file: str
+    line: int
+    reason: str
+
+
+class PreflightAffected(TypedDict):
+    """Report the changed files, transitive dependents and owning test files."""
+    changed: list[str]
+    dependent: list[str]
+    owning_tests: list[str]
+    always_affected: list[AlwaysAffectedImport]
+    graph_evaluated: bool
+
+
+@dataclass(frozen=True)
+class AffectedScope:
+    """Hold the computed changed files, transitive dependents, owning tests and widening state."""
+
+    changed: tuple[str, ...]
+    dependent: tuple[str, ...]
+    owning_tests: tuple[str, ...]
+    always_affected: tuple[AlwaysAffectedImport, ...] = ()
+    graph_evaluated: bool = True
+    widened: bool = False
+    widened_reason: str | None = None
+
+    def affected_files(self) -> tuple[str, ...]:
+        """Return every path in the preflight selection in sorted order."""
+        always = {item["file"] for item in self.always_affected}
+        return tuple(sorted(always.union(self.changed, self.dependent, self.owning_tests)))
+
+    def to_json(self) -> PreflightAffected:
+        """Serialize affected paths and located diagnostics for the preflight result section."""
+        return PreflightAffected(
+            changed=list(self.changed),
+            dependent=list(self.dependent),
+            owning_tests=list(self.owning_tests),
+            always_affected=list(self.always_affected),
+            graph_evaluated=self.graph_evaluated,
+        )

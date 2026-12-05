@@ -1870,7 +1870,7 @@ class ContractTests(unittest.TestCase):
         self.assertIn(b"return 2", mutation.apply(ast.unparse(module).encode()))
 
     def test_test_references_reads_names_and_imports(self) -> None:
-        names, modules = python_lang._test_references(
+        names, modules = python_lang.test_references(
             "tests/test_app.py",
             "from pkg import app\napp.classify()\n",
         )

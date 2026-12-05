@@ -532,18 +532,30 @@ is a usage error. `--full` excludes `--only` and `--base`. `--only` also exclude
 `--prune`. Pruning uses complete measurements and reports `scope: prune`,
 including when combined with `--full`.
 
-`check --preflight --diff-base REV` runs inventory and hygiene, then every configured check whose
-adapter takes part in a preflight (non-suite checks that do not require suite evidence), in policy
-order. `--diff-base REV` is required; omitting it is a usage error naming the flag. `--preflight`
-works with and without `--policy-from DIR` (under `--policy-from`, classes, checks and thresholds
-come from the trusted policy) and excludes `--base`, `--full`, `--only`, `--prune` and `--record`. A preflight
-evaluates no obligations and never reports `accepted` or `accepted_with_exceptions`; its decision is
-`rejected` (exit 1) when a covered check fails, `blocked` (exit 1) when an unauthorized protected
-input changed under `--policy-from`, `error` (exit 2) on a configuration or usage error, and
-`preflight` (exit 0) otherwise. Its result carries a `preflight` object with `affected_files`,
-`not_covered` (each skipped check id and its reason, or an empty list), `widened` (true or false)
-and `widened_reason`. The section records the gate checkout commit in `gate_commit` and the
-effective `tools.lock.toml` SHA-256 in `tools_lock_sha256`.
+`check --preflight --diff-base REV` runs inventory and hygiene, computes the affected scope once
+(changed files, transitive importers from measured imports, and owning test files), then runs every
+configured check whose adapter takes part in a preflight in policy order. `--diff-base REV` is
+required; omitting it is a usage error naming the flag. `--preflight` works with and without
+`--policy-from DIR` (under `--policy-from`, classes, checks and thresholds come from the trusted
+policy) and excludes `--base`, `--full`, `--only`, `--prune` and `--record`. A preflight evaluates no
+obligations and never reports `accepted` or `accepted_with_exceptions`; its decision is `rejected`
+(exit 1) when a covered check fails, `blocked` (exit 1) when an unauthorized protected input
+changed under `--policy-from`, `error` (exit 2) on a configuration error, usage error, or planner
+gap (an unreadable or invalid source, a changed source file whose language has no dependency
+graph reader, or a deleted or renamed module that still has importers), and
+`preflight` (exit 0) otherwise. A diff that changes a protected input (policy, tool lock, gate code,
+the gate's own root path inside the evaluated repository, check baseline or a path matched by `protect`)
+widens the preflight to the whole tree (`widened: true` with a reason naming the changed paths, and
+noting when a path is the gate's own root). When the running gate's own root lies inside the evaluated
+repository, any change equal to or under that path — whether checked-in files or a submodule gitlink —
+widens the preflight without any `[protect]` entry; a gate outside the repository adds no protected
+path. Preflight treats files with unresolved or refused imports as depending on every
+module and always includes them in the affected set. The result carries a `preflight` object with
+`affected` (`changed`, `dependent`, `owning_tests`, and `always_affected` with the file, line, and
+reader's reason for each such import), `affected_files`, `checks` (each covered check's
+preflight part and what it measured), `not_covered` (each skipped check id and its reason, or an
+empty list), `widened` (true or false) and `widened_reason`. The section records the gate
+checkout commit in `gate_commit` and the effective `tools.lock.toml` SHA-256 in `tools_lock_sha256`.
 
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their

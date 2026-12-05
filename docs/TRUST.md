@@ -118,6 +118,12 @@ directory:
   paths = ["ruff.toml", "Makefile", ".github/workflows/*.yml", "tests/run_tests.py"]
   ```
 
+For preflight widening, when the running gate's own root (the directory holding `qg.py`) lies
+inside the evaluated repository, its repository-relative path is also protected automatically
+without adding it to `[protect] paths`: any change equal to or under that path — whether
+checked-in files or a submodule gitlink — widens the preflight to the whole tree and names the
+path as the gate's own root. A gate running outside the repository adds no protected path.
+
 This repository's own policy protects `ruff.toml`, and its Ruff check names
 that file with `--config ruff.toml`, so a discovered configuration file
 elsewhere cannot change lint policy.

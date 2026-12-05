@@ -1134,17 +1134,18 @@ def _extract_graph(
     context: AdapterContext, sources: dict[str, str], partial: DependencyEvidence,
 ) -> Extraction:
     """Reuse a complete extraction for the same classified inputs and import roots."""
-    key = tuple(sorted(sources.items())), context.config.python_import_roots
     _require_graph_budget()
-    cache = context.graph_cache
-    if cache is not None and key in cache.completed:
-        return cache.completed[key]
-    extraction = read_graph(context, sources, GraphExecution(
-        partial=partial, evidence_dir=context.evidence_dir,
-        budget=RATCHET_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
-    ))
-    if cache is not None and not extraction.evidence.reader_refusals:
-        cache.completed[key] = extraction
+    extraction = extract_edges(
+        context.root,
+        sources,
+        python_import_roots=context.config.python_import_roots,
+        graph_cache=context.graph_cache,
+        execution=GraphExecution(
+            partial=partial, evidence_dir=context.evidence_dir,
+            budget=RATCHET_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
+        ),
+    )
+    _require_graph_budget()
     return extraction
 
 
@@ -1433,6 +1434,30 @@ def _graph_domain(evidence: DependencyEvidence, findings: list[ratchet.Finding])
     if evidence.reader_refusals:
         return ratchet.Domain.of_subjects([finding.subject for finding in findings])
     return ratchet.Domain.all()
+
+
+def extract_edges(
+    root: Path,
+    sources: Mapping[str, str],
+    *,
+    python_import_roots: tuple[str, ...],
+    execution: GraphExecution,
+    graph_cache: GraphCache | None = None,
+) -> Extraction:
+    """Extract and cache module dependency edges for the classified source paths."""
+    key = tuple(sorted(sources.items())), python_import_roots
+    if graph_cache is not None and key in graph_cache.completed:
+        return graph_cache.completed[key]
+    mark_step("module graph dependencies")
+    extraction = _dependencies(
+        root,
+        sources,
+        selection=_DependencyInputs(python_import_roots=python_import_roots),
+        execution=execution,
+    )
+    if graph_cache is not None and not extraction.evidence.reader_refusals:
+        graph_cache.completed[key] = extraction
+    return extraction
 
 
 def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver]:

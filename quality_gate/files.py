@@ -372,7 +372,10 @@ def split_nul(raw: bytes) -> list[str]:
 def changed_paths(root: Path, commit: str, operation: str) -> set[str]:
     """Combine committed, staged and working-tree changes while honoring hidden index flags."""
     names = set()
-    options = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
+    options = [
+        "diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv",
+        "--ignore-submodules=none", "-z",
+    ]
     for comparison in ([commit, "HEAD"], ["--cached"], []):
         names.update(split_nul(git(root, [*options, *comparison, "--"], operation)))
     names.update(path for path, live in compare_hidden_paths(root, commit, operation).items() if live.changed)
