@@ -179,6 +179,7 @@ files = [
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
     "quality_gate/lint.py",
+    "quality_gate/map_derived.py",
     "quality_gate/module_graph.py",
     "quality_gate/names.py",
     "quality_gate/output_patterns.py",

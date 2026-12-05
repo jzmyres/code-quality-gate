@@ -39,6 +39,9 @@ from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
 from .guidance import Guidance
 from .json_input import field as json_field
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
+from .map_derived import LocationRange as _LocationRange
+from .map_derived import MapFinding as _MapFinding
+from .map_derived import CheckOmission, CheckOmissions, CheckReports, PlanLayer, RankedMapRow, derive_map
 from .policy import (
     HYGIENE,
     INVENTORY,
@@ -1590,12 +1593,6 @@ def _fields[Value](record: Mapping[str, Value], names: Iterable[str]) -> dict[st
     return {key: record[key] for key in names if key in record}
 
 
-class _LocationRange(TypedDict):
-    path: str
-    start_line: int | None
-    end_line: int | None
-
-
 def _range(path: str, start: int | None, end: int | None) -> _LocationRange:
     return {PATH_FIELD: path, "start_line": start, "end_line": end}
 
@@ -1790,16 +1787,16 @@ def _measurement_failed(check: _MapCheck) -> bool:
     )
 
 
-def _not_selected(checks: list[_MapCheck], layers: list[JsonObject]) -> list[_Record]:
+def _not_selected(checks: list[_MapCheck], layers: list[JsonObject]) -> list[CheckOmission]:
     seen = {check["id"] for check in checks}
     configured = dict.fromkeys(
         name for row in layers for name in _map_list(row["checks"], str, "layers.checks")
     )
-    return [{"check": name, REASON_FIELD: "not selected"} for name in configured if name not in seen]
+    return [{"check": name, "reason": "not selected"} for name in configured if name not in seen]
 
 
-def _check_omission(check: _MapCheck) -> _Record:
-    return {"check": check["id"], REASON_FIELD: _check_reason(check)}
+def _check_omission(check: _MapCheck) -> CheckOmission:
+    return {"check": check["id"], "reason": _check_reason(check)}
 
 
 def _graph_edges_missing(check: _MapCheck) -> bool:
@@ -1819,12 +1816,12 @@ def _missing_measurement_reason(check: _MapCheck) -> str | None:
     return _check_reason(check) if _measurement_failed(check) else None
 
 
-def _omissions(checks: list[_MapCheck], layers: list[JsonObject]) -> _Record:
+def _omissions(checks: list[_MapCheck], layers: list[JsonObject]) -> CheckOmissions:
     return {
         "not_run": [_check_omission(check) for check in checks if check["execution"] == "not_run"]
         + _not_selected(checks, layers),
         "not_measured": [
-            {"check": check["id"], REASON_FIELD: reason}
+            {"check": check["id"], "reason": reason}
             for check in checks if (reason := _missing_measurement_reason(check)) is not None
         ],
     }
@@ -1916,13 +1913,6 @@ def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
     if _BLOCKING not in finding and outcome == FAIL:
         return _BLOCKING
     return _MEASUREMENT
-
-
-class _MapFinding(TypedDict):
-    finding: JsonObject
-    kind: str
-    locations: list[_LocationRange]
-    location: NotRequired[_LocationRange]
 
 
 def _located_row(row: _MapFinding, locations: list[_LocationRange]) -> _MapFinding:
@@ -2837,26 +2827,35 @@ def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _Plan
     return entries
 
 
-def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list[WorklistRowReport]:
+def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list[RankedMapRow]:
     rows = [row for identifier in identifiers for row in evidence.ranked.get(identifier, [])]
-    return [row.to_json() for row in rank_worklist_rows(rows)]
+    return [{**mapping(row.to_json(), "plan.layers.worklist")} for row in rank_worklist_rows(rows)]
+
+
+class _MapPlan(TypedDict):
+    active_layer: str | None
+    layers: list[PlanLayer[_Record]]
+    churn: _Record
+    unlayered_checks: list[_Record]
 
 
 def _plan_layer(
     layer: JsonObject, identifiers: list[str], evidence: _PlanEvidence, *,
     active: str | None, after_active: bool,
-) -> _Record:
+) -> PlanLayer[_Record]:
     name = _map_text(layer, NAME_FIELD)
     issues = _plan_entries(identifiers, layer, evidence)
     if name == active:
-        return dict(name=name, status="active", checks=issues,
-                    worklist=_layer_worklist(set(identifiers), evidence))
+        return PlanLayer(
+            name=name, status="active", checks=issues,
+            worklist=_layer_worklist(set(identifiers), evidence),
+        )
     status = "waiting" if issues or after_active else "done"
-    return dict(name=name, status=status, checks=issues)
+    return PlanLayer(name=name, status=status, checks=issues)
 
 
-def _plan_layers(source: _MapInput, evidence: _PlanEvidence) -> tuple[list[_Record], set[str]]:
-    layers: list[_Record] = []
+def _plan_layers(source: _MapInput, evidence: _PlanEvidence) -> tuple[list[PlanLayer[_Record]], set[str]]:
+    layers: list[PlanLayer[_Record]] = []
     assigned: set[str] = set()
     after_active = False
     for layer in source.layers:
@@ -2868,7 +2867,7 @@ def _plan_layers(source: _MapInput, evidence: _PlanEvidence) -> tuple[list[_Reco
     return layers, assigned
 
 
-def _map_plan(source: _MapInput, findings: dict[str, list[_MapFinding]]) -> _Record:
+def _map_plan(source: _MapInput, findings: dict[str, list[_MapFinding]]) -> _MapPlan:
     churn, churn_report = _plan_churn(source)
     checks = {row["id"]: row for row in source.checks}
     evidence = _PlanEvidence(
@@ -2894,11 +2893,11 @@ def _map_finding_summary(findings: dict[str, list[_MapFinding]]) -> _Record:
     return {"finding_totals": totals, "unlocated_findings": unlocated}
 
 
-def _map_check_reports(checks: list[_MapCheck]) -> _Record:
-    return dict(
-        failed_checks=[check["id"] for check in checks if not check["satisfied"]],
-        checks=[_check_summary(check) for check in checks],
-    )
+def _map_check_reports(checks: list[_MapCheck]) -> CheckReports:
+    return {
+        "failed_checks": [check["id"] for check in checks if not check["satisfied"]],
+        "checks": [_check_summary(check) for check in checks],
+    }
 
 
 def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]) -> None:
@@ -2922,18 +2921,21 @@ def _project_map(
     edges = _map_edges(checks, history)
     if survey_definitions is not None and not survey_definitions:
         edges["module_graph_edges"] = []
-    return {
+    omissions = _omissions(checks, layers)
+    reports = _map_check_reports(checks)
+    plan = _map_plan(parsed, findings)
+    snapshot: _Record = {
         SCHEMA_FIELD: "repo-map/1",
         "survey": survey_definitions is not None,
         **parsed.run,
         "classes": _map_class_overlay(parsed),
-        **_omissions(checks, layers),
-        **_map_check_reports(checks),
+        **omissions,
+        **reports,
         **_map_finding_summary(findings),
         "unresolved_edges": _unresolved(checks),
         "active_layer": parsed.active_layer,
         "layers": layers,
-        "plan": _map_plan(parsed, findings),
+        "plan": plan,
         "clone_groups": _clone_groups(checks),
         "baseline_entries": [row for check in checks for row in _map_baselines(check)],
         INVENTORY: parsed.inventory,
@@ -2942,6 +2944,8 @@ def _project_map(
         "hotspot_formula": dict(HOTSPOT_FORMULA),
         "modules": _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions),
     }
+    snapshot.update(derive_map(reports, omissions, layers, plan["layers"], findings))
+    return snapshot
 
 
 def _map_class_overlay(source: _MapInput) -> _Record:
@@ -3035,6 +3039,6 @@ def write_repository_map(path: str, snapshot: _Record) -> None:
         raise _RepositoryMapError(f"map: cannot write {path}: {error}") from error
 
 
-def _check_summary(check: _MapCheck) -> _Record:
+def _check_summary(check: _MapCheck) -> JsonObject:
     return dict(id=check["id"], adapter=check["adapter"], execution=check["execution"],
                 outcome=check["outcome"], satisfied=check["satisfied"], reason=check["reason"])

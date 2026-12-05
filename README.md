@@ -875,6 +875,8 @@ module → file → function tree includes the full check inventory with file cl
 It carries findings with source spans and measured CRAP, cyclomatic
 complexity and coverage. The map reads measurement fields declared by each adapter. Paths and
 messages are literal JSON strings.
+The snapshot carries `check_states`, `check_groups`, `check_findings`, and matching
+`findings` on each ranked row in a layer's worklist.
 
 Each check's `findings` array supplies its finding total. A finding appears once per distinct
 file it names and once per function overlapping any of its spans in that file. Findings without

@@ -223,6 +223,116 @@ reasons.commits = "include the documentation-only fixture commit"
         self.assertEqual(unlocated["kind"], "measurement")
         self.assertEqual(report_value(unlocated, "finding", "subject"), "no source span")
 
+    def test_map_carries_check_states_and_groups(self) -> None:
+        result = self.run_qg("check", "--json", "--only", "tree")
+        self.assertEqual(result.returncode, 0, output(result))
+        document = self.parse_json(result)
+        hygiene = self.check_by_id(document, "hygiene")
+        tree = self.check_by_id(document, "tree")
+        locations = [
+            {"path": "pkg/a:literal.py", "start_line": 1, "end_line": 1},
+            {"path": "pkg/loader.py", "start_line": 1, "end_line": 1},
+        ]
+        reported = [
+            {"subject": "both files", "blocking": True, "locations": locations},
+            {"subject": "first file", "blocking": False, "locations": locations[:1]},
+            {"subject": "no location", "blocking": False, "locations": []},
+        ]
+        hygiene.update(satisfied=False, reason="fixture failure", findings=reported)
+        tree.update(execution="not_run", outcome="unsupported", satisfied=False, reason="fixture unavailable")
+        report_array(document, "checks").append({
+            **hygiene, "id": "unlayered", "outcome": "pass", "satisfied": True, "reason": "", "findings": [],
+        })
+        snapshot = self._map_document(document)
+
+        states = report_object(snapshot["check_states"])
+        self.assertIn(hygiene["id"], report_array(snapshot, "failed_checks"))
+        self.assertEqual(states["hygiene"], {"state": "fail", "reason": hygiene["reason"]})
+        omissions = {row["check"]: row["reason"] for row in report_rows(snapshot, "not_measured")}
+        self.assertIn(tree["id"], [row["check"] for row in report_rows(snapshot, "not_run")])
+        self.assertEqual(states["tree"], {"state": "not measured", "reason": omissions["tree"]})
+        self.assertEqual(states["unlayered"], {"state": "pass"})
+
+        ledger = {row["name"]: row for row in report_rows(snapshot, "layers")}
+        groups = report_rows(snapshot, "check_groups")
+        plan_layers = report_rows(snapshot, "plan", "layers")
+        self.assertEqual([group["layer"] for group in groups], [row["name"] for row in plan_layers] + [None])
+        assigned = []
+        for group, layer in zip(groups[:-1], plan_layers, strict=True):
+            debt = ledger[layer["name"]]["debt"]
+            identifiers = report_array(ledger[layer["name"]], "checks")
+            assigned.extend(identifiers)
+            self.assertEqual(group, {
+                "layer": layer["name"], "status": layer["status"], "debt": debt, "checks": identifiers,
+                "clean": debt == 0 and all(report_value(states, str(check), "state") == "pass"
+                                           for check in identifiers),
+            })
+        unlayered = [row["id"] for row in report_rows(snapshot, "checks") if row["id"] not in assigned]
+        self.assertIn("unlayered", unlayered)
+        self.assertEqual(groups[-1], {
+            "layer": None, "checks": unlayered,
+            "clean": all(report_value(states, str(check), "state") == "pass" for check in unlayered),
+        })
+        self.assertEqual(report_value(snapshot, "check_findings", "hygiene"), [
+            {"kind": kind, "finding": finding, "locations": finding["locations"]}
+            for kind, finding in zip(("blocking", "measurement"), reported[:-1], strict=True)
+        ])
+        unlocated, = report_rows(snapshot, "unlocated_findings")
+        self.assertEqual(unlocated["finding"], reported[-1])
+
+        from quality_gate import map_derived
+
+        legacy_plan: list[map_derived.PlanLayer[str]] = [
+            {"name": "shape", "status": "done", "checks": []},
+            {"name": "detail", "status": "waiting", "checks": []},
+        ]
+        legacy = map_derived.derive_map(
+            {"checks": [], "failed_checks": []}, {"not_run": [], "not_measured": []},
+            [{"name": "detail", "checks": ["unreported"]}, {"name": "shape", "checks": [], "debt": 0}],
+            legacy_plan, {},
+        )
+        self.assertEqual(legacy["check_states"]["unreported"], {
+            "state": "not measured", "reason": "no check report in result",
+        })
+        unavailable = {"status": "not measured", "reason": "no layer debt in result"}
+        self.assertEqual(legacy["check_groups"], [
+            {"layer": "shape", "status": "done", "checks": [], "debt": 0, "clean": True},
+            {"layer": "detail", "status": "waiting", "checks": ["unreported"],
+             "debt": unavailable, "clean": unavailable},
+        ])
+
+    def test_map_matches_ranked_rows_to_their_findings(self) -> None:
+        result = self.run_qg("check", "--json", "--only", "tree")
+        self.assertEqual(result.returncode, 0, output(result))
+        document = self.parse_json(result)
+        tree = self.check_by_id(document, "tree")
+        path = "pkg/loader.py"
+        span = {"path": path, "start_line": 1, "end_line": 1}
+        other_span = {**span, "path": "pkg/a:literal.py"}
+        tree["findings"] = [
+            {"subject": "located", "value": 3, "blocking": True, "locations": [span, span, other_span]},
+            {"subject": "located", "value": 3, "blocking": False, "locations": [other_span]},
+            {"subject": "located", "value": 4, "blocking": False, "locations": [span]},
+            {"subject": "unlocated", "value": 3, "blocking": True, "location": path, "locations": []},
+        ]
+        document["worklist_churn"] = {"files": {path: 2}, "errors": {}}
+        document["active_layer"] = next(
+            row["name"] for row in report_rows(document, "layers") if "tree" in report_array(row, "checks")
+        )
+        snapshot = self._map_document(document)
+        active = next(row for row in report_rows(snapshot, "plan", "layers") if row["status"] == "active")
+        matched, unmatched = report_rows(active, "worklist")
+        self.assertEqual([matched["subject"], unmatched["subject"]], ["located", "unlocated"])
+        self.assertEqual(matched["location"], path)
+        matches = matched["findings"]
+        expected = [item for item in report_rows(snapshot, "check_findings", report_text(matched, "check"))
+                    if report_value(item, "finding", "subject") == matched["subject"]
+                    and report_value(item, "finding", "value") == matched["value"]
+                    and matched["location"] in [span["path"] for span in report_rows(item, "locations")]]
+        self.assertEqual(len(expected), 1)
+        self.assertEqual(matches, expected)
+        self.assertEqual(unmatched["findings"], [])
+
     def test_plan_keeps_layer_order_failures_and_ranked_debt(self) -> None:
         source = "def choose(flag):\n    if flag:\n        return 1\n    return 0\n"
         self.add_file("pkg/a:literal.py", source)
@@ -241,6 +351,8 @@ reasons.commits = "include the documentation-only fixture commit"
                          [layer["name"] for layer in report_rows(document, "layers")])
         self.assertEqual([layer["status"] for layer in layers], ["done"] * 4 + ["active"])
         self.assertEqual([row["churn"] for row in report_rows(worklist, "rows")], [3, 2])
+        for row in report_rows(layers[-1], "worklist"):
+            row.pop("findings", None)
         self.assertEqual(layers[-1]["worklist"], worklist["rows"])
 
         shape = {
