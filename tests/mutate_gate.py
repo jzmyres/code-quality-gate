@@ -201,7 +201,7 @@ DECISIONS = (
     Decision(
         "baseline_expiry",
         "quality_gate/ratchet.py",
-        "_scan_entries",
+        "baseline_expired",
         "comparison",
         "entry.expires < today",
         "An exception expires only after its expiry date.",

@@ -4,13 +4,14 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
+import datetime
 import hashlib
 import io
 import json
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -19,13 +20,17 @@ import support_gate_delta
 import support_trust
 from support import (
     BASE_CONFIG, GATE, PYTHON_TEST_HEADER, baseline_text, fixture_mapping, output,
-    report_rows, report_value,
+    report_rows, report_text, report_value,
 )
 from support_adapters import FLOOR_STUB
-from support_gate_delta import CONFIG, CRAP, SHARD_COMMAND, _rows, _strings, _text
+from support_gate_delta import CONFIG, CRAP, SHARD_COMMAND, _CheckRun, _rows, _strings, _text
 from support_pytest import PYTEST_RUN, create_pytest_venv, pytest_config
 
-from quality_gate import adapters, comments, files, languages, module_graph, python_lang, source_chars, trust
+from quality_gate import (
+    adapters, comments, files, gate_result, languages, module_graph, policy,
+    python_lang, ratchet, source_chars, trust,
+)
+from quality_gate.affected_scope import PlanInputs, plan_preflight
 from quality_gate.graph_evidence import Edge, GraphSource, ReaderRefusal
 
 __all__ = ()
@@ -126,12 +131,11 @@ class PreflightTests(support_gate_delta.GateDeltaFixture):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(
             [row["id"] for row in report_rows(document, "checks")],
-            ["inventory", "hygiene", "chars"],
+            ["inventory", "hygiene", "chars", "tests"],
         )
         not_covered = report_rows(document, "preflight", "not_covered")
         self.assertEqual(not_covered, [
             {"id": "lint", "reason": "runs an external command"},
-            {"id": "tests", "reason": "per-test inputs not recorded"},
             {"id": "crap", "reason": "requires suite evidence"},
         ])
 
@@ -1700,3 +1704,221 @@ class PreflightPytestTests(support.FixtureCase):
             report_rows(document, "preflight", "not_covered"),
             [{"id": "tests", "reason": "per-test inputs not recorded"}],
         )
+
+
+EXPECTED_CASES = {
+    "coverage-loss-on-untouched-code": ((), ("crap",), ""),
+    "new-clone-with-untouched-peer": (("clones",), (), ""),
+    "last-caller-deletion": (("shape",), (), ""),
+    "new-cycle-through-untouched-nodes": (("graph",), (), ""),
+    "runtime-data-reads": (("tests",), ("lint",), "empty diff"),
+    "ratchet-expiry": (("chars",), (), "expired baseline"),
+    "policy-change": ((), ("lint",), "quality-gate.toml"),
+    "newly-resolved-import": (("graph",), (), ""),
+    "deletion-of-a-rules-last-match": (("inventory",), (), ""),
+    "dependency-sensitive-lint": (("lint",), (), ""),
+}
+
+class PreflightDeltaTests(support_gate_delta.GateDeltaFixture):
+    def compare_rejected_candidate(
+        self, case: str, targeted_result: _CheckRun | None = None, *,
+        run: Callable[..., _CheckRun] | None = None,
+    ) -> dict[str, object]:
+        run_gate = run or self.run_gate
+        if targeted_result is None and EXPECTED_CASES[case][1]:
+            targeted_result = run_gate("--base", self.revision, "--diff-base", self.revision)
+        full_result, full = run_gate("--full", "--diff-base", self.revision)
+        self.assertEqual(full_result.returncode, 1, output(full_result))
+        result, scoped = run_gate("--preflight", "--diff-base", self.revision)
+        self.assert_preflight_answer(case, result, scoped, full)
+        if targeted_result is None:
+            return scoped
+        target, targeted = targeted_result
+        self.assertEqual(target.returncode, 1, output(target))
+        return targeted
+
+    def assert_preflight_answer(
+        self, case: str, result: subprocess.CompletedProcess[str],
+        scoped: dict[str, object], full: dict[str, object],
+    ) -> None:
+        caught, omitted, reason = EXPECTED_CASES[case]
+        self.assertTrue(caught or omitted or reason, f"{case}: missing preflight answer")
+        self.assertEqual(scoped.get("scope"), "preflight", output(result))
+        if reason == "empty diff":
+            self.assertEqual(scoped["changed_paths"], [])
+        uncovered = {row["id"]: row["reason"] for row in report_rows(scoped, "preflight", "not_covered")}
+        full_failing = {
+            str(row["id"])
+            for row in report_rows(full, "checks")
+            if not row["satisfied"]
+        }
+        scoped_by_id = {str(row["id"]): row for row in report_rows(scoped, "checks")}
+        for check in sorted(full_failing):
+            if check in uncovered:
+                self.assertTrue(uncovered[check], f"{case}: {check}: empty omission reason")
+                continue
+            self.assertIn(check, scoped_by_id, f"{case}: {check}: missing from preflight and not_covered")
+            before = self.check_by_id(full, check)
+            current = scoped_by_id[check]
+            self.assertFalse(current["satisfied"], f"{case}: {check}: full failed but preflight satisfied")
+            self.assertEqual(current["outcome"], before["outcome"])
+            before_blocking = [row["subject"] for row in report_rows(before, "findings") if row["blocking"]]
+            current_blocking = [row["subject"] for row in report_rows(current, "findings") if row["blocking"]]
+            self.assertEqual(current_blocking, before_blocking)
+            if not before_blocking:
+                self.assertTrue(current.get("reason"), f"{case}: {check}: missing check-level failure reason")
+        for check in omitted:
+            self.assertFalse(self.check_by_id(full, check)["satisfied"])
+            self.assertTrue(uncovered.get(check))
+        if reason:
+            self.assertIs(report_value(scoped, "preflight", "widened"), expr2=True)
+            self.assertIn(reason, report_text(scoped, "preflight", "widened_reason"))
+        self.assertEqual(scoped["decision"], "rejected" if caught else "preflight", output(result))
+        for check in caught:
+            self.assertIn(check, full_failing)
+            self.assertNotIn(check, uncovered)
+
+    def test_every_gate_delta_case_is_caught_named_not_covered_widened_or_refused(self) -> None:
+        prefix = "owner_case_"
+        cases = {name.removeprefix(prefix).replace("_", "-") for name in dir(self) if name.startswith(prefix)}
+        self.assertEqual(cases, support_gate_delta.EXPECTED_CASES)
+        consumer_cases = cases - {"tool-change", "gate-change"}
+        self.assertSetEqual(set(EXPECTED_CASES), consumer_cases)
+        self._run_delta_cases(widened=False)
+
+    def test_widened_gate_delta_cases_report_the_reason(self) -> None:
+        self._run_delta_cases(widened=True)
+
+    def _run_delta_cases(self, *, widened: bool) -> None:
+        for case, (_, _, reason) in EXPECTED_CASES.items():
+            if bool(reason) != widened:
+                continue
+            with self.subTest(case=case):
+                method = "owner_case_" + case.replace("-", "_")
+                fixture = PreflightDeltaTests()
+                try:
+                    fixture.setUp()
+                    getattr(fixture, method)()
+                finally:
+                    fixture.doCleanups()
+
+    def test_runtime_data_reads_with_nonempty_diff_without_map_marks_suite_not_covered(self) -> None:
+        self.add_file(".gitignore", "__pycache__/\nstate.txt\n")
+        self.add_file("state.txt", "ok")
+        self.write_case("from pathlib import Path", "self.assertEqual(Path('state.txt').read_text(), 'ok')")
+        self.add_file("pkg/unrelated.py", "value = 1\n")
+        self.verify_base()
+        self.add_file("state.txt", "bad")
+        self.add_file("pkg/unrelated.py", "value = 2\n")
+        full_result, full_doc = self.run_gate("--full", "--diff-base", self.revision)
+        self.assertEqual(full_result.returncode, 1, output(full_result))
+        self.assertFalse(self.check_by_id(full_doc, "tests")["satisfied"])
+        preflight_result, preflight_doc = self.run_gate("--preflight", "--diff-base", self.revision)
+        self.assertEqual(preflight_result.returncode, 0, output(preflight_result))
+        uncovered = {
+            row["id"]: row["reason"]
+            for row in report_rows(preflight_doc, "preflight", "not_covered")
+        }
+        self.assertEqual(uncovered.get("tests"), "per-test inputs not recorded")
+
+    def test_planner_widens_after_baseline_expiry_even_with_changed_paths(self) -> None:
+        self.seed_expiring_ratchet_entry()
+        self.commit_all()
+        self.add_file("pkg/a.py", "value = 1\n# Unrelated source change.\n")
+        config = policy.load_config(self.repo, adapters=adapters.ADAPTERS)
+        inventory, classes, violations = files.validate_inventory(self.repo, config)
+        self.assertEqual(violations, [])
+        inputs = PlanInputs(
+            root=self.repo, config=config, inventory_files=inventory, classes=classes,
+            drivers=adapters.language_drivers(), baselines=gate_result.baseline_entries(config),
+        )
+        for day, widened in ((2, False), (3, True)):
+            with self.subTest(day=day):
+                token = ratchet.RUN_DATE.set(datetime.date(2030, 1, day))
+                try:
+                    scope = plan_preflight(inputs, ["pkg/a.py"])
+                finally:
+                    ratchet.RUN_DATE.reset(token)
+                self.assertNotIn("pkg/b.py", scope.affected_files())
+                self.assertIs(scope.widened, expr2=widened)
+                if widened:
+                    self.assertEqual(scope.widened_reason, "chars: expired baseline outside affected files")
+
+    def test_expired_baseline_still_widens_when_uncovered_check_baseline_is_invalid(self) -> None:
+        self.seed_expiring_ratchet_entry()
+        chars_baseline = self.repo / "character-baseline.toml"
+        chars_baseline.write_text(
+            chars_baseline.read_text(encoding="utf-8").replace("2030-01-02", "2000-01-01"),
+            encoding="utf-8",
+        )
+        policy_text = (
+            self.config_path.read_text(encoding="utf-8")
+            .replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "crap"')
+            + CRAP
+            + 'baseline = "crap-baseline.toml"\n'
+        )
+        self.write_config(policy_text)
+        self.add_file("crap-baseline.toml", "not valid toml = [\n")
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/a.py", "value = 2\n")
+
+        result, document = self.run_gate("--preflight", "--diff-base", base)
+        self.assertEqual(result.returncode, 1, output(result))
+        preflight = fixture_mapping(document["preflight"], "preflight")
+        self.assertTrue(preflight["widened"])
+        self.assertIn("chars", str(preflight["widened_reason"]))
+        chars_findings = report_rows(self.check_by_id(document, "chars"), "findings")
+        self.assertEqual([row["subject"] for row in chars_findings], ["pkg/b.py:U+001B"])
+
+    def test_runtime_data_reads_with_nonempty_diff_and_map_catches_session_fixture_read(self) -> None:
+        """With --test-map and a nonempty diff, a changed session-fixture input widens and rejects."""
+        venv_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="qg-delta-pytest-")))
+        pytest_python = create_pytest_venv(venv_root / "venv")
+        config = (
+            pytest_config(run=PYTEST_RUN)
+            + '\n[[rule]]\npattern = "pkg/*.py"\nclass = "python"\nreason = "fixture package"\n'
+        )
+        revision = support_gate_delta.setup_runtime_probe_repo(
+            self,
+            config=config,
+            ignored="runtime.txt\n",
+            files={
+                "runtime.txt": "ok\n",
+                "tests/conftest.py": (
+                    "import pytest\nfrom pathlib import Path\n\n"
+                    "@pytest.fixture(scope='session')\n"
+                    "def data():\n    return Path('runtime.txt').read_text(encoding='utf-8')\n"
+                ),
+                "tests/test_a.py": "def test_a(data):\n    assert data\n",
+                "tests/test_b.py": "def test_b(data):\n    assert data == 'ok\\n'\n",
+            },
+        )
+        map_path = self.base / "delta-session-map.json"
+        with mock.patch.object(self, "python_prefix", return_value=[str(pytest_python), "-I"]):
+            written = self.run_qg_process("check", "--full", "--test-map", str(map_path))
+            self.assertEqual(written.returncode, 0, output(written))
+            self.add_file("runtime.txt", "changed\n")
+            self.add_file("a.py", "value = 2\n")
+            full_result = self.run_qg_process("check", "--full", "--diff-base", revision, "--json")
+            full_doc = self.parse_json(full_result)
+            preflight_result = self.run_qg_process(
+                "check", "--preflight", "--diff-base", revision, "--test-map", str(map_path), "--json",
+            )
+            preflight_doc = self.parse_json(preflight_result)
+        self.assertEqual(full_result.returncode, 1, output(full_result))
+        self.assertEqual(preflight_result.returncode, 1, output(preflight_result))
+        self.assertEqual(preflight_doc["decision"], "rejected")
+        self.assertEqual(report_rows(preflight_doc, "preflight", "not_covered"), [])
+        suite_scope = fixture_mapping(report_value(preflight_doc, "preflight", "checks", "tests"), "suite scope")
+        self.assertEqual(suite_scope["measured"], "tree")
+        full_failed = [
+            row["id"] for row in report_rows(self.check_by_id(full_doc, "tests"), "test_results")
+            if row["outcome"] == "failed"
+        ]
+        preflight_failed = [
+            row["id"] for row in report_rows(self.check_by_id(preflight_doc, "tests"), "test_results")
+            if row["outcome"] == "failed"
+        ]
+        self.assertEqual(preflight_failed, ["tests/test_b.py::test_b"])
+        self.assertEqual(preflight_failed, full_failed)

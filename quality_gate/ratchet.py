@@ -883,17 +883,22 @@ def _empty_reason_detail(entry: BaselineEntry) -> str:
     )
 
 
+def baseline_expired(entry: BaselineEntry, today: datetime.date) -> bool:
+    """Return whether the baseline entry expired before the evaluation date."""
+    return entry.expires is not None and entry.expires < today
+
+
 def _scan_entries(
     entries: list[BaselineEntry], today: datetime.date, criteria: RatchetCriteria,
 ) -> set[str]:
     expired: set[str] = set()
     for entry in entries:
-        if entry.expires is not None and entry.expires < today:
+        if baseline_expired(entry, today):
             expired.add(entry.subject)
             if criteria.report:
                 print(
                     f"{criteria.prefix}: expired baseline entry {entry.subject} "
-                    f"(expired {entry.expires.isoformat()})"
+                    f"(expired {entry.expires})"
                 )
     return expired
 

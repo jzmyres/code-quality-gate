@@ -148,7 +148,10 @@ inputs (map absent, a map recorded before runtime-input recording, or a test abs
 `inputs`), preflight reports the suite in `not_covered` with reason `per-test inputs not recorded`.
 Preflight also reports opaque suite commands, custom output-pattern
 predicates that native counts cannot establish, and checks that need whole-suite
-evidence in `not_covered`.
+evidence in `not_covered`. An empty Git path union widens the preflight because an ignored runtime
+input can change a test outcome. With a nonempty diff, ignored runtime inputs are checked through
+`--test-map` recorded `inputs` and `suite_inputs` (or reported in `not_covered` with
+`per-test inputs not recorded`), subject to the known runtime-input limits below.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields

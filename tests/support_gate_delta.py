@@ -17,7 +17,7 @@ from support import (
     report_rows, report_text, report_value,
 )
 
-from quality_gate import gate_result, module_graph, resources, tools
+from quality_gate import checks, module_graph, resources, tools
 from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 
@@ -507,24 +507,25 @@ class GateDeltaFixture(support.SharedRepoCase):
             any("runtime dependencies" in reason for reason in _strings(report["widening_reasons"]))
         )
 
-    def owner_case_ratchet_expiry(self) -> None:
+    def seed_expiring_ratchet_entry(self) -> None:
         self.write_config(CONFIG.split("[checks.chars]", 1)[0] + CHARACTERS
                           + "[checks.tests]" + CONFIG.split("[checks.tests]", 1)[1])
         self.add_file("pkg/b.py", "# " + chr(27) + "\n")
         entry = {"subject": "pkg/b.py:U+001B", "bound": 1, "reason": "fixture", "expires": "2030-01-02"}
         baseline = baseline_text([entry], check="chars", metric_version="source-chars/1")
         self.add_file("character-baseline.toml", baseline)
-        evaluate = gate_result.evaluate
 
-        def at(day: int) -> mock._patch[mock.MagicMock]:
-            return mock.patch.object(gate_result, "evaluate", side_effect=lambda *args, **kwargs: evaluate(
-                *args, **kwargs, today=datetime.date(2030, 1, day),
-            ))
+    def ratchet_day(self, day: int) -> mock._patch[mock.MagicMock]:
+        date = mock.Mock()
+        date.today.return_value = datetime.date(2030, 1, day)
+        return mock.patch.object(checks, "datetime", mock.Mock(date=date))
 
-        with at(1):
+    def owner_case_ratchet_expiry(self) -> None:
+        self.seed_expiring_ratchet_entry()
+        with self.ratchet_day(1):
             before = self.verify_base()
         self.assertEqual(before["decision"], "accepted_with_exceptions")
-        with at(3):
+        with self.ratchet_day(3):
             report = self.compare_rejected_candidate("ratchet-expiry")
         self.assertEqual(report["changed_paths"], [])
         finding, = report_rows(self.check_by_id(report, "chars"), "findings")
@@ -600,7 +601,8 @@ class GateDeltaFixture(support.SharedRepoCase):
         self.add_file("src/lint-sample.el", caller.replace("42)", "fixture-variable)"))
         self.verify_base()
         self.add_file("src/dep.el", dependency)
-        report = self.compare_rejected_candidate("dependency-sensitive-lint")
+        targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
+        report = self.compare_rejected_candidate("dependency-sensitive-lint", targeted)
         self.assertEqual(report["changed_paths"], ["src/dep.el"])
         lint = self.check_by_id(report, "lint")
         self.assertEqual(lint["outcome"], "fail")

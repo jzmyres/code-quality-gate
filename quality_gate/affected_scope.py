@@ -8,13 +8,15 @@ import posixpath
 import tokenize
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Never
 
-from . import languages, module_graph, python_lang
+from . import languages, module_graph, python_lang, ratchet
+from .adapter_core import adapter_for
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, read_regular, source_languages
+from .gate_result import Baselines, load_check_baseline
 from .graph_evidence import AffectedScope as AffectedScope
 from .graph_evidence import AlwaysAffectedImport, DependencyEvidence, Edge, Extraction, GraphCache
 from .policy import RATCHET_BUDGET_SECONDS, Config, GateError
@@ -28,7 +30,7 @@ class _PreflightRefusalError(GateError):
 
 @dataclass(frozen=True, kw_only=True)
 class PlanInputs:
-    """Supply the repository inventory, policy, language drivers and graph cache to the planner."""
+    """Supply inventory, policy, graph readers and baseline entries to the planner."""
 
     root: Path
     config: Config
@@ -40,6 +42,7 @@ class PlanInputs:
     test_map: TestMap | None = None
     collect_tests: Callable[[], tuple[dict[str, str], str | None]] | None = None
     suite_plugins: tuple[str, ...] = ()
+    baselines: Baselines | None = None
 
 
 def _is_code_path(path: str, config: Config, classes: Mapping[str, str]) -> bool:
@@ -391,7 +394,7 @@ def plan_preflight(inputs: PlanInputs, changed_paths: Iterable[str]) -> Affected
                 if path not in affected_file_set and node not in mapped_set
             ):
                 suite_not_covered_reason = "per-test inputs not recorded"
-    return AffectedScope(
+    scope = AffectedScope(
         changed=changed,
         dependent=tuple(sorted(dependent)),
         owning_tests=tuple(sorted(owning)),
@@ -401,6 +404,36 @@ def plan_preflight(inputs: PlanInputs, changed_paths: Iterable[str]) -> Affected
         suite_widened_reason=suite_reason,
         suite_not_covered_reason=suite_not_covered_reason,
     )
+    return _widen_if_needed(inputs, scope)
+
+
+def _widen_if_needed(inputs: PlanInputs, scope: AffectedScope) -> AffectedScope:
+    paths = frozenset(scope.affected_files())
+    day = ratchet.RUN_DATE.get()
+    for check_id, check in inputs.config.checks.items():
+        if check.baseline is None:
+            continue
+        descriptor = adapter_for(check.adapter)
+        assert descriptor is not None
+        if descriptor.preflight != "scoped":
+            continue
+        if inputs.baselines is not None and check_id in inputs.baselines:
+            entries = inputs.baselines[check_id]
+        else:
+            try:
+                entries = load_check_baseline(check)
+            except GateError:
+                reason = f"{check_id}: baseline unavailable for expiry check"
+                return replace(scope, widened=True, widened_reason=reason, suite_not_covered_reason=None)
+        assert day is not None
+        expired = [entry for entry in entries if ratchet.baseline_expired(entry, day)]
+        if ratchet.baseline_scope(inputs.root, check.adapter, expired, set(paths), affected=paths).unselected:
+            reason = f"{check_id}: expired baseline outside affected files"
+            return replace(scope, widened=True, widened_reason=reason, suite_not_covered_reason=None)
+    if not scope.changed:
+        reason = "empty diff: runtime inputs can change outside Git"
+        return replace(scope, widened=True, widened_reason=reason, suite_not_covered_reason=None)
+    return scope
 
 
 def _suite_input_gap(root: Path, suite_inputs: InputDigests | None) -> str | None:

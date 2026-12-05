@@ -734,6 +734,10 @@ Top-level keys:
   and `widened_reason` (string or null). `gate_commit` is the gate checkout commit (the same value
   as `gate_version`, including its unknown value for installs without a checkout).
   `tools_lock_sha256` is the SHA-256 hex digest of the effective `tools.lock.toml` bytes.
+  The widening reason names the changed protected input, the empty Git path union, or a scoped
+  check whose expired baseline entry lies outside the affected files. With a nonempty Git path
+  union, ignored runtime inputs are handled by `--test-map` recorded `inputs` and `suite_inputs`
+  (or the suite is reported in `not_covered` with `per-test inputs not recorded`).
   A check's `part` is `scoped` or `whole`. Its `measured` value is `affected` when a scoped check
   measures its policy selection intersected with `affected_files`, and `tree` when it uses its full
   policy selection. Whole checks and covered checks in a widened preflight report `tree`.

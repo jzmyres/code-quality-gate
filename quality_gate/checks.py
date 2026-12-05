@@ -1605,6 +1605,7 @@ def _check_command(
                     test_map=test_map,
                     collect_tests=lambda: collect_preflight_tests(root, suites),
                     suite_plugins=preflight_suite_plugins(root, suites),
+                    baselines=selection.baselines,
                 ),
                 changed_paths,
             )

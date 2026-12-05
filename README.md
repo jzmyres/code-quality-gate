@@ -560,10 +560,17 @@ widens the preflight to the whole tree (`widened: true` with a reason naming the
 noting when a path is the gate's own root). When the running gate's own root lies inside the evaluated
 repository, any change equal to or under that path — whether checked-in files or a submodule gitlink —
 widens the preflight without any `[protect]` entry; a gate outside the repository adds no protected
-path. Preflight treats files with unresolved or refused imports as depending on every
-module and always includes them in the affected set. The result carries a `preflight` object with
-`affected` (`changed`, `dependent`, `owning_tests`, and `always_affected` with the file, line, and
-reader's reason for each such import), `affected_files`, `checks` (each covered check's
+path. Preflight also widens when the Git path union is empty or a scoped check has
+an expired baseline entry outside the affected files. With a nonempty candidate diff, ignored
+runtime inputs are verified through `--test-map` recorded inputs (or the suite is reported in
+`not_covered` with `per-test inputs not recorded`), subject to the known runtime-input limits
+below. The [gate delta cases](docs/GATE-DELTA-CASES.md)
+document the consumer preflight cases and the changes judged by the gate repository's full check.
+
+Preflight treats files with unresolved or refused imports as depending on every module and always
+includes them in the affected set. The result carries a `preflight` object with `affected`
+(`changed`, `dependent`, `owning_tests`, and `always_affected` with the file, line, and reader's reason
+for each such import), `affected_files`, `checks` (each covered check's
 preflight part and what it measured), `not_covered` (each skipped check id and its reason, or an
 empty list), `widened` (true or false) and `widened_reason`. The section records the gate
 checkout commit in `gate_commit` and the effective `tools.lock.toml` SHA-256 in `tools_lock_sha256`.

@@ -46,4 +46,5 @@ with an explicit escape or remove it.
 
 Preflight intersects the configured file selection with the planner's affected files.
 With `scope = "changed"`, the check still uses the live diff against the judged base and
-honors `include_untracked`.
+honors `include_untracked`. An expired baseline entry outside the affected files widens the
+preflight so the check can evaluate the expiry within its full policy selection.
