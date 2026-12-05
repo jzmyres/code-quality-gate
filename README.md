@@ -113,6 +113,10 @@ the [naming policy](docs/checks/names.md#source-names), assign enforced `names` 
 to their source classes, and declare the package error root under `[api_shape]`.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
 
+The `secrets` check scans a private snapshot directory offline and
+scans any root scanner ignore files separately so their contents are checked and their rules
+cannot suppress findings.
+
 A class-scoped check selecting zero files reports `not_applicable` and `0 files`. The JSON
 result records the outcome and the summary counts it separately, as in
 `check: passed with 1 not applicable`. If a required check selects zero files while its inventory

@@ -16,11 +16,11 @@ import warnings
 import zlib
 from array import array
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
-from itertools import batched, chain
+from itertools import chain
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -67,8 +67,8 @@ from .runner import (
 from .static_findings import SourceMeasurement
 from .tools import tool_binary
 
-_MAX_FILES_PER_INVOCATION = 24
 _FINDINGS_EXIT = 3
+_SCANNER_IGNORE_FILES = frozenset({".betterleaksignore", ".gitleaksignore"})
 _MAX_RECORD_BYTES = 16 << 20
 _MAX_COMPRESSED_BYTES = 16 << 20
 MAX_GIT_PAYLOAD_BYTES = 16 << 20
@@ -252,6 +252,24 @@ class _VerifiedScannerExecution:
     git_run: _GitRun
 
 
+def _stash_ignore_files(directory: Path, paths: Mapping[str, bool]) -> dict[str, bytes]:
+    stashed = {}
+    for name in sorted(_SCANNER_IGNORE_FILES & paths.keys()):
+        target = directory / name
+        stashed[name] = target.read_bytes()
+        target.unlink()
+    return stashed
+
+
+def _scan_passes(directory: Path, paths: Mapping[str, bool]) -> Iterable[tuple[str, ...]]:
+    stashed = _stash_ignore_files(directory, paths)
+    yield (".",)
+    if stashed:
+        for name, content in stashed.items():
+            (directory / name).write_bytes(content)
+        yield tuple(stashed)
+
+
 def _scan(
     binary: Path,
     root: Path,
@@ -261,10 +279,10 @@ def _scan(
     execution: _ScannerExecution,
 ) -> RunResult:
     """Snapshot selected files and run the pinned scanner on the preserved bytes."""
-    paths = sorted(_snapshot(root, directory, selected, execution.open_parent))
+    paths = _snapshot(root, directory, selected, execution.open_parent)
     argv = [*_scanner_argv(binary), "--verbose", "--legacy-print", "--"]
     failed = None
-    for targets in batched(paths or ["."], _MAX_FILES_PER_INVOCATION):
+    for targets in _scan_passes(directory, paths):
         child = execution.run([*argv, *targets])
         sys.stderr.buffer.write(child.stdout)
         sys.stderr.buffer.write(child.stderr)
@@ -1022,6 +1040,21 @@ class _ScanCheckout:
     directory: Path
 
 
+def _verified_scan_findings(
+    directory: Path, paths: Mapping[str, bool], run_report: _ReportRun,
+) -> tuple[RunResult, list[_Finding]]:
+    findings: list[_Finding] = []
+    reports_by_exit = {}
+    for targets in _scan_passes(directory, paths):
+        child = run_report(targets, ())
+        safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
+        if child.execution != COMPLETED:
+            return safe_child, findings
+        findings.extend(_report(child))
+        reports_by_exit[child.returncode] = safe_child
+    return reports_by_exit.get(_FINDINGS_EXIT, safe_child), findings
+
+
 def _scan_verified(
     binary: Path,
     selected: Iterable[str],
@@ -1047,27 +1080,17 @@ def _scan_verified(
         return execution.run([*argv, *flags, "--", *targets])
 
     fields = _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
-    unresolved = verified = 0
-    reports_by_exit = {}
-    digest_locations: list[_Coordinate] = []
-    for targets in batched(sorted(paths) or ["."], _MAX_FILES_PER_INVOCATION):
-        child = run_report(targets, ())
-        safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
-        if child.execution != COMPLETED:
-            return _VerifiedScan(safe_child, unresolved, verified, tuple(sorted(digest_locations)))
-        findings = _report(child)
-        records = _verified_records(directory, targets, pinned)
-        field_rows = _verified_digest_field_rows(findings, directory, run_report, fields)
-        batch_unresolved, batch_verified = _report_findings(
-            findings, records, run_report, field_rows=field_rows,
-        )
-        unresolved += batch_unresolved
-        verified += batch_verified
-        digest_locations.extend(findings[index].coordinate for index in field_rows)
-        reports_by_exit[child.returncode] = safe_child
+    safe_child, findings = _verified_scan_findings(directory, paths, run_report)
+    if safe_child.execution != COMPLETED:
+        return _VerifiedScan(safe_child, 0, 0, ())
+    records = _verified_records(directory, paths, pinned)
+    field_rows = _verified_digest_field_rows(findings, directory, run_report, fields)
+    unresolved, verified = _report_findings(
+        findings, records, run_report, field_rows=field_rows,
+    )
     return _VerifiedScan(
-        reports_by_exit.get(_FINDINGS_EXIT, safe_child), unresolved, verified,
-        tuple(sorted(digest_locations)),
+        safe_child, unresolved, verified,
+        tuple(sorted(findings[index].coordinate for index in field_rows)),
     )
 
 

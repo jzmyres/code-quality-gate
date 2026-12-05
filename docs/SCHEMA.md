@@ -264,6 +264,10 @@ Repository-wide requirements without a language condition apply to every consume
 | `variant_dispatch` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
 | `verification` | Yes | Python | 0 |
 
+The `secrets` check targets the private snapshot directory and scans
+root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targets when present.
+The check reports repository-relative paths.
+
 Detector rules require enforced coverage when `ALARMS` records reviews for that adapter on at least
 two distinct repositories and none of its reviews is open. Until then, any configured advisory or
 enforced check of that adapter satisfies the coverage requirement. If no check is configured, the
