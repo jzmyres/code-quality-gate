@@ -30,6 +30,7 @@ from .policy import (
     NumberBounds,
     ParsedSpec,
     RawTable,
+    SubjectPathRule,
     baseline_path,
     config_error,
     policy_number,
@@ -477,4 +478,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer=DETAIL_LAYER,
     sampled=True,
+    subject_path_rule=SubjectPathRule.NONE,
 )

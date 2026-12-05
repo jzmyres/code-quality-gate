@@ -31,6 +31,7 @@ from .policy import (
     IntegerBounds,
     ParsedSpec,
     RawTable,
+    SubjectPathRule,
     UnsupportedError,
     UsageError,
     baseline_path,
@@ -497,4 +498,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=True,
     measures="tree",
     layer="configured",
+    subject_path_rule=SubjectPathRule.NONE,
 )

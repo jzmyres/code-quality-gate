@@ -27,6 +27,7 @@ from .policy import (
     GateError,
     ParsedSpec,
     RawTable,
+    SubjectPathRule,
     baseline_path,
     string,
     test_check_dependencies,
@@ -411,4 +412,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.DETAIL_LAYER,
+    subject_path_rule=SubjectPathRule.EXCLUSIONS_FILE,
 )

@@ -533,7 +533,8 @@ class BaselineFileTests(unittest.TestCase):
             (root / "selected.py").touch()
             (root / "unselected.py").touch()
             scope = ratchet.baseline_scope(
-                root, policy.AdapterName.PYTHON_CRAP, [selected, unselected, missing], {"selected.py"},
+                root, adapters.ADAPTERS[policy.AdapterName.PYTHON_CRAP],
+                [selected, unselected, missing], {"selected.py"},
             )
         self.assertEqual(scope.entries, [selected, unselected])
         self.assertEqual(scope.stale, [missing])
@@ -584,7 +585,7 @@ class BaselineFileTests(unittest.TestCase):
             for adapter, subject, extras, missing in cases:
                 with self.subTest(adapter=adapter, subject=subject):
                     entry = ratchet.BaselineEntry(subject, 1, "existing exception", extras=extras)
-                    scope = ratchet.baseline_scope(root, adapter, [entry], set())
+                    scope = ratchet.baseline_scope(root, adapters.ADAPTERS[adapter], [entry], set())
                     self.assertEqual(bool(scope.stale), missing)
 
     def test_toml_value_covers_scalar_types(self) -> None:

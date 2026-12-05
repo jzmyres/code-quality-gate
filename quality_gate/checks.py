@@ -365,7 +365,7 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
     except GateError:
         return _measure_adapter(context, descriptor)
     selected, _ = select_files(context.config, check, context.files, context.classes)
-    scope = baseline_scope(context.root, check.adapter, entries, set(selected))
+    scope = baseline_scope(context.root, descriptor, entries, set(selected))
     effective = replace(check, effective_baseline=tuple(scope.entries))
     token = UNSELECTED_SUBJECTS.set(scope.unselected)
     try:

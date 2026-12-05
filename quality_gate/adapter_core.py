@@ -26,6 +26,7 @@ from .policy import (
     ParsedSpec,
     PolicyParser,
     RawTable,
+    SubjectPathRule,
     baseline_path,
     config_error,
     read_scalar,
@@ -62,6 +63,7 @@ class AdapterDescriptor:
     change_check: bool = False
     sampled: bool = False
     run_alone: Callable[[AdapterContext, str], CheckResult] | None = None
+    subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
@@ -115,13 +117,23 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     label = f"adapter {name!r}"
     if name in ADAPTERS:
         raise ValueError(f"{label}: duplicate name")
+    _validate_descriptor(descriptor, label)
+    ADAPTERS[name] = descriptor
+    return descriptor
+
+
+def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
     _validate_adapter_keys(descriptor.keys, label)
     if descriptor.budget is not None and not callable(descriptor.budget):
         raise ValueError(f"{label}: budget must be callable")
     if descriptor.measures not in ("tree", "history"):
         raise ValueError(f"{label}: measures must be 'tree' or 'history'")
-    ADAPTERS[name] = descriptor
-    return descriptor
+    allowed_rules = tuple(SubjectPathRule)
+    if descriptor.subject_path_rule not in allowed_rules:
+        raise ValueError(
+            f"{label}: unknown subject_path_rule {descriptor.subject_path_rule!r}, "
+            f"expected one of {', '.join(allowed_rules)}"
+        )
 
 
 def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> None:

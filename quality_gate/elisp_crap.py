@@ -31,7 +31,7 @@ from .gate_result import (
 )
 from .json_input import JsonObject, load_json
 from .languages import ElispCrapSpec as ElispCrapSpec
-from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec, RawTable
+from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec, RawTable, SubjectPathRule
 from .run_state import RunState, read_result
 from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
 
@@ -429,4 +429,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
+    subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
 )

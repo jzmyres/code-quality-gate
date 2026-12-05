@@ -36,6 +36,7 @@ from .policy import (
     IntegerBounds,
     ParsedSpec,
     RawTable,
+    SubjectPathRule,
     UnsupportedError,
     baseline_path,
     integer,
@@ -996,4 +997,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.INTERFACE_LAYER,
+    subject_path_rule=SubjectPathRule.LISTED_FILES,
 )

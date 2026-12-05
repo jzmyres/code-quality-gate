@@ -1,8 +1,11 @@
 """The candidate layer ledger and growth against the judged Git revision."""
+import ast
 import contextlib
 import io
 import subprocess
+import unittest
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
 from support import (
@@ -741,3 +744,15 @@ class LayerRegistryTests(FixtureCase):
         with mock.patch.dict(adapters.ADAPTERS, clones=replace(adapters.ADAPTERS["clones"], layer=None)):
             with self.assertRaises(AssertionError):
                 self.assert_complete()
+
+
+class RatchetArchitectureTests(unittest.TestCase):
+    def test_ratchet_names_no_adapter(self) -> None:
+        tree = ast.parse(Path(ratchet.__file__).read_text(encoding="utf-8"))
+        references = sorted(
+            node.lineno for node in ast.walk(tree)
+            if (isinstance(node, ast.Name) and node.id == "AdapterName")
+            or (isinstance(node, ast.Attribute) and node.attr == "AdapterName")
+            or (isinstance(node, ast.alias) and node.name == "AdapterName")
+        )
+        self.assertEqual(references, [])

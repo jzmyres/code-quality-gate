@@ -7,7 +7,7 @@ import math
 import os
 import sys
 import tomllib
-from .policy import DuplicateKey
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -15,7 +15,16 @@ from typing import Final, Protocol
 
 from .policy import BaselineEntry as BaselineEntry
 from .policy import GateError as GateError
-from .policy import BASELINE_FILES, AdapterName, CheckDef, PolicyAdapter, UnsupportedError, describe, unique
+from .policy import (
+    BASELINE_FILES,
+    CheckDef,
+    DuplicateKey,
+    PolicyAdapter,
+    SubjectPathRule,
+    UnsupportedError,
+    describe,
+    unique,
+)
 from .runner import publication_directory
 
 RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
@@ -207,23 +216,33 @@ def _longest_subject_path(root: Path, path: str) -> str:
     return candidate or path
 
 
-def _file_subject_paths(subject: str, root: Path, adapter: str) -> tuple[str, ...]:
-    if adapter == AdapterName.VERIFICATION:
-        prefix, _, subject = subject.partition(":")
-        if prefix != "exclusions":
-            return ()
-    path = subject.rpartition(":")[0]
-    if adapter in {AdapterName.ELISP_CRAP, AdapterName.SHELL_CRAP}:
-        path = _longest_subject_path(root, path)
+def _file_subject_paths(entry: BaselineEntry, _root: Path) -> tuple[str, ...]:
+    path = entry.subject.rpartition(":")[0]
     return (path,) if path else ()
 
 
-def _subject_paths(entry: BaselineEntry, root: Path, adapter: str) -> tuple[str, ...]:
-    if adapter == AdapterName.CLONES:
-        return tuple(entry.extras.get(BASELINE_FILES, ()))
-    if adapter in {AdapterName.COMMAND, AdapterName.TEST_COST}:
-        return ()
-    return _file_subject_paths(entry.subject, root, adapter)
+def _existing_file_prefix_paths(entry: BaselineEntry, root: Path) -> tuple[str, ...]:
+    path = _longest_subject_path(root, entry.subject.rpartition(":")[0])
+    return (path,) if path else ()
+
+
+def _exclusions_file_paths(entry: BaselineEntry, _root: Path) -> tuple[str, ...]:
+    prefix, _, subject = entry.subject.partition(":")
+    path = subject.rpartition(":")[0]
+    return (path,) if prefix == "exclusions" and path else ()
+
+
+def _listed_file_paths(entry: BaselineEntry, _root: Path) -> tuple[str, ...]:
+    return tuple(entry.extras.get(BASELINE_FILES, ()))
+
+
+_SUBJECT_PATHS: dict[SubjectPathRule, Callable[[BaselineEntry, Path], tuple[str, ...]]] = {
+    SubjectPathRule.FILE: _file_subject_paths,
+    SubjectPathRule.EXISTING_FILE_PREFIX: _existing_file_prefix_paths,
+    SubjectPathRule.EXCLUSIONS_FILE: _exclusions_file_paths,
+    SubjectPathRule.LISTED_FILES: _listed_file_paths,
+    SubjectPathRule.NONE: lambda _entry, _root: (),
+}
 
 
 def _baseline_file_exists(root: Path, name: str) -> bool:
@@ -245,12 +264,13 @@ class BaselineScope:
 
 
 def baseline_scope(
-    root: Path, adapter: str, entries: list[BaselineEntry], selected: set[str],
+    root: Path, descriptor: PolicyAdapter, entries: list[BaselineEntry], selected: set[str],
 ) -> BaselineScope:
     """Identify entries that reference missing files or lie outside this scan."""
+    subject_paths = _SUBJECT_PATHS[descriptor.subject_path_rule]
     present, stale, unselected = [], [], set()
     for entry in entries:
-        paths = _subject_paths(entry, root, adapter)
+        paths = subject_paths(entry, root)
         if _missing_paths(root, paths):
             stale.append(entry)
             continue

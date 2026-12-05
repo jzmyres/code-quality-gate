@@ -30,7 +30,7 @@ from .gate_result import (
     tail_diagnostics,
 )
 from .languages import ShellCrapSpec
-from .policy import GateError, ParsedSpec, RawTable
+from .policy import GateError, ParsedSpec, RawTable, SubjectPathRule
 from .runner import mark_step
 
 _METRIC = crap.CrapMetric(spec_type=ShellCrapSpec, version="shell-xtrace/1")
@@ -167,4 +167,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
+    subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
 )

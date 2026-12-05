@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
+from enum import StrEnum
 from pathlib import Path
 from typing import Callable, ClassVar, Final, Generic, Literal, Protocol, TypeGuard, TypeVar
 
@@ -284,6 +285,16 @@ type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
 
 
+class SubjectPathRule(StrEnum):
+    """Name the rules for extracting repository paths from baseline entries."""
+
+    FILE = "file"
+    EXISTING_FILE_PREFIX = "existing_file_prefix"
+    EXCLUSIONS_FILE = "exclusions_file"
+    LISTED_FILES = "listed_files"
+    NONE = "none"
+
+
 class PolicyAdapter(Protocol):
     """Specify the registry metadata needed to validate and interpret a policy check."""
     @property
@@ -334,6 +345,11 @@ class PolicyAdapter(Protocol):
     @property
     def extras(self) -> tuple[str, ...]:
         """List the extension fields accepted on this adapter's baseline entries."""
+        ...
+
+    @property
+    def subject_path_rule(self) -> SubjectPathRule:
+        """Declare how to extract repository paths from baseline entries."""
         ...
 
     @property

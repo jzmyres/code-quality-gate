@@ -949,6 +949,13 @@ class AdapterRegistrationTests(unittest.TestCase):
             self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
             provider.assert_not_called()
 
+    def test_registration_refuses_an_unknown_subject_path_rule(self) -> None:
+        descriptor = dataclasses.replace(STUB, name="subject-path-fixture")
+        rule = "unknown-subject-path-rule"
+        object.__setattr__(descriptor, "subject_path_rule", rule)
+        with mock.patch.dict(adapters.ADAPTERS):
+            self.assert_rejected(descriptor, rule)
+
 
 class CheckDependencyTests(unittest.TestCase):
     def earlier(self) -> list[policy.CheckDef]:
