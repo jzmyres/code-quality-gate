@@ -1,6 +1,8 @@
 """Repository map integration tests using saved gate results."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 
@@ -125,6 +127,203 @@ class RepoMapTests(FixtureCase):
         source = self.base / "result.json"
         source.write_text(result.stdout, encoding="utf-8")
         return document, self._map_saved(source)
+
+    def outline_snapshot(self, *options: str) -> tuple[Path, dict[str, object]]:
+        path = self.base / "outline.json"
+        result = self.run_qg("check", "--map", str(path), *options)
+        self.assertTrue(path.is_file(), output(result))
+        return path, report_object(json.loads(path.read_text(encoding="utf-8")))
+
+    def outline_lines(self, path: Path, *options: str) -> list[str]:
+        result = self.run_qg("outline", str(path), *options, cwd=self.base, include_repo=False)
+        self.assertEqual(result.returncode, 0, output(result))
+        return result.stdout.splitlines()
+
+    def test_outline_prints_the_open_map_and_opens_nodes_to_a_depth(self) -> None:
+        path = self.base / "outline.json"
+        result = self.run_qg("check", "--full", "--map", str(path), env=self.default_tool_env())
+        self.assertTrue(path.is_file(), output(result))
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        report = next(row for row in report_rows(snapshot, "checks") if row["id"] == "crap")
+        check = report_text(report, "id")
+        report_object(snapshot, "check_states", check)["state"] = "fail"
+        guidance = report_object(snapshot, "guidance", "adapters", report_text(report, "adapter"))
+        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
+        source = next(row for row in report_rows(module, "files") if row["path"] == "pkg/a:literal.py")
+        function = next(row for row in report_rows(source, "functions") if row["name"] == "choose")
+        file_path = report_text(source, "path")
+        loader = next(row for row in report_rows(module, "files") if row["path"] == "pkg/loader.py")
+        other_path = report_text(loader, "path")
+        pair = {"left": file_path, "right": other_path, "degree": 25, "shared_revisions": 2}
+        snapshot["coupling"] = {"status": "measured", "pairs": [pair]}
+        source["changes_with"] = {"status": "measured", "files": [
+            {"path": other_path, "degree": pair["degree"], "shared_revisions": pair["shared_revisions"]},
+        ]}
+        active = next(layer for layer in report_rows(snapshot, "plan", "layers")
+                      if layer["name"] == report_value(snapshot, "plan", "active_layer"))
+        plan_check = next(row for row in report_rows(active, "checks") if row["check"] == check)
+        score = report_field(function, float, "crap", check, "value")
+        ranked = {"check": check, "subject": function["subject"], "location": file_path,
+                  "churn": 2, "value": score, "churn_x_value": 2 * score, "bound": None}
+        plan_check["top_items"] = [ranked]
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+        lines = self.outline_lines(path)
+        from quality_gate.outline import command_outline
+
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(command_outline(str(path), None, None, None, None), 0)
+        self.assertEqual(stdout.getvalue().splitlines(), lines)
+        self.assertEqual([line for line in lines if not line.startswith(" ")], [
+            "1 Verdict and next steps", "2 Structure", "3 Modules", "4 Records",
+        ])
+        dirty = "dirty" if snapshot["dirty"] else "clean"
+        revision = report_text(snapshot, "revision")[:12]
+        self.assertIn(f"  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
+                      f"{snapshot['scope']} scope  ·  {dirty}  ·  {revision}", lines)
+        for group in report_rows(snapshot, "check_groups"):
+            heading = "Not layered"
+            if group["layer"] is not None:
+                heading = f"{group['layer']}  {group['status']}  debt {group['debt']}"
+            checks = report_array(group, "checks")
+            if group["clean"] and checks:
+                heading += "  ·  " + ", ".join(map(str, checks))
+            self.assertIn(f"  {heading}", lines)
+        failed = next(index for index, line in enumerate(lines) if line.startswith(f"    fail  {check}  "))
+        fixes = " · ".join(f"{index}. {fix}" for index, fix in enumerate(report_array(guidance, "fixes"), 1))
+        refused = " · ".join(map(str, report_array(guidance, "refused")))
+        self.assertEqual(lines[failed + 1:failed + 4], [
+            f"      Why: {guidance['principle']}", f"      Fix: {fixes}", f"      Do not: {refused}",
+        ])
+        first = lines.index("    Fix first:")
+        self.assertEqual(lines[first + 1],
+                         f"       1  {ranked['check']:16} {ranked['churn_x_value']:8}  {ranked['location']}")
+        structure = self.outline_lines(path, "--section", "2", "--depth", "2")
+        degree = f"{pair['degree']:.1f}%"
+        shared = pair["shared_revisions"]
+        self.assertIn(f"    {degree:>6}  {shared:4} shared  {pair['left']} ↔ {pair['right']}", structure)
+        for listed_module in report_rows(snapshot, "modules"):
+            prefix = f"  {listed_module['name']}  ({len(report_rows(listed_module, 'files'))} files)"
+            row, = [line for line in lines if line.startswith(prefix)]
+            for label in ("CRAP", "Complexity", "Coverage", "Churn", "Hotspot", "Find", "Lines"):
+                self.assertIn(f"  {label} ", row)
+        self.assertEqual(lines[-1], "4 Records")
+
+        module_lines = self.outline_lines(path, "--module", report_text(module, "name"))
+        self.assertTrue(module_lines[0].startswith(f"{module['name']}  ("))
+        self.assertTrue(any(line.startswith("  Uses  ") for line in module_lines))
+        self.assertTrue(any(line.startswith("  Used by  ") for line in module_lines))
+        for child in report_rows(module, "tree"):
+            self.assertTrue(any(line.startswith(f"  {child['name']}  CRAP ") for line in module_lines))
+        self.assertFalse(any(line.startswith("    Imports  ") for line in module_lines))
+        shallow = self.outline_lines(path, "--file", file_path, "--depth", "1")
+        deep = self.outline_lines(path, "--file", file_path, "--depth", "2")
+        self.assertTrue(deep[0].startswith(f"{file_path}  CRAP "))
+        self.assertIn(f"  Changes with  {other_path} {degree}, {shared} shared revisions", deep)
+        tree_file = next(
+            child for folder in report_rows(module, "tree") if folder["kind"] == "folder"
+            for child in report_rows(folder, "children") if child["path"] == file_path
+        )
+        expanded = self.outline_lines(path, "--module", report_text(module, "name"), "--depth", "2")
+        self.assertIn(f"    {tree_file['name']}  CRAP {deep[0].split('  CRAP ', 1)[1]}", expanded)
+        self.assertTrue(any(line.startswith(f"  {function['name']}  CRAP ") for line in shallow))
+        for check_id, overlay in report_object(function, "findings").items():
+            if report_rows(overlay, "items"):
+                prefix = f"    {check_id}  "
+                self.assertTrue(any(line.startswith(prefix) for line in deep))
+                self.assertFalse(any(line.startswith(prefix) for line in shallow))
+        records = self.outline_lines(path, "--section", "4")
+        self.assertEqual(records[0], "4 Records")
+        self.assertEqual([line.strip().split("  ", 1)[0] for line in records[1:]], [
+            "Module graph edges", "Unresolved edges", "Inventory", "Baseline entries", "Unlocated findings",
+            "Fix guidance", "Classes", "Run details", "Layer ledger", "Clean-up plan",
+        ])
+
+    def test_outline_rows_render_module_rows(self) -> None:
+        self.add_file("leaf/target.py", "pass\n")
+        self.add_file("other/source.py", "pass\n")
+        self.add_file("quiet/isolated.py", "pass\n")
+        rules = [
+            f'\n[[rule]]\npattern = "{folder}/*.py"\nclass = "python"\nreason = "module row fixtures"\n'
+            for folder in ("leaf", "other", "quiet")
+        ]
+        self.write_config(MAP_CONFIG + "".join(rules))
+        self.commit_all()
+        path, snapshot = self.outline_snapshot("--only", "tree")
+        modules = report_rows(snapshot, "modules")
+        names = [report_text(module, "name") for module in modules]
+        high, middle, low, *isolated = names
+        rows = [
+            {"row": len(names), "components": [[high]]},
+            {"row": 0, "components": [[middle, low]]},
+        ]
+        snapshot["module_rows"] = {"status": "measured", "rows": rows, "isolated": isolated}
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+        lines = self.outline_lines(path)
+        start = lines.index("  Rows")
+        self.assertTrue(lines[start + 1].startswith(f"    {rows[0]['row']}  {high} ("))
+        self.assertIn(f"    {rows[1]['row']}  cycle  {middle} (", lines[start + 2])
+        self.assertIn(f"  |  {low} (", lines[start + 2])
+        self.assertEqual(lines[start + 3:start + 4 + len(isolated)],
+                         ["    No recorded dependencies:", *(f"      {name}" for name in isolated)])
+
+        overlay = {"status": "not measured", "reason": "no graph evidence in this snapshot"}
+        snapshot["module_rows"] = overlay
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        self.assertIn(f"    Not measured  {overlay['reason']}", self.outline_lines(path))
+
+    def test_outline_prints_not_measured_for_absent_fields(self) -> None:
+        path, snapshot = self.outline_snapshot("--only", "tree")
+        for key in ("state", "revision", "check_states", "guidance"):
+            del snapshot[key]
+        module, other, *_ = report_rows(snapshot, "modules")
+        del module["metrics"]
+        del report_object(other, "metrics", "lines")["value"]
+        churn = report_object(other, "metrics", "churn")
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+        lines = self.outline_lines(path)
+        self.assertTrue(any(
+            "tree not measured" in line and line.endswith(" ·  not measured") for line in lines
+        ))
+        self.assertTrue(any(line.startswith("    not measured  ") for line in lines))
+        self.assertIn("  Order: not measured", lines)
+        for label in ("CRAP", "Complexity", "Coverage", "Churn", "Hotspot", "Find", "Lines"):
+            self.assertIn(f"{label} not measured", next(
+                line for line in lines if line.startswith(f"  {module['name']}  (")
+            ))
+        other_line = next(line for line in lines if line.startswith(f"  {other['name']}  ("))
+        self.assertIn(f"Churn {churn['status']}: {churn['reason']}", other_line)
+        self.assertIn("Lines not measured", other_line)
+
+    def test_outline_refuses_unknown_nodes_and_invalid_snapshots(self) -> None:
+        path, snapshot = self.outline_snapshot("--only", "tree")
+        missing = path.with_name("missing.json")
+        invalid = path.with_name("invalid.json")
+        invalid.write_text("invalid", encoding="utf-8")
+        wrong_schema = path.with_name("wrong-schema.json")
+        wrong_schema.write_text(json.dumps({**snapshot, "schema": "repo-map/0"}), encoding="utf-8")
+        wrong_type = path.with_name("wrong-type.json")
+        wrong_type.write_text(json.dumps({**snapshot, "modules": False}), encoding="utf-8")
+        modules = [report_text(row, "name") for row in report_rows(snapshot, "modules")]
+        cases = [
+            (missing, (), (str(missing), "No such file")),
+            (invalid, (), (str(invalid), "Expecting value")),
+            (wrong_schema, (), (str(wrong_schema), report_text(snapshot, "schema"), "repo-map/0")),
+            (wrong_type, (), (str(wrong_type), "modules")),
+            (path, ("--module", "absent-module"), ("absent-module", *modules)),
+            (path, ("--file", "absent-file"), ("absent-file", "3 Modules")),
+            (path, ("--depth", "0"), ("--depth", "0")),
+        ]
+        for source, options, parts in cases:
+            with self.subTest(source=source.name, options=options):
+                result = self.run_qg("outline", str(source), *options)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("outline:"), result.stderr)
+                for part in parts:
+                    self.assertIn(part, result.stderr)
 
     def test_change_hub_overlay_explains_missing_module_ownership(self) -> None:
         for path in ("pkg/a:literal.py", "pkg/loader.py", "tests/test_sample.py"):

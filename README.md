@@ -875,6 +875,21 @@ module → file → function tree includes the full check inventory with file cl
 It carries findings with source spans and measured CRAP, cyclomatic
 complexity and coverage. The map reads measurement fields declared by each adapter. Paths and
 messages are literal JSON strings.
+
+`outline` reads a saved snapshot and prints the editor's Repository Map rows as plain text.
+For example, from this repository:
+
+```sh
+python3 -I qg.py check --map repo-map.json
+NAME=app
+python3 -I qg.py outline repo-map.json --module "$NAME" --depth 2
+```
+
+Use one of `--section N` (1–4), `--module NAME`, or `--file PATH` to open that node,
+or omit the node option to print the map from the root.
+Use `--depth N` with an integer of at least 1 to open rows below the addressed node,
+folding rows at depth N, or omit it to use the editor's default folds.
+
 The snapshot carries `check_states`, `check_groups`, `check_findings`, and matching
 `findings` on each ranked row in a layer's worklist.
 It also carries `metrics` for modules, folders, files, and functions, `tree` and
@@ -942,7 +957,7 @@ a guidance table for the gate to run.
   git work tree, an unknown inventory class or check id for pruning, a malformed tool lock, a missing
   `--policy-from` trusted directory, a trusted directory inside the candidate, a gate program inside
   the candidate, a protected input, tool payload or gate file that changed during the run, a run or
-  test temporary directory that cannot be removed.
+  test temporary directory that cannot be removed, or an invalid outline snapshot or node.
 
 ## Configuration
 

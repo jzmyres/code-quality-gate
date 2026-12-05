@@ -241,6 +241,7 @@ files = [
     "qg.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
+    "quality_gate/outline.py",
     "quality_gate/survey.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",

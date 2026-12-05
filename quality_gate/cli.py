@@ -22,6 +22,7 @@ from .files import (
     resolve_scope,
 )
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
+from .outline import command_outline
 from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
 from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
 from .survey import command_survey
@@ -39,6 +40,7 @@ from .worklist import command_debt, command_worklist
 
 _CHECK_COMMAND = "check"
 _SURVEY_COMMAND = "survey"
+_OUTLINE_COMMAND = "outline"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -160,6 +162,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
     survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
+    outline = commands.add_parser(_OUTLINE_COMMAND, prog="outline", help="read a repository map snapshot")
+    outline.add_argument("snapshot", metavar="SNAPSHOT")
+    node = outline.add_mutually_exclusive_group()
+    node.add_argument("--section", type=int, choices=range(1, 5), metavar="N")
+    node.add_argument("--module", metavar="NAME")
+    node.add_argument("--file", metavar="PATH")
+    outline.add_argument("--depth", type=int, metavar="N")
     return parser
 
 
@@ -186,6 +195,11 @@ class _Options:
     reason: str | None = None
     check_ids: list[str] = field(default_factory=list)
     revision: str | None = None
+    snapshot: str = ""
+    section: int | None = None
+    module: str | None = None
+    file: str | None = None
+    depth: int | None = None
 
     def check_scope(self) -> CheckScope | None:
         if self.command != _CHECK_COMMAND:
@@ -417,7 +431,7 @@ def _report_cli_error(
 ) -> int:
     if not isinstance(error, UsageError) and args.command not in (_CHECK_COMMAND, _SURVEY_COMMAND):
         raise error
-    if "--json" in raw:
+    if args.command != _OUTLINE_COMMAND and "--json" in raw:
         _print_error_document(root, str(error), raw, args, invocation)
     notes: tuple[str, ...] = tuple(vars(error).get("__notes__", ()))
     print(error, *notes, sep="\n", file=sys.stderr)
@@ -462,6 +476,8 @@ def main(argv: list[str] | None = None) -> int:
             raise error
         if argv is None:
             print(apply_memory_limit(), file=sys.stderr)
+        if args.command == _OUTLINE_COMMAND:
+            return command_outline(args.snapshot, args.section, args.module, args.file, args.depth)
     except UsageError as error:
         return _report_cli_error(error, None, args, raw, _Invocation())
     return _main(raw, args)
