@@ -1,9 +1,10 @@
-"""Derive check, worklist and node evidence from a projected repository map."""
+"""Derive check, worklist, node and relation evidence from a projected repository map."""
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import chain
+from operator import itemgetter
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from .json_input import JsonObject, JsonValue, array, field, mapping
@@ -74,6 +75,9 @@ class MapFile(MapNode, _InventoryFields):
     functions: dict[tuple[int, int, str], MapFunction] | list[MapFunction]
     finding_counts: NotRequired[dict[str, int]]
     hub: NotRequired[_Record]
+    imports: NotRequired[_Record | _Unavailable]
+    imported_by: NotRequired[_Record | _Unavailable]
+    changes_with: NotRequired[_Record | _Unavailable]
 
 
 class _FileChild(TypedDict):
@@ -106,6 +110,26 @@ class MapModule(TypedDict):
     findings: NotRequired[dict[str, _FindingOverlay]]
     metrics: NotRequired[dict[str, _Metric]]
     tree: NotRequired[list[_FileChild | _FolderChild]]
+    uses: NotRequired[_Record | _Unavailable]
+    used_by: NotRequired[_Record | _Unavailable]
+
+
+type ModuleGraphEdges = list[_Record] | _Record
+
+
+class MapEdges(TypedDict):
+    """Recorded graph and history edges in the repository map."""
+
+    edges: list[_Record]
+    module_graph_edges: ModuleGraphEdges
+
+
+class MapRelationInput(NamedTuple):
+    """Projected nodes and edge evidence with the history availability report."""
+
+    modules: list[MapModule]
+    edges: MapEdges
+    history: JsonObject
 
 
 class CheckOmission(TypedDict):
@@ -158,6 +182,8 @@ class _DerivedMap(TypedDict):
     check_states: dict[str, _CheckState]
     check_groups: list[_CheckGroup]
     check_findings: dict[str, list[MapFinding]]
+    module_rows: _Record | _Unavailable
+    coupling: _Record | _Unavailable
 
 
 def _report_state(report: JsonObject, passing_state: str) -> _CheckState:
@@ -474,19 +500,191 @@ def _derive_nodes(modules: list[MapModule], findings: dict[str, list[MapFinding]
         module["findings"] = overlays
 
 
+type _Counts = dict[str, Counter[str]]
+
+
+class _Dependencies:
+    def __init__(self) -> None:
+        self.outgoing: _Counts = defaultdict(Counter)
+        self.incoming: _Counts = defaultdict(Counter)
+
+    def add(self, source: str, target: str, count: int) -> None:
+        """Record the count in both directions."""
+        self.outgoing[source][target] += count
+        self.incoming[target][source] += count
+
+
+def _count_dependencies(
+    graph: list[_Record], owners: dict[str, str],
+) -> tuple[_Dependencies, _Dependencies]:
+    modules, files = _Dependencies(), _Dependencies()
+    for edge in graph:
+        source = field(edge["from"], str, "module graph source")
+        target = field(edge["to"], str, "module graph target")
+        if source not in owners or target not in owners:
+            continue
+        count = field(edge["count"], int, "module graph count")
+        files.add(source, target, count)
+        if owners[source] != owners[target]:
+            modules.add(owners[source], owners[target], count)
+    return modules, files
+
+
+def _dependency_overlay(
+    counts: Mapping[str, int], collection: str, key: str,
+) -> _Record:
+    return {
+        "status": "measured",
+        collection: [{key: name, "count": count}
+                     for name, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))],
+    }
+
+
+def _finish_dependencies(module: str, outgoing: _Counts, seen: set[str]) -> Iterator[str]:
+    seen.add(module)
+    stack = [(module, iter(outgoing.get(module, {})))]
+    while stack:
+        current, neighbors = stack[-1]
+        for target in neighbors:
+            if target not in seen:
+                seen.add(target)
+                stack.append((target, iter(outgoing.get(target, {}))))
+                break
+        else:
+            stack.pop()
+            yield current
+
+
+def _dependency_component(module: str, incoming: _Counts, seen: set[str]) -> list[str]:
+    seen.add(module)
+    members = [module]
+    for member in members:
+        for source in incoming.get(member, {}).keys() - seen:
+            seen.add(source)
+            members.append(source)
+    return sorted(members)
+
+
+def _dependency_components(dependencies: _Dependencies, incident: set[str]) -> list[list[str]]:
+    """Find strongly connected components in dependency order, starting with users."""
+    visited: set[str] = set()
+    finished: list[str] = []
+    for module in incident:
+        if module not in visited:
+            finished.extend(_finish_dependencies(module, dependencies.outgoing, visited))
+    assigned: set[str] = set()
+    return [
+        _dependency_component(module, dependencies.incoming, assigned)
+        for module in reversed(finished) if module not in assigned
+    ]
+
+
+def _component_providers(component: list[str], outgoing: _Counts, owners: dict[str, str]) -> set[str]:
+    return {owners[target] for member in component for target in outgoing.get(member, {})} - {component[0]}
+
+
+def _group_components(components: list[list[str]], outgoing: _Counts) -> dict[int, list[list[str]]]:
+    owners = {member: component[0] for component in components for member in component}
+    levels: dict[str, int] = {}
+    rows: dict[int, list[list[str]]] = defaultdict(list)
+    for component in reversed(components):
+        providers = _component_providers(component, outgoing, owners)
+        level = max((levels[provider] + 1 for provider in providers), default=0)
+        levels[component[0]] = level
+        rows[level].append(component)
+    return rows
+
+
+def _module_rows(modules: list[MapModule], dependencies: _Dependencies) -> _Record:
+    incident = dependencies.outgoing.keys() | dependencies.incoming.keys()
+    rows = _group_components(_dependency_components(dependencies, incident), dependencies.outgoing)
+    return {
+        "status": "measured",
+        "rows": [{"row": row, "components": sorted(rows[row], key=itemgetter(0))}
+                 for row in sorted(rows, reverse=True)],
+        "isolated": sorted({module["name"] for module in modules} - incident),
+    }
+
+
+def _attach_graph_relations(
+    modules: list[MapModule], graph: ModuleGraphEdges, owners: dict[str, str],
+) -> _Dependencies | _Record:
+    if isinstance(graph, dict):
+        for module in modules:
+            module["uses"] = module["used_by"] = graph
+            for file in module["files"]:
+                file["imports"] = file["imported_by"] = graph
+        return graph
+
+    module_counts, file_counts = _count_dependencies(graph, owners)
+    for module in modules:
+        name = module["name"]
+        module["uses"] = _dependency_overlay(module_counts.outgoing.get(name, {}), "modules", "module")
+        module["used_by"] = _dependency_overlay(module_counts.incoming.get(name, {}), "modules", "module")
+        for file in module["files"]:
+            path = file["path"]
+            file["imports"] = _dependency_overlay(file_counts.outgoing.get(path, {}), "files", "path")
+            file["imported_by"] = _dependency_overlay(file_counts.incoming.get(path, {}), "files", "path")
+    return module_counts
+
+
+def _coupling_order(pair: _Record) -> tuple[int, int]:
+    return (-field(pair["degree"], int, "coupling degree"),
+            -field(pair["shared_revisions"], int, "coupling shared revisions"))
+
+
+def _ordered_coupling(edges: list[_Record]) -> list[_Record]:
+    return sorted((row for row in edges if row["source"] == "history"), key=_coupling_order)
+
+
+def _changes_by_file(pairs: list[_Record], owners: dict[str, str]) -> dict[str, list[_Record]]:
+    changes: dict[str, list[_Record]] = defaultdict(list)
+    for pair in pairs:
+        left = field(pair["left"], str, "coupling left path")
+        right = field(pair["right"], str, "coupling right path")
+        if left in owners and right in owners:
+            for path, other in ((left, right), (right, left)):
+                changes[path].append({"path": other, "degree": pair["degree"],
+                                      "shared_revisions": pair["shared_revisions"]})
+    return changes
+
+
+def _attach_coupling(
+    evidence: MapRelationInput, owners: dict[str, str],
+) -> _Record | _Unavailable:
+    pairs = _ordered_coupling(evidence.edges["edges"])
+    changes = _changes_by_file(pairs, owners)
+    for module in evidence.modules:
+        for file in module["files"]:
+            churn = file["churn"]
+            file["changes_with"] = (
+                {"status": "measured", "files": changes.get(file["path"], [])}
+                if churn["status"] == "measured" else churn
+            )
+    if evidence.history.get("status") == "measured":
+        return {"status": "measured", "pairs": pairs}
+    return {"status": "not measured", "reason": field(evidence.history["reason"], str, "history reason")}
+
+
 def derive_map[Entry](
     reports: MapChecks, layers: list[JsonObject], plan: list[PlanLayer[Entry]],
-    findings: dict[str, list[MapFinding]], modules: list[MapModule],
+    findings: dict[str, list[MapFinding]], relations: MapRelationInput,
 ) -> _DerivedMap:
-    """Attach node and worklist evidence and return the derived check fields."""
+    """Attach node and worklist evidence and return the derived check and relation fields."""
     ledger = {field(row["name"], str, "layers.name"): row for row in layers}
     members = {name: _layer_members(row) for name, row in ledger.items()}
     states = _check_states(reports, members)
     located = _located_findings(findings)
     _match_worklists(plan, located)
+    modules = relations.modules
     _derive_nodes(modules, located)
+    owners = {file["path"]: module["name"] for module in modules for file in module["files"]}
+    dependencies = _attach_graph_relations(modules, relations.edges["module_graph_edges"], owners)
+    rows = _module_rows(modules, dependencies) if isinstance(dependencies, _Dependencies) else dependencies
     return {
         "check_states": states,
         "check_groups": _check_groups(plan, ledger, members, states),
         "check_findings": located,
+        "module_rows": rows,
+        "coupling": _attach_coupling(relations, owners),
     }

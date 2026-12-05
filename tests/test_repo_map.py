@@ -290,7 +290,10 @@ reasons.commits = "include the documentation-only fixture commit"
         legacy = map_derived.derive_map(
             {"checks": [], "failed_checks": [], "not_run": [], "not_measured": []},
             [{"name": "detail", "checks": ["unreported"]}, {"name": "shape", "checks": [], "debt": 0}],
-            legacy_plan, {}, [],
+            legacy_plan, {}, map_derived.MapRelationInput(
+                [], {"edges": [], "module_graph_edges": []},
+                {"status": "not measured", "reason": "no history measurement in result"},
+            ),
         )
         self.assertEqual(legacy["check_states"]["unreported"], {
             "state": "not measured", "reason": "no check report in result",
@@ -558,6 +561,103 @@ allowed_dependencies = []
             self.assertEqual(module.get("interface"), {
                 "status": "not measured", "reason": "no declared entry points",
             })
+
+    def assert_map_relations(self, snapshot: dict[str, object]) -> None:
+        """Check dependencies and coupling against the fixture's projected edges."""
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        files = {row["path"]: row for module in modules.values() for row in report_rows(module, "files")}
+        source, target = "tests/test_sample.py", "pkg/loader.py"
+        edges = report_rows(snapshot, "module_graph_edges")
+        imports = [
+            {"path": edge["to"], "count": edge["count"]}
+            for edge in edges if edge["from"] == source and edge["to"] in files
+        ]
+        imports.sort(key=lambda row: (-report_field(row, int, "count"), report_text(row, "path")))
+        self.assertTrue(imports)
+        count = sum(report_field(row, int, "count") for row in imports)
+        self.assertEqual(modules["tests"].get("uses"), {
+            "status": "measured", "modules": [{"module": "pkg", "count": count}],
+        })
+        self.assertEqual(modules["pkg"].get("used_by"), {
+            "status": "measured", "modules": [{"module": "tests", "count": count}],
+        })
+        self.assertEqual(files[source].get("imports"), {"status": "measured", "files": imports})
+        self.assertEqual(files[target].get("imported_by"), {
+            "status": "measured", "files": [
+                {"path": source, "count": edge["count"]}
+                for edge in edges if (edge["from"], edge["to"]) == (source, target)
+            ],
+        })
+        pairs = [edge for edge in report_rows(snapshot, "edges") if edge["source"] == "history"]
+        pairs.sort(key=lambda row: (-report_field(row, int, "degree"),
+                                    -report_field(row, int, "shared_revisions")))
+        self.assertEqual(snapshot.get("coupling"), {"status": "measured", "pairs": pairs})
+        changes = []
+        for pair in pairs:
+            left, right = report_text(pair, "left"), report_text(pair, "right")
+            if source in (left, right) and left in files and right in files:
+                changes.append({"path": right if left == source else left, "degree": pair["degree"],
+                                "shared_revisions": pair["shared_revisions"]})
+        self.assertEqual(files[source].get("changes_with"), {"status": "measured", "files": changes})
+
+    def test_map_carries_module_rows_relations_and_coupling(self) -> None:
+        source, target = "tests/test_sample.py", "pkg/loader.py"
+        self.add_file(source, "import pkg.loader\n")
+        self.commit_all()
+        document, _ = self.snapshot("--only", "tree")
+        graph = report_object(self.check_by_id(document, "tree"), "measurement")
+        edge = {"source": source, "target": target, "line": 1, "kind": "import"}
+        graph["edges"] = [
+            edge, {**edge, "line": 2}, {**edge, "target": "pkg/a:literal.py"},
+            {**edge, "target": "absent.py"}, {**edge, "source": target, "target": "pkg/a:literal.py"},
+        ]
+        document["history"] = {"status": "measured", "files": {}, "functions": [], "coupling": [
+            {"left": source, "right": path, "degree": degree, "shared_revisions": shared}
+            for path, degree, shared in (
+                (target, 50, 5), ("absent.py", 100, 1), ("pkg/a:literal.py", 50, 7),
+            )
+        ]}
+
+        snapshot = self._map_document(document)
+        rows = [{"row": 1, "components": [["tests"]]}, {"row": 0, "components": [["pkg"]]}]
+        self.assertEqual(snapshot.get("module_rows"), {
+            "status": "measured", "rows": rows, "isolated": ["unassigned"],
+        })
+        self.assert_map_relations(snapshot)
+
+        report_array(graph, "edges").append({**edge, "source": target, "target": source})
+        cycle = self._map_document(document)
+        self.assertEqual(cycle.get("module_rows"), {
+            "status": "measured", "rows": [{"row": 0, "components": [["pkg", "tests"]]}],
+            "isolated": ["unassigned"],
+        })
+
+        path = self.base / "survey.json"
+        result = self.run_qg_process("survey", "--map", str(path), env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        survey = report_object(json.loads(path.read_text(encoding="utf-8")))
+        self.assertEqual(survey.get("module_rows"), {
+            "status": "measured", "rows": rows, "isolated": ["root"],
+        })
+        self.assert_map_relations(survey)
+
+    def test_map_derived_values_are_not_measured_without_inputs(self) -> None:
+        document, _ = self.snapshot("--only", "tests")
+        history = {"status": "not measured", "reason": "fixture history unavailable"}
+        document["history"] = history
+        snapshot = self._map_document(document)
+        missing_graph = report_object(snapshot, "module_graph_edges")
+        self.assertEqual(missing_graph["status"], "not measured")
+        self.assertEqual(snapshot.get("module_rows"), missing_graph)
+        self.assertEqual(snapshot.get("coupling"), history)
+        for module in report_rows(snapshot, "modules"):
+            self.assertEqual(module.get("uses"), missing_graph)
+            self.assertEqual(module.get("used_by"), missing_graph)
+            for file in report_rows(module, "files"):
+                self.assertEqual(file.get("imports"), missing_graph)
+                self.assertEqual(file.get("imported_by"), missing_graph)
+                self.assertEqual(file.get("changes_with"), report_object(file, "churn"))
+                self.assertEqual(file.get("changes_with"), history)
 
     def test_map_rolls_up_node_metrics_and_folders(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)

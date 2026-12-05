@@ -879,6 +879,8 @@ The snapshot carries `check_states`, `check_groups`, `check_findings`, and match
 `findings` on each ranked row in a layer's worklist.
 It also carries `metrics` for modules, folders, files, and functions, `tree` and
 `findings` for each module, `finding_counts` for folders, and a `name` for each function.
+Module nodes carry `uses` and `used_by`, file nodes carry `imports`, `imported_by`,
+and `changes_with`, and the snapshot carries `module_rows` and ordered `coupling`.
 
 Each check's `findings` array supplies its finding total. A finding appears once per distinct
 file it names and once per function overlapping any of its spans in that file. Findings without

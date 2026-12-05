@@ -44,7 +44,8 @@ from .map_derived import MapFinding as _MapFinding
 from .map_derived import MapFunction as _FunctionNode
 from .map_derived import MapNode as _Node
 from .map_derived import (
-    CheckOmission, MapChecks, MapFile, MapModule, PlanLayer, RankedMapRow, derive_map,
+    CheckOmission, MapChecks, MapEdges, MapFile, MapModule, MapRelationInput, ModuleGraphEdges,
+    PlanLayer, RankedMapRow, derive_map,
     finding_counts, located_row, locations_by, node_finding_counts,
 )
 from .policy import (
@@ -2244,15 +2245,7 @@ def _graph_edges(checks: list[_MapCheck]) -> list[_Record]:
             for (left, right), count in sorted(counts.items())]
 
 
-type _ModuleGraphEdges = list[_Record] | _Record
-
-
-class _MapEdges(TypedDict):
-    edges: list[_Record]
-    module_graph_edges: _ModuleGraphEdges
-
-
-def _map_edges(checks: list[_MapCheck], history: JsonObject) -> _MapEdges:
+def _map_edges(checks: list[_MapCheck], history: JsonObject) -> MapEdges:
     measured = []
     missing = []
     for check in checks:
@@ -2405,7 +2398,7 @@ def _map_modules(
     files: dict[str, MapFile],
     findings: dict[str, list[_MapFinding]],
     source: _MapInput,
-    edges: _ModuleGraphEdges,
+    edges: ModuleGraphEdges,
     definitions: Mapping[str | None, _Record],
 ) -> list[MapModule]:
     by_module, debt = _module_findings(source.owners, findings, source.layers)
@@ -2440,7 +2433,7 @@ def _incoming_modules(edges: list[_Record], owners: dict[str, str]) -> dict[str,
 
 
 def _module_fan_in(
-    name: str | None, edges: _ModuleGraphEdges, incoming: dict[str, set[str]],
+    name: str | None, edges: ModuleGraphEdges, incoming: dict[str, set[str]],
     definitions: Mapping[str | None, _Record], *, survey: bool,
 ) -> _Record:
     if isinstance(edges, dict) and (not survey or name in definitions):
@@ -2484,7 +2477,7 @@ def _attach_inventory(
 
 
 def _map_tree(
-    source: _MapInput, findings: dict[str, list[_MapFinding]], edges: _ModuleGraphEdges,
+    source: _MapInput, findings: dict[str, list[_MapFinding]], edges: ModuleGraphEdges,
     survey_definitions: Mapping[str, int | None] | None,
 ) -> list[MapModule]:
     files: dict[str, MapFile] = {}
@@ -2901,7 +2894,8 @@ def _project_map(
     }
     modules = _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions)
     snapshot["modules"] = modules
-    snapshot.update(derive_map(reports, layers, plan["layers"], findings, modules))
+    relations = MapRelationInput(modules, edges, history)
+    snapshot.update(derive_map(reports, layers, plan["layers"], findings, relations))
     return snapshot
 
 
