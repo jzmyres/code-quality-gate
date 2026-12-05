@@ -8,7 +8,7 @@ import shutil
 import sys
 import time
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -21,13 +21,15 @@ from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
     coverage_config_text,
+    read_worker_refusals,
     registry_dir,
     reported_coverage_cores,
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    ERROR, TESTS_FIELD, CheckResult, MeasurementValue, TestEvidence, TimedCheck, tests_result,
+    ERROR, TESTS_FIELD, CheckResult, MeasurementValue, TestEvidence, TimedCheck, combined_reason,
+    tests_result,
 )
 from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
@@ -299,6 +301,7 @@ class _CollectedTestEvidence:
     report: Path | None
     temporary_reason: str | None
     sampler: resources.Sampler | None = None
+    required_workers: set[str] | None = None
 
 
 def _unittest_record(
@@ -380,7 +383,9 @@ def result_report(path: Path | None, *, only: str | None = None) -> test_results
         return None, f"{path}: invalid test result report: {error}"
 
 
-def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
+def _pytest_record(
+    row: JsonObject, position: int, *, workers: set[str] | None = None,
+) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
     path = row.get("path")
@@ -392,23 +397,28 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     source = (path, line)
     outcome = test_results.Outcome(field(row["outcome"], str, label))
     condition = optional_field(row["condition"], str, label)
+    worker = optional_field(row.get("xdist_worker"), str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
     if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
         return test_results.TestRecord(name, outcome, None, condition, outcome.value, position, source=source)
     if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
         raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
+    if workers is not None and worker is not None:
+        workers.add(worker)
     interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     return test_results.TestRecord(
         name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu, source=source,
     )
 
 
-def _pytest_result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
+def _pytest_result_report(
+    path: Path | None, *, only: str | None = None, workers: set[str] | None = None,
+) -> test_results.UnittestEvidence:
     assert path is not None
     try:
         rows = array(load_json(path.read_text(encoding="utf-8")), "pytest results")
         records = [
-            _pytest_record(mapping(row, f"pytest result {index}"), index)
+            _pytest_record(mapping(row, f"pytest result {index}"), index, workers=workers)
             for index, row in enumerate(rows)
         ]
         if only is not None:
@@ -547,6 +557,7 @@ def _tests_evidence(
     diagnostics: Diagnostics,
     *,
     status: _PythonTestStatus,
+    required_workers: Collection[str] = (),
 ) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import coverage_config_problem
 
@@ -567,7 +578,9 @@ def _tests_evidence(
     config_file = coverage_config_path(data_dir)
     try:
         mark_step("coverage combination")
-        cores = combine_coverage(data_dir, combined_file, settings, branch=branch)
+        cores = combine_coverage(
+            data_dir, combined_file, settings, branch=branch, required_workers=required_workers,
+        )
     except (UnsupportedError, GateError) as error:
         return tests_result(
             f"coverage combination failed: {error}",
@@ -675,17 +688,19 @@ def _run_suite(
         temporary_paths = finish_temporary(temporary)
     temporary_reason = read_cleanup_errors(temporary_paths)
 
+    required_workers: set[str] = set()
     return _finish_python_tests(
         context,
         run_result,
         start,
-        translate=_suite_translator(context, result_report, only=only),
+        translate=_suite_translator(context, result_report, only=only, workers=required_workers),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
             data_dir=data_dir,
             report=result_report,
             temporary_reason=temporary_reason,
             sampler=sampler,
+            required_workers=required_workers,
         ),
     )
 
@@ -695,10 +710,14 @@ def _is_pytest_report(report: Path | None) -> bool:
 
 
 def _suite_translator(
-    context: AdapterContext, report: Path | None, *, only: str | None = None,
+    context: AdapterContext,
+    report: Path | None,
+    *,
+    only: str | None = None,
+    workers: set[str] | None = None,
 ) -> _Translator:
     if _is_pytest_report(report):
-        return _pytest_result_report if only is None else partial(_pytest_result_report, only=only)
+        return partial(_pytest_result_report, only=only, workers=workers)
     if only is not None:
         return partial(result_report, only=only)
     return deferred_measurement(context.language_drivers, "suite_translation", "python")
@@ -716,7 +735,7 @@ def _finish_python_tests(
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
     diagnostics = child.diagnostics()
-    return test_results.finish_python(
+    result = test_results.finish_python(
         context,
         start,
         child,
@@ -739,6 +758,7 @@ def _finish_python_tests(
                 evidence.data_dir,
                 diagnostics,
                 status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+                required_workers=evidence.required_workers or (),
             ),
             sampler=evidence.sampler,
         ),
@@ -747,6 +767,13 @@ def _finish_python_tests(
             driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
         ),
     )
+    refusals = read_worker_refusals(evidence.data_dir)
+    if refusals:
+        result.reason = combined_reason("; ".join(refusals), result.reason)
+        if result.outcome == "pass":
+            result.outcome = "fail"
+            result.satisfied = False
+    return result
 
 
 def _python_executable(argv: tuple[str, ...]) -> str:

@@ -167,6 +167,7 @@ class _DatasetPaths:
     source_root: Path
     config_file: Path
     registry: Path
+    coverage_dir: Path
 
 
 def _run_dataset(
@@ -179,6 +180,7 @@ def _run_dataset(
     fields = {
         "dataset": dataset,
         "program": _program(command),
+        "coverage_package": str(paths.coverage_dir / "coverage" / "__init__.py"),
         "interpreter": f"{sys.executable} (Python {sys.version.split()[0]})",
     }
     registration = paths.registry / f"{uuid.uuid4().hex}.json"
@@ -254,7 +256,8 @@ def _run(argv: list[str]) -> int | str | None:
         coverage_command,
         command,
         paths=_DatasetPaths(
-            data_dir=data_dir, source_root=source_root, config_file=config_file, registry=registry
+            data_dir=data_dir, source_root=source_root, config_file=config_file,
+            registry=registry, coverage_dir=coverage_dir,
         ),
     )
 

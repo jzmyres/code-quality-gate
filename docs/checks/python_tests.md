@@ -88,6 +88,20 @@ actual tracers in `measurement.coverage_cores`. If the registry cannot be read, 
 and `measurement.coverage_cores_reason` names the affected path and the cause. A missing dataset
 is reported by path. A branch dataset without arcs fails and names the interpreter and coverage core.
 
+For pytest-xdist, the gate's pytest plugin starts the pinned coverage wheel directly inside each
+local worker using the gate-owned configuration in the run's data directory and registers the
+worker's dataset at startup. A worker that has already imported a different `coverage` package,
+already has an active `Coverage` session, or stops/replaces the gate's session before session
+finish is refused, and the refusal (including expected and actual paths) is reported in the check
+reason. The gate does not export `COVERAGE_PROCESS_CONFIG` through `patch = subprocess`, because
+that variable would trigger any coverage startup `.pth` hook installed in the test interpreter's
+environment for unrelated child Python processes and would import a non-pinned coverage package in
+workers. Unittest and custom test commands continue to use the gate's Python prefix for measured
+child processes. Coverage combination verifies that every xdist worker that executed tests has a
+registered, completed dataset and refuses unregistered datasets by filename, naming the registry
+directory and likely cause. Non-local `--tx` values, interpreter overrides and `--px` fail with
+the option and value in the check reason.
+
 For pytest-xdist, the gate supplies `--basetemp` when pytest has no configured value. Xdist's
 controller initializes this scratch directory even when tests never request `tmp_path`. The
 gate places it beside the run's coverage data in the evidence directory, which the gate removes

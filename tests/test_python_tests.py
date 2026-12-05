@@ -1259,6 +1259,21 @@ class CoverageRegistryTests(unittest.TestCase):
                     self.assertIn(str(record), str(raised.exception))
                     self.assertIn(field, str(raised.exception))
 
+    def test_unregistered_coverage_dataset_is_refused_by_filename(self) -> None:
+        self.record()
+        coverage = coverage_tool.import_coverage()
+        for filename in (".coverage.abc", ".coverage.unregistered"):
+            measured = coverage.CoverageData(str(self.data_dir / filename))
+            measured.add_lines({str(self.data_dir / "prog.py"): {1}})
+            measured.write()
+        extra = self.data_dir / ".coverage.unregistered"
+        with self.assertRaises(policy.UnsupportedError) as raised:
+            self.combine()
+        message = str(raised.exception)
+        self.assertIn(f"unregistered coverage dataset {extra}", message)
+        self.assertIn(f"expected only datasets registered in {coverage_tool.registry_dir(self.data_dir)}", message)
+        self.assertIn("child interpreter", message)
+
     def test_no_registration_is_unsupported(self) -> None:
         with self.assertRaises(policy.UnsupportedError) as raised:
             self.combine()

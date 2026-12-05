@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import configparser
 import errno
+import json
 import os
 import stat
 import sys
+import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -215,10 +218,60 @@ class _Dataset:
     path: Path
     interpreter: str
     core: str
+    coverage_package: str | None
 
 
-def _registered_datasets(data_dir: Path) -> list[_Dataset]:
-    """Every dataset a registered invocation will write."""
+def register_worker_coverage(
+    data_dir: Path,
+    *,
+    dataset: str,
+    worker: str,
+    interpreter: str,
+    core: str,
+    coverage_package: str,
+) -> None:
+    """Publish a pytest-xdist worker's coverage record atomically in the run registry."""
+    directory = registry_dir(data_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    record = directory / f"{dataset.lstrip('.')}.json"
+    payload = json.dumps({
+        "dataset": dataset,
+        "program": f"pytest xdist worker {worker}",
+        "interpreter": interpreter,
+        "core": core,
+        "coverage_package": coverage_package,
+    })
+    temporary = record.with_suffix(".tmp")
+    temporary.write_text(payload, encoding="utf-8")
+    temporary.replace(record)
+
+
+def record_worker_refusal(data_dir: Path, message: str) -> None:
+    """Persist a pytest worker or transport refusal so the structured check reason reports it."""
+    directory = registry_dir(data_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    record = directory / f"refusal-{os.getpid()}-{uuid.uuid4().hex}.txt"
+    temporary = record.with_suffix(".tmp")
+    temporary.write_text(message, encoding="utf-8")
+    temporary.replace(record)
+
+
+def read_worker_refusals(data_dir: Path) -> list[str]:
+    """Read deduplicated worker or transport refusal messages recorded during a pytest run."""
+    directory = registry_dir(data_dir)
+    if not directory.is_dir():
+        return []
+    messages: list[str] = []
+    seen: set[str] = set()
+    for record in sorted(directory.glob("refusal-*.txt")):
+        text = record.read_text(encoding="utf-8").strip()
+        if text and text not in seen:
+            seen.add(text)
+            messages.append(text)
+    return messages
+
+
+def _registry_records(data_dir: Path) -> list[tuple[Path, JsonObject]]:
     directory = registry_dir(data_dir)
     try:
         records = sorted(path for path in directory.iterdir() if path.suffix == ".json")
@@ -230,7 +283,7 @@ def _registered_datasets(data_dir: Path) -> list[_Dataset]:
         raise UnsupportedError(
             f"no coverage invocation registered in {directory}"
         )
-    datasets: list[_Dataset] = []
+    loaded: list[tuple[Path, JsonObject]] = []
     for record in records:
         try:
             document = load_json(record.read_text(encoding="utf-8"))
@@ -242,12 +295,39 @@ def _registered_datasets(data_dir: Path) -> list[_Dataset]:
             raise UnsupportedError(
                 f"coverage registry record {record}: expected a JSON object, got {document!r}"
             )
+        loaded.append((record, document))
+    return loaded
+
+
+def _registered_datasets(data_dir: Path) -> list[_Dataset]:
+    """Every dataset a registered invocation will write."""
+    datasets: list[_Dataset] = []
+    for record, document in _registry_records(data_dir):
         dataset = _registry_dataset(record, document)
+        package = (
+            _registry_text(record, document, "coverage_package") if "coverage_package" in document else None
+        )
         datasets.append(_Dataset(
             record.stem, _registry_text(record, document, "program"), data_dir / dataset,
             _registry_text(record, document, "interpreter"), _registry_text(record, document, "core"),
+            package,
         ))
     return datasets
+
+
+def registered_coverage_package(data_dir: Path) -> Path:
+    """Read the pinned package location registered by the pytest controller."""
+    packages = sorted({
+        _registry_text(record, document, "coverage_package")
+        for record, document in _registry_records(data_dir)
+        if "coverage_package" in document
+    })
+    if len(packages) != 1:
+        actual = ", ".join(repr(package) for package in packages) or "none"
+        raise UnsupportedError(
+            f"coverage registry {registry_dir(data_dir)}: expected one pytest coverage package, got {actual}"
+        )
+    return Path(packages[0])
 
 
 def _dataset_cores(datasets: list[_Dataset]) -> tuple[str, ...]:
@@ -290,17 +370,34 @@ def combine_coverage(
     settings: str,
     *,
     branch: bool = False,
+    required_workers: Collection[str] = (),
 ) -> tuple[str, ...]:
     """Combine the run's datasets and report the cores that produced them."""
     coverage = import_coverage()
     datasets = _registered_datasets(data_dir)
     _check_datasets(datasets, branch=branch)
+    registered_programs = {dataset.program for dataset in datasets}
+    for worker in sorted(set(required_workers)):
+        expected_program = f"pytest xdist worker {worker}"
+        if expected_program not in registered_programs:
+            raise UnsupportedError(
+                f"missing coverage dataset for {expected_program}: "
+                f"expected a registered dataset in {registry_dir(data_dir)}"
+            )
     combined_file.parent.mkdir(parents=True, exist_ok=True)
     cover = coverage.Coverage(
         config_file=coverage_config_data(settings, combined_file)
     )
     try:
-        cover.combine(data_paths=[str(data_dir)], strict=True)
+        registered = {str(dataset.path.absolute()) for dataset in datasets}
+        for path in coverage.data.combinable_files(str(combined_file), [str(data_dir)]):
+            if path not in registered:
+                raise UnsupportedError(
+                    f"unregistered coverage dataset {path}: "
+                    f"expected only datasets registered in {registry_dir(data_dir)} "
+                    "(a child interpreter's own coverage installation may have written this file)"
+                )
+        cover.combine(data_paths=sorted(registered), strict=True)
         cover.save()
     except (coverage.CoverageException, OSError) as error:
         raise GateError(

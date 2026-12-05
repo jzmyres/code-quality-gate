@@ -3,14 +3,24 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import sys
 import time
+import uuid
 from argparse import Namespace
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import NoReturn, Protocol, TypedDict
 
+from .coverage_tool import (
+    coverage_config_path,
+    record_worker_refusal,
+    register_worker_coverage,
+    registered_coverage_package,
+)
 from .json_input import load_json
+from .policy import UnsupportedError
 from .test_shards import cpu_time
 
 
@@ -65,9 +75,32 @@ class _Timing(TypedDict):
     cpu_seconds: float | None
     duration_seconds: float | None
     worker_pid: int | None
+    xdist_worker: str | None
     started_at: float | None
     ended_at: float | None
     condition: str | None
+
+
+class _CoverageData(Protocol):
+    def data_filename(self) -> str:
+        ...
+
+
+class _CoverageSession(Protocol):
+    def start(self) -> None:
+        ...
+
+    def stop(self) -> None:
+        ...
+
+    def save(self) -> None:
+        ...
+
+    def get_data(self) -> _CoverageData:
+        ...
+
+    def sys_info(self) -> Iterable[tuple[str, str]]:
+        ...
 
 
 class _WorkerOutput(TypedDict, total=False):
@@ -78,7 +111,15 @@ class _EarlyConfig(Protocol):
     known_args_namespace: Namespace
 
 
+def _refuse(data_dir: Path, message: str) -> NoReturn:
+    record_worker_refusal(data_dir, message)
+    pytest = import_module("pytest")
+    raise pytest.UsageError(message)
+
+
 class _Recorder:
+    _worker_session: tuple[str, _CoverageSession, Path] | None = None
+
     def __init__(self, config: _Config) -> None:
         self.config = config
         self.root = config.invocation_params.dir
@@ -95,18 +136,61 @@ class _Recorder:
 
     @staticmethod
     def load_initial_conftests(early_config: _EarlyConfig, args: list[str]) -> None:
-        """Keep xdist's own scratch directories in the gate-owned evidence directory.
+        """Start worker coverage and keep xdist scratch space inside the gate's evidence directory.
 
         Assumes the adapter places --qg-cost-report inside <evidence>/data/.
         """
         options = vars(early_config.known_args_namespace)
-        if (
-            not os.environ.get("PYTEST_XDIST_WORKER")
-            and (options.get("tx") or options.get("numprocesses"))
-            and options.get("basetemp") is None
-        ):
-            evidence = Path(options["qg_cost_report"]).parent.parent
-            args.insert(0, f"--basetemp={evidence / 'pytest-temp'}")
+        data_dir = Path(options["qg_cost_report"]).parent
+        if worker := os.environ.get("PYTEST_XDIST_WORKER"):
+            try:
+                expected = registered_coverage_package(data_dir)
+            except UnsupportedError as error:
+                _refuse(data_dir, f"cannot measure coverage for pytest xdist: {error}")
+            sys.path.insert(0, str(expected.parent.parent))
+            coverage = import_module("coverage")
+            actual = coverage.__file__
+            if actual is None or Path(actual).resolve() != expected.resolve():
+                _refuse(
+                    data_dir,
+                    f"cannot measure coverage for pytest xdist: expected {expected}, got {actual}",
+                )
+            existing = coverage.Coverage.current()
+            if existing is not None:
+                existing_file = existing.get_data().data_filename()
+                _refuse(
+                    data_dir,
+                    f"cannot measure coverage for pytest xdist worker {worker}: "
+                    f"coverage session already active ({type(existing).__qualname__}, "
+                    f"dataset {existing_file})",
+                )
+            dataset = data_dir / f".coverage.{uuid.uuid4().hex}"
+            cover: _CoverageSession = coverage.Coverage(
+                data_file=str(dataset),
+                config_file=str(coverage_config_path(data_dir)),
+            )
+            cover.start()
+            _Recorder._worker_session = (worker, cover, dataset)
+            register_worker_coverage(
+                data_dir,
+                dataset=dataset.name,
+                worker=worker,
+                interpreter=f"{sys.executable} (Python {sys.version.split()[0]})",
+                core=str(dict(cover.sys_info())["core"]),
+                coverage_package=str(coverage.__file__),
+            )
+            return
+
+        transports = options.get("tx") or []
+        unsupported = [spec for spec in transports if re.fullmatch(r"(?:[1-9]\d*\*)?popen", spec) is None]
+        if unsupported or options.get("px"):
+            option, values = ("--tx", unsupported) if unsupported else ("--px", options["px"])
+            _refuse(
+                data_dir,
+                f"cannot measure coverage for {option} {values!r}: expected local popen workers",
+            )
+        if (transports or options.get("numprocesses")) and options.get("basetemp") is None:
+            args.insert(0, f"--basetemp={data_dir.parent / 'pytest-temp'}")
 
     @classmethod
     def configure(cls, config: _Config) -> None:
@@ -129,7 +213,8 @@ class _Recorder:
             "id": item.nodeid, "outcome": self.outcome, "condition": self.condition,
             "path": path, "line": line,
             "cpu_seconds": cpu_time() - cpu, "duration_seconds": time.monotonic() - start,
-            "worker_pid": os.getpid(), "started_at": started_at, "ended_at": time.time(),
+            "worker_pid": os.getpid(), "xdist_worker": os.environ.get("PYTEST_XDIST_WORKER"),
+            "started_at": started_at, "ended_at": time.time(),
         })
 
     def pytest_runtest_logreport(self, report: _Report) -> None:
@@ -224,6 +309,42 @@ class _Recorder:
 
     def pytest_sessionfinish(self) -> None:
         if isinstance(vars(self.config).get("workeroutput"), dict):
+            if worker := os.environ.get("PYTEST_XDIST_WORKER"):
+                data_dir = Path(self.config.getoption("--qg-cost-report")).parent
+                session = _Recorder._worker_session
+                _Recorder._worker_session = None
+                if session is None or session[0] != worker:
+                    _refuse(
+                        data_dir,
+                        f"cannot measure coverage for pytest xdist worker {worker}: "
+                        "gate coverage session was not started",
+                    )
+                _, owned, expected_dataset = session
+                coverage = import_module("coverage")
+                current = coverage.Coverage.current()
+                if current is not owned:
+                    if current is None:
+                        _refuse(
+                            data_dir,
+                            f"cannot measure coverage for pytest xdist worker {worker}: "
+                            "gate coverage session stopped tracing",
+                        )
+                    _refuse(
+                        data_dir,
+                        f"cannot measure coverage for pytest xdist worker {worker}: "
+                        f"expected gate coverage session for {expected_dataset}, "
+                        f"got active {type(current).__qualname__} "
+                        f"({current.get_data().data_filename()})",
+                    )
+                owned.stop()
+                owned.save()
+                actual_path = Path(owned.get_data().data_filename())
+                if actual_path.resolve() != expected_dataset.resolve() or not expected_dataset.is_file():
+                    _refuse(
+                        data_dir,
+                        f"cannot measure coverage for pytest xdist worker {worker}: "
+                        f"expected dataset {expected_dataset}, got {actual_path}",
+                    )
             self.config.workeroutput["qg_test_cost"] = self.records()
             return
         report = Path(self.config.getoption("--qg-cost-report"))
@@ -251,7 +372,8 @@ def _not_run(name: str, source: tuple[str, int], condition: str | None) -> _Timi
     return {
         "id": name, "outcome": "not run", "cpu_seconds": None, "duration_seconds": None,
         "path": source[0], "line": source[1],
-        "worker_pid": None, "started_at": None, "ended_at": None, "condition": condition,
+        "worker_pid": None, "xdist_worker": None, "started_at": None, "ended_at": None,
+        "condition": condition,
     }
 
 

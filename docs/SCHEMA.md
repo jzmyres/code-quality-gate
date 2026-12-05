@@ -990,6 +990,8 @@ registry cannot be read. In that case `measurement.coverage_cores_reason` names 
 and the cause.
 Pytest-xdist uses scratch space inside the check's evidence directory when `--basetemp` is
 absent. This scratch space is separate from the suite's `TMPDIR` cleanup check.
+Pytest-xdist coverage includes datasets registered by local workers. Unsupported worker options
+and unregistered coverage datasets fail the check.
 The `python_tests` adapter declares `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
 item's collecting test file when the defining file lies outside the repository. When an xdist
