@@ -123,6 +123,43 @@ class RatchetTests(unittest.TestCase):
         self.assertIn("5.1", errors)
         self.assertIn("bound 5", errors)
 
+    def test_accepted_exception_without_expiry_is_refused(self) -> None:
+        finding = ratchet.Finding("subject", 1, "file:1")
+        entry = ratchet.BaselineEntry("subject", 1, "deliberate limit", accepted=True)
+        criteria = ratchet.RatchetCriteria(
+            threshold=0, enforcement="enforced", prefix="check: metric", adapter="metric",
+            report=False,
+        )
+        domain = ratchet.Domain.all()
+        with self.assertRaisesRegex(
+            policy.UnsupportedError, r"check: metric: .*subject.*bound 1.*threshold 0.*expires",
+        ):
+            ratchet.evaluate([finding], [entry], domain=domain, criteria=criteria)
+
+        dated = dataclasses.replace(entry, expires=datetime.date(2999, 1, 1))
+        result = ratchet.evaluate([finding], [dated], domain=domain, criteria=criteria)
+        self.assertTrue(result.satisfied)
+        self.assertTrue(result.findings[0].covered_by_baseline)
+
+    def test_accepted_floor_looser_than_threshold_is_refused(self) -> None:
+        finding = ratchet.Finding("subject", 8, "file:1", threshold=5)
+        entry = ratchet.BaselineEntry("subject", 3, "deliberate floor", accepted=True)
+        criteria = ratchet.RatchetCriteria(
+            threshold=2, enforcement="enforced", prefix="check: metric", adapter="metric",
+            direction="min", report=False,
+        )
+        domain = ratchet.Domain.all()
+        with self.assertRaisesRegex(
+            policy.UnsupportedError, r"check: metric: .*subject.*bound 3.*threshold 5.*expires",
+        ):
+            ratchet.evaluate([finding], [entry], domain=domain, criteria=criteria)
+
+        for bound in (5, 8):
+            with self.subTest(bound=bound):
+                floor = dataclasses.replace(entry, bound=bound)
+                result = ratchet.evaluate([finding], [floor], domain=domain, criteria=criteria)
+                self.assertTrue(result.satisfied)
+
     def test_expired_entry_no_longer_covers(self) -> None:
         result, stdout, errors = self.decide(
             [("subject", 1)],
@@ -446,20 +483,21 @@ class BaselineFileTests(unittest.TestCase):
                     self.load_metric_baseline(header + data)
 
     def test_baseline_bytes_round_trips_both_entry_kinds_after_prune(self) -> None:
-        debt = ratchet.BaselineEntry("debt", 3, "")
+        debt = ratchet.BaselineEntry("debt", 1, "")
         debt_bytes = ratchet.baseline_bytes([debt], check_id="metric", metric_version="metric/1")
         self.assertNotIn(b"reason =", debt_bytes)
         entries = self.load_metric_baseline(
-            debt_bytes + b'\n[[entry]]\nsubject = "retained"\nbound = 4\n'
+            debt_bytes + b'\n[[entry]]\nsubject = "retained"\nbound = 2\n'
             b'reason = "deliberate limit"\naccepted = true\n'
         )
         result = _evaluate(
             [ratchet.Finding("debt", 2, "fixture"), ratchet.Finding("retained", 3, "fixture")],
             entries, threshold=0, enforcement="enforced", prefix="check: metric",
-            adapter="metric", domain=ratchet.Domain.all(),
+            adapter="metric", domain=ratchet.Domain.all(), direction="min",
         )
         pruned = ratchet.pruned_entries(result)
         raw = ratchet.baseline_bytes(pruned, check_id="metric", metric_version="metric/1")
+        pruned = [dataclasses.replace(entry, direction="max") for entry in pruned]
         self.assertEqual(
             raw,
             b'check = "metric"\nmetric_version = "metric/1"\n\n'
@@ -471,8 +509,10 @@ class BaselineFileTests(unittest.TestCase):
     def test_advisory_documents_hide_only_findings_covered_by_accepted_entries(self) -> None:
         entries = self.load_metric_baseline(
             b'check = "metric"\nmetric_version = "metric/1"\n'
-            b'[[entry]]\nsubject = "covered"\nbound = 2\nreason = "deliberate"\naccepted = true\n'
-            b'[[entry]]\nsubject = "regressed"\nbound = 2\nreason = "deliberate"\naccepted = true\n'
+            b'[[entry]]\nsubject = "covered"\nbound = 2\nreason = "deliberate"\n'
+            b'expires = 2999-01-01\naccepted = true\n'
+            b'[[entry]]\nsubject = "regressed"\nbound = 2\nreason = "deliberate"\n'
+            b'expires = 2999-01-01\naccepted = true\n'
             b'[[entry]]\nsubject = "debt"\nbound = 2\n'
         )
         scored = _evaluate(

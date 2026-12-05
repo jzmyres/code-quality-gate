@@ -846,12 +846,12 @@ def _require_finite(
         raise error(message)
 
 
-def _finite_inputs(
+def _validate_inputs(
     findings: list[Finding],
     entries: list[BaselineEntry],
     threshold: float,
     prefix: str,
-) -> None:
+) -> dict[str, float]:
     _require_finite(threshold, f"{prefix}: non-finite threshold {threshold!r}")
     for entry in entries:
         _require_finite(
@@ -859,9 +859,11 @@ def _finite_inputs(
             f"{prefix}: baseline entry {entry.subject}: non-finite "
             f"bound {entry.bound!r}",
         )
+    thresholds: dict[str, float] = {}
     for finding in findings:
         if finding.threshold is not None:
             _require_finite(finding.threshold, f"{prefix}: {finding.subject}: non-finite threshold")
+            thresholds[finding.subject] = finding.threshold
         if isinstance(finding.value, bool) or not isinstance(finding.value, (int, float)):
             raise UnsupportedError(f"{prefix}: {finding.subject}: expected a measured number for bound")
         _require_finite(
@@ -869,6 +871,7 @@ def _finite_inputs(
             f"{prefix}: {finding.subject}: non-finite measured value "
             f"{finding.value!r}",
         )
+    return thresholds
 
 
 def _empty_reason_detail(entry: BaselineEntry) -> str:
@@ -877,6 +880,21 @@ def _empty_reason_detail(entry: BaselineEntry) -> str:
         for name, value in entry.extras.items()
         if isinstance(value, list) and value
     )
+
+
+def _require_accepted_expiry(
+    entries: list[BaselineEntry], thresholds: dict[str, float], criteria: RatchetCriteria,
+) -> None:
+    for entry in entries:
+        if not entry.accepted or entry.expires is not None:
+            continue
+        threshold = thresholds.get(entry.subject, criteria.threshold)
+        if not _within(entry.bound, threshold, entry.direction):
+            raise UnsupportedError(
+                f"{criteria.prefix}: accepted baseline entry {entry.subject}: "
+                f"bound {baseline_number(entry.bound)} is looser than threshold "
+                f"{baseline_number(threshold)}; expected an expires date, none was given"
+            )
 
 
 def _scan_entries(
@@ -1198,7 +1216,7 @@ def evaluate(
     prefix = criteria.prefix
     direction = criteria.direction
     today = today or RUN_DATE.get() or datetime.date.today()
-    _finite_inputs(findings, entries, threshold, prefix)
+    thresholds = _validate_inputs(findings, entries, threshold, prefix)
     entries = [
         replace(
             entry,
@@ -1206,6 +1224,7 @@ def evaluate(
         )
         for entry in entries
     ]
+    _require_accepted_expiry(entries, thresholds, criteria)
     by_subject = {entry.subject: entry for entry in entries}
     expired_subjects = _scan_entries(entries, today, criteria)
     evaluation = _evaluate_all(

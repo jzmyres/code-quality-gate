@@ -342,7 +342,7 @@ class WorklistOrderTests(FixtureCase):
 
     def test_accepted_entry_is_counted_but_stays_out_of_debt_and_worklist(self) -> None:
         path = "quality-gate-crap.toml"
-        self.add_file(path, self.read_file(path) + "accepted = true\n")
+        self.add_file(path, self.read_file(path) + "expires = 2999-01-01\naccepted = true\n")
         debt = run_debt(self, "--json")
         self.assertEqual(debt.returncode, 0, output(debt))
         document = self.parse_json(debt)

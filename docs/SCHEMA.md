@@ -503,9 +503,10 @@ expires = 2026-12-31
   is a configuration error naming the file, entry and subject. The only allowed
   value for `accepted` is the TOML boolean `true`. Both entry kinds bound their
   subjects in the same way.
+  An accepted bound looser than its subject's threshold requires an `expires` date.
 * The writer emits `reason` only when non-empty and `accepted` only when true.
   `--prune` preserves the reason and kind of surviving entries.
-* `expires` is an optional TOML date. A date equal to today still covers
+* Otherwise, `expires` is an optional TOML date. A date equal to today still covers
   today; only a date before today expires.
 * Each extra metadata key declared by the adapter descriptor (for example clone
   `files`) is a list of strings and is preserved by `--prune`. Empty-reason

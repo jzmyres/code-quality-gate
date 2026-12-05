@@ -1260,12 +1260,13 @@ check's identity and then holds `[[entry]]` tables:
 * An entry without `accepted` records debt. Its `reason` is optional and may be empty.
 * `accepted = true` records a deliberate bound, such as an achieved minimum floor. It requires a
   `reason` containing non-whitespace text. `accepted = false` and other values are refused.
+  An accepted bound looser than its subject's threshold requires an `expires` date.
   Accepted entries appear in per-check `accepted` counts and are excluded from debt totals and
   worklist rows. Both kinds bound their subjects in the same way. Prune preserves the entry kind
   and reason of every entry it keeps. The writer emits `accepted` only when true and `reason` only
   when non-empty.
-* `expires` is optional. A TOML date before today no longer covers its subject and is reported as
-  expired. An entry expiring today still covers today.
+* Otherwise, `expires` is optional. A TOML date before today no longer covers its subject and is
+  reported as expired. An entry expiring today still covers today.
 * Extra informational keys declared by the adapter descriptor are lists of strings and are
   preserved by prune, for example clone `files`. Empty-reason diagnostics list present,
   nonempty extras in the descriptor's declared order.
