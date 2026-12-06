@@ -15,6 +15,7 @@ from unittest import mock
 from support import report_value
 from support import RunOptions, output, report_text, report_strings, shape_function
 from support_mutation import MutationCase, mutation_config
+from support_pytest import create_pytest_venv
 
 from quality_gate import pytest_mutation_run, python_lang, mutation as engine
 from quality_gate.policy import GateError
@@ -30,6 +31,19 @@ IMPORT = "from pkg.app import flag\n"
 
 
 class PytestMutationCase(MutationCase):
+    pytest_python: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        temporary = tempfile.TemporaryDirectory(prefix="qg-pytest-mutation-venv-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.pytest_python = create_pytest_venv(Path(temporary.name) / "venv")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.object(sys, "executable", str(self.pytest_python)))
+
     def prepare(self, tests: str, *, app: str = APP, **options: str | int | bool) -> None:
         self.write_config(mutation_config(
             tests_check=True, test_runner="pytest", function_mutants=1, **options,
@@ -1035,13 +1049,3 @@ class HookEvidenceTests(unittest.TestCase):
             (copy / "src").symlink_to(original, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, "import root escapes its copy"):
                 pytest_mutation_run._import_path(copy, original, ["src"])
-
-
-def load_tests(
-    loader: unittest.TestLoader, _standard_tests: unittest.TestSuite, _pattern: str | None,
-) -> unittest.TestSuite:
-    """Discover dependency-free tests. Run the real pytest cases by class name."""
-    return unittest.TestSuite(
-        loader.loadTestsFromTestCase(case)
-        for case in (ExactFunctionBindingTests, ReceiptTests, HookEvidenceTests)
-    )

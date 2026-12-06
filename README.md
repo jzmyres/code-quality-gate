@@ -146,15 +146,9 @@ to run as `python3 -I qg.py`, so the consuming repository's modules cannot leak 
 The gate's test suite requires batch Emacs and the pinned tool cache populated by `tools fetch`.
 Pass `--tools-dir DIR` before the gate subcommand to use a specific cache. Tests run with disposable home directories, and
 intentional skips in test sources need a reason in `tests/support_environment_skips.py`.
-The real pytest integrations require pytest in the test interpreter and run by explicit selection.
-
-```sh
-PYTHONPATH=tests python3 -m unittest \
-  test_pytest_mutation.PytestMutationTests \
-  test_pytest_mutation.PreferredCohortTests \
-  test_pytest_mutation.ExactFunctionCohortTests \
-  test_pytest_mutation.OriginalReuseTests
-```
+The real pytest tests run in the normal suite through a disposable virtual environment backed by the
+pinned pytest, runtime-dependency and pytest-xdist wheels in `tools.lock.toml`; no gate code depends
+on those pins, and consuming repositories use their own pytest.
 
 The implementation lives in the `quality_gate/` package next to `qg.py`. The `policy` module
 loads and validates the configuration in `policy.py`. The `runner` module runs bounded subprocesses
@@ -1329,8 +1323,10 @@ supported. See the [baseline format and recording rules](docs/SCHEMA.md#recordin
 ## Pinned tools and this repository
 
 `tools.lock.toml` in the gate repository pins the external check tools: jscpd 5.4.1,
-ruff 0.17.0 and coverage 7.16.2, including the archive URL, SHA-256, payload SHA-256,
-archive format and binary path.
+ruff 0.17.0, coverage 7.16.2, shfmt 3.14.1, betterleaks 1.10.1, mypy 1.18.2 (with mypy_extensions,
+pathspec and typing_extensions), and pytest 9.0.2 (with iniconfig, packaging, pluggy, pygments,
+pytest_xdist and execnet for the gate's own test suite), including the archive URL, SHA-256,
+payload SHA-256, archive format and binary path.
 `tools fetch` accepts `--lock FILE` for testing or for a private mirror; `file://` URLs exercise
 installation without a network.
 
