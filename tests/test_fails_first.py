@@ -4,11 +4,15 @@ import contextlib
 import doctest
 import json
 import sys
+from collections.abc import Generator
 from pathlib import Path
 import tomllib
 import unittest
 from types import SimpleNamespace
+from typing import Protocol, runtime_checkable
 from unittest import mock
+
+from support_pytest import create_pytest_venv
 
 from quality_gate import checks, fails_first
 from quality_gate.adapters import ADAPTERS
@@ -1492,10 +1496,16 @@ literal""", str(value))
         class Failed(BaseException):
             pass
 
+        @runtime_checkable
+        class StartupPlugin(Protocol):
+            @staticmethod
+            def pytest_load_initial_conftests() -> Generator[None, SimpleNamespace, None]: ...
+
         def pytest_main(argv: list[str], *, plugins: list[object]) -> int:
             probe, startup = plugins
             assert isinstance(probe, suite_probe._PytestProbe)
-            assert isinstance(startup, SimpleNamespace)
+            assert isinstance(startup, StartupPlugin)
+            self.assertIsInstance(hash(startup), int)
             hook = startup.pytest_load_initial_conftests()
             next(hook)
             with self.assertRaises(StopIteration):
@@ -1566,6 +1576,50 @@ literal""", str(value))
         probe.collected = True
         with self.assertRaisesRegex(ValueError, r"could not start or complete \(exit 3\)"):
             probe.check_completion(3, "")
+
+    def test_pytest_probe_collects_replays_and_reports_startup_errors_with_real_pytest(self) -> None:
+        """Exercise collection, replay and startup errors without loading ancestor conftests."""
+        from quality_gate import python_tests
+        from quality_gate.run_state import Failure, FailureKind
+        from quality_gate.test_results import Outcome
+
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        sample = "tests/test_sample.py"
+        self.add_file(
+            sample,
+            "def test_passing() -> None:\n"
+            "    assert 1 + 1 == 2\n\n"
+            "def test_failing() -> None:\n"
+            "    assert 1 + 1 == 3\n",
+        )
+        run_command = json.dumps([str(pytest_python), "-m", "pytest", "--confcutdir=.", sample])
+        raw = tomllib.loads(SUITE.replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]),
+            run_command,
+        ))["checks"]["unit"]
+        spec = python_tests._parse_spec(raw, self.config_path, "checks.unit")
+        directory = self.base / "pytest-probe"
+        directory.mkdir()
+
+        passing_id = f"{sample}::test_passing"
+        failing_id = f"{sample}::test_failing"
+        discovery = python_tests.probe_suite(self.repo, spec, directory, None)
+        self.assertEqual(discovery.collection_errors, {})
+        self.assertEqual(discovery.tests, {passing_id: sample, failing_id: sample})
+        self.assertEqual(discovery.outcomes, {})
+
+        replay = python_tests.probe_suite(self.repo, spec, directory, {failing_id: sample})
+        self.assertEqual(replay.collection_errors, {})
+        self.assertEqual(replay.outcomes, {failing_id: Outcome.FAILED})
+        self.assertEqual(replay.failures, {failing_id: (Failure(FailureKind.ASSERTION),)})
+
+        self.add_file("tests/conftest.py", "from missing_startup_helper import value\n")
+        startup_failure = python_tests.probe_suite(self.repo, spec, directory, None)
+        self.assertIn("<suite startup>", startup_failure.collection_errors)
+        self.assertEqual(
+            startup_failure.collection_failures,
+            {"<suite startup>": (Failure(FailureKind.MISSING_DEFINITION, "missing_startup_helper"),)},
+        )
 
 
 if __name__ == "__main__":
