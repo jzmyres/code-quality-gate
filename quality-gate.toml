@@ -524,6 +524,8 @@ enforcement = "enforced"
 run = ["{python}", "quality_gate/test_shards.py", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"
 skipped_pattern = "skipped=(\\d+)"
+budget_seconds = 3000
+reasons.budget_seconds = "The judge step stops at 60 minutes, so 3000 seconds leaves 10 minutes for the other checks, and a healthy suite takes 649 to 708 seconds on the Debian CI runner but over 900 seconds on Ubuntu."
 
 [checks.crap]
 adapter = "python_crap"
