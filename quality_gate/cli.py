@@ -409,8 +409,6 @@ def _reject_partial_options(args: _Options) -> None:
         return
     if args.prune:
         raise UsageError("qg.py: --only: cannot be combined with --prune")
-    if args.policy_from is not None:
-        raise UsageError("qg.py: --only: cannot be combined with --policy-from")
 
 
 def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:

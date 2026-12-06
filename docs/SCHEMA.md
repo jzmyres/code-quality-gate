@@ -705,7 +705,7 @@ Top-level keys:
   has `status: "not_evaluated"`, the tier's evidence names in `required`,
   `checks: []`, `caused_by: null`, and `reason: "partial run"`.
   Preflight error documents have an empty array.
-* `selected` - present only on a `check --only` result. Lists the requested check IDs and
+* `selected` - present only on a `check --only` result (including with `--policy-from`). Lists the requested check IDs and
   prerequisites in policy order.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,

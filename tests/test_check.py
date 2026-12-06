@@ -600,19 +600,6 @@ class PartialRunArgumentTests(FixtureCase):
         self.assertIn("--prune", text)
         self.assertNotIn("check: inventory", text)
 
-    def test_only_with_policy_from_exits_two_before_any_check(self) -> None:
-        self.write_config(_two_check_config())
-        self.commit_all()
-        trusted = self.trusted_directory("HEAD")
-        result = self.run_qg(
-            "check", "--only", "smoke", "--policy-from", str(trusted)
-        )
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("--only", text)
-        self.assertIn("--policy-from", text)
-        self.assertNotIn("check: inventory", text)
-
 
 class RunDirectoryTests(FixtureCase):
     def setUp(self) -> None:

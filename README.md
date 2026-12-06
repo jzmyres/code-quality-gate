@@ -523,13 +523,14 @@ The final line `check: failed (...)` names the roots in the usual order. When co
 `check: consequences (ENTRY because CAUSE[, CAUSE...]; ...)`, where each entry is spelled as the
 summary spells it and `CAUSE` is a root check id. A consequence still rejects and still exits 1.
 
-`check --only CHECK [CHECK ...]` runs inventory and hygiene, then the
-selected checks and their requirements in policy order. It remains partial when combined
-with `--base`, which records the scope reference for diagnostics. The suite runner
-uses the policy's configured arguments in both cases. An unknown or repeated check id
-is a usage error. `--full` excludes `--only` and `--base`. `--only` also excludes
-`--prune` and `--policy-from`. Pruning uses complete measurements and reports `scope: prune`,
-including when combined with `--full`.
+`check --only CHECK [CHECK ...]` runs inventory and hygiene, then the selected checks and their
+requirements in policy order. It remains partial when combined with `--base`, which records the
+scope reference for diagnostics, or with `--policy-from DIR`, which evaluates the selected checks
+under the trusted policy, or under the changed policy when `--allow-protected` authorizes it. The
+suite runner uses the policy's configured arguments in both cases. An unknown or repeated check id
+is a usage error. `--full` excludes `--only` and `--base`. `--only` also excludes `--prune`.
+Pruning uses complete measurements and reports `scope: prune`, including when combined with
+`--full`.
 
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their
