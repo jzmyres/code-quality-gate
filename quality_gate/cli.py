@@ -111,6 +111,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
     check.add_argument("--full", action="store_true", help="run full verification")
+    check.add_argument(
+        "--preflight", action="store_true", help="run the checks that need no test suite against --diff-base",
+    )
     check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
     check.add_argument(
         "--map", dest="map_path", metavar="PATH", help="write this run's repository map to PATH",
@@ -190,6 +193,7 @@ class _Options:
     name: str = ""
     base: str | None = None
     full: bool = False
+    preflight: bool = False
     cpu_unit: str = runner.LOGICAL_CPU_UNIT
     diff_base: str | None = None
     map_path: str | None = None
@@ -209,7 +213,9 @@ class _Options:
     def check_scope(self) -> CheckScope | None:
         if self.command != _CHECK_COMMAND:
             return None
-        return requested_scope(full=self.full, only=self.only, base=self.base, prune=bool(self.prune))
+        return requested_scope(
+            full=self.full, only=self.only, base=self.base, prune=bool(self.prune), preflight=self.preflight,
+        )
 
 
 @dataclass
@@ -365,10 +371,28 @@ def _reject_affected_prune(args: _Options) -> None:
         raise UsageError("qg.py: --base: cannot be combined with --prune")
 
 
+def _reject_preflight_options(args: _Options) -> None:
+    if not args.preflight:
+        return
+    conflicts = {
+        "--base": args.base is not None,
+        "--full": args.full,
+        "--only": args.only is not None,
+        "--prune": bool(args.prune),
+        "--record": args.record is not None,
+    }
+    for flag, present in conflicts.items():
+        if present:
+            raise UsageError(f"qg.py: --preflight: cannot be combined with {flag}")
+    if args.diff_base is None:
+        raise UsageError("qg.py: --preflight: requires --diff-base REV")
+
+
 def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
     invocation.scope = args.check_scope()
     if invocation.scope is None:
         return
+    _reject_preflight_options(args)
     _validate_record_options(args)
     if args.full and (args.only is not None or args.base is not None):
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")

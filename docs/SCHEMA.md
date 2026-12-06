@@ -685,9 +685,9 @@ Top-level keys:
   `--policy-from` and an unauthorized candidate policy, this is the trusted
   directory's policy; an authorized replacement is the candidate's.
 * `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
-  `rejected`, `blocked` or `error`.
+  `preflight`, `rejected`, `blocked` or `error`.
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
-  `partial`, `rejected` or `error`. The same decision rule evaluates built-in results,
+  `partial`, `preflight`, `rejected` or `error`. The same decision rule evaluates built-in results,
   checks without the adapter's change-check designation, and the tier obligations using those results.
   Change checks and layer order are excluded. This field is required, including in error
   documents. A result reader refuses an input with missing `state`.
@@ -701,22 +701,29 @@ Top-level keys:
   `refused` array, regardless of the check's outcome. It includes the guidance for
   baselined findings used in the cleanup plan.
 * `obligations` - one entry per effective policy code class and required tier.
-  In finalized partial runs, every pair, including each configured exemption,
+  In finalized partial and preflight runs, every pair, including each configured exemption,
   has `status: "not_evaluated"`, the tier's evidence names in `required`,
-  `checks: []`, `caused_by: null`, and `reason: "partial run"`.
+  `checks: []`, `caused_by: null`, and `reason: "partial run"` or `"preflight run"`.
   Preflight error documents have an empty array.
 * `selected` - present only on a `check --only` result (including with `--policy-from`). Lists the requested check IDs and
   prerequisites in policy order.
+* `preflight` - present only on a finalized `check --preflight` result (including with
+  `--policy-from`). Its only key, `not_covered`, lists one `{id, reason}` object per configured
+  check the run did not run, in policy order, or `[]`. The reason is `runs a test suite`,
+  `requires suite evidence`, or `requires uncovered check A, B` naming the checks in its
+  requirement closure that did not run. A check skipped because inventory failed keeps its own
+  check row and is not listed.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
-  and `partial` for `--only`.
+  `partial` for `--only`, and `preflight` for `--preflight`.
   The requested scope survives widening and errors.
 * `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
   its resolved merge base with HEAD, and the sorted path union against that merge base.
   The default reference for targeted runs is `main`. The union includes committed, staged,
   and unstaged changes, both names of a rename, and inventory-visible untracked paths.
   The gate inspects live files whose index flags hide unstaged changes. Unavailable or
-  inapplicable values are null.
+  inapplicable values are null. A preflight has a null `base`; its `resolved_base` is the
+  `--diff-base` commit and its `changed_paths` the path union against that commit.
 * `diff_base`, `policy_diff_bases` - the caller's resolved judged-diff override with
   `commit` and `source`, or null. Policy base spellings and their resolved commits are
   reported separately.
@@ -1500,7 +1507,7 @@ Survey exits 0 whenever it writes the snapshot.
 | `survey` | Boolean. True for `survey --map` and false for `check --map`. |
 | `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
-| `scope` | `full` for full, prune or record runs, and `targeted` for targeted or partial runs. |
+| `scope` | `full` for full, prune or record runs, and `targeted` for targeted, partial or preflight runs. |
 | `result_scope` | The original scope spelling from the gate. |
 | `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |

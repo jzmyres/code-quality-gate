@@ -142,6 +142,11 @@ class AdapterDescriptor:
     selects_spec_classes: bool = False
     missing_test_cpu_reason: str | None = None
 
+    @property
+    def needs_suite(self) -> bool:
+        """Report whether the adapter runs a test suite or consumes a suite's evidence."""
+        return self.runs_suite or self.requires_tests or self.requires_adapter is not None
+
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
         return (*COMMON_CHECK_KEYS, *self.keys)

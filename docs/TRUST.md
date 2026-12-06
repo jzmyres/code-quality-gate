@@ -11,6 +11,7 @@ commit a protected change that the trusted gate did not apply.
 ```
 python3 -I qg.py check --full --policy-from DIR
 python3 -I qg.py check --only CHECK --policy-from DIR
+python3 -I qg.py check --preflight --diff-base REV --policy-from DIR
 python3 -I qg.py check --full --policy-from DIR --allow-protected PATH
 ```
 
@@ -18,6 +19,9 @@ python3 -I qg.py check --full --policy-from DIR --allow-protected PATH
 Any other value, including a Git revision or a relative path, is a usage error
 (exit 2) naming it and saying an absolute trusted directory is expected.
 `--allow-protected` is repeatable and requires `--policy-from`.
+A `--preflight` run takes its plan of checks and every check's settings from the
+trusted policy, or from the changed policy when `--allow-protected` authorizes
+it.
 
 ## Parties
 

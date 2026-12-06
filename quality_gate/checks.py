@@ -132,6 +132,8 @@ from .trust import (
 RUN_ALLOWANCE_SECONDS = 300
 _FILES_MEASURED = "files"
 _RUN_ERROR_FIELD: Final = "error"
+_PARTIAL: Final = "partial"
+_PREFLIGHT: Final = "preflight"
 
 
 class _RunCleanupError(UsageError):
@@ -269,18 +271,20 @@ class _ResultEvidence:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _ResultSelection:
-    prune: gate_result.PruneReport
-    selected: list[str] | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
 class _FinalizeSelection:
     prune_ids: list[str]
     selected: list[str] | None
     scope: CheckScope
     baselines: gate_result.Baselines | None
     layer_order: gate_result.LayerOrderReport
+    preflight: gate_result.PreflightReport | None = None
+
+    @property
+    def unevaluated(self) -> str | None:
+        """Name the run kind whose obligations stay unevaluated, or None for a complete run."""
+        if self.preflight is not None:
+            return _PREFLIGHT
+        return _PARTIAL if self.selected is not None else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1018,7 +1022,8 @@ def _result_document(
     config: Config,
     *,
     evidence: _ResultEvidence,
-    selection: _ResultSelection,
+    selection: _FinalizeSelection,
+    prune: gate_result.PruneReport,
 ) -> gate_result.RunDocument:
     identity = gate_result.consumer_identity(root)
     document = gate_result.RunDocument(
@@ -1028,16 +1033,18 @@ def _result_document(
         dirty=identity["dirty"],
         policy_sha256=config.policy_sha256,
         decision=evidence.decision,
-        state=_state_decision(config, evidence.results, partial=selection.selected is not None),
+        state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
         classes={
             name: {"code": item.code, "checks": list(item.checks), "description": item.description}
             for name, item in config.classes.items()
         },
         checks=[result.to_json() for result in evidence.results],
         obligations=[item.to_json() for item in evidence.obligations],
-        prune=selection.prune,
+        prune=prune,
     )
-    if selection.selected is not None:
+    if selection.preflight is not None:
+        document[_PREFLIGHT] = selection.preflight
+    elif selection.selected is not None:
         document["selected"] = list(selection.selected)
     return document
 
@@ -1157,7 +1164,8 @@ _ACCEPTED_WITH_EXCEPTIONS = "accepted_with_exceptions"
 DECISION_MESSAGES = {
     "accepted": "check: passed",
     _ACCEPTED_WITH_EXCEPTIONS: "check: passed with exceptions",
-    "partial": "check: partial run passed",
+    _PARTIAL: "check: partial run passed",
+    _PREFLIGHT: "check: preflight passed",
 }
 
 
@@ -1232,23 +1240,23 @@ def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.
 def _check_decision(
     results: list[CheckResult],
     obligations: list[gate_result.Obligation],
-    *, partial: bool,
+    *, unevaluated: str | None,
 ) -> tuple[str, str | None]:
     for result in results:
         if result.configuration_error:
             return "error", result.reason
     if any(result.execution == "not_run" for result in results):
         return "rejected", None
-    return gate_result.decision(results, obligations, partial=partial), None
+    return gate_result.decision(results, obligations, unevaluated=unevaluated), None
 
 
-def _state_decision(config: Config, results: list[CheckResult], *, partial: bool) -> str:
+def _state_decision(config: Config, results: list[CheckResult], *, unevaluated: str | None) -> str:
     state_results = [
         result for result in results
         if result.kind != "check" or not _check_descriptor(config.checks[result.id]).change_check
     ]
-    obligations = gate_result.obligations(config, state_results, partial=partial)
-    state, _ = _check_decision(state_results, obligations, partial=partial)
+    obligations = gate_result.obligations(config, state_results, unevaluated=unevaluated)
+    state, _ = _check_decision(state_results, obligations, unevaluated=unevaluated)
     return state
 
 
@@ -1298,7 +1306,8 @@ def _finalize_check(
         root,
         config,
         evidence=evidence,
-        selection=_ResultSelection(prune=prune_document, selected=selection.selected),
+        selection=selection,
+        prune=prune_document,
     )
     if configuration_error is not None:
         document["error"] = configuration_error
@@ -1322,6 +1331,31 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
     require_distinct("check", only_ids)
     _reject_unknown_checks(config, only_ids)
     return needed_order(config, [config.checks[name] for name in only_ids])
+
+
+def _preflight_gap(descriptor: AdapterDescriptor, uncovered: list[str]) -> str | None:
+    if descriptor.requires_tests or descriptor.requires_adapter is not None:
+        return "requires suite evidence"
+    if descriptor.needs_suite:
+        return "runs a test suite"
+    if uncovered:
+        return f"requires uncovered check {', '.join(uncovered)}"
+    return None
+
+
+def _preflight_plan(config: Config) -> tuple[list[str], gate_result.PreflightReport]:
+    """Split the policy's checks into those a preflight runs and those it names as not covered."""
+    closures = _requirement_closures(config)
+    covered: list[str] = []
+    not_covered: list[gate_result.PreflightUncovered] = []
+    for check_id, check in config.checks.items():
+        uncovered = [row["id"] for row in not_covered if row["id"] in closures[check_id]]
+        reason = _preflight_gap(_check_descriptor(check), uncovered)
+        if reason is None:
+            covered.append(check_id)
+        else:
+            not_covered.append(gate_result.PreflightUncovered(id=check_id, reason=reason))
+    return covered, gate_result.PreflightReport(not_covered=not_covered)
 
 
 def _run_builtins(
@@ -1518,7 +1552,12 @@ def _run_check_engine(
         code, document = _prune_option_error(config, requested, problem)
         gate_result.add_scope(document, scope)
         return code, document
-    selected = _selected_check_ids(config, selection.only_ids)
+    selected: list[str] | None
+    preflight: gate_result.PreflightReport | None = None
+    if scope.name == _PREFLIGHT:
+        selected, preflight = _preflight_plan(config)
+    else:
+        selected = _selected_check_ids(config, selection.only_ids)
     scope.judged.pin(root, _policy_diff_references(config, selected))
     day = datetime.date.today()
     scope.evaluation_date = day.isoformat()
@@ -1536,12 +1575,13 @@ def _run_check_engine(
                 order = comparison
             finalize_selection = _FinalizeSelection(
                 prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
+                preflight=preflight,
             )
             _check_command(root, config, results, selection=finalize_selection)
             _assign_causes(config, results)
-            partial = selected is not None
-            obligations = gate_result.obligations(config, results, partial=partial)
-            decision, configuration_error = _check_decision(results, obligations, partial=partial)
+            unevaluated = finalize_selection.unevaluated
+            obligations = gate_result.obligations(config, results, unevaluated=unevaluated)
+            decision, configuration_error = _check_decision(results, obligations, unevaluated=unevaluated)
             code, document = _finalize_check(
                 root,
                 config,

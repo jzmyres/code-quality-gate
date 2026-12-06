@@ -1244,7 +1244,7 @@ class Obligation:
 def _obligation_entry(
     config: Config,
     *,
-    partial: bool,
+    unevaluated: str | None,
     checks: _ObligationChecks,
     requirement: _ClassObligation,
 ) -> Obligation:
@@ -1252,9 +1252,9 @@ def _obligation_entry(
     tier = requirement.tier
     required = TIER_EVIDENCE[tier]
     entry = Obligation(class_name, tier, list(required))
-    if partial:
+    if unevaluated is not None:
         entry.status = "not_evaluated"
-        entry.reason = "partial run"
+        entry.reason = f"{unevaluated} run"
         return entry
     if (class_name, tier) in checks.reasons:
         entry.status = "exempted"
@@ -1273,9 +1273,9 @@ def _obligation_entry(
 
 
 def _obligation_inputs(
-    config: Config, results: Iterable[CheckResult], *, partial: bool,
+    config: Config, results: Iterable[CheckResult], *, unevaluated: str | None,
 ) -> tuple[dict[str, CheckResult], dict[tuple[str, int], str]]:
-    if partial:
+    if unevaluated is not None:
         return {}, {}
     by_id = {result.id: result for result in results}
     reasons = {
@@ -1286,15 +1286,15 @@ def _obligation_inputs(
 
 
 def obligations(
-    config: Config, results: Iterable[CheckResult], *, partial: bool = False,
+    config: Config, results: Iterable[CheckResult], *, unevaluated: str | None = None,
 ) -> list[Obligation]:
     """One assurance obligation per code class and required tier."""
-    by_id, reasons = _obligation_inputs(config, results, partial=partial)
+    by_id, reasons = _obligation_inputs(config, results, unevaluated=unevaluated)
     tiers = sorted(set(config.required_tiers))
     return [
         _obligation_entry(
             config,
-            partial=partial,
+            unevaluated=unevaluated,
             checks=_ObligationChecks(by_id=by_id, reasons=reasons),
             requirement=_ClassObligation(class_name=class_name, tier=tier, class_def=class_def),
         )
@@ -1351,14 +1351,14 @@ def decision(
     results: Iterable[CheckResult],
     obligations: Iterable[Obligation],
     *,
-    partial: bool = False,
+    unevaluated: str | None = None,
 ) -> str:
     """Derive the publication decision from available check outcomes and required obligations."""
     results = list(results)
-    if not _run_passes(results, [] if partial else obligations):
+    if not _run_passes(results, [] if unevaluated is not None else obligations):
         return REJECTED
-    if partial:
-        return "partial"
+    if unevaluated is not None:
+        return unevaluated
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
 
 
@@ -1495,6 +1495,17 @@ class _ClassReport(TypedDict):
     description: str
 
 
+class PreflightUncovered(TypedDict):
+    """Name one configured check a preflight run did not run and why."""
+    id: str
+    reason: str
+
+
+class PreflightReport(TypedDict):
+    """List the configured checks a preflight run did not run, in policy order."""
+    not_covered: list[PreflightUncovered]
+
+
 class RunDocument(ScopeReport, LayerReport, total=False):
     """Represent the versioned JSON payload emitted after checks or policy errors."""
     schema: int
@@ -1514,6 +1525,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     record: RecordReport
     error: str | None
     selected: list[str]
+    preflight: PreflightReport
     change_cost: dict[str, int | dict[str, str]]
     layer_order: LayerOrderReport
     trust: TrustReport
@@ -1618,7 +1630,7 @@ MAP_CRAP_FIELDS = ("function_measurements",)
 MAP_RECORD_SCOPE: Final = "record"
 MAP_SCOPES = {
     "full": "full", "prune": "full", MAP_RECORD_SCOPE: "full",
-    "partial": "targeted", "targeted": "targeted",
+    "partial": "targeted", "targeted": "targeted", "preflight": "targeted",
 }
 
 

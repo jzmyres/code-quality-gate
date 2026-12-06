@@ -15,7 +15,7 @@ from support import (
     report_rows, report_text, report_value,
 )
 
-from quality_gate import gate_result, module_graph, resources
+from quality_gate import gate_result, module_graph, resources, tools
 from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 
@@ -211,6 +211,20 @@ def _diagnostics(check: object) -> dict[str, object]:
         name: value for name, value in fixture_mapping(check, "diagnostics").items()
         if name not in {"argv", "output_bytes", "output_tail", "output_truncated"}
     }
+
+
+class GateDeltaCase(support.SharedRepoCase):
+    """Run each test in the seeded gate delta candidate repository."""
+
+    def setUp(self) -> None:
+        self.delta = GateDeltaFixture(self)
+        self.delta.tools_dir = tools.tool_cache_dir().resolve()
+        super().setUp()
+        self.use_tool_cache(self.delta.tools_dir)
+
+    def _seed_repo(self) -> None:
+        super()._seed_repo()
+        GateDeltaFixture(self).seed_candidate()
 
 
 class GateDeltaFixture:

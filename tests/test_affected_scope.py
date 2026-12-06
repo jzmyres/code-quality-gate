@@ -26,7 +26,7 @@ from support import (
 from quality_gate import (
     checks, comments, env_surface, files, python_lang, runner, source_chars,
 )
-from quality_gate import gate_result, ratchet, tools
+from quality_gate import gate_result, ratchet
 from quality_gate.policy import CheckDef, Config
 
 __all__ = ()
@@ -317,17 +317,7 @@ run = ["python3", "-c", "raise SystemExit(1)"]
             self.assert_record_refused("fixture publication failure")
 
 
-class GateDeltaTests(SharedRepoCase):
-    def setUp(self) -> None:
-        self.delta = support_gate_delta.GateDeltaFixture(self)
-        self.delta.tools_dir = tools.tool_cache_dir().resolve()
-        super().setUp()
-        self.use_tool_cache(self.delta.tools_dir)
-
-    def _seed_repo(self) -> None:
-        super()._seed_repo()
-        support_gate_delta.GateDeltaFixture(self).seed_candidate()
-
+class GateDeltaTests(support_gate_delta.GateDeltaCase):
     def test_owner_case_coverage_loss_on_untouched_code(self) -> None:
         self.delta.owner_case_coverage_loss_on_untouched_code()
 

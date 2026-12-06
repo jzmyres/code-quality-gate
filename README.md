@@ -458,6 +458,8 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --json
     python3 -I qg.py check --base main --json
     python3 -I qg.py check --only lint clones
+    python3 -I qg.py check --preflight --diff-base REV
+    python3 -I qg.py check --preflight --diff-base REV --policy-from DIR
     python3 -I qg.py check --prune clones
     python3 -I qg.py check --prune clones --prune verification
     python3 -I qg.py check --prune all
@@ -532,6 +534,20 @@ is a usage error. `--full` excludes `--only` and `--base`. `--only` also exclude
 Pruning uses complete measurements and reports `scope: prune`, including when combined with
 `--full`.
 
+`check --preflight --diff-base REV` runs inventory and hygiene, then every configured check that
+needs no test suite, in policy order, and reports `scope: preflight`. A check needs a suite when its
+adapter runs one or requires test or suite evidence, or when any check it requires needs one.
+`--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
+run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
+`--base`, `--full`, `--only`, `--prune` or `--record`; each is a usage error naming both flags
+before any check runs. With `--policy-from DIR` the plan and every check use the trusted policy, or
+the changed policy when `--allow-protected` authorizes it. A preflight evaluates no obligations and
+never decides `accepted` or `accepted_with_exceptions`. Its result has `preflight.not_covered`, one
+`{id, reason}` per check its plan leaves out, in policy order, with the reason `runs a test suite`,
+`requires suite evidence` or `requires uncovered check A, B`. A check skipped because inventory
+failed is reported in its own check row instead. Its passing summary line starts with
+`check: preflight passed`.
+
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.
@@ -539,8 +555,9 @@ subprocesses, Git-configured external helpers, partial-clone lazy fetching, and 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
-`checks`, `obligations` and `prune`; a `decision = "error"` document also has `error`, and a
-`check --only` document has `selected`.
+`checks`, `obligations` and `prune`; a `decision = "error"` document also has `error`, a
+`check --only` document has `selected`, and a finalized `check --preflight` document has
+`preflight`.
 
 `checks` contains inventory, hygiene, and the configured
 checks, in that order. Each check has `id`,
@@ -751,9 +768,10 @@ its limit, when the run directory cannot be removed, or when a test check cannot
 suite directory, `rejected` (exit 1) when
 inventory, hygiene, any enforced check or any obligation is not satisfied,
 `partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
-checks, and `accepted_with_exceptions` (exit 0) when every obligation and enforced check is
+checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and the enforced
+checks it ran, and `accepted_with_exceptions` (exit 0) when every obligation and enforced check is
 satisfied but at least one finding passes only through a baseline entry or an advisory check does
-not pass, and `accepted` (exit 0) otherwise. A partial run evaluates no obligations. The checks
+not pass, and `accepted` (exit 0) otherwise. Partial and preflight runs evaluate no obligations. The checks
 that ran and the layer-order rule determine its rejection. With `--json`,
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.
