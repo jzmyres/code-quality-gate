@@ -425,6 +425,8 @@ def _probe_main(argv: list[str]) -> None:
 
 def _pytest_run(argv: list[str]) -> int:
     report, *arguments = argv
+    if arguments[:1] == ["--only"]:
+        arguments = [f"--qg-only={arguments[1]}", *arguments[2:]]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(1, str(Path.cwd()))
     pytest = import_module("pytest")

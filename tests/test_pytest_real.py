@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import sysconfig
 import tempfile
 from pathlib import Path
@@ -9,6 +10,12 @@ from unittest import mock
 
 from support import FixtureCase, output, report_rows
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
+
+from quality_gate import adapters, python_tests
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.gate_result import CheckResult
+from quality_gate.policy import load_config
+from quality_gate.test_results import reported_test_rows
 
 __all__ = ()
 
@@ -97,3 +104,58 @@ class PytestRealTests(FixtureCase):
             self.assertIsInstance(row["duration_seconds"], (int, float))
             self.assertIsInstance(row["cpu_seconds"], (int, float))
             self.assertIsInstance(row["worker_pid"], int)
+
+    def _run_node_alone(self, name: str) -> CheckResult:
+        self.write_config(pytest_config(
+            run='["{python}", "-m", "pytest", "-n", "2", "--dist=worksteal", "-q", '
+                '"--basetemp=pytest-tmp", "tests"]',
+        ))
+        path = "tests/test_sample.py"
+        self.add_file(
+            path,
+            "from xdist import is_xdist_worker\n\n"
+            "def test_selected(request) -> None:\n"
+            "    assert is_xdist_worker(request)\n\n"
+            "def test_unselected() -> None:\n"
+            "    raise AssertionError('sibling test must not run')\n",
+        )
+        config = load_config(self.repo, adapters=adapters.ADAPTERS)
+        evidence_dir = self.base / "alone-evidence"
+        evidence_dir.mkdir()
+        context = AdapterContext(
+            root=self.repo,
+            config=config,
+            check=config.checks["tests"],
+            files=[path],
+            classes={path: "test"},
+            prefix="check: tests (alone)",
+            prior={},
+            evidence_dir=evidence_dir,
+            inventory_files=[path],
+            language_drivers=adapters.LANGUAGE_DRIVERS,
+        )
+        run_alone = python_tests.ADAPTER.run_alone
+        assert run_alone is not None
+        with mock.patch.object(sys, "executable", str(self.pytest_python)):
+            return run_alone(context, name)
+
+    def test_one_pytest_node_runs_alone(self) -> None:
+        """Run a single pytest node on a worker without executing sibling tests."""
+        name = "tests/test_sample.py::test_selected"
+        result = self._run_node_alone(name)
+        self.assertEqual(result.outcome, "pass", result.reason)
+        row, = reported_test_rows(result)
+        self.assertEqual(row["id"], name)
+        self.assertEqual(row["outcome"], "passed")
+        self.assertIsInstance(row.get("cpu_seconds"), (int, float))
+
+    def test_unknown_node_is_an_error_naming_it(self) -> None:
+        """Reject an unknown node and explain which rows pytest reported."""
+        name = "tests/test_sample.py::test_renamed"
+        result = self._run_node_alone(name)
+        self.assertEqual(result.outcome, "fail", result.reason)
+        self.assertEqual(reported_test_rows(result), [])
+        reason = result.reason or ""
+        self.assertIn(f"expected one executed pytest row for {name!r}", reason)
+        self.assertIn("('tests/test_sample.py::test_selected', 'not run')", reason)
+        self.assertIn("('tests/test_sample.py::test_unselected', 'not run')", reason)

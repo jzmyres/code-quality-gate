@@ -33,7 +33,7 @@ from .coverage_tool import (
 )
 from .files import MeasurementUnavailableError
 from .gate_result import ERROR, TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
-from .json_input import JsonObject, array, field, load_json, mapping, optional_field
+from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     AdapterSpec,
@@ -402,16 +402,44 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     )
 
 
-def _pytest_result_report(path: Path | None) -> test_results.UnittestEvidence:
+def _pytest_selection_error(path: Path, only: str, rows: str) -> str:
+    return (
+        f"{path}: invalid pytest result report: expected one executed pytest row for {only!r} "
+        f"and only 'not run' siblings, got {rows}"
+    )
+
+
+def _pytest_selected_result(
+    path: Path, only: str, records: list[test_results.TestRecord],
+) -> test_results.UnittestEvidence:
+    ran = [
+        record for record in records
+        if (record.outcome, record.cpu_seconds) != (test_results.Outcome.NOT_RUN, None)
+    ]
+    seen = [(record.name, record.outcome is test_results.Outcome.NOT_RUN) for record in ran]
+    if seen == [(only, False)]:
+        return ran, None
+    rows = [(record.name, record.outcome.value) for record in records]
+    return None, _pytest_selection_error(path, only, repr(rows))
+
+
+def _pytest_result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
     assert path is not None
+    document: JsonValue = None
     try:
-        rows = array(load_json(path.read_text(encoding="utf-8")), "pytest results")
-        return [
+        document = load_json(path.read_text(encoding="utf-8"))
+        rows = array(document, "pytest results")
+        records = [
             _pytest_record(mapping(row, f"pytest result {index}"), index)
             for index, row in enumerate(rows)
-        ], None
+        ]
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        if only is not None:
+            return None, f"{_pytest_selection_error(path, only, repr(document))}: {error}"
         return None, f"{path}: invalid pytest result report: {error}"
+    if only is not None:
+        return _pytest_selected_result(path, only, records)
+    return records, None
 
 
 def _read_unittest_run(
@@ -582,7 +610,7 @@ def _run_alone(context: AdapterContext, name: str) -> CheckResult:
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     _, kind, _ = _probe_command(context.root, spec.run)
-    if kind in ("shards", "unittest"):
+    if kind in ("shards", "unittest", suite_probe.PYTEST):
         return _run_python_tests(context, only=name)
     raise MeasurementUnavailableError(
         f"expected a suite that can run one test alone, got adapter {context.check.adapter} ({kind})"
@@ -664,13 +692,17 @@ def _run_suite(
     )
 
 
+def _is_pytest_report(report: Path | None) -> bool:
+    return report is not None and report.name == "pytest-results.json"
+
+
 def _suite_translator(
     context: AdapterContext, report: Path | None, *, only: str | None = None,
 ) -> _Translator:
+    if _is_pytest_report(report):
+        return partial(_pytest_result_report, only=only)
     if only is not None:
         return partial(result_report, only=only)
-    if report is not None and report.name == "pytest-results.json":
-        return _pytest_result_report
     return deferred_measurement(context.language_drivers, "suite_translation", "python")
 
 
@@ -714,7 +746,7 @@ def _finish_python_tests(
         ),
         report_files=test_results.PythonReportFiles(
             report=evidence.report, temporary_reason=evidence.temporary_reason,
-            driver="pytest" if translate is _pytest_result_report else "unittest",
+            driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
         ),
     )
 

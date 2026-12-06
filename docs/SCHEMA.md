@@ -332,8 +332,8 @@ native ID at a time in subject order, in a fresh process with the suite's comman
 coverage instrumentation. The temporary evidence is removed after each result is read.
 The alone CPU divided by the original check median determines the candidate's verdict.
 A failing alone run, missing adapter support, unusable evidence or an exhausted test-cost budget
-leaves the candidate and check `not measured`. Both unittest entry points support re-runs.
-Candidates from ERT or pytest report the adapter as the reason the evidence is unavailable.
+leaves the candidate and check `not measured`. Both unittest entry points and pytest support
+re-runs. A pytest re-run selects a single native node ID with the suite's configured xdist options.
 
 `measurement.slowest_tests` ranks up to ten test rows and `measurement.changed_tests` lists
 measured changed tests in subject order. Test rows and finding measurements carry

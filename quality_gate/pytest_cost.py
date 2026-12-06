@@ -35,11 +35,17 @@ class _Parser(Protocol):
         ...
 
 
+class _Hooks(Protocol):
+    def pytest_deselected(self, *, items: list[_Item]) -> None:
+        ...
+
+
 class _Config(Protocol):
     pluginmanager: _PluginManager
+    hook: _Hooks
     workeroutput: _WorkerOutput
 
-    def getoption(self, name: str) -> str:
+    def getoption(self, name: str) -> str | None:
         ...
 
 
@@ -73,14 +79,27 @@ class _Recorder:
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
         parser.addoption("--qg-cost-report")
+        parser.addoption("--qg-only")
 
     @classmethod
     def configure(cls, config: _Config) -> None:
         pytest = import_module("pytest")
+        pytest.hookimpl(trylast=True)(cls.pytest_collection_modifyitems)
         pytest.hookimpl(hookwrapper=True, tryfirst=True)(cls.pytest_runtest_protocol)
         pytest.hookimpl(optionalhook=True)(cls.pytest_testnodedown)
         pytest.hookimpl(optionalhook=True)(cls.pytest_xdist_node_collection_finished)
         config.pluginmanager.register(cls(config))
+
+    def pytest_collection_modifyitems(self, items: list[_Item]) -> None:
+        only = self.config.getoption("--qg-only")
+        if only is None:
+            return
+        selected: list[_Item] = []
+        deselected: list[_Item] = []
+        for item in items:
+            (selected if item.nodeid == only else deselected).append(item)
+        self.config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
 
     def pytest_runtest_protocol(self, item: _Item) -> Iterator[None]:
         self.outcome = "not run"
@@ -124,8 +143,9 @@ class _Recorder:
         if isinstance(vars(self.config).get("workeroutput"), dict):
             self.config.workeroutput["qg_test_cost"] = self.records()
             return
-        report = Path(self.config.getoption("--qg-cost-report"))
-        report.write_text(json.dumps(self.records(), allow_nan=False), encoding="utf-8")
+        report = self.config.getoption("--qg-cost-report")
+        assert report is not None
+        Path(report).write_text(json.dumps(self.records(), allow_nan=False), encoding="utf-8")
 
     def records(self) -> list[_Timing]:
         completed = [row for row in self.timing if row["cpu_seconds"] is not None]

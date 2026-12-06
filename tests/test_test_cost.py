@@ -12,6 +12,7 @@ from unittest import mock
 
 from support import FixtureCase, GATE, output, report_field, report_rows, report_value
 from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
+from support_pytest import PYTEST_RUN, create_pytest_venv
 from support_python_tests import tests_config
 
 from quality_gate import elisp_tests
@@ -127,13 +128,27 @@ class TestCostTests(FixtureCase):
         pytest = mock.Mock(hookimpl=lambda **_options: lambda hook: hook)
         parser = mock.Mock()
         pytest_cost.pytest_addoption(parser)
-        parser.addoption.assert_called_once_with("--qg-cost-report")
+        self.assertEqual(
+            parser.addoption.call_args_list, [mock.call("--qg-cost-report"), mock.call("--qg-only")],
+        )
         with mock.patch.object(pytest_cost, "import_module", return_value=pytest):
             pytest_cost.pytest_configure(worker)
             pytest_cost.pytest_configure(controller)
         recorder = worker.pluginmanager.register.call_args.args[0]
         node = SimpleNamespace(nodeid="test_sample.py::test_cost")
-        recorder.pytest_collection_finish(SimpleNamespace(items=[node]))
+        missing = "test_sample.py::test_deselected"
+        sibling = SimpleNamespace(nodeid=missing)
+        items = [sibling, node]
+        worker.getoption.return_value = None
+        recorder.pytest_collection_modifyitems(items)
+        self.assertEqual(items, [sibling, node])
+        worker.hook.pytest_deselected.assert_not_called()
+        worker.getoption.return_value = node.nodeid
+        worker.hook.pytest_deselected.side_effect = lambda *, items: recorder.pytest_deselected(items)
+        recorder.pytest_collection_modifyitems(items)
+        self.assertEqual(items, [node])
+        worker.hook.pytest_deselected.assert_called_once_with(items=[sibling])
+        recorder.pytest_collection_finish(SimpleNamespace(items=items))
         protocol = recorder.pytest_runtest_protocol(node)
         next(protocol)
         subprocess.run([sys.executable, "-c", textwrap.dedent(_CPU_BURN)], check=True)
@@ -151,8 +166,6 @@ class TestCostTests(FixtureCase):
             self.assertEqual(list(protocol), [])
         recorder.pytest_sessionfinish()
         receipt = controller.pluginmanager.register.call_args.args[0]
-        missing = "test_sample.py::test_deselected"
-        receipt.pytest_deselected([SimpleNamespace(nodeid=missing)])
         receipt.pytest_xdist_node_collection_finished([node.nodeid])
         receipt.pytest_testnodedown(SimpleNamespace(workeroutput=worker.workeroutput))
         receipt.pytest_sessionfinish()
@@ -167,6 +180,28 @@ class TestCostTests(FixtureCase):
         )
         self.assertEqual(deselected.name, missing)
         self.assertIsNone(deselected.cpu_seconds)
+        selected, error = python_tests._pytest_result_report(report, only=node.nodeid)
+        self.assertIsNone(selected)
+        assert error is not None
+        self.assertIn(f"expected one executed pytest row for {node.nodeid!r}", error)
+        self.assertIn("('test_sample.py::test_failed', 'failed')", error)
+
+    def test_pytest_selection_rejects_failed_sibling_without_cpu_timing(self) -> None:
+        """A failed sibling invalidates single-node evidence even without timing."""
+        from quality_gate import python_tests, test_results
+
+        report = self.base / "pytest-results.json"
+        name = "test_sample.py::test_selected"
+        sibling = "test_sample.py::test_failed"
+        records = [
+            test_results.TestRecord(name, test_results.Outcome.PASSED, 1.0, None, "passed", cpu_seconds=1.0),
+            test_results.TestRecord(sibling, test_results.Outcome.FAILED, None, None, "failed"),
+        ]
+        selected, error = python_tests._pytest_selected_result(report, name, records)
+        self.assertIsNone(selected)
+        assert error is not None
+        self.assertIn(f"expected one executed pytest row for {name!r}", error)
+        self.assertIn(repr([(name, "passed"), (sibling, "failed")]), error)
 
     def test_cpu_burning_child_exceeds_the_ceiling(self) -> None:
         """Charge a test for CPU consumed in a child it waits for."""
@@ -472,6 +507,50 @@ class TestCostTests(FixtureCase):
         self.assertIsNone(report_value(cost, "measurement", "median_cpu_seconds"))
         self.assertIn("tests", str(suite["reason"]))
         self.assertIn("per-test", str(suite["reason"]))
+
+    def test_over_budget_pytest_test_is_confirmed_by_a_rerun(self) -> None:
+        """Confirm an over-budget changed pytest test by re-running that node alone."""
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        (self.repo / "a.py").unlink(missing_ok=True)
+        config = tests_config(
+            run=PYTEST_RUN, tests_pattern=r"(\d+) passed",
+        ).replace('checks = ["tests"]', 'checks = ["tests", "test-cost"]')
+        self.write_config(config + textwrap.dedent("""
+            [checks.test-cost]
+            adapter = "test_cost"
+            tier = 1
+            enforcement = "enforced"
+            max_test_cost_medians = 255.0
+            reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"
+            """) + _CHANGED_CEILING)
+        base_tests = (
+            "def test_fast_one() -> None:\n    assert True\n\n"
+            "def test_fast_two() -> None:\n    assert True\n\n"
+            "def test_fast_three() -> None:\n    assert True\n"
+        )
+        self.add_file("tests/test_sample.py", base_tests)
+        self.commit_all()
+        self.add_file(
+            "tests/test_sample.py",
+            base_tests + "\n"
+            "def test_expensive() -> None:\n"
+            "    from time import process_time as now\n"
+            "    deadline = now() + 0.12\n"
+            "    while now() < deadline:\n"
+            "        pass\n"
+            "    assert True\n",
+        )
+        with mock.patch.object(sys, "executable", str(pytest_python)):
+            cost = self._measure(1, "--diff-base", "HEAD")
+        self.assertEqual(cost["outcome"], "fail", cost)
+        self.assertEqual(
+            report_value(cost, "measurement", "confirmation"),
+            {"candidates": 1, "rerun": 1, "confirmed": 1, "not_measured": 0},
+        )
+        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual(finding["subject"], "tests:tests/test_sample.py::test_expensive")
+        self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
+        self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
 
 
 if __name__ == "__main__":
