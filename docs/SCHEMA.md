@@ -961,6 +961,10 @@ included when applicable. The executed count is in `measurement`. Verification r
 and skipped counts as `tests:ID:executed` and `tests:ID:skipped`. Each of those findings carries
 the original `ran` and `skipped` counts in its `measurement`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
+The `python_tests` adapter declares `location_coverage = "partial"`. Failed or errored pytest
+items supply a `locations` range at their definition in the repository, or at line 1 of the
+item's collecting test file when the defining file lies outside the repository. A pytest row that
+ran without a valid `path` and `line` makes the report invalid.
 
 A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
 `baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`,

@@ -1299,6 +1299,33 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
     def result_report_path(self) -> Path:
         return Path(self.enterContext(tempfile.TemporaryDirectory())) / "failed.json"
 
+    def test_pytest_record_without_a_valid_source_is_an_invalid_report(self) -> None:
+        row = {
+            "id": "tests/test_sample.py::test_bad",
+            "outcome": "failed",
+            "condition": "failure",
+            "cpu_seconds": 0.1,
+            "duration_seconds": 0.1,
+            "worker_pid": 1234,
+            "started_at": 10.0,
+            "ended_at": 10.5,
+        }
+        cases: tuple[tuple[str, dict[str, object], str], ...] = (
+            ("without a path", {}, ".path: expected a repository-relative test file"),
+            ("with line 0", {"path": "tests/test_sample.py", "line": 0},
+             ".line: expected a positive integer"),
+        )
+        for label, source, defect in cases:
+            with self.subTest(case=label):
+                path = self.result_report_path()
+                path.write_text(json.dumps([{**row, **source}]), encoding="utf-8")
+                records, error = python_tests._pytest_result_report(path)
+                self.assertIsNone(records)
+                self.assertIsNotNone(error)
+                assert error is not None
+                self.assertIn(f"{path}: invalid pytest result report", error)
+                self.assertIn(defect, error)
+
     def assert_report_refused(self, path: Path, defect: str) -> None:
         with self.assertRaises(ValueError) as raised:
             python_tests._read_result_report(path)

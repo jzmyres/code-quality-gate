@@ -41,7 +41,7 @@ from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
 from .policy import AdapterSpec, CheckDef, UsageError
-from .ratchet import FindingResult
+from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
 from .runner import (
@@ -252,6 +252,7 @@ class TestRecord:
     memory_reason: str | None = "test boundary unavailable"
     worker_pid: int | None = None
     cpu_seconds: float | None = field(default=None, kw_only=True)
+    source: tuple[str, int] | None = field(default=None, kw_only=True)
 
 
 class _CountFields(TypedDict, total=False):
@@ -295,14 +296,16 @@ def _findings(
     first_failures: dict[str, TestRecord] = {}
     for record in failures:
         first_failures.setdefault(record.name, record)
-    return [
-        FindingResult(
+    findings: list[FindingResult] = []
+    for _, record in sorted(first_failures.items()):
+        source = record.source
+        locations = None if source is None else (Location(source[0], source[1], source[1]),)
+        findings.append(FindingResult(
             subject=record.name, value=1, bound=None, threshold=0, baseline_reason=None,
-            blocking=True, location=location,
+            blocking=True, location=location, locations=locations,
             measurement={"failure": record.failure_text, OUTCOME_FIELD: record.native_outcome},
-        )
-        for _, record in sorted(first_failures.items())
-    ]
+        ))
+    return findings
 
 
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]

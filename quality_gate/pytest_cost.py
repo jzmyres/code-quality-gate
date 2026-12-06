@@ -7,13 +7,15 @@ import time
 from collections.abc import Callable, Iterator
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
 from .test_shards import cpu_time
 
 
 class _Item(Protocol):
     nodeid: str
+    path: Path
+    location: tuple[str, int | None, str]
 
 
 class _Report(Protocol):
@@ -40,9 +42,15 @@ class _Hooks(Protocol):
         ...
 
 
+class _Invocation(Protocol):
+    dir: Path
+
+
 class _Config(Protocol):
     pluginmanager: _PluginManager
     hook: _Hooks
+    invocation_params: _Invocation
+    rootpath: Path
     workeroutput: _WorkerOutput
 
     def getoption(self, name: str) -> str | None:
@@ -55,6 +63,8 @@ class _Node(Protocol):
 
 class _Timing(TypedDict):
     id: str
+    path: NotRequired[str]
+    line: NotRequired[int]
     outcome: str
     cpu_seconds: float | None
     duration_seconds: float | None
@@ -71,6 +81,7 @@ class _WorkerOutput(TypedDict, total=False):
 class _Recorder:
     def __init__(self, config: _Config) -> None:
         self.config = config
+        self.root = config.invocation_params.dir
         self.timing: list[_Timing] = []
         self.selected: set[str] = set()
         self.outcome = "not run"
@@ -104,12 +115,14 @@ class _Recorder:
     def pytest_runtest_protocol(self, item: _Item) -> Iterator[None]:
         self.outcome = "not run"
         self.condition = None
+        path, line = self.source(item)
         started_at = time.time()
         start = time.monotonic()
         cpu = cpu_time()
         yield
         self.timing.append({
             "id": item.nodeid, "outcome": self.outcome, "condition": self.condition,
+            "path": path, "line": line,
             "cpu_seconds": cpu_time() - cpu, "duration_seconds": time.monotonic() - start,
             "worker_pid": os.getpid(), "started_at": started_at, "ended_at": time.time(),
         })
@@ -123,6 +136,21 @@ class _Recorder:
                 self.outcome = "skipped"
             elif report.when == "call":
                 self.outcome = "passed"
+
+    def _repo_relative(self, target: Path) -> str:
+        return Path(os.path.relpath(target, self.root)).as_posix()
+
+    def source(self, item: _Item) -> tuple[str, int]:
+        """Resolve pytest's defining location relative to the adapter's repository-root invocation.
+
+        When the defining file lies outside the repository, use line 1 of the
+        item's collecting file.
+        """
+        path, line, _ = item.location
+        defined = self._repo_relative(self.config.rootpath / path)
+        if not {"", ".", ".."}.intersection(defined.split("/")):
+            return defined, 1 if line is None else line + 1
+        return self._repo_relative(item.path), 1
 
     def pytest_deselected(self, items: list[_Item]) -> None:
         self.selected.update(item.nodeid for item in items)

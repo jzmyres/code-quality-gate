@@ -7,6 +7,7 @@ import sys
 import textwrap
 import tomllib
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -122,8 +123,9 @@ class TestCostTests(FixtureCase):
         from quality_gate import pytest_cost, python_tests
 
         report = self.base / "pytest-results.json"
-        worker = mock.Mock(workeroutput={})
-        controller = mock.Mock()
+        invocation = SimpleNamespace(dir=Path.cwd())
+        worker = mock.Mock(workeroutput={}, invocation_params=invocation, rootpath=Path.cwd())
+        controller = mock.Mock(invocation_params=invocation, rootpath=Path.cwd())
         controller.getoption.return_value = str(report)
         pytest = mock.Mock(hookimpl=lambda **_options: lambda hook: hook)
         parser = mock.Mock()
@@ -135,7 +137,8 @@ class TestCostTests(FixtureCase):
             pytest_cost.pytest_configure(worker)
             pytest_cost.pytest_configure(controller)
         recorder = worker.pluginmanager.register.call_args.args[0]
-        node = SimpleNamespace(nodeid="test_sample.py::test_cost")
+        source = {"location": ("test_sample.py", 0, ""), "path": Path.cwd() / "test_sample.py"}
+        node = SimpleNamespace(nodeid="test_sample.py::test_cost", **source)
         missing = "test_sample.py::test_deselected"
         sibling = SimpleNamespace(nodeid=missing)
         items = [sibling, node]
@@ -159,7 +162,7 @@ class TestCostTests(FixtureCase):
             ("errored", SimpleNamespace(failed=True, skipped=False, when="setup", longreprtext="error")),
             ("skipped", SimpleNamespace(failed=False, skipped=True, when="setup")),
         ):
-            outcome_node = SimpleNamespace(nodeid=f"test_sample.py::test_{name}")
+            outcome_node = SimpleNamespace(nodeid=f"test_sample.py::test_{name}", **source)
             protocol = recorder.pytest_runtest_protocol(outcome_node)
             next(protocol)
             recorder.pytest_runtest_logreport(details)

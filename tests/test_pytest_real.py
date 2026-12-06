@@ -159,3 +159,86 @@ class PytestRealTests(FixtureCase):
         self.assertIn(f"expected one executed pytest row for {name!r}", reason)
         self.assertIn("('tests/test_sample.py::test_selected', 'not run')", reason)
         self.assertIn("('tests/test_sample.py::test_unselected', 'not run')", reason)
+
+    def test_failing_pytest_finding_names_its_test_file(self) -> None:
+        self.write_config(pytest_config(run='["{python}", "-m", "pytest", "-n", "2", "-q", "tests"]'))
+        self.add_file(
+            "tests/test_sample.py",
+            "def test_good() -> None:\n    assert True\n\n"
+            "def test_bad() -> None:\n    assert False\n",
+        )
+        _, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        failure, = report_rows(check, "findings")
+        self.assertEqual(failure["subject"], "tests/test_sample.py::test_bad")
+        self.assertEqual(
+            failure["locations"],
+            [{"path": "tests/test_sample.py", "start_line": 4, "end_line": 4}],
+        )
+        self.assertEqual(check["location_coverage"], "partial")
+
+    def test_inherited_pytest_failure_points_to_the_defining_file(self) -> None:
+        self.write_config(pytest_config(run='["{python}", "-m", "pytest", "--rootdir=tests", "-q", "tests"]'))
+        self.add_file(
+            "tests/support_cases.py",
+            "# Shared test cases\n\n"
+            "class SharedCases:\n"
+            "    def test_failure(self) -> None:\n"
+            "        assert False\n",
+        )
+        self.add_file(
+            "tests/test_sample.py",
+            "from support_cases import SharedCases\n\n"
+            "class TestInherited(SharedCases):\n"
+            "    pass\n",
+        )
+        _, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        failure, = report_rows(check, "findings")
+        self.assertEqual(failure["subject"], "test_sample.py::TestInherited::test_failure")
+        self.assertEqual(
+            failure["locations"],
+            [{"path": "tests/support_cases.py", "start_line": 4, "end_line": 4}],
+        )
+
+    def _run_failing_pytest(self, run: str) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        self.write_config(pytest_config(run=run))
+        result, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "fail", output(result))
+        self.assertNotIn("invalid pytest result report", str(check.get("reason") or ""))
+        return result, check
+
+    def test_external_base_class_failure_points_to_collecting_file(self) -> None:
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (outside / "external_cases.py").write_text(
+            "class ExternalCases:\n"
+            "    def test_inherited(self) -> None:\n"
+            "        assert False\n",
+            encoding="utf-8",
+        )
+        self.add_file(
+            "tests/test_external.py",
+            "import sys\n"
+            f"sys.path.insert(0, {str(outside)!r})\n"
+            "from external_cases import ExternalCases\n\n"
+            "class TestExternal(ExternalCases):\n"
+            "    pass\n",
+        )
+        config_path = str(outside / "pytest.ini")
+        for label, extra_args, expected_subject in (
+            ("default-root", "", "tests/test_external.py::TestExternal::test_inherited"),
+            ("external-config", f'"-c", {config_path!r}, ', "test_external.py::TestExternal::test_inherited"),
+        ):
+            with self.subTest(config=label):
+                _, check = self._run_failing_pytest(
+                    f'["{{python}}", "-m", "pytest", {extra_args}"-q", "tests"]',
+                )
+                failure, = report_rows(check, "findings")
+                self.assertEqual(failure["subject"], expected_subject)
+                self.assertEqual(
+                    failure["locations"],
+                    [{"path": "tests/test_external.py", "start_line": 1, "end_line": 1}],
+                )

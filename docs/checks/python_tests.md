@@ -102,6 +102,10 @@ confirmation, the existing pytest entry point passes the selected node ID to the
 `--dist`. The recorder marks deselected nodes `not run`. The reader requires one executed row
 for the requested node ID and reports an error for an unknown ID or unexpected evidence.
 Custom Python and command suites use their configured summary patterns.
+Pytest rows that ran carry the item's repository-relative defining file and one-based line.
+When a test's defining file lies outside the repository, the row uses line 1 of the item's
+collecting test file. Findings for failed or errored items use those locations. A pytest row that
+ran without a valid `path` and `line` makes the report invalid; a `not run` row carries neither.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
