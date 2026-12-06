@@ -26,6 +26,15 @@ The check prints each unresolved finding to stderr with its repository-relative
 path, line, column and rule, never its value. Gate checks print paths, so a
 credential in a filename is visible.
 
+The scanner's JSON report shows a filename's undecodable UTF-8 bytes as U+FFFD.
+The check relies on one rule: a run of U+FFFD in the report stands for one or
+more undecodable bytes, however many U+FFFD characters the report spends on it.
+A selected file matches a reported name when each run of U+FFFD in the name
+stands for a run of undecodable bytes in the file's name and every other
+character is equal. The check prints the one file it matches, with each
+undecodable byte as a `\udcNN` escape. When several selected files match, the
+finding prints every candidate, sorted, after `path candidates:`.
+
 ## Public digests
 
 A value that is provably public does not fail the check, in any run. A value

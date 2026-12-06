@@ -624,12 +624,57 @@ class SecretsTests(SharedRepoCase):
         self.assertRegex(stderr, r"(?m)^RuleID: github-pat$")
         launch.assert_called_once()
 
-    def test_invalid_utf8_filename_fails_under_the_scanner_replacement_name(self) -> None:
+    def test_invalid_utf8_filename_fails_under_its_recovered_name(self) -> None:
         self._require_scanner()
         self._plant(os.fsdecode(b"nested/settings-\xff.txt"))
         result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn("path: 'nested/settings-\ufffd.txt'", stderr)
+        self.assertIn("path: 'nested/settings-\\udcff.txt'", stderr)
+
+    def test_unresolved_findings_name_non_utf8_paths_apart(self) -> None:
+        self._require_scanner()
+        names = (os.fsdecode(b"nested/settings-\xff.txt"), os.fsdecode(b"nested/settings-\xfe.txt"))
+        for name in names:
+            self._plant(name)
+        self.commit_all()
+        result, _, stderr = self._check()
+        self.assertEqual(result.outcome, "fail", stderr)
+        for name in names:
+            self.assertIn(repr(name), stderr)
+        candidates = "path candidates: 'nested/settings-\\udcfe.txt', 'nested/settings-\\udcff.txt'\n"
+        self.assertEqual(stderr.count(candidates), 2)
+
+    def test_truncated_utf8_name_is_recovered(self) -> None:
+        self._require_scanner()
+        for raw in (b"nested/truncated-\xe2\x82.txt", b"nested/adjacent-\xff\xfe.txt"):
+            name = os.fsdecode(raw)
+            with self.subTest(name=name):
+                self._plant(name)
+                self.commit_all()
+                result, _, stderr = self._check()
+                self.assertEqual(result.outcome, "fail", stderr)
+                self.assertIn(f"path: {name!r}\n", stderr)
+
+    def test_path_label_recovers_each_selected_name_once(self) -> None:
+        cases = (
+            ("plain path", ("nested/plain.txt",), "nested/plain.txt", "path: 'nested/plain.txt'"),
+            (
+                "recovered match", ("nested/run-\udcfe\udcff.txt",), "nested/run-\ufffd.txt",
+                "path: 'nested/run-\\udcfe\\udcff.txt'",
+            ),
+            (
+                "several candidates", ("nested/settings-\udcff.txt", "nested/settings-\udcfe.txt"),
+                "nested/settings-\ufffd.txt",
+                "path candidates: 'nested/settings-\\udcfe.txt', 'nested/settings-\\udcff.txt'",
+            ),
+            (
+                "no match", ("nested/other.txt",), "nested/settings-\ufffd.txt",
+                "path: 'nested/settings-\ufffd.txt'",
+            ),
+        )
+        for case, selected, reported, expected in cases:
+            with self.subTest(case):
+                self.assertEqual(secrets._PathNames.of(selected).label(reported), expected)
 
     def test_budget_termination_removes_copied_input(self) -> None:
         self.add_file("nested/settings.txt", "ordinary text\n")

@@ -1054,13 +1054,37 @@ def _verified_provenance_rows(
     return _replayed_candidates(findings, records, _verified_finding_rows(findings, records), run_report)
 
 
-def _report_unresolved(findings: Sequence[_Finding], resolved: set[int]) -> int:
+@dataclass(frozen=True)
+class _PathNames:
+    """Name each reported path after the selected files it matches, built once per run."""
+    names: Mapping[str, list[str]]
+
+    @classmethod
+    def of(cls, selected: Iterable[str]) -> _PathNames:
+        names: defaultdict[str, list[str]] = defaultdict(list)
+        for path in sorted(selected):
+            names[re.sub("[\udc80-\udcff]+", "\ufffd", path)].append(path)
+        return cls(names)
+
+    def label(self, reported: str) -> str:
+        matches = self.names.get(re.sub("\ufffd+", "\ufffd", reported), [])
+        if len(matches) > 1:
+            return "path candidates: " + ", ".join(map(repr, matches))
+        if matches:
+            return f"path: {matches[0]!r}"
+        return f"path: {reported!r}"
+
+
+def _report_unresolved(
+    findings: Sequence[_Finding], resolved: set[int], paths: Mapping[str, bool],
+) -> int:
+    names = _PathNames.of(paths)
     for index, finding in enumerate(findings):
         if index in resolved:
             continue
         coordinate = finding.coordinate
         print(
-            f"path: {coordinate.path!r}\nLine: {coordinate.start_line}"
+            f"{names.label(coordinate.path)}\nLine: {coordinate.start_line}"
             f"\nColumn: {coordinate.start_column}\nRuleID: {coordinate.rule}",
             file=sys.stderr,
         )
@@ -1136,7 +1160,7 @@ def _scan_verified(
     unverified = [index for index in range(len(findings)) if index not in resolved]
     tracked_rows = _tracked_digest_rows(findings, unverified, files, run_report)
     return _VerifiedScan(
-        safe_child, _report_unresolved(findings, resolved | tracked_rows), verified,
+        safe_child, _report_unresolved(findings, resolved | tracked_rows, paths), verified,
         tuple(sorted(findings[index].coordinate for index in field_rows)), len(tracked_rows),
     )
 
