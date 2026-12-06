@@ -66,6 +66,15 @@ ALARMS = (
             test_id="test_shape.SharedShapeTests.test_elisp_pcase_predicate_is_used",
         ),),
     ),
+    _AlarmReview(
+        adapter="speculative_generality", repository="code-quality-gate", date="2026-12-06",
+        findings=1, false_alarms=1,
+        fixes=(_AlarmFix(
+            commit="dbb0749",
+            test_id="test_speculative_generality.SpeculativeGeneralityTests."
+            "test_protocol_method_parameters_are_not_judged",
+        ),),
+    ),
 )
 
 

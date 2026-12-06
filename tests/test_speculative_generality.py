@@ -116,6 +116,24 @@ another: Renderer = Two()
 """)
         self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
+    def method_call_findings(self, base: str, code: int) -> list[dict[str, object]]:
+        self.add_file("sample.py", f"""from typing import Protocol
+class Config({base}):
+    def get(self, name: str) -> str: ...
+def use(config: Config) -> str:
+    return config.get("depth")
+""")
+        return report_rows(report_value(self.measure(code), "measurement"), "findings")
+
+    def test_protocol_method_parameters_are_not_judged(self) -> None:
+        self.assertEqual(self.method_call_findings("Protocol", 0), [])
+
+    def test_plain_class_method_with_one_constant_argument_is_still_judged(self) -> None:
+        self.assertEqual(self.method_call_findings("object", 1), [{
+            "path": "sample.py", "line": 3, "kind": "constant_argument",
+            "definition": "Config.get", "subject": "name",
+        }])
+
     def test_python_near_misses(self) -> None:
         self.add_file("sample.py", """
 def render(width, /, *, depth=1): pass

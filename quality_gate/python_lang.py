@@ -1996,8 +1996,11 @@ class _GeneralityPython(ast.NodeVisitor):
     def collect(self, policy: generality.Policy, result: generality.Measurement) -> None:
         self.lookups: set[generality.Definition] = set()
         self.calls = {
-            node: generality.Calls(self.definition(self.positions[node], node, node.name),
-                                   _generality_defaults(signature))
+            node: generality.Calls(
+                self.definition(self.positions[node], node, node.name),
+                {} if isinstance(owner := self.positions[node].owner, ast.ClassDef) and self._protocol(owner)
+                else _generality_defaults(signature),
+            )
             for node, signature in self.functions.items()
         }
         self._collect_uses(result)

@@ -24,6 +24,12 @@ even when other callers invoke it directly. In Emacs Lisp this includes `#'name`
 such as names in quoted data or a `pcase` pattern. Direct-call-only functions
 are measured as usual. Unpacked Python calls and computed Emacs Lisp calls
 mark affected definitions as `not_measured`.
+A Python function defined in the class scope of a Protocol class, one that
+derives from `Protocol` imported from `typing` or `typing_extensions`, is
+exempt from `constant_argument` and `unused_default`: its parameters are fixed by
+the structural type it describes, so narrowing them would break conformance with
+the real implementation. A function nested in such a method is still measured,
+and the same method in any other class is measured as usual.
 Bash has its own `bash: speculative generality not measured` record.
 Use `public_entry_points` for externally callable definitions and
 `settings_files` for additional Emacs Lisp settings. Reader failures give
