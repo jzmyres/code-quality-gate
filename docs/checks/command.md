@@ -7,6 +7,8 @@ Standard profile: optional; no threshold.
 * A command's `run` is an argument list; no element may contain NUL.
   `{files}` expands to the sorted selected files, with a leading `./` when a
   path begins with `-`. `{tool:NAME}` expands to a pinned tool binary.
+  The standalone argument `{workers}` expands to the gate's worker count;
+  embedding `{workers}` inside a longer argument is a usage error.
   A command with a baseline or advisory enforcement requires
   `layer = "<name>"` from the [fixed order](../SCHEMA.md#fixed-debt-burn-down-order).
   A command baseline uses metric version `command-exit/1`, direction `max`, and

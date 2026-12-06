@@ -473,6 +473,28 @@ class PackageOrigin(unittest.TestCase):
         self.assertEqual(replay.collection_errors, {})
         self.assertEqual(replay.outcomes, dict.fromkeys(selected, "passed"))
 
+    def test_probe_suite_expands_the_workers_token(self) -> None:
+        from quality_gate.adapters import load_config
+
+        script = GATE / "quality_gate" / "test_shards.py"
+        self.write_config(tests_config(run=json.dumps([
+            "{python}", str(script), "-s", "tests", "--workers", "{workers}",
+        ])))
+        self.add_test("test_worker_probe", "    def test_passes(self):\n        pass\n")
+        spec = load_config(self.repo).checks["tests"].spec
+        directory = self.base / "probe"
+        directory.mkdir()
+
+        with mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch:
+            evidence = python_tests.probe_suite(self.repo, spec, directory, None)
+
+        self.assertEqual(launch.call_args.args[0][-2:], ["--workers", str(runner.default_workers())])
+        self.assertEqual(
+            evidence.tests,
+            {"test_worker_probe.Sample.test_passes": "tests/test_worker_probe.py"},
+        )
+        self.assertEqual(evidence.collection_errors, {})
+
     def assert_failed_ids(self, check: dict[str, object], *ids: str) -> None:
         self.assertEqual(check["findings"], [{
             "subject": test_id, "value": 1, "threshold": 0, "blocking": True,
@@ -491,6 +513,23 @@ class PackageOrigin(unittest.TestCase):
         _result, check = self.failed_tests("command exited 1", "first failure", "second failure")
         self.assert_failed_ids(check, "test_failures.Sample.test_one", "test_failures.Sample.test_two")
         self.assertEqual(check["measurement"], {"tests": 2})
+
+    def test_workers_token_expands_to_the_worker_count(self) -> None:
+        recorded_path = self.base / "workers.json"
+        self.add_file(
+            "tests/record_workers.py",
+            "import json, sys\n"
+            f"open({str(recorded_path)!r}, 'w', encoding='utf-8').write(json.dumps(sys.argv[1:]))\n"
+            "print('Ran 1 test in 0.001s')\n",
+        )
+        self.write_config(tests_config(run='["{python}", "tests/record_workers.py", "-n", "{workers}"]'))
+        result, document = self.run_tests()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
+        self.assertEqual(
+            json.loads(recorded_path.read_text(encoding="utf-8")),
+            ["-n", str(runner.default_workers())],
+        )
 
     def test_shard_runner_refuses_a_policy_worker_count(self) -> None:
         script = GATE / "quality_gate" / "test_shards.py"

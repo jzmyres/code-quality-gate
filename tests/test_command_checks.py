@@ -17,12 +17,14 @@ from support import (
     GATE,
     FixtureCase,
     _add_check_to_class,
+    fixture_context,
     output,
     report_array,
     report_field,
     report_object,
     report_text,
     report_value,
+    unreadable_cgroup,
 )
 
 from quality_gate import adapter_core, adapters, tools
@@ -221,6 +223,49 @@ class CommandCheckTests(FixtureCase):
         self.assertEqual(result.outcome, "fail")
         self.assertIn("no files selected (classes: python)", result.reason or "")
         self.assertIsNone(result.diagnostics.argv)
+
+    def test_workers_token_expands_in_a_command(self) -> None:
+        recorded_path = self.base / "workers.txt"
+        script = (
+            "import sys; "
+            f"open({str(recorded_path)!r}, 'w', encoding='utf-8').write(sys.argv[1])"
+        )
+        self.write_config(
+            with_command(json.dumps(["python3", "-c", script, "{workers}"]))
+        )
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_lint_outcome(document, "pass")
+        self.assertEqual(
+            recorded_path.read_text(encoding="utf-8"),
+            str(runner.default_workers()),
+        )
+
+    def test_command_workers_token_reports_an_unreadable_cpu_quota(self) -> None:
+        self.write_config(with_command('["missing-command", "{workers}"]'))
+        config = adapters.load_config(self.repo)
+        check = config.checks["lint"]
+        context = fixture_context(root=self.repo, config=config, check=check, prefix="check: lint")
+        dispatch = adapters.ADAPTERS[check.adapter].run
+        assert dispatch is not None
+
+        with unreadable_cgroup(self.base) as cpu_max:
+            result = dispatch(context)
+
+        self.assertEqual(result.outcome, "error")
+        self.assertIn(f"{cpu_max}: expected readable CPU quota", result.reason or "")
+
+    def test_workers_token_inside_a_longer_argument_is_a_usage_error(self) -> None:
+        for bad_arg in ("-n{workers}", "--workers={workers}"):
+            with self.subTest(bad_arg=bad_arg):
+                self.write_config(
+                    with_command(json.dumps(["python3", "-c", "print('ok')", bad_arg]))
+                )
+                result, document = self.run_json()
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(document["decision"], "error")
+                self.assertIn("standalone {workers}", result.stderr)
+                self.assertIn(bad_arg, result.stderr)
 
     def test_unknown_tool_is_unsupported(self) -> None:
         self.write_config(with_command('["{tool:mystery}"]'))

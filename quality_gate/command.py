@@ -39,7 +39,16 @@ from .policy import (
     integer,
     string,
 )
-from .runner import COMPLETED, Diagnostics, RunLimits, RunResult, execution_outcome, mark_step, run
+from .runner import (
+    COMPLETED,
+    Diagnostics,
+    RunLimits,
+    RunResult,
+    default_workers,
+    execution_outcome,
+    mark_step,
+    run,
+)
 from .tools import tool_binary
 
 
@@ -126,23 +135,34 @@ _OUTCOME_FIELD: Final = "outcome"
 _TEST_COUNT = "tests"
 
 
+def _expand_argument(
+    argument: str, file_arguments: list[str], workers: str | None,
+) -> tuple[list[str], str | None]:
+    if is_files_argument(argument):
+        return file_arguments, None
+    if argument == policy.WORKERS_TOKEN:
+        assert workers is not None
+        return [workers], None
+    match = _TOOL_ARGUMENT.fullmatch(argument)
+    if match is None:
+        return [argument], None
+    try:
+        return [str(tool_binary(match.group(NAME_FIELD)))], None
+    except UnsupportedError as error:
+        return [], str(error)
+
+
 def _expand_run(
     spec: CommandSpec, files: list[str]
 ) -> tuple[list[str], str | None]:
     file_arguments = [_file_argument(name) for name in files]
+    workers = str(default_workers()) if policy.WORKERS_TOKEN in spec.run else None
     expanded: list[str] = []
     for argument in spec.run:
-        if is_files_argument(argument):
-            expanded.extend(file_arguments)
-            continue
-        match = _TOOL_ARGUMENT.fullmatch(argument)
-        if match is not None:
-            try:
-                expanded.append(str(tool_binary(match.group(NAME_FIELD))))
-            except UnsupportedError as error:
-                return [], str(error)
-            continue
-        expanded.append(argument)
+        parts, unsupported = _expand_argument(argument, file_arguments, workers)
+        if unsupported is not None:
+            return [], unsupported
+        expanded.extend(parts)
     return expanded, None
 
 
@@ -191,7 +211,7 @@ def _expanded_or_failure(
     try:
         mark_step("command preparation")
         expanded, unsupported = _expand_run(spec, selected)
-    except UsageError as error:
+    except (OSError, UsageError) as error:
         return None, _command_failure(
             check,
             spec,
