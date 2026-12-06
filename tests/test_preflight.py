@@ -1,17 +1,35 @@
 """Exercise preflight selection, reporting, and verdicts."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 import support_gate_delta
 import support_trust
-from support import BASE_CONFIG, output, report_rows
-from support_gate_delta import CONFIG, CRAP, _CheckRun
+from support import (
+    BASE_CONFIG, baseline_text, output, report_array, report_rows, report_text, report_value,
+)
+from support_gate_delta import CHARACTERS, CONFIG, CRAP, _CheckRun
+
+from quality_gate import adapter_core, adapters, checks
 
 __all__ = ()
 
 COVERED = ["inventory", "hygiene", "chars"]
+ESCAPE = chr(27)
+FILE_LOCAL = {
+    "comments": ("", "# note\n"),
+    "names": ('\n[names]\nbanned = ["x"]\nmin_length = 1\n', "x = 2\n"),
+    "source_chars": ("", f'mark = "{ESCAPE}"\n'),
+    "swallowed_errors": ("", "try:\n    pass\nexcept Exception:\n    pass\n"),
+    "untyped_interior": (
+        'boundary = ["pkg/__init__.py"]\nsources = ["json.loads"]\n',
+        "def read(item: object) -> int:\n    return 1\n",
+    ),
+}
 
 
 class PreflightTests(support_gate_delta.GateDeltaCase):
@@ -67,11 +85,15 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         result, document = self._preflight()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual([row["id"] for row in report_rows(document, "checks")], COVERED)
-        self.assertEqual(document["preflight"], {"not_covered": [
-            {"id": "lint", "reason": "runs a test suite"},
-            {"id": "tests", "reason": "runs a test suite"},
-            {"id": "crap", "reason": "requires suite evidence"},
-        ]})
+        self.assertEqual(document["preflight"], {
+            "not_covered": [
+                {"id": "lint", "reason": "runs a test suite"},
+                {"id": "tests", "reason": "runs a test suite"},
+                {"id": "crap", "reason": "requires suite evidence"},
+            ],
+            "changed_only": ["chars"],
+            "widened": [],
+        })
 
     def test_preflight_without_diff_base_is_a_usage_error(self) -> None:
         self.delta.verify_base()
@@ -104,6 +126,145 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
                 self.assertIn(f"--preflight: cannot be combined with {flag}", text)
                 self.assertNotIn("check: inventory", text)
 
+    def _file_local_policy(self, names: list[str]) -> str:
+        policy = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", '
+                                + ", ".join(f'"local-{name}"' for name in names))
+        return policy + "".join(
+            f'\n[checks.local-{name}]\nadapter = "{name}"\ntier = 1\nenforcement = "enforced"\n'
+            + FILE_LOCAL[name][0]
+            for name in names
+        )
+
+    def test_file_local_checks_measure_only_changed_files_in_preflight(self) -> None:
+        names = sorted(name for name, descriptor in adapters.ADAPTERS.items() if descriptor.file_local)
+        self.assertTrue(names)
+        trigger = "".join(FILE_LOCAL[name][1] for name in names)
+        self.write_config(self._file_local_policy(names))
+        self.add_file("pkg/a.py", "value = 1\n" + trigger)
+        self.commit_all()
+        self.delta.revision = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/b.py", "import pkg.a\n" + trigger)
+        full, full_document = self.delta.run_gate("--full", "--diff-base", self.delta.revision)
+        result, document = self._preflight()
+        self.assertEqual(full.returncode, 1, output(full))
+        self.assertEqual(result.returncode, 1, output(result))
+        local = [f"local-{name}" for name in names]
+        self.assertEqual(report_value(document, "preflight", "changed_only"), ["chars", *local])
+        for name in names:
+            with self.subTest(adapter=name):
+                check_id = f"local-{name}"
+                whole = [row for row in report_rows(self.check_by_id(full_document, check_id), "findings")
+                         if str(row["subject"]).startswith("pkg/")]
+                measured = report_rows(self.check_by_id(document, check_id), "findings")
+                self.assertTrue(any(str(row["subject"]).startswith("pkg/a.py") for row in whole), whole)
+                self.assertTrue(any(str(row["subject"]).startswith("pkg/b.py") for row in whole), whole)
+                self.assertTrue(measured)
+                self.assertEqual(
+                    measured, [row for row in whole if str(row["subject"]).startswith("pkg/b.py")],
+                )
+
+    def test_file_local_with_needs_suite_is_refused(self) -> None:
+        source = adapters.ADAPTERS["source_chars"]
+        cases = (
+            dataclasses.replace(source, name="file-local-runs-suite", runs_suite=True),
+            dataclasses.replace(source, name="file-local-requires-tests", requires_tests=True),
+            dataclasses.replace(source, name="file-local-requires-adapter", requires_adapter="python_tests"),
+        )
+        for descriptor in cases:
+            with self.subTest(adapter=descriptor.name):
+                with self.assertRaises(ValueError) as caught:
+                    adapter_core.register_adapter(descriptor)
+                self.assertIn(descriptor.name, str(caught.exception))
+                self.assertIn("file_local", str(caught.exception))
+                self.assertNotIn(descriptor.name, adapters.ADAPTERS)
+
+
+class FileLocalWideningTests(support_gate_delta.GateDeltaCase):
+    def _policy(self) -> str:
+        return (CONFIG.split("[checks.chars]", 1)[0] + CHARACTERS + "[checks.tests]"
+                + CONFIG.split("[checks.tests]", 1)[1]
+                + '\n[classes.gate]\ncode = false\ndescription = "Gate copy"\n'
+                + '\n[[rule]]\npattern = "gate/*"\nclass = "gate"\nreason = "Gate copy"\n')
+
+    def _baseline(self, expires: str) -> str:
+        entry = {"subject": "pkg/a.py:U+001B", "bound": 1, "reason": "fixture", "expires": expires}
+        return baseline_text([entry], check="chars", metric_version="source-chars/1")
+
+    def _commit(self) -> str:
+        self.commit_all()
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_file_local_check_widens_with_reason(self) -> None:
+        gate = self.repo / "gate"
+        self.add_file("gate/tools.lock.toml", "schema = 1\n")
+        self.add_file("gate/quality_gate/source_chars.py", "value = 1\n")
+        self.add_file("gate/notes.txt", "notes\n")
+        self.write_config(self._policy())
+        self.add_file("pkg/a.py", f"value = 1\nmark = '{ESCAPE}'\n")
+        self.add_file("character-baseline.toml", self._baseline("2999-01-01"))
+        base = self._commit()
+
+        def append(relative: str) -> None:
+            with (self.repo / relative).open("a", encoding="utf-8") as stream:
+                stream.write("\n")
+
+        def rebase(baseline: str) -> None:
+            self.add_file("character-baseline.toml", baseline)
+            self.delta.revision = self._commit()
+            self.add_file("pkg/b.py", "import pkg.a\nvalue = 3\n")
+
+        def expire() -> None:
+            rebase(self._baseline("2020-01-01"))
+
+        def unreadable() -> None:
+            rebase("schema = [\n")
+
+        def link_baseline() -> None:
+            (self.repo / "character-baseline.toml").unlink()
+            self.add_file("baselines/chars.toml", self._baseline("2999-01-01"))
+            self.add_file("baselines/other.toml", self._baseline("2999-01-01"))
+            (self.repo / "character-baseline.toml").symlink_to("baselines/chars.toml")
+            self.delta.revision = self._commit()
+
+        def retarget() -> None:
+            link_baseline()
+            (self.repo / "character-baseline.toml").unlink()
+            (self.repo / "character-baseline.toml").symlink_to("baselines/other.toml")
+
+        def change_target() -> None:
+            link_baseline()
+            append("baselines/chars.toml")
+
+        cases: tuple[tuple[str, Callable[[], None], str], ...] = (
+            ("policy", lambda: append("quality-gate.toml"), "the policy file quality-gate.toml changed"),
+            ("lock", lambda: append("gate/tools.lock.toml"), "the tool lock gate/tools.lock.toml changed"),
+            ("source", lambda: append("gate/quality_gate/source_chars.py"),
+             "the gate source gate/quality_gate/source_chars.py changed"),
+            ("baseline", lambda: append("character-baseline.toml"),
+             "its baseline character-baseline.toml changed"),
+            ("expired", expire, "its baseline entry pkg/a.py:U+001B expired on 2020-01-01"),
+            ("checkout", lambda: append("gate/notes.txt"), "the gate checkout gate/notes.txt changed"),
+            ("unreadable", unreadable, "its baseline could not be read: "),
+            ("retargeted link", retarget, "its baseline character-baseline.toml changed"),
+            ("link target", change_target, "its baseline baselines/chars.toml changed"),
+        )
+        for name, change, reason in cases:
+            with self.subTest(condition=name):
+                self.git("reset", "-q", "--hard", base)
+                self.delta.revision = base
+                change()
+                with (
+                    mock.patch.object(checks, "_GATE_SOURCE", gate / "quality_gate"),
+                    mock.patch.object(checks, "_GATE_CHECKOUT", gate),
+                    mock.patch.object(checks, "default_lock_path", return_value=gate / "tools.lock.toml"),
+                ):
+                    result, document = self.delta.run_gate("--preflight", "--diff-base", self.delta.revision)
+                self.assertIn("preflight", document, output(result))
+                self.assertNotIn("chars", report_array(document, "preflight", "changed_only"))
+                rows = report_rows(document, "preflight", "widened")
+                widened, = [row for row in rows if row["id"] == "chars"]
+                self.assertIn(reason, report_text(widened, "reason"))
+
 
 class TrustedPreflightTests(support_trust.TrustCase):
     def test_trusted_preflight_uses_the_trusted_policy_when_the_candidate_weakens_it(self) -> None:
@@ -134,5 +295,9 @@ class TrustedPreflightTests(support_trust.TrustCase):
             (chars["enforcement"], chars["outcome"], chars["satisfied"]), ("enforced", "fail", False),
         )
         self.assertEqual(
-            document["preflight"], {"not_covered": [{"id": "smoke", "reason": "runs a test suite"}]},
+            document["preflight"], {
+                "not_covered": [{"id": "smoke", "reason": "runs a test suite"}],
+                "changed_only": ["chars"],
+                "widened": [],
+            },
         )

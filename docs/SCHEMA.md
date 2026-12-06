@@ -708,11 +708,18 @@ Top-level keys:
 * `selected` - present only on a `check --only` result (including with `--policy-from`). Lists the requested check IDs and
   prerequisites in policy order.
 * `preflight` - present only on a finalized `check --preflight` result (including with
-  `--policy-from`). Its only key, `not_covered`, lists one `{id, reason}` object per configured
-  check the run did not run, in policy order, or `[]`. The reason is `runs a test suite`,
+  `--policy-from`). It has three keys, each in policy order. `not_covered` lists one `{id, reason}`
+  object per configured check the run did not run, or `[]`. The reason is `runs a test suite`,
   `requires suite evidence`, or `requires uncovered check A, B` naming the checks in its
   requirement closure that did not run. A check skipped because inventory failed keeps its own
-  check row and is not listed.
+  check row and is not listed. `changed_only` lists the ids of the file-local checks measured on
+  the changed paths alone, or `[]`. `widened` lists one `{id, reason}` object per file-local check
+  that ran on every file, or `[]`. Its reason joins with `; ` one clause per cause:
+  `the policy file PATH changed`, `the tool lock PATH changed`, `the gate source PATH changed`,
+  `the gate checkout PATH changed`, `its baseline PATH changed` (for the declared path or the
+  file it links to), `its baseline entry SUBJECT expired on DATE`, or
+  `its baseline could not be read: ERROR`. Both keys describe the plan: a check that an inventory
+  failure skipped reports that in its own check row.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
   `partial` for `--only`, and `preflight` for `--preflight`.

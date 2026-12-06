@@ -174,6 +174,7 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "names", required=True, coverage_priority=12),
     layer=policy.INTERFACE_LAYER,

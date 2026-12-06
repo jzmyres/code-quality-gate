@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import FrameType
 from typing import Final, Literal, TextIO
 
@@ -116,7 +116,7 @@ from .runner import (
     publication_directory,
     temporary_directory,
 )
-from .tools import TOOL_RESOLUTIONS, ResolvedTool
+from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path
 from .trust import (
     RevisionPolicyError,
     RevisionPolicyView,
@@ -213,6 +213,7 @@ class _CheckExecution:
     prior: dict[str, CheckResult] | None = None
     base_override: DiffBaseOverride | None = None
     graph_cache: GraphCache | None = None
+    changed_only: _ChangedOnly | None = None
 
 
 _DEFAULT_CHECK_EXECUTION = _CheckExecution()
@@ -239,6 +240,24 @@ class CheckInventory:
 class _DispatchDependencies:
     diff: DiffBaseOverride
     graph_cache: GraphCache
+    changed_only: _ChangedOnly | None = None
+
+
+_GATE_SOURCE: Final = Path(__file__).parent
+_GATE_CHECKOUT: Final = Path(__file__).parents[1]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ChangedOnly:
+    """Name the checks a preflight measures on the changed paths alone, in policy order, and those paths."""
+    checks: tuple[str, ...]
+    paths: frozenset[str]
+
+    def files(self, check: CheckDef, files: list[str]) -> list[str]:
+        """Return the inventory files the check measures."""
+        if check.id not in self.checks:
+            return files
+        return [path for path in files if path in self.paths]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -251,13 +270,15 @@ class _InventoryCodes:
 class _PolicySelection:
     selected_checks: list[CheckDef]
     base_override: DiffBaseOverride | None
+    changed_only: _ChangedOnly | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class CheckSelectionPlan:
-    """Choose the check IDs, comparison base."""
+    """Choose the check IDs, comparison base and any checks measured on changed paths only."""
     selected_ids: list[str] | None = None
     base_override: DiffBaseOverride | None = None
+    changed_only: _ChangedOnly | None = None
 
 
 _DEFAULT_CHECK_SELECTION_PLAN = CheckSelectionPlan()
@@ -278,6 +299,7 @@ class _FinalizeSelection:
     baselines: gate_result.Baselines | None
     layer_order: gate_result.LayerOrderReport
     preflight: gate_result.PreflightReport | None = None
+    changed_only: _ChangedOnly | None = None
 
     @property
     def unevaluated(self) -> str | None:
@@ -391,11 +413,13 @@ def _adapter_runner(
 ) -> CheckResult:
     descriptor = _check_descriptor(check)
     effective = check if check.descriptor is descriptor else replace(check, descriptor=descriptor)
+    changed_only = execution.changed_only
+    files = workspace.files if changed_only is None else changed_only.files(check, workspace.files)
     context = AdapterContext(
         workspace.root,
         workspace.config,
         effective,
-        workspace.files,
+        files,
         workspace.classes,
         destination.prefix,
         execution.prior or {},
@@ -557,7 +581,8 @@ def _run_selected_check(
             root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
         ),
         execution=_CheckExecution(
-            prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache
+            prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache,
+            changed_only=dependencies.changed_only,
         ),
         destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
     )
@@ -772,7 +797,9 @@ def _prepare_dispatch(
     )
     return _ConfiguredDispatch(
         directory, workspace,
-        _DispatchDependencies(diff=base_override, graph_cache=graph_cache),
+        _DispatchDependencies(
+            diff=base_override, graph_cache=graph_cache, changed_only=selection.changed_only,
+        ),
         {result.id: result for result in results if result.id == INVENTORY},
         _requirement_closures(workspace.config),
     )
@@ -812,6 +839,7 @@ def run_policy_checks(
             workspace=workspace,
             selection=_PolicySelection(
                 selected_checks=selected_checks, base_override=selection.base_override,
+                changed_only=selection.changed_only,
             ),
             results=results,
         )
@@ -1343,7 +1371,77 @@ def _preflight_gap(descriptor: AdapterDescriptor, uncovered: list[str]) -> str |
     return None
 
 
-def _preflight_plan(config: Config) -> tuple[list[str], gate_result.PreflightReport]:
+def _relative_path(root: Path, path: Path) -> str | None:
+    if not path.is_relative_to(root) or path == root:
+        return None
+    return path.relative_to(root).as_posix()
+
+
+def _changed_input_reasons(
+    root: Path, inputs: Iterable[tuple[str, Path]], changed: frozenset[str],
+) -> list[str]:
+    """Name each changed path that is, or lies under, a labelled absolute input below the repository root."""
+    root = root.resolve()
+    watched = dict.fromkeys((label, _relative_path(root, path)) for label, path in inputs)
+    return [
+        f"{label} {path} changed"
+        for label, prefix in watched if prefix is not None
+        for path in sorted(changed) if PurePosixPath(path).is_relative_to(prefix)
+    ]
+
+
+def _baseline_inputs(check: CheckDef) -> list[tuple[str, Path]]:
+    """Watch a declared baseline both as its own path and as the target it resolves to."""
+    if check.baseline is None:
+        return []
+    declared = check.baseline.parent.resolve() / check.baseline.name
+    return [("its baseline", declared), ("its baseline", check.baseline.resolve())]
+
+
+def _expired_entry_reasons(check: CheckDef, day: datetime.date) -> list[str]:
+    """Name the check's baseline entries whose expiry date is before DAY, or why they cannot be read."""
+    try:
+        entries = load_check_baseline(check)
+    except GateError as error:
+        return [f"its baseline could not be read: {error}"]
+    return [
+        f"its baseline entry {entry.subject} expired on {entry.expires.isoformat()}"
+        for entry in entries if entry.expires is not None and entry.expires < day
+    ]
+
+
+def _changed_only_plan(
+    root: Path, config: Config, covered: list[str], scope: CheckScope, day: datetime.date,
+) -> tuple[_ChangedOnly, list[gate_result.PreflightWidened]]:
+    """Choose the covered file-local checks a preflight measures on the changed paths only."""
+    changed = scope.changed
+    assert changed is not None
+    shared = [
+        ("the policy file", config.path.resolve()),
+        ("the tool lock", default_lock_path().resolve()),
+        ("the gate source", _GATE_SOURCE.resolve()),
+        ("the gate checkout", _GATE_CHECKOUT.resolve()),
+    ]
+    narrowed: list[str] = []
+    widened: list[gate_result.PreflightWidened] = []
+    for check_id in covered:
+        check = config.checks[check_id]
+        if not _check_descriptor(check).file_local:
+            continue
+        reasons = [
+            *_changed_input_reasons(root, [*shared, *_baseline_inputs(check)], changed),
+            *_expired_entry_reasons(check, day),
+        ]
+        if reasons:
+            widened.append(gate_result.PreflightWidened(id=check_id, reason="; ".join(reasons)))
+        else:
+            narrowed.append(check_id)
+    return _ChangedOnly(checks=tuple(narrowed), paths=changed), widened
+
+
+def _preflight_plan(
+    root: Path, config: Config, scope: CheckScope, day: datetime.date,
+) -> tuple[list[str], gate_result.PreflightReport, _ChangedOnly]:
     """Split the policy's checks into those a preflight runs and those it names as not covered."""
     closures = _requirement_closures(config)
     covered: list[str] = []
@@ -1355,7 +1453,13 @@ def _preflight_plan(config: Config) -> tuple[list[str], gate_result.PreflightRep
             covered.append(check_id)
         else:
             not_covered.append(gate_result.PreflightUncovered(id=check_id, reason=reason))
-    return covered, gate_result.PreflightReport(not_covered=not_covered)
+    changed_only, widened = _changed_only_plan(root, config, covered, scope, day)
+    report = gate_result.PreflightReport(
+        not_covered=not_covered,
+        changed_only=list(changed_only.checks),
+        widened=widened,
+    )
+    return covered, report, changed_only
 
 
 def _run_builtins(
@@ -1386,6 +1490,7 @@ def _check_command(
             selection=CheckSelectionPlan(
                 selected_ids=selection.selected,
                 base_override=selection.scope.judged,
+                changed_only=selection.changed_only,
             ),
             results=results,
         )
@@ -1554,12 +1659,13 @@ def _run_check_engine(
         return code, document
     selected: list[str] | None
     preflight: gate_result.PreflightReport | None = None
+    changed_only: _ChangedOnly | None = None
+    day = datetime.date.today()
     if scope.name == _PREFLIGHT:
-        selected, preflight = _preflight_plan(config)
+        selected, preflight, changed_only = _preflight_plan(root, config, scope, day)
     else:
         selected = _selected_check_ids(config, selection.only_ids)
     scope.judged.pin(root, _policy_diff_references(config, selected))
-    day = datetime.date.today()
     scope.evaluation_date = day.isoformat()
     token = RUN_DATE.set(day)
     try:
@@ -1575,7 +1681,7 @@ def _run_check_engine(
                 order = comparison
             finalize_selection = _FinalizeSelection(
                 prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
-                preflight=preflight,
+                preflight=preflight, changed_only=changed_only,
             )
             _check_command(root, config, results, selection=finalize_selection)
             _assign_causes(config, results)

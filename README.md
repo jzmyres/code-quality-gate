@@ -548,6 +548,17 @@ never decides `accepted` or `accepted_with_exceptions`. Its result has `prefligh
 failed is reported in its own check row instead. Its passing summary line starts with
 `check: preflight passed`.
 
+A file-local check reads each file alone with only policy inputs: `comments`, `names`,
+`source_chars`, `swallowed_errors` and `untyped_interior`. In a preflight it measures only the
+changed files, and the result lists it in `preflight.changed_only`. Baseline entries for the files
+it did not measure are not reported as stale. It runs on every file instead, and the result lists
+`{id, reason}` in `preflight.widened`, when the changed paths include the policy file, the tool
+lock, a file under the gate's `quality_gate/` directory or the gate's checkout inside the
+repository, or the check's baseline file or the file it links to, or when the check's baseline
+has an entry that expired before today or cannot be read. The reason names each path, entry
+subject or read error. `changed_only` and `widened` describe the plan; a check that an inventory
+failure skipped reports that in its own check row.
+
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.

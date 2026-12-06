@@ -102,6 +102,7 @@ ADAPTER = AdapterDescriptor(
     _swallowed_errors_spec,
     _run_swallowed_errors,
     runs_suite=False,
+    file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "swallowed_errors", required=True, coverage_priority=24, detector=True),
     default_direction="max",

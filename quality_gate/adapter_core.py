@@ -141,6 +141,7 @@ class AdapterDescriptor:
     reports_clone_groups: bool = False
     selects_spec_classes: bool = False
     missing_test_cpu_reason: str | None = None
+    file_local: bool = False
 
     @property
     def needs_suite(self) -> bool:
@@ -220,6 +221,10 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
             lambda: descriptor.subject_path_rule in allowed_rules,
             "unknown subject_path_rule {descriptor.subject_path_rule!r}, "
             f"expected one of {', '.join(allowed_rules)}",
+        ),
+        (
+            lambda: not (descriptor.file_local and descriptor.needs_suite),
+            "file_local cannot be combined with a test suite or its evidence",
         ),
     )
     for predicate, message in checks:
