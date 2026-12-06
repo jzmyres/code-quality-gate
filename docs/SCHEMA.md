@@ -1163,6 +1163,15 @@ the two names. A bound covers the count of matching pairs. Moving an alias
 within its file preserves its identity. An unresolved target produces an
 `error` outcome even when the file has a baseline entry.
 
+A `speculative_generality` check reports one row per violation in
+`measurement.findings`. Each row gives the repository-relative `path`,
+one-based `line`, `definition` name, `kind`, and `subject` when present.
+The check's `findings` group occurrences by path and a fingerprint of the
+definition name, kind, and subject under the `speculative-generality` family.
+Finding locations point to definition lines, and each finding's `measurement`
+contains its first occurrence's row. A source read failure produces an
+`error` outcome with the reader's message in `diagnostics.error`.
+
 The CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
 builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.
 When a subject has zero measurable points, the shared scorer emits no finding and uses the

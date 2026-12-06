@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import report_rows, report_text, report_value
+from support import only_finding, report_rows, report_text, report_value
 from support import syntax_node
 from support import GATE, FixtureCase, output
 from support_speculative_generality import CHECK, CONFIG
@@ -20,12 +20,15 @@ class SpeculativeGeneralityTests(FixtureCase):
         super().setUp()
         self.write_config(CONFIG)
 
-    def measure(self, code: int) -> dict[str, object]:
+    def run_generality(self, code: int) -> tuple[dict[str, object], str]:
         self.git("add", "-A")
         result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
         if result.returncode != code:
             self.fail(output(result))
-        check = self.check_by_id(report, CHECK)
+        return self.check_by_id(report, CHECK), result.stderr
+
+    def measure(self, code: int) -> dict[str, object]:
+        check, _ = self.run_generality(code)
         self.assertEqual(check["satisfied"], code == 0)
         return check
 
@@ -44,8 +47,8 @@ class SpeculativeGeneralityTests(FixtureCase):
         if subject:
             row["subject"] = subject
         self.assertEqual(report_value(check, "measurement", "findings"), [row])
-        for part in (f"{path}:2", kind, definition, subject):
-            self.assertIn(part, report_text(check, "reason"))
+        finding = only_finding(check)
+        self.assertEqual(finding["measurement"], row)
 
     def test_python_constant_across_files(self) -> None:
         self.add_file("sample_calls.py", "import sample as lib\nlib.render(width=3)\n")
@@ -55,6 +58,14 @@ class SpeculativeGeneralityTests(FixtureCase):
     def test_python_unused_keyword_default(self) -> None:
         self.assert_finding("sample.py", "\ndef render(*, width=3): pass\nrender()\n",
                             "unused_default", "render", "width")
+
+    def test_violation_is_a_finding(self) -> None:
+        self.add_file("sample.py", "\ndef render(*, width=3): pass\nrender()\n")
+        check, stderr = self.run_generality(1)
+        finding = only_finding(check)
+        self.assertEqual(finding["locations"], [{"path": "sample.py", "start_line": 2, "end_line": 2}])
+        self.assertEqual(report_text(finding, "measurement", "kind"), "unused_default")
+        self.assertIn("at sample.py:2", stderr)
 
     def test_python_callback_signature_is_not_speculative(self) -> None:
         self.add_file("sample_impl.py", """\
@@ -400,7 +411,11 @@ reason = "Settings read explicitly by the check"
 
     def test_unreadable_input_is_a_check_failure(self) -> None:
         self.add_file("sample.py", "def incomplete(")
-        self.assertIn("cannot read sample.py", report_text(self.measure(1), "reason"))
+        check = self.measure(1)
+        self.assertEqual(check["outcome"], "error")
+        error = report_text(check, "diagnostics", "error")
+        self.assertIn("cannot read sample.py", error)
+        self.assertEqual(check["reason"], error)
 
 
 class PythonGeneralityIndexTests(unittest.TestCase):

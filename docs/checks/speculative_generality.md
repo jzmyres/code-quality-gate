@@ -5,8 +5,9 @@ Standard profile: required, detector; threshold 0.
 ## Speculative generality
 
 Add `speculative_generality` to the classes whose source it should measure.
-The check allows zero findings and reports the path, line, definition,
-and kind. A parameter finding also names the parameter.
+The check allows zero findings. Each finding locates the definition at its
+source line and reports the path, line, definition, and kind in its measurement.
+A parameter finding also names the parameter.
 
 | Kind | Finding |
 | --- | --- |
@@ -25,8 +26,9 @@ are measured as usual. Unpacked Python calls and computed Emacs Lisp calls
 mark affected definitions as `not_measured`.
 Bash has its own `bash: speculative generality not measured` record.
 Use `public_entry_points` for externally callable definitions and
-`settings_files` for additional Emacs Lisp settings. Reader failures fail
-the check. See the [policy schema](#speculative-generality-policy).
+`settings_files` for additional Emacs Lisp settings. Reader failures give
+the check an `error` outcome with the reader's message. See the
+[policy schema](#speculative-generality-policy).
 
 ## Speculative generality policy
 
@@ -62,5 +64,7 @@ value references when the occurrence is outside a direct call's callee position.
 used only in direct calls are measured as usual.
 
 See the [source guide](#speculative-generality) for finding
-kinds. The report lists individual occurrences in `measurement.findings`.
+kinds. The report lists individual occurrences in `measurement.findings`
+and groups matching occurrences by file, definition name, kind, and subject
+in `findings`.
 Unmeasured subjects do not contribute to the threshold.

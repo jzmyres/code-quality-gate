@@ -68,11 +68,11 @@ class Finding:
             row["subject"] = self.subject
         return row
 
-    def diagnostic(self) -> str:
-        """Describe the finding with its source location for a human review."""
-        where = self.definition
-        subject = f" ({self.subject})" if self.subject else ""
-        return f"{where.path}:{where.line}: {where.name}{subject}: {self.kind}"
+    def occurrence(self) -> static_findings.Occurrence:
+        """Use the definition, rule and subject to identify this occurrence."""
+        definition = self.definition
+        identity = (definition.name, self.kind, self.subject)
+        return static_findings.Occurrence.from_line(definition.path, definition.line, identity, self.report())
 
 
 @dataclass(frozen=True)
@@ -206,9 +206,15 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
         context.root, parse_shell, remaining_budget, 30, context.config.python_import_roots, spec,
     )
     result = _measure(source, languages, driver_for=driver_for)
-    problems = [error.text for error in result.errors]
-    return static_findings.source_diagnostics(
-        context, start, dict(result.report()), problems + [row.diagnostic() for row in result.findings],
+    return static_findings.source_occurrences(
+        context,
+        start,
+        dict(result.report()),
+        "speculative-generality",
+        evidence=static_findings.SourceEvidence(
+            rows=(row.occurrence() for row in result.findings),
+            errors=[error.text for error in result.errors],
+        ),
     )
 
 

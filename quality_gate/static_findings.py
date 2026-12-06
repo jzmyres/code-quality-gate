@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -15,7 +14,6 @@ from .gate_result import (
     measurement_payload,
     CheckResult,
     RatchetRecord,
-    check_result,
     finish_ratchet,
     load_check_baseline,
     ratchet_error,
@@ -127,14 +125,3 @@ def source_occurrences(
             measurement=measurement_payload(measurement),
         ),
     )
-
-
-def source_diagnostics(
-    context: AdapterContext, start: float, measurement: SourceMeasurement, problems: list[str],
-) -> CheckResult:
-    """Print read errors and findings and return their combined verdict."""
-    for problem in problems:
-        print(f"{context.prefix}: {problem}", file=sys.stderr)
-    reason = "\n".join(problems) or None
-    return check_result(context.check, start, "fail" if reason else "pass", reason=reason,
-                         measurement=measurement_payload(measurement))

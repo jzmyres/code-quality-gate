@@ -951,6 +951,13 @@ def report_rows(record: object, *keys: str) -> list[dict[str, object]]:
     return [fixture_mapping(row, name) for row in report_array(record, *keys)]
 
 
+def only_finding(check: object) -> dict[str, object]:
+    findings = report_rows(check, "findings")
+    if len(findings) != 1:
+        raise AssertionError(f"expected one finding, got {len(findings)}: {findings!r}")
+    return findings[0]
+
+
 def report_text(record: object, *keys: str) -> str:
     return report_field(record, str, *keys)
 

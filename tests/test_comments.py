@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from importlib import import_module
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, fixture_context, output, report_rows, report_text
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_text
 
-from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax, static_findings
+from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax
 from quality_gate import files as inventory
 from quality_gate import ratchet
 from quality_gate.adapters import load_config
@@ -40,14 +40,6 @@ _DEFAULT_SHELL_TIMING = _ShellTiming()
 
 
 class CommentsTests(FixtureCase):
-    def test_comment_diagnostics_preserve_the_raw_reason_and_measurement(self) -> None:
-        check = load_config(self.repo).checks["comments"]
-        context = fixture_context(check=check, prefix="comments diagnostic")
-        measurement: dict[str, object] = {"findings": [{"path": "a.py", "line": 2, "text": "# note"}]}
-        result = static_findings.source_diagnostics(context, time.monotonic(), measurement, ["one", "two"])
-        self.assertEqual((result.outcome, result.reason), ("fail", "one\ntwo"))
-        self.assertEqual(result.measurement, measurement)
-
     def setUp(self) -> None:
         super().setUp()
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["comments"]')

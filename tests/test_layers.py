@@ -20,7 +20,7 @@ from support import (
     report_value,
 )
 
-from quality_gate import adapter_core, adapters, checks, files, gate_result, policy, ratchet
+from quality_gate import adapter_core, adapters, checks, files, gate_result, policy, ratchet, static_findings
 from quality_gate import command as command_adapter
 from quality_gate.policy import BaselineEntry, ConfigError
 from quality_gate.trust import RevisionPolicyView, read_revision_config, revision_staging_area
@@ -752,6 +752,9 @@ class LayerRegistryTests(FixtureCase):
 
 
 class RatchetArchitectureTests(unittest.TestCase):
+    def test_static_findings_has_one_result_path(self) -> None:
+        self.assertFalse("source_diagnostics" in vars(static_findings), "source_diagnostics still exists")
+
     def test_generic_modules_compare_no_adapter_with_text(self) -> None:
         def adapter_reference(node: ast.AST) -> bool:
             match node:
