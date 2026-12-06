@@ -2041,10 +2041,11 @@ def _unknown_crap(checks: list[_MapCheck]) -> dict[str, _Record]:
     return missing
 
 
-def _node_overlays(node: _Node, adapters: dict[str, str]) -> None:
+def _node_overlays(node: _Node, adapters: dict[str, PolicyAdapter | None]) -> None:
     clones: list[_Record] = [
         {"check": check, **item}
-        for check, overlay in node["findings"].items() if adapters[check] == "clones"
+        for check, overlay in node["findings"].items()
+        if (adapter := adapters[check]) is not None and adapter.reports_clone_groups
         for item in overlay["items"]
     ]
     node["clone_groups"] = _located_overlay(clones)
@@ -2093,7 +2094,7 @@ def _inapplicable_crap(
 
 def _finish_files(files: dict[str, MapFile], source: _MapInput) -> None:
     missing = _unknown_crap(source.checks)
-    adapters = {check["id"]: check["adapter"] for check in source.checks}
+    adapters = {check["id"]: check.get("map_adapter") for check in source.checks}
     classes = source.classes or {}
     for file in files.values():
         inapplicable = _inapplicable_crap(file.get("class"), classes, missing)
@@ -2508,7 +2509,9 @@ def _map_baselines(check: _MapCheck) -> list[_Record]:
 def _clone_groups(checks: list[_MapCheck]) -> list[_Record]:
     return [
         dict(check=check["id"], finding=row, kind=_finding_kind(row, check["outcome"]))
-        for check in checks if check["adapter"] == "clones" for row in check["findings"]
+        for check in checks
+        if (adapter := check.get("map_adapter")) is not None and adapter.reports_clone_groups
+        for row in check["findings"]
     ]
 
 

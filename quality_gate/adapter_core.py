@@ -138,6 +138,9 @@ class AdapterDescriptor:
     declaration_order_reason: str = ""
     required_policy_table: str | None = None
     enforces_module_contracts: bool = False
+    reports_clone_groups: bool = False
+    selects_spec_classes: bool = False
+    missing_test_cpu_reason: str | None = None
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

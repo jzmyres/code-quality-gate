@@ -1454,4 +1454,5 @@ ADAPTER = AdapterDescriptor(
     map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
     read_only_graph=True,
     enforces_module_contracts=True,
+    selects_spec_classes=True,
 )

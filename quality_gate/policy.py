@@ -327,6 +327,21 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def reports_clone_groups(self) -> bool:
+        """Indicate whether the repository map treats findings as clone groups."""
+        ...
+
+    @property
+    def selects_spec_classes(self) -> bool:
+        """Indicate whether the check selects classes from its own parsed spec."""
+        ...
+
+    @property
+    def missing_test_cpu_reason(self) -> str | None:
+        """Provide a suite-specific explanation when per-test CPU evidence is missing."""
+        ...
+
+    @property
     def requires_tests(self) -> bool:
         """Indicate whether the prerequisite must provide executed suite evidence."""
         ...

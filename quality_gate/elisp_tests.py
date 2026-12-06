@@ -995,5 +995,8 @@ ADAPTER = AdapterDescriptor(
     ),
     layer="no_debt",
     run_alone=_run_alone,
+    missing_test_cpu_reason=(
+        "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
+    ),
     full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
 )

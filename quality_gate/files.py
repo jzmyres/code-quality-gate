@@ -491,7 +491,8 @@ class _ClassSelection(Protocol):
 
 def selection_classes(config: Config, check: CheckDef) -> list[str]:
     """Resolve the classes that assign a check, respecting an explicit selection override."""
-    if check.adapter == "module_graph":
+    descriptor = check.descriptor
+    if descriptor is not None and descriptor.selects_spec_classes:
         spec = check.spec
         assert isinstance(spec, _ClassSelection)
         return sorted(spec.classes)

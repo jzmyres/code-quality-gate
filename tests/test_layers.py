@@ -5,6 +5,7 @@ import io
 import subprocess
 import unittest
 from dataclasses import replace
+from itertools import pairwise
 from unittest import mock
 
 from support import (
@@ -751,6 +752,45 @@ class LayerRegistryTests(FixtureCase):
 
 
 class RatchetArchitectureTests(unittest.TestCase):
+    def test_generic_modules_compare_no_adapter_with_text(self) -> None:
+        def adapter_reference(node: ast.AST) -> bool:
+            match node:
+                case (
+                    ast.Attribute(attr="adapter")
+                    | ast.Subscript(slice=ast.Constant(value="adapter"))
+                    | ast.Subscript(value=ast.Name(id="adapters"))
+                ):
+                    return True
+                case _:
+                    return False
+
+        def contains_text(node: ast.AST) -> bool:
+            return any(
+                isinstance(part, ast.Constant) and isinstance(part.value, str)
+                for part in ast.walk(node)
+            )
+
+        modules = (
+            "policy", "ratchet", "gate_result", "checks", "adapter_core", "profile", "files",
+            "test_results", "static_findings", "worklist", "map_derived", "map_rows", "survey",
+            "outline", "trust", "languages", "crap",
+        )
+        comparisons = []
+        for module in modules:
+            path = GATE / "quality_gate" / f"{module}.py"
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Compare):
+                    continue
+                operands = [node.left, *node.comparators]
+                if any(
+                    (adapter_reference(left) and contains_text(right))
+                    or (adapter_reference(right) and contains_text(left))
+                    for left, right in pairwise(operands)
+                ):
+                    comparisons.append(f"quality_gate/{module}.py:{node.lineno}: {ast.unparse(node)}")
+        self.assertEqual("", "\n".join(sorted(comparisons)))
+
     def test_no_module_lists_adapter_names(self) -> None:
         self.assertFalse("AdapterName" in vars(policy), "quality_gate.policy defines AdapterName")
         for path in sorted((GATE / "quality_gate").glob("*.py")):

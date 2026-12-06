@@ -389,10 +389,10 @@ def report_resources(
     rows = reported_test_rows(result)
     cpu_reason = None
     if not any(row.get("cpu_seconds") is not None for row in rows):
-        cpu_reason = (
-            "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
-            if result.adapter == "elisp_tests" else "suite driver provided no per-test CPU evidence"
-        )
+        descriptor = context.check.descriptor
+        cpu_reason = descriptor.missing_test_cpu_reason if descriptor is not None else None
+        if cpu_reason is None:
+            cpu_reason = "suite driver provided no per-test CPU evidence"
     summary: TestResourceReport = {
         **_run_resources(rows, sampler, sharded=sharded),
         "slowest_tests": _top_tests(rows, "duration_seconds"),

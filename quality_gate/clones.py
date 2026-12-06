@@ -1011,6 +1011,7 @@ ADAPTER = AdapterDescriptor(
         },
     ),
     layer=policy.INTERFACE_LAYER,
+    reports_clone_groups=True,
     subject_path_rule=SubjectPathRule.LISTED_FILES,
     full_measurement_reason="the pinned detector requires the complete clone corpus",
 )
