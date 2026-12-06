@@ -76,8 +76,11 @@ download or a file that is not tracked, needs a trusted `digest_fields`
 declaration or remains a finding. The tracked-file rule fails safe in two
 further cases. A value stays a finding when the file that holds it is larger
 than 16 MiB, because the gate does not read that file. It also stays a finding
-when its line holds another candidate of the same shape, because the gate
-cannot tell which one the scanner reported.
+unless every candidate location it can denote holds a digest of a tracked
+file: every location of the same byte width and redacted match template on
+the reported line at or after the reported start column, or across the whole
+physical line for Python. The gate does not decide which one the scanner
+reported.
 
 ```toml
 [[checks.secrets.digest_fields]]
@@ -214,16 +217,20 @@ recomputed digest.
 
 The pinned scanner scans every selected input under its standard rules.
 Betterleaks v1.10.1 can report columns relative to a fragment that starts
-mid-line. The gate requires exactly one location on the reported line at or
-after the reported start column with the same byte width and redacted match
-template. It then checks that the location identifies the declared lowercase
-digest string. A verified finding counts in
+mid-line, so two slots on one line can produce identical findings. The gate
+does not decide which location the scanner matched. Its candidates are every
+location on the reported line at or after the reported start column with the
+same byte width and redacted match template. For Python they are every
+location of that shape across the entire physical line. A finding is verified
+only when it has at least one candidate and every candidate verifies: here,
+each identifies a declared lowercase digest string. The same rule applies to
+tracked-file digests and `digest_fields`. A verified finding counts in
 `measurement.verified_sha256_provenance`. For gzip and Python proof
 candidates, the gate reruns the pinned scanner on the same captured file
 with secondary decoding disabled. The replay reads one archive layer for
-gzip and zero for Python. The original scan and this replay must each
-report exactly one identical finding at that coordinate. Python requires a
-unique matching shape across the entire physical line.
+gzip and zero for Python. The original scan and this replay must report the
+same number of identical findings at that coordinate, and no more than the
+finding has candidates. Otherwise every finding at that coordinate remains.
 The standard scan retains its usual archive and decoding settings. Other
 findings, including adjacent credentials and findings in secondary decoded
 content, retain their normal enforcement.

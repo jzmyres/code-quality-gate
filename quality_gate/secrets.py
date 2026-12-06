@@ -15,8 +15,9 @@ import tokenize
 import warnings
 import zlib
 from array import array
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
@@ -226,7 +227,6 @@ def _scanner_argv(binary: Path) -> list[str]:
 
 @dataclass(frozen=True, kw_only=True)
 class _DigestPattern:
-    minimum: int
     prefix: bytes
     suffix: bytes
     width: int
@@ -503,18 +503,68 @@ def _match_prefix(finding: _Finding, *, python: bool) -> bytes | None:
     return match[1].encode("ascii") if match is not None else None
 
 
-def _digest_start(record: _Record, line: int, bounds: tuple[int, int, int], prefix: bytes) -> int | None:
-    """Require a unique Python match shape across the physical line."""
-    start, line_end, width = bounds
-    if width != len(prefix) + _DIGEST_WIDTH + 1:
-        return None
-    search_start = record.starts[line - 1] if record.python else start
-    return _literal_digest_position(
-        record.content,
-        search_start,
-        line_end,
-        pattern=_DigestPattern(minimum=start, prefix=prefix, suffix=prefix[-1:], width=_DIGEST_WIDTH),
-    )
+class _LineCandidates:
+    """Share each record line's fixed-width values per pattern among the rows that can denote them.
+
+    A row denotes the values from its lower bound to the end of the line: the
+    physical line start for Python and the reported start otherwise. It counts
+    only when one of them lies at or after the reported start.
+    """
+
+    def __init__(self, record: _Record) -> None:
+        self.record = record
+        self.lines: dict[tuple[int, _DigestPattern], tuple[int, ...]] = {}
+        self.rows: dict[int, tuple[tuple[int, _DigestPattern], int]] = {}
+
+    def add(self, index: int, line: int, bounds: tuple[int, int, int], pattern: _DigestPattern) -> None:
+        start, line_end, _ = bounds
+        key = (line, pattern)
+        if key not in self.lines:
+            self.lines[key] = _literal_digest_positions(
+                self.record.content, self.record.starts[line - 1], line_end, pattern=pattern,
+            )
+        positions, first = self.lines[key], start + len(pattern.prefix)
+        if positions and positions[-1] >= first:
+            self.rows[index] = (key, 0 if self.record.python else bisect_left(positions, first))
+
+    def _denoted(self) -> Iterator[tuple[tuple[int, _DigestPattern], int]]:
+        """Yield each line position some row denotes once, in ascending order per line."""
+        floors: dict[tuple[int, _DigestPattern], int] = {}
+        for key, lower in self.rows.values():
+            floors[key] = min(lower, floors.get(key, lower))
+        for key, floor in floors.items():
+            for position in range(floor, len(self.lines[key])):
+                yield key, position
+
+    def _span(self, key: tuple[int, _DigestPattern], position: int) -> digest_fields.Span:
+        first = self.lines[key][position]
+        return first, first + key[1].width
+
+    def spans(self) -> set[digest_fields.Span]:
+        """Return each distinct span some row denotes."""
+        return {self._span(key, position) for key, position in self._denoted()}
+
+    def counts(self, accepted: Callable[[digest_fields.Span], bool]) -> dict[int, int]:
+        """Count each row's spans once every one is accepted, testing each denoted span at most once."""
+        rejected: dict[tuple[int, _DigestPattern], int] = {}
+        for key, position in self._denoted():
+            if not accepted(self._span(key, position)):
+                rejected[key] = position
+        return {
+            index: len(self.lines[key]) - lower for index, (key, lower) in self.rows.items()
+            if lower > rejected.get(key, -1)
+        }
+
+    def value_counts(self, accepted: Callable[[bytes], bool]) -> dict[int, int]:
+        """Count each row's spans once every one holds an accepted value."""
+        content = self.record.content
+        return self.counts(lambda span: accepted(content[slice(*span)]))
+
+    def keep(self, accepted: Callable[[bytes], bool]) -> _LineCandidates:
+        """Drop every row with a span whose value is not accepted."""
+        kept = self.value_counts(accepted)
+        self.rows = {index: row for index, row in self.rows.items() if index in kept}
+        return self
 
 
 def _read_json_record(content: bytes | bytearray) -> RecordValue:
@@ -706,37 +756,40 @@ def _raw_provenance_match(finding: _Finding, path: str, *, python: bool) -> bool
     )
 
 
-def _candidate_span(finding: _Finding, records: dict[str, _Record]) -> _DigestSpan | None:
-    path = finding.coordinate.path
-    record = records.get(path)
-    if record is None or not _raw_provenance_match(finding, path, python=record.python):
-        return None
+def _add_provenance_row(candidates: _LineCandidates, index: int, finding: _Finding) -> None:
+    record = candidates.record
+    if not _raw_provenance_match(finding, finding.coordinate.path, python=record.python):
+        return
     match _finding_bounds(finding, record), _match_prefix(finding, python=record.python):
-        case tuple() as bounds, bytes() as prefix:
-            first = _digest_start(record, finding.coordinate.start_line, bounds, prefix)
-            if first is None:
-                return None
-            last = first + _DIGEST_WIDTH
-            digest = record.content[first:last]
-            return (first, last, digest.decode("ascii")) if _SHA256.fullmatch(digest) else None
-    return None
+        case tuple() as bounds, bytes() as prefix if bounds[2] == len(prefix) + _DIGEST_WIDTH + 1:
+            pattern = _DigestPattern(prefix=prefix, suffix=prefix[-1:], width=_DIGEST_WIDTH)
+            candidates.add(index, finding.coordinate.start_line, bounds, pattern)
 
 
-def _proven_record_rows(record: _Record, rows: dict[_DigestSpan, list[int]]) -> Iterable[int]:
-    proven = _proven_python_spans(record, rows) if record.python else _proven_spans(record, rows)
-    for span in proven:
-        if (not record.python and record.gzip is None) or len(rows[span]) == 1:
-            yield from rows[span]
+def _proven_record_rows(candidates: _LineCandidates) -> dict[int, int]:
+    record = candidates.record
+    candidates.keep(
+        lambda value: _SHA256.fullmatch(value) is not None and value.decode("ascii") in record.pointers,
+    )
+    spans = {(first, last, record.content[first:last].decode("ascii")) for first, last in candidates.spans()}
+    if not spans:
+        return {}
+    proven_spans = _proven_python_spans if record.python else _proven_spans
+    proven = {(first, last) for first, last, _ in proven_spans(record, spans)}
+    return candidates.counts(proven.__contains__)
 
 
-def _verified_finding_rows(findings: Sequence[_Finding], records: dict[str, _Record]) -> set[int]:
-    candidates: dict[str, dict[_DigestSpan, list[int]]] = {}
+def _verified_finding_rows(findings: Sequence[_Finding], records: dict[str, _Record]) -> dict[int, int]:
+    """Count each row's candidate spans once every one of them is a proven declared digest."""
+    candidates: dict[str, _LineCandidates] = {}
     for index, finding in enumerate(findings):
-        span = _candidate_span(finding, records)
-        path = finding.coordinate.path
-        if span is not None and span[2] in records[path].pointers:
-            candidates.setdefault(path, {}).setdefault(span, []).append(index)
-    return {index for path, rows in candidates.items() for index in _proven_record_rows(records[path], rows)}
+        if (record := records.get(finding.coordinate.path)) is not None:
+            _add_provenance_row(
+                candidates.setdefault(finding.coordinate.path, _LineCandidates(record)), index, finding,
+            )
+    return {
+        index: count for rows in candidates.values() for index, count in _proven_record_rows(rows).items()
+    }
 
 
 def _decode_report(child: RunResult) -> list[_Finding]:
@@ -806,43 +859,50 @@ def _direct_report(
         return []
 
 
-def _same_unique_row(
-    row: _Finding, baseline: dict[_Coordinate, list[_Finding]],
+def _same_row_count(
+    row: _Finding, limit: int, baseline: dict[_Coordinate, list[_Finding]],
     direct: dict[_Coordinate, list[_Finding]],
 ) -> bool:
-    key = row.coordinate
-    return baseline[key] == direct.get(key) == [row]
+    rows = baseline[row.coordinate]
+    return rows == direct.get(row.coordinate) == [row] * len(rows) and len(rows) <= limit
 
 
-def _unique_direct_rows(
+def _counted_direct_rows(
     findings: Sequence[_Finding],
-    candidates: set[int],
+    candidates: dict[int, int],
     run_report: _ReportRun,
     *,
     archive_depth: int,
 ) -> set[int]:
+    """Keep rows whose identical-row count replays unchanged and fits within their candidate count."""
     if not candidates:
         return set()
     baseline = _by_coordinate(findings)
     paths = sorted({findings[index].coordinate.path for index in candidates})
     direct = _by_coordinate(_direct_report(paths, run_report, archive_depth))
-    return {index for index in candidates if _same_unique_row(findings[index], baseline, direct)}
+    return {
+        index for index, limit in candidates.items()
+        if _same_row_count(findings[index], limit, baseline, direct)
+    }
 
 
 def _replayed_candidates(
     findings: Sequence[_Finding],
     records: dict[str, _Record],
-    candidates: set[int],
+    candidates: dict[int, int],
     run_report: _ReportRun,
 ) -> set[int]:
     archives = {
-        index for index in candidates if records[findings[index].coordinate.path].gzip is not None
+        index: count for index, count in candidates.items()
+        if records[findings[index].coordinate.path].gzip is not None
     }
-    python = {index for index in candidates if records[findings[index].coordinate.path].python}
+    python = {
+        index: count for index, count in candidates.items() if records[findings[index].coordinate.path].python
+    }
     return (
-        (candidates - archives - python)
-        | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
-        | _unique_direct_rows(findings, python, run_report, archive_depth=0)
+        (candidates.keys() - archives.keys() - python.keys())
+        | _counted_direct_rows(findings, archives, run_report, archive_depth=1)
+        | _counted_direct_rows(findings, python, run_report, archive_depth=0)
     )
 
 
@@ -854,46 +914,42 @@ def _digest_field_row(row: _Finding, path: str) -> bool:
     return row.coordinate.rule in _DIGEST_FIELD_RULES and _direct_raw_row(row, path)
 
 
-def _literal_digest_position(
+def _literal_digest_positions(
     content: bytes, start: int, stop: int, *, pattern: _DigestPattern,
-) -> int | None:
-    """Locate the sole fixed-width value, including overlapping candidates."""
+) -> tuple[int, ...]:
+    """Locate every fixed-width value in the range, including overlapping ones, in order."""
     prefix = pattern.prefix
-    found = -1
+    found: list[int] = []
     while (position := content.find(prefix, start, stop - pattern.width - len(pattern.suffix))) != -1:
         first = position + len(prefix)
         if content.startswith(pattern.suffix, first + pattern.width, stop):
-            if found >= 0:
-                return None
-            found = first
+            found.append(first)
         start = position + 1
-    return found if found >= pattern.minimum + len(prefix) else None
+    return tuple(found)
 
 
-def _hex_value_span(
-    row: _Finding, record: _Record, widths: frozenset[int], accepted: Callable[[bytes], bool],
-) -> digest_fields.Span | None:
-    match row.template, _finding_bounds(row, record):
-        case str() as template, (minimum, stop, width):
-            matched = _DIGEST_FIELD_REDACTION.fullmatch(template)
-            if matched is None:
-                return None
-            prefix, suffix = matched[1].encode("ascii"), matched[2].encode("ascii")
-            value_width = width - len(prefix) - len(suffix)
-            if value_width not in widths:
-                return None
-            line_start = record.starts[row.coordinate.start_line - 1]
-            start = _literal_digest_position(
-                record.content,
-                line_start,
-                stop,
-                pattern=_DigestPattern(minimum=minimum, prefix=prefix, suffix=suffix, width=value_width),
-            )
-            if start is None:
-                return None
-            span = start, start + value_width
-            return span if accepted(record.content[slice(*span)]) else None
-    return None
+def _hex_pattern(row: _Finding, width: int, widths: frozenset[int]) -> _DigestPattern | None:
+    matched = _DIGEST_FIELD_REDACTION.fullmatch(row.template or "")
+    if matched is None:
+        return None
+    prefix, suffix = matched[1].encode("ascii"), matched[2].encode("ascii")
+    value_width = width - len(prefix) - len(suffix)
+    return _DigestPattern(prefix=prefix, suffix=suffix, width=value_width) if value_width in widths else None
+
+
+def _hex_candidates(
+    record: _Record, findings: Sequence[_Finding], indexes: Iterable[int], widths: frozenset[int],
+    accepted: Callable[[bytes], bool],
+) -> _LineCandidates:
+    """Collect the rows whose every denoted span holds an accepted value."""
+    candidates = _LineCandidates(record)
+    for index in indexes:
+        row = findings[index]
+        if (bounds := _finding_bounds(row, record)) is not None and (
+            pattern := _hex_pattern(row, bounds[2], widths)
+        ) is not None:
+            candidates.add(index, row.coordinate.start_line, bounds, pattern)
+    return candidates.keep(accepted)
 
 
 def _python_digest_fields(
@@ -907,33 +963,22 @@ def _python_digest_fields(
     }
 
 
-def _matched_digest_fields(
-    record: _Record, spans: dict[int, digest_fields.Span],
-    pointers: dict[digest_fields.Span, digest_fields.Pointer],
-    declarations: tuple[digest_fields.Declaration, ...],
-) -> set[int]:
-    return {
-        index for index, span in spans.items() if span in pointers
-        and any(item.matches(pointers[span], record.content[slice(*span)]) for item in declarations)
-    }
-
-
 def _record_digest_field_rows(
     path: str, record: _Record, findings: Sequence[_Finding], indexes: list[int],
     declarations: tuple[digest_fields.Declaration, ...],
-) -> set[int]:
+) -> dict[int, int]:
     widths = frozenset(digest_fields.HEX_WIDTHS[item.algorithm] for item in declarations)
-    spans = {
-        index: span for index in indexes
-        if (span := _hex_value_span(findings[index], record, widths, digest_fields.is_lower_hex)) is not None
-    }
-    if not spans:
-        return set()
+    candidates = _hex_candidates(record, findings, indexes, widths, digest_fields.is_lower_hex)
+    if not (spans := candidates.spans()):
+        return {}
     pointers = (
         _python_digest_fields(record, declarations) if record.python
-        else digest_fields.structured_fields(path, record.content, set(spans.values()))
+        else digest_fields.structured_fields(path, record.content, spans)
     )
-    return _matched_digest_fields(record, spans, pointers, declarations)
+    return candidates.counts(
+        lambda span: span in pointers
+        and any(item.matches(pointers[span], record.content[slice(*span)]) for item in declarations),
+    )
 
 
 def _record_rows(
@@ -954,14 +999,16 @@ def _record_rows(
 def _digest_field_candidates(
     findings: Sequence[_Finding], directory: Path,
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> set[int]:
+) -> dict[int, int]:
     return {
-        index
+        index: count
         for path, record, indexes in _record_rows(
             findings, range(len(findings)), directory,
             path_selected=declarations.__contains__, row_selected=_digest_field_row,
         )
-        for index in _record_digest_field_rows(path, record, findings, indexes, declarations[path])
+        for index, count in _record_digest_field_rows(
+            path, record, findings, indexes, declarations[path],
+        ).items()
     }
 
 
@@ -976,12 +1023,18 @@ def _verified_digest_field_rows(
 
 
 def _replayed_raw_rows(
-    findings: Sequence[_Finding], candidates: set[int], run_report: _ReportRun,
+    findings: Sequence[_Finding], candidates: dict[int, int], run_report: _ReportRun,
 ) -> set[int]:
-    archives = {index for index in candidates if findings[index].coordinate.path.endswith(".json.gz")}
+    archive = {index: findings[index].coordinate.path.endswith(".json.gz") for index in candidates}
     return (
-        _unique_direct_rows(findings, candidates - archives, run_report, archive_depth=0)
-        | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
+        _counted_direct_rows(
+            findings, {index: count for index, count in candidates.items() if not archive[index]},
+            run_report, archive_depth=0,
+        )
+        | _counted_direct_rows(
+            findings, {index: count for index, count in candidates.items() if archive[index]},
+            run_report, archive_depth=1,
+        )
     )
 
 
@@ -999,7 +1052,7 @@ class _TrackedFiles:
         """Hash every tracked regular snapshot file with each given algorithm."""
         found: set[str] = set()
         for path in self.tracked:
-            if self.regular(path):
+            if algorithms and self.regular(path):
                 with (self.directory / path).open("rb") as stream:
                     for algorithm in algorithms:
                         stream.seek(0)
@@ -1007,33 +1060,27 @@ class _TrackedFiles:
         return found
 
 
-def _hex_digest_values(
-    findings: Sequence[_Finding], rows: Iterable[int], files: _TrackedFiles,
-) -> dict[int, str]:
-    return {
-        index: record.content[slice(*span)].decode("ascii").lower()
-        for _, record, indexes in _record_rows(
-            findings, rows, files.directory, path_selected=files.regular, row_selected=_direct_raw_row,
-        )
-        for index in indexes
-        if (
-            span := _hex_value_span(
-                findings[index], record, _DIGEST_WIDTHS, lambda value: _HEX.fullmatch(value) is not None,
-            )
-        ) is not None
-    }
-
-
 def _tracked_digest_rows(
     findings: Sequence[_Finding], unverified: Iterable[int], files: _TrackedFiles, run_report: _ReportRun,
 ) -> set[int]:
-    values = _hex_digest_values(findings, unverified, files)
-    if not values:
-        return set()
-    digests = files.digests({_DIGEST_ALGORITHMS[len(value)] for value in values.values()})
-    return _replayed_raw_rows(
-        findings, {index for index, value in values.items() if value in digests}, run_report,
+    records = [
+        _hex_candidates(
+            record, findings, indexes, _DIGEST_WIDTHS, lambda value: _HEX.fullmatch(value) is not None,
+        )
+        for _, record, indexes in _record_rows(
+            findings, unverified, files.directory, path_selected=files.regular, row_selected=_direct_raw_row,
+        )
+    ]
+    digests = files.digests(
+        {_DIGEST_ALGORITHMS[last - first] for candidates in records for first, last in candidates.spans()},
     )
+    verified = {
+        index: count for candidates in records
+        for index, count in candidates.value_counts(
+            lambda value: value.decode("ascii").lower() in digests,
+        ).items()
+    }
+    return _replayed_raw_rows(findings, verified, run_report)
 
 
 def _digest_field_declarations(
