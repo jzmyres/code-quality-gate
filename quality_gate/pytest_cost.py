@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import sys
 import time
+from argparse import Namespace
 from collections.abc import Callable, Iterator
 from importlib import import_module
 from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
+from .coverage_tool import coverage_config_path
 from .test_shards import cpu_time
 
 
@@ -51,6 +55,7 @@ class _Config(Protocol):
     hook: _Hooks
     invocation_params: _Invocation
     rootpath: Path
+    option: Namespace
     workeroutput: _WorkerOutput
 
     def getoption(self, name: str) -> str | None:
@@ -58,7 +63,19 @@ class _Config(Protocol):
 
 
 class _Node(Protocol):
+    workerinput: dict[str, str]
     workeroutput: _WorkerOutput
+
+
+class _Coverage(Protocol):
+    def start(self) -> None:
+        ...
+
+    def stop(self) -> None:
+        ...
+
+    def save(self) -> None:
+        ...
 
 
 class _Timing(TypedDict):
@@ -69,6 +86,7 @@ class _Timing(TypedDict):
     cpu_seconds: float | None
     duration_seconds: float | None
     worker_pid: int | None
+    xdist_worker: str | None
     started_at: float | None
     ended_at: float | None
     condition: str | None
@@ -78,9 +96,14 @@ class _WorkerOutput(TypedDict, total=False):
     qg_test_cost: list[_Timing]
 
 
+_LOCAL_WORKER = re.compile(r"(?:[1-9][0-9]*\*)?popen")
+
+
 class _Recorder:
     def __init__(self, config: _Config) -> None:
         self.config = config
+        self.worker: str | None = None
+        self.coverage: _Coverage | None = None
         self.root = config.invocation_params.dir
         self.timing: list[_Timing] = []
         self.selected: set[str] = set()
@@ -99,7 +122,42 @@ class _Recorder:
         pytest.hookimpl(hookwrapper=True, tryfirst=True)(cls.pytest_runtest_protocol)
         pytest.hookimpl(optionalhook=True)(cls.pytest_testnodedown)
         pytest.hookimpl(optionalhook=True)(cls.pytest_xdist_node_collection_finished)
-        config.pluginmanager.register(cls(config))
+        pytest.hookimpl(optionalhook=True)(cls.pytest_configure_node)
+        recorder = cls(config)
+        workerinput = vars(config).get("workerinput")
+        if workerinput is None:
+            _refuse_remote_workers(vars(config.option))
+        else:
+            recorder.worker = workerinput["workerid"]
+            expected = workerinput["qg_coverage"]
+            sys.path.insert(0, str(Path(expected).parent.parent))
+            coverage = import_module("coverage")
+            actual = vars(coverage).get("__file__")
+            if actual != expected:
+                raise pytest.UsageError(
+                    f"cannot measure coverage for pytest-xdist worker {recorder.worker}: "
+                    f"expected the pinned coverage package {expected}, got {actual}"
+                )
+            active = coverage.Coverage.current()
+            if active is not None:
+                raise pytest.UsageError(
+                    f"cannot measure coverage for pytest-xdist worker {recorder.worker}: "
+                    f"coverage session already active with dataset {active.get_data().data_filename()}"
+                )
+            data_dir = Path(workerinput["qg_coverage_data"])
+            session: _Coverage = coverage.Coverage(
+                data_file=str(data_dir / f".coverage.{recorder.worker}"),
+                config_file=str(coverage_config_path(data_dir)),
+            )
+            session.start()
+            recorder.coverage = session
+        config.pluginmanager.register(recorder)
+
+    def pytest_configure_node(self, node: _Node) -> None:
+        node.workerinput["qg_coverage"] = vars(import_module("coverage"))["__file__"]
+        report = self.config.getoption("--qg-cost-report")
+        assert report is not None
+        node.workerinput["qg_coverage_data"] = str(Path(report).parent)
 
     def pytest_collection_modifyitems(self, items: list[_Item]) -> None:
         only = self.config.getoption("--qg-only")
@@ -124,7 +182,8 @@ class _Recorder:
             "id": item.nodeid, "outcome": self.outcome, "condition": self.condition,
             "path": path, "line": line,
             "cpu_seconds": cpu_time() - cpu, "duration_seconds": time.monotonic() - start,
-            "worker_pid": os.getpid(), "started_at": started_at, "ended_at": time.time(),
+            "worker_pid": os.getpid(), "xdist_worker": self.worker,
+            "started_at": started_at, "ended_at": time.time(),
         })
 
     def pytest_runtest_logreport(self, report: _Report) -> None:
@@ -168,6 +227,9 @@ class _Recorder:
                 self.timing.extend(rows)
 
     def pytest_sessionfinish(self) -> None:
+        if self.coverage is not None:
+            self.coverage.stop()
+            self.coverage.save()
         if isinstance(vars(self.config).get("workeroutput"), dict):
             self.config.workeroutput["qg_test_cost"] = self.records()
             return
@@ -189,8 +251,21 @@ class _Session(Protocol):
 def _not_run(name: str) -> _Timing:
     return {
         "id": name, "outcome": "not run", "cpu_seconds": None, "duration_seconds": None,
-        "worker_pid": None, "started_at": None, "ended_at": None, "condition": None,
+        "worker_pid": None, "xdist_worker": None, "started_at": None, "ended_at": None, "condition": None,
     }
+
+
+def _refuse_remote_workers(options: dict[str, list[str]]) -> None:
+    unsupported = [
+        *(f"--tx={spec}" for spec in options.get("tx", []) if _LOCAL_WORKER.fullmatch(spec) is None),
+        *(f"--px={spec}" for spec in options.get("px", [])),
+    ]
+    if unsupported:
+        pytest = import_module("pytest")
+        raise pytest.UsageError(
+            f"cannot measure coverage for {' '.join(unsupported)}: "
+            "expected only local 'popen' or 'N*popen' workers and no --px"
+        )
 
 
 pytest_addoption = _Recorder.add_report_option

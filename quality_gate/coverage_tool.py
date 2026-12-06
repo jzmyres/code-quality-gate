@@ -237,6 +237,17 @@ def _check_datasets(datasets: list[tuple[str, str, Path]]) -> None:
             ) from error
 
 
+def _check_combinable_datasets(data_dir: Path, combined_file: Path) -> None:
+    coverage = import_coverage()
+    for path in sorted(data_dir.glob(f"{combined_file.name}.*")):
+        try:
+            coverage.CoverageData(str(path)).read()
+        except coverage.CoverageException as error:
+            raise GateError(
+                f"coverage dataset {path} is unreadable: {error}"
+            ) from error
+
+
 def combine_coverage(
     data_dir: Path,
     combined_file: Path,
@@ -245,6 +256,7 @@ def combine_coverage(
     """Combine every registered dataset under DATA_DIR into COMBINED_FILE."""
     coverage = import_coverage()
     _check_datasets(_registered_datasets(data_dir))
+    _check_combinable_datasets(data_dir, combined_file)
     combined_file.parent.mkdir(parents=True, exist_ok=True)
     cover = coverage.Coverage(
         config_file=coverage_config_data(settings, combined_file)

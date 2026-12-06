@@ -109,6 +109,19 @@ ran without a valid `path` and `line` makes the report invalid; a `not run` row 
 
 Pytest's base temporary directory is `pytest-basetemp` in the check's data directory, and a `--basetemp` given before the first `--` in `run` is kept unchanged.
 
+Coverage includes local pytest-xdist workers. The controller runs under `covrun.py` and sends the
+file of its pinned `coverage` package to each worker in xdist's `workerinput`. At configure time a
+worker, recognised by `config.workerinput`, puts that package's install directory first on
+`sys.path`, imports `coverage` and starts one session with the gate-owned configuration. At
+`pytest_sessionfinish` it stops and saves the session as `.coverage.WORKER_ID` in the data
+directory, where the strict combination picks it up. A worker refuses with `pytest.UsageError`
+when the imported `coverage` is not the pinned package, naming the expected and actual files, and
+when a coverage session is already active, naming that session's dataset. The controller refuses
+`--tx` values other than `popen` or `N*popen`, and any `--px`, naming the option and its values,
+because a remote or proxied worker cannot write into the local data directory. Each pytest row
+carries its `xdist_worker` ID, or null in the controller; a row naming a worker that saved no
+dataset fails the check, naming the worker and the data directory.
+
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
 for both suite adapters. A suite with zero executed tests fails, including when every selected

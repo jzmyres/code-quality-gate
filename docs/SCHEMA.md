@@ -972,6 +972,10 @@ The `python_tests` adapter declares `location_coverage = "partial"`. Failed or e
 items supply a `locations` range at their definition in the repository, or at line 1 of the
 item's collecting test file when the defining file lies outside the repository. A pytest row that
 ran without a valid `path` and `line` makes the report invalid.
+Each row of the pytest recorder's `data/pytest-results.json` carries `xdist_worker`: the
+pytest-xdist worker ID that ran the test, or null when the controller ran it or it did not run.
+A row naming a worker that saved no `.coverage.WORKER_ID` dataset in the data directory fails
+the check with a reason naming the worker and the directory.
 
 A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
 `baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`,

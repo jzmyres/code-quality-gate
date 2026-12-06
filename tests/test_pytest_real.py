@@ -1,6 +1,8 @@
 """Real pytest integration tests using the pinned pytest wheels."""
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import sysconfig
@@ -8,7 +10,8 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from support import FixtureCase, output, report_rows
+from support import FixtureCase, baseline_text, output, report_rows, report_value
+from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 
 from quality_gate import adapters, python_tests
@@ -280,3 +283,118 @@ class PytestRealTests(FixtureCase):
                 run = f'["{{python}}", "-m", "pytest", {option}, "-q", "--", "tests"]'
                 tmp_path = self._run_tmp_path_suite(run)
                 self.assertEqual(tmp_path.parent, (self.base / form).resolve())
+
+    def test_xdist_worker_execution_is_covered(self) -> None:
+        (self.repo / "a.py").unlink()
+        self.add_file("pkg/__init__.py", "")
+        self.add_file("pkg/worker.py", "def worker_only():\n    return 42\n")
+        self.add_file(
+            "tests/test_worker.py",
+            "from xdist import is_xdist_worker\n\n"
+            "def test_worker(request) -> None:\n"
+            "    assert is_xdist_worker(request)\n"
+            "    from pkg.worker import worker_only\n"
+            "    assert worker_only() == 42\n",
+        )
+        self.add_file(
+            "quality-gate-crap.toml", baseline_text([], check="crap", metric_version="python-lines/1"),
+        )
+        self.write_config(crap_config(tests_pattern=r"(\d+) passed").replace(
+            '"unittest", "discover", "-s", "tests"', '"pytest", "-n", "2", "--dist=worksteal", "-q", "tests"',
+        ))
+        result, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "pass", output(result))
+        crap = self.check_by_id(document, "crap")
+        worker = next(
+            row for row in report_rows(crap, "findings") if row["subject"] == "pkg/worker.py:worker_only"
+        )
+        self.assertEqual(report_value(worker, "measurement", "executed"), 1)
+
+    def test_xdist_unsupported_worker_options_name_the_actual_values(self) -> None:
+        """Use an invalid local SSH config so a regression cannot contact a host."""
+        self.add_file("tests/test_worker.py", "def test_worker():\n    pass\n")
+        remote = f"ssh=fixture//ssh_config={self.base / 'missing-ssh-config'}"
+        for option, value in (
+            ("--tx", "popen//python=missing-python"),
+            ("--tx", remote),
+            ("--px", "popen//python=missing-python"),
+        ):
+            with self.subTest(option=option, value=value):
+                self.write_config(pytest_config(run=json.dumps([
+                    "{python}", "-m", "pytest", "--dist=load", f"{option}={value}", "-q", "tests",
+                ])))
+                result, document = self.run_pytest_json("--full")
+                check = self.check_by_id(document, "tests")
+                self.assertEqual(check["outcome"], "fail", output(result))
+                evidence = json.dumps(check)
+                self.assertIn(f"cannot measure coverage for {option}", evidence)
+                self.assertIn(value, evidence)
+
+    def test_xdist_worker_refuses_an_already_imported_coverage_package(self) -> None:
+        self.add_file("tests/__init__.py", "")
+        alternate = self.add_file(
+            "tests/alternate_coverage.py",
+            "import sys\nfrom types import ModuleType\nimport pytest\n\n"
+            "@pytest.hookimpl(tryfirst=True)\n"
+            "def pytest_configure(config):\n"
+            "    if hasattr(config, 'workerinput'):\n"
+            "        module = ModuleType('coverage')\n"
+            "        module.__file__ = __file__\n"
+            "        sys.modules['coverage'] = module\n",
+        )
+        self.add_file("tests/test_worker.py", "def test_worker():\n    pass\n")
+        _, check = self._run_failing_pytest(
+            '["{python}", "-m", "pytest", "-n", "2", "--max-worker-restart=0", '
+            '"-p", "tests.alternate_coverage", "-q", "tests"]',
+        )
+        evidence = json.dumps(check)
+        self.assertIn("cannot measure coverage for pytest-xdist worker", evidence)
+        self.assertIn(json.dumps(f"got {alternate}")[1:-1], evidence)
+        self.assertIn(json.dumps(f"coverage{os.sep}__init__.py")[1:-1], evidence)
+
+    def test_xdist_worker_refuses_an_already_active_coverage_session(self) -> None:
+        stray_dataset = self.base / "stray.coverage"
+        self.add_file("tests/__init__.py", "")
+        self.add_file(
+            "tests/active_coverage.py",
+            "import pytest\n\n"
+            "@pytest.hookimpl(tryfirst=True)\n"
+            "def pytest_configure(config):\n"
+            "    if hasattr(config, 'workerinput'):\n"
+            "        import coverage\n"
+            f"        coverage.Coverage(data_file={str(stray_dataset)!r}).start()\n",
+        )
+        self.add_file("tests/test_worker.py", "def test_worker() -> None:\n    assert True\n")
+        _, check = self._run_failing_pytest(
+            '["{python}", "-m", "pytest", "-n", "2", "--max-worker-restart=0", '
+            '"-p", "tests.active_coverage", "-q", "tests"]',
+        )
+        evidence = json.dumps(check)
+        self.assertIn("coverage session already active", evidence)
+        self.assertIn(json.dumps(str(stray_dataset))[1:-1], evidence)
+
+    def test_xdist_missing_worker_dataset_is_refused(self) -> None:
+        self.add_file("tests/__init__.py", "")
+        self.add_file(
+            "tests/drop_worker_coverage.py",
+            "from pathlib import Path\nimport pytest\n\n"
+            "@pytest.hookimpl(trylast=True)\n"
+            "def pytest_sessionfinish(session):\n"
+            "    workerinput = getattr(session.config, 'workerinput', None)\n"
+            "    if workerinput is not None:\n"
+            "        data_dir = Path(session.config.getoption('--qg-cost-report')).parent\n"
+            "        for dataset in data_dir.glob('.coverage.' + workerinput['workerid']):\n"
+            "            dataset.unlink()\n",
+        )
+        self.add_file(
+            "tests/test_worker.py",
+            "from xdist import is_xdist_worker\n\n"
+            "def test_worker(request) -> None:\n    assert is_xdist_worker(request)\n",
+        )
+        _, check = self._run_failing_pytest(
+            '["{python}", "-m", "pytest", "-n", "1", "-p", "tests.drop_worker_coverage", "-q", "tests"]',
+        )
+        reason = str(check.get("reason") or "")
+        self.assertIn("pytest-xdist worker gw0 saved no coverage dataset in", reason)
+        self.assertIn(f"{os.sep}tests{os.sep}data", reason)

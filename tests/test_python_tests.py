@@ -19,7 +19,7 @@ import time
 import unittest
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 from support import (
@@ -43,7 +43,7 @@ from support import (
 )
 from support_python_tests import tests_config
 
-from quality_gate import output_patterns, python_tests, regexrun, test_results
+from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, test_results
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult, CoverageEvidence
 from quality_gate.resources import Sampler
@@ -1252,6 +1252,19 @@ class CoverageRegistryTests(unittest.TestCase):
         self.assertIn("prog.py", message)
         self.assertIn(".coverage.abc", message)
 
+    def test_combine_refuses_a_corrupt_worker_dataset(self) -> None:
+        self.record()
+        coverage = coverage_tool.import_coverage()
+        registered_dataset = coverage.CoverageData(
+            str(self.data_dir / ".coverage.abc")
+        )
+        registered_dataset.add_lines({str(self.data_dir / "sample.py"): [1]})
+        registered_dataset.write()
+        (self.data_dir / ".coverage.gw0").write_text("garbage", encoding="utf-8")
+        with self.assertRaises(policy.GateError) as raised:
+            self.combine()
+        self.assertIn(".coverage.gw0", str(raised.exception))
+
 
 class PythonTestsCheckHelperTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -1307,6 +1320,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             "cpu_seconds": 0.1,
             "duration_seconds": 0.1,
             "worker_pid": 1234,
+            "xdist_worker": None,
             "started_at": 10.0,
             "ended_at": 10.5,
         }
@@ -1325,6 +1339,119 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 assert error is not None
                 self.assertIn(f"{path}: invalid pytest result report", error)
                 self.assertIn(defect, error)
+
+    def test_pytest_record_without_a_valid_xdist_worker_is_an_invalid_report(self) -> None:
+        row = {
+            "id": "tests/test_sample.py::test_good", "outcome": "passed", "condition": None,
+            "path": "tests/test_sample.py", "line": 1, "cpu_seconds": 0.1, "duration_seconds": 0.1,
+            "worker_pid": 1234, "started_at": 10.0, "ended_at": 10.5,
+        }
+        not_run = {"outcome": "not run", "cpu_seconds": None, "duration_seconds": None}
+        cases: tuple[tuple[str, dict[str, object], str], ...] = (
+            ("missing", {}, "'xdist_worker'"), ("a number", {"xdist_worker": 0}, "0"),
+            ("a list on a not run row", {**not_run, "xdist_worker": ["gw0"]}, "expected str"),
+        )
+        for label, worker, defect in cases:
+            with self.subTest(case=label):
+                path = self.result_report_path()
+                path.write_text(json.dumps([{**row, **worker}]), encoding="utf-8")
+                records, error = python_tests._pytest_result_report(path)
+                self.assertIsNone(records)
+                self.assertIn(f"{path}: invalid pytest result report", error or "")
+                self.assertIn(defect, error or "")
+
+    def test_pytest_selection_with_an_invalid_xdist_worker_is_refused(self) -> None:
+        name = "tests/test_sample.py::test_good"
+        path = self.result_report_path()
+        path.write_text(json.dumps([{
+            "id": name, "outcome": "passed", "condition": None,
+            "path": "tests/test_sample.py", "line": 1, "cpu_seconds": 0.1, "duration_seconds": 0.1,
+            "worker_pid": 1234, "xdist_worker": 0, "started_at": 10.0, "ended_at": 10.5,
+        }]), encoding="utf-8")
+        records, error = python_tests._pytest_result_report(path, only=name)
+        self.assertIsNone(records)
+        self.assertIn(f"expected one executed pytest row for {name!r}", error or "")
+        self.assertIn("pytest result 0: expected str", error or "")
+
+    def test_pytest_row_of_a_worker_without_a_saved_dataset_is_refused(self) -> None:
+        path = self.result_report_path()
+        path.write_text(json.dumps([{
+            "id": "tests/test_sample.py::test_good", "outcome": "passed", "condition": None,
+            "path": "tests/test_sample.py", "line": 1, "cpu_seconds": 0.1, "duration_seconds": 0.1,
+            "worker_pid": 1234, "xdist_worker": "gw3", "started_at": 10.0, "ended_at": 10.5,
+        }]), encoding="utf-8")
+        records, error = python_tests._pytest_result_report(path)
+        self.assertIsNone(records)
+        self.assertIn(f"pytest-xdist worker gw3 saved no coverage dataset in {path.parent}", error or "")
+        (path.parent / ".coverage.gw3").write_bytes(b"")
+        records, error = python_tests._pytest_result_report(path)
+        self.assertIsNone(error)
+        self.assertEqual([record.name for record in records or []], ["tests/test_sample.py::test_good"])
+
+    def test_pytest_controller_refuses_remote_and_proxied_workers(self) -> None:
+        class UsageError(Exception):
+            pass
+
+        pytest = SimpleNamespace(hookimpl=lambda **_options: lambda hook: hook, UsageError=UsageError)
+        option = SimpleNamespace(tx=["popen", "2*popen", "ssh=host"], px=["id=proxy"])
+        config = mock.Mock(option=option)
+        with mock.patch.object(pytest_cost, "import_module", return_value=pytest):
+            with self.assertRaises(UsageError) as raised:
+                pytest_cost.pytest_configure(config)
+            self.assertIn(
+                "cannot measure coverage for --tx=ssh=host --px=id=proxy", str(raised.exception),
+            )
+            config.pluginmanager.register.assert_not_called()
+            option.tx, option.px = ["popen", "12*popen"], []
+            pytest_cost.pytest_configure(config)
+        recorder = config.pluginmanager.register.call_args.args[0]
+        self.assertEqual((recorder.worker, recorder.coverage), (None, None))
+
+    def test_pytest_worker_measures_itself_with_the_pinned_coverage_package(self) -> None:
+        class UsageError(Exception):
+            pass
+
+        data_dir = self.result_report_path().parent
+        pinned = data_dir / "pinned" / "coverage" / "__init__.py"
+        session = mock.Mock()
+        session.get_data.return_value.data_filename.return_value = "stray.coverage"
+        package = SimpleNamespace(__file__=str(pinned), Coverage=mock.Mock())
+        pytest = SimpleNamespace(hookimpl=lambda **_options: lambda hook: hook, UsageError=UsageError)
+        modules = {"pytest": pytest, "coverage": package}
+        config = mock.Mock(
+            workerinput={"workerid": "gw1", "qg_coverage": str(pinned), "qg_coverage_data": str(data_dir)},
+            workeroutput={},
+        )
+        cases: tuple[tuple[str, object, object, str], ...] = (
+            ("another package", data_dir / "other.py", None, f"got {data_dir / 'other.py'}"),
+            ("an active session", pinned, session, "already active with dataset stray.coverage"),
+        )
+        with mock.patch.object(pytest_cost, "import_module", side_effect=modules.__getitem__), \
+                mock.patch.object(sys, "path", list(sys.path)):
+            for label, imported, active, defect in cases:
+                with self.subTest(case=label):
+                    package.__file__ = str(imported)
+                    package.Coverage.current.return_value = active
+                    with self.assertRaises(UsageError) as raised:
+                        pytest_cost.pytest_configure(config)
+                    message = str(raised.exception)
+                    self.assertIn("cannot measure coverage for pytest-xdist worker gw1", message)
+                    self.assertIn(defect, message)
+                    self.assertEqual(sys.path[0], str(pinned.parent.parent))
+            package.__file__ = str(pinned)
+            package.Coverage.current.return_value = None
+            pytest_cost.pytest_configure(config)
+            recorder = config.pluginmanager.register.call_args.args[0]
+            recorder.pytest_sessionfinish()
+        package.Coverage.assert_called_once_with(
+            data_file=str(data_dir / ".coverage.gw1"), config_file=str(data_dir / "coverage.ini"),
+        )
+        started = package.Coverage.return_value
+        self.assertEqual(
+            [call[0] for call in started.method_calls], ["start", "stop", "save"],
+        )
+        self.assertEqual(recorder.worker, "gw1")
+        self.assertEqual(config.workeroutput, {"qg_test_cost": []})
 
     def assert_report_refused(self, path: Path, defect: str) -> None:
         with self.assertRaises(ValueError) as raised:

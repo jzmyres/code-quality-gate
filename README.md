@@ -1189,6 +1189,11 @@ Notes:
   with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets), and standalone `{workers}` expands to the gate's worker count.
   Test-cost confirmation can re-run a single pytest node ID with the suite's configured xdist options.
   Pytest's base temporary directory is `pytest-basetemp` in the check's data directory, and a `--basetemp` given before the first `--` in `run` is kept unchanged.
+  Coverage includes local pytest-xdist workers: each worker measures itself with the pinned coverage
+  package and saves `.coverage.WORKER_ID` in the data directory. A worker that finds another
+  `coverage` package already imported or a coverage session already active refuses to start, and a
+  worker that ran tests without saving its dataset fails the check. `--tx` values other than `popen`
+  or `N*popen`, and any `--px`, are usage errors.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that

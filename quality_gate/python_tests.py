@@ -403,6 +403,7 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     outcome = test_results.Outcome(field(row["outcome"], str, label))
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
+    optional_field(row["xdist_worker"], str, label)
     if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
         return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
     source = _pytest_source(row, label, name)
@@ -436,6 +437,14 @@ def _pytest_selected_result(
     return None, _pytest_selection_error(path, only, repr(rows))
 
 
+def _workers_without_coverage(rows: list[JsonValue], data_dir: Path) -> list[str]:
+    workers = {mapping(row, "pytest result").get("xdist_worker") for row in rows}
+    return sorted(
+        worker for worker in workers
+        if isinstance(worker, str) and not (data_dir / f".coverage.{worker}").is_file()
+    )
+
+
 def _pytest_result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
     assert path is not None
     document: JsonValue = None
@@ -450,6 +459,8 @@ def _pytest_result_report(path: Path | None, *, only: str | None = None) -> test
         if only is not None:
             return None, f"{_pytest_selection_error(path, only, repr(document))}: {error}"
         return None, f"{path}: invalid pytest result report: {error}"
+    if unsaved := _workers_without_coverage(rows, path.parent):
+        return None, f"pytest-xdist worker {', '.join(unsaved)} saved no coverage dataset in {path.parent}"
     if only is not None:
         return _pytest_selected_result(path, only, records)
     return records, None
