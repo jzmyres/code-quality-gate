@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from . import ratchet
-from .files import DiffBaseOverride, MeasurementUnavailableError, select_files
+from .files import (
+    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages, select_files,
+)
 from .gate_result import CheckResult
 from .graph_evidence import GraphCache
 from .policy import (
@@ -37,6 +39,62 @@ from .runner import mark_step
 
 
 @dataclass(frozen=True)
+class ProfileRule:
+    """Record an adapter's standard bounds and reasons, applicable driver and coverage obligations."""
+    required: bool = field(kw_only=True)
+    threshold: int | None = None
+    driver: str | None = None
+    language: str | None = None
+    repository_wide: bool = field(default=False, kw_only=True)
+    detector: bool = field(default=False, kw_only=True)
+    limits: tuple[tuple[str, int | float], ...] = ()
+    threshold_reason: str | None = field(default=None, kw_only=True)
+    limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)
+    coverage_priority: int = field(default=0, repr=False, kw_only=True)
+
+    def is_language_specific(self) -> bool:
+        """Distinguish requirements that apply to detected languages from whole-repository rules."""
+        return self.driver is not None or self.language is not None
+
+    def supports(self, language: str, drivers: LanguageRegistry) -> bool:
+        """Check whether a language has the driver required by this profile entry."""
+        if self.language is not None and self.language != language:
+            return False
+        return self.driver is None or getattr(drivers.get(language), self.driver, None) is not None
+
+    def empty_selection_reason(
+        self, files: list[str], classes: dict[str, str], drivers: LanguageRegistry,
+    ) -> str | None:
+        """Explain when an enforced check selected no files despite applicable repository inputs."""
+        if not self.required:
+            return None
+        if not self.is_language_specific():
+            return f"the inventory detects {len(files)} files" if files else None
+        if isinstance(classes, InventoryClasses):
+            return _covered_language_counts(self, classes, drivers)
+        return None
+
+
+def _covered_language_counts(
+    rule: ProfileRule, inventory: InventoryClasses, drivers: LanguageRegistry,
+) -> str | None:
+    covered = [
+        f"{language}: {len(paths)} files detected"
+        for language, paths in sorted(detected_languages(inventory).items())
+        if rule.supports(language, drivers)
+    ]
+    return ", ".join(covered) or None
+
+
+def detected_languages(inventory: InventoryClasses) -> dict[str, list[str]]:
+    """Group inventoried source files by their known language."""
+    return {
+        language: paths for language, paths in partition_languages(inventory.languages).items()
+        if language is not None
+    }
+
+
+@dataclass(frozen=True)
 class AdapterDescriptor:
     """Describe an adapter. A sampled measurement can vary on reruns of the same tree."""
 
@@ -58,6 +116,7 @@ class AdapterDescriptor:
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
+    profile_rule: ProfileRule = field(kw_only=True)
     layer: str | None = None
     map_fields: tuple[str, ...] = ()
     change_check: bool = False
@@ -134,22 +193,29 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
 
 
 def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
-    _validate_adapter_keys(descriptor.keys, label)
-    if descriptor.budget is not None and not callable(descriptor.budget):
-        raise ValueError(f"{label}: budget must be callable")
-    if descriptor.measures not in ("tree", "history"):
-        raise ValueError(f"{label}: measures must be 'tree' or 'history'")
     allowed_rules = tuple(SubjectPathRule)
-    if descriptor.subject_path_rule not in allowed_rules:
-        raise ValueError(
-            f"{label}: unknown subject_path_rule {descriptor.subject_path_rule!r}, "
-            f"expected one of {', '.join(allowed_rules)}"
-        )
+    checks: tuple[tuple[Callable[[], bool], str], ...] = (
+        (
+            lambda: isinstance(vars(descriptor).get("profile_rule"), ProfileRule),
+            "profile_rule must be a ProfileRule",
+        ),
+        (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
+        (lambda: descriptor.budget is None or callable(descriptor.budget), "budget must be callable"),
+        (lambda: descriptor.measures in ("tree", "history"), "measures must be 'tree' or 'history'"),
+        (
+            lambda: descriptor.subject_path_rule in allowed_rules,
+            "unknown subject_path_rule {descriptor.subject_path_rule!r}, "
+            f"expected one of {', '.join(allowed_rules)}",
+        ),
+    )
+    for predicate, message in checks:
+        if not predicate():
+            raise ValueError(f"{label}: {message.format(descriptor=descriptor)}")
 
 
-def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> None:
+def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> bool:
     if not isinstance(keys, tuple):
-        raise ValueError(f"{label}: keys must be a tuple")
+        return False
     seen = set(COMMON_CHECK_KEYS)
     try:
         for index, key in enumerate(keys):
@@ -168,6 +234,7 @@ def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> None:
             )
     except ConfigError as error:
         raise ValueError(str(error)) from error
+    return True
 
 
 def remove_adapter(name: str) -> None:

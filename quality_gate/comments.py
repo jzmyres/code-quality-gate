@@ -16,6 +16,7 @@ from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     language_measurement,
     occurrence_spec,
@@ -532,5 +533,6 @@ ADAPTER = AdapterDescriptor(
     _run_comments,
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "comments", required=True, coverage_priority=4),
     layer=policy.DETAIL_LAYER,
 )

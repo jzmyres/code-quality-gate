@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import policy
-from .adapter_core import AdapterContext, AdapterDescriptor
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import select_files, source_languages
 from .gate_result import (
     CheckResult,
@@ -411,6 +411,7 @@ ADAPTER = AdapterDescriptor(
     entry_direction=_verification_entry_direction,
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, required=True, coverage_priority=28, language="python"),
     layer=policy.DETAIL_LAYER,
     subject_path_rule=SubjectPathRule.EXCLUSIONS_FILE,
 )

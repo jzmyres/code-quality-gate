@@ -33,6 +33,7 @@ from support import (
     report_value,
     unreadable_cgroup,
 )
+from support_adapters import STUB_PROFILE_RULE
 from support_elisp_tests import MODULE, SUITE, config
 
 from quality_gate import adapters, policy
@@ -353,6 +354,7 @@ requires = "legacy-tests"
             _evidence_consumer_run, requires_adapter="elisp_tests",
             runs_suite=False,
             measures="tree",
+            profile_rule=STUB_PROFILE_RULE,
         )
         with mock.patch.dict(adapters.ADAPTERS, {"evidence_consumer": descriptor}):
             result = self.run_qg("check", "--json")

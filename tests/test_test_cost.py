@@ -300,6 +300,7 @@ class TestCostTests(FixtureCase):
         descriptor = adapters.AdapterDescriptor(
             adapter.name, adapter.keys, adapter.parse, adapter.run, budget=adapter.budget,
             runs_suite=True, measures=adapter.measures, layer=adapter.layer,
+            profile_rule=adapter.profile_rule,
         )
         with mock.patch.dict(adapters.ADAPTERS, python_tests=descriptor):
             cost = self._measure(1, "--diff-base", "HEAD")

@@ -2,64 +2,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import languages
-from .files import InventoryClasses, selection_classes, partition_languages, validate_inventory
+from .adapter_core import ADAPTERS, ProfileRule, adapter_for, detected_languages
+from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
 from .policy import AdapterName, CheckDef, Config, ConfigError
-
-
-@dataclass(frozen=True)
-class ProfileRule:
-    """Record an adapter's standard bounds and reasons, applicable driver and coverage obligations."""
-    required: bool = field(kw_only=True)
-    threshold: int | None = None
-    driver: str | None = None
-    language: str | None = None
-    repository_wide: bool = field(default=False, kw_only=True)
-    detector: bool = field(default=False, kw_only=True)
-    limits: tuple[tuple[str, int | float], ...] = ()
-    threshold_reason: str | None = field(default=None, kw_only=True)
-    limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)
-
-    def is_language_specific(self) -> bool:
-        """Distinguish requirements that apply to detected languages from whole-repository rules."""
-        return self.driver is not None or self.language is not None
-
-    def supports(self, language: str, drivers: Mapping[str, languages.Language]) -> bool:
-        """Check whether a language has the driver required by this profile entry."""
-        if self.language is not None and self.language != language:
-            return False
-        return self.driver is None or getattr(drivers.get(language), self.driver, None) is not None
-
-    def empty_selection_reason(
-        self, files: list[str], classes: dict[str, str], drivers: Mapping[str, languages.Language],
-    ) -> str | None:
-        """Explain when an enforced check selected no files despite applicable repository inputs."""
-        if not self.required:
-            return None
-        if not self.is_language_specific():
-            return f"the inventory detects {len(files)} files" if files else None
-        if isinstance(classes, InventoryClasses):
-            return _covered_language_counts(self, classes, drivers)
-        return None
-
-
-def _covered_language_counts(
-    rule: ProfileRule, inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
-) -> str | None:
-    covered = [
-        f"{language}: {len(paths)} files detected"
-        for language, paths in sorted(_detected_languages(inventory).items())
-        if rule.supports(language, drivers)
-    ]
-    return ", ".join(covered) or None
-
-
-_CRAP_REASON = "owner 2026-11-14: CRAP at most 6, with no baselines"
-_SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -119,63 +69,6 @@ ALARMS = (
 )
 
 
-PROFILE = {
-    AdapterName.API_SHAPE: ProfileRule(0, AdapterName.API_SHAPE, required=True),
-    AdapterName.CLONES: ProfileRule(
-        0, required=True, limits=(("min_tokens", 50),),
-        limit_reasons={
-            "min_tokens": (
-                "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
-            ),
-        },
-    ),
-    AdapterName.COMMAND: ProfileRule(required=False),
-    AdapterName.COMMENTS: ProfileRule(0, "comments", required=True),
-    AdapterName.COMPAT_SHIMS: ProfileRule(0, "compat_shims", required=True, detector=True),
-    AdapterName.ELISP_CRAP: ProfileRule(
-        6, "crap", languages.LISP, required=True, threshold_reason=_CRAP_REASON,
-    ),
-    AdapterName.ELISP_TESTS: ProfileRule(required=True, driver="suite_translation", language=languages.LISP),
-    AdapterName.ENV_SURFACE: ProfileRule(0, "environment_reads", required=True),
-    "fails_first": ProfileRule(0, "suite", required=True),
-    AdapterName.LINT: ProfileRule(0, "lint", required=True),
-    AdapterName.MODULE_GRAPH: ProfileRule(0, "module_edges", required=True),
-    AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
-    AdapterName.PATH_SCOPE: ProfileRule(0, required=False),
-    AdapterName.PYTHON_CRAP: ProfileRule(
-        6, "crap", languages.PYTHON, required=True, threshold_reason=_CRAP_REASON,
-    ),
-    AdapterName.MUTATION: ProfileRule(0, "mutants", required=False),
-    AdapterName.SHAPE: ProfileRule(
-        0, "shape_facts", required=True, detector=True,
-        limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
-        limit_reasons={
-            "max_chain": _SHAPE_REASON,
-            "clone_min_tokens": _SHAPE_REASON,
-            "clone_similarity": _SHAPE_REASON,
-        },
-    ),
-    AdapterName.PYTHON_TESTS: ProfileRule(
-        required=True, driver="suite_translation", language=languages.PYTHON
-    ),
-    "secrets": ProfileRule(required=True, repository_wide=True),
-    AdapterName.SHELL_CRAP: ProfileRule(
-        6, "crap", languages.BASH, required=True, threshold_reason=_CRAP_REASON,
-    ),
-    AdapterName.SOURCE_CHARS: ProfileRule(0, required=True),
-    AdapterName.SURFACE_OWNER: ProfileRule(0, "surfaces", required=True),
-    AdapterName.TEST_COST: ProfileRule(required=False),
-    AdapterName.SPECULATIVE_GENERALITY: ProfileRule(
-        0, "speculative_generality", required=True, detector=True,
-    ),
-    AdapterName.SWALLOWED_ERRORS: ProfileRule(0, "swallowed_errors", required=True, detector=True),
-    AdapterName.TYPES: ProfileRule(0, "types", languages.PYTHON, required=True),
-    AdapterName.UNTYPED_INTERIOR: ProfileRule(0, "untyped_interior", required=True),
-    AdapterName.VARIANT_DISPATCH: ProfileRule(0, "variant_shapes", required=True, detector=True),
-    AdapterName.VERIFICATION: ProfileRule(0, required=True, language=languages.PYTHON),
-}
-
-
 def _threshold_error(
     config: Config, check: CheckDef, key: str, value: str | int | float, standard: str | int | float,
 ) -> ConfigError:
@@ -233,10 +126,11 @@ def _requires_enforced_check(config: Config, adapter: str, rule: ProfileRule, co
 def _require_coverage(
     config: Config, inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
 ) -> None:
-    groups = _detected_languages(inventory)
+    groups = detected_languages(inventory)
     enforced = _enforced_checks(config)
     configured = {check.adapter for check in config.checks.values()}
-    for adapter, rule in PROFILE.items():
+    for descriptor in sorted(ADAPTERS.values(), key=lambda item: item.profile_rule.coverage_priority):
+        adapter, rule = descriptor.name, descriptor.profile_rule
         if not _requires_enforced_check(config, adapter, rule, configured):
             continue
         requirement = f"{config.path}: standard profile requires an enforced {adapter} check"
@@ -280,17 +174,13 @@ def _selects_language(
     return rule.repository_wide or any(inventory.get(path) in selected for path in paths)
 
 
-def _detected_languages(inventory: InventoryClasses) -> dict[str, list[str]]:
-    return {
-        language: paths for language, paths in partition_languages(inventory.languages).items()
-        if language is not None
-    }
-
-
 def _validate_check_thresholds(config: Config) -> None:
     for check in config.checks.values():
-        rule = PROFILE.get(check.adapter)
-        if rule is not None and rule.required and rule.threshold is not None:
+        descriptor = adapter_for(check.adapter)
+        if descriptor is None:
+            continue
+        rule = descriptor.profile_rule
+        if rule.required and rule.threshold is not None:
             _validate_thresholds(config, check, rule)
             _validate_measurement_cutoffs(config, check, rule)
 

@@ -37,7 +37,7 @@ from support import (
     stub_check_result,
     with_clones,
 )
-from support_adapters import SLEEP_STUB
+from support_adapters import SLEEP_STUB, STUB_PROFILE_RULE
 from support_crap import crap_config
 
 from quality_gate import elisp_lint, python_lang, python_types
@@ -83,6 +83,7 @@ REQUIRES_STUB = adapters.AdapterDescriptor(
     "requires-stub", ("requires",), _parse_requires, _run_requires,
     runs_suite=False,
     measures="tree",
+    profile_rule=STUB_PROFILE_RULE,
 )
 
 
@@ -730,6 +731,7 @@ class ConcurrentCheckTests(TrustCase):
 
         pooled = adapters.AdapterDescriptor(
             "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree",
+            profile_rule=STUB_PROFILE_RULE,
         )
         self.enterContext(mock.patch.dict(adapters.ADAPTERS, {
             "pooled-stub": pooled,

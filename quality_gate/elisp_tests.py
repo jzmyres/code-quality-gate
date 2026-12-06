@@ -17,6 +17,7 @@ from quality_gate import lint, policy, resources, test_results
 from quality_gate.adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     deferred_measurement,
     spec_budget,
     suite_spec,
@@ -989,6 +990,9 @@ ADAPTER = AdapterDescriptor(
     parse_candidate_inputs=True,
     runs_suite=True,
     measures="tree",
+    profile_rule=ProfileRule(
+        required=True, coverage_priority=7, driver="suite_translation", language="lisp",
+    ),
     layer="no_debt",
     run_alone=_run_alone,
     full_measurement_reason="ERT suite runtime dependencies have no measurement contract",

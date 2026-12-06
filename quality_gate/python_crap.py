@@ -21,6 +21,7 @@ from .adapter_core import (
     Reporting,
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     deferred_measurement,
 )
@@ -1200,6 +1201,10 @@ ADAPTER = AdapterDescriptor(
     requires_adapter="python_tests",
     runs_suite=True,
     measures="tree",
+    profile_rule=ProfileRule(
+        6, "crap", "python", required=True, coverage_priority=14,
+        threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
+    ),
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
     reports_function_measurements=True,

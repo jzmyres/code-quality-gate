@@ -22,15 +22,21 @@ from quality_gate import adapter_core, adapters, checks, gate_result, languages,
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
 from quality_gate.policy import ConfigError
-from quality_gate.profile import PROFILE
 
 __all__ = ()
 
 
 class ProfileReasonsTests(unittest.TestCase):
+    def test_every_descriptor_declares_its_profile_rule(self) -> None:
+        for descriptor in adapters.ADAPTERS.values():
+            with self.subTest(adapter=descriptor.name):
+                self.assertIsNotNone(vars(descriptor).get("profile_rule"))
+        self.assertNotIn("PROFILE", vars(profile))
+
     def test_nonzero_profile_bounds_have_reasons(self) -> None:
-        for adapter, rule in PROFILE.items():
-            with self.subTest(adapter=adapter):
+        for descriptor in adapters.ADAPTERS.values():
+            rule = descriptor.profile_rule
+            with self.subTest(adapter=descriptor.name):
                 if rule.threshold:
                     self.assertTrue((rule.threshold_reason or "").strip())
                 for key, limit in rule.limits:
@@ -373,7 +379,7 @@ run = ["missing-command", "{files}"]
     def test_empty_selection_reason_counts_only_supported_languages(self) -> None:
         config = load_config(self.repo)
         files, classes, _ = validate_inventory(self.repo, config)
-        rule = PROFILE["lint"]
+        rule = adapters.ADAPTERS["lint"].profile_rule
         self.assertEqual(
             rule.empty_selection_reason(files, classes, adapters.language_drivers()),
             "python: 1 files detected",
@@ -381,12 +387,12 @@ run = ["missing-command", "{files}"]
 
     def test_rule_supports_only_registered_drivers_for_its_languages(self) -> None:
         drivers = adapters.language_drivers()
-        self.assertTrue(PROFILE["lint"].supports(languages.PYTHON, drivers))
-        self.assertFalse(PROFILE["lint"].supports(languages.BASH, drivers))
-        self.assertFalse(PROFILE["python_crap"].supports(languages.LISP, drivers))
-        self.assertTrue(PROFILE["shell_crap"].supports(languages.BASH, drivers))
-        self.assertFalse(PROFILE["shell_crap"].supports(languages.PYTHON, drivers))
-        fails_first = PROFILE["fails_first"]
+        self.assertTrue(adapters.ADAPTERS["lint"].profile_rule.supports(languages.PYTHON, drivers))
+        self.assertFalse(adapters.ADAPTERS["lint"].profile_rule.supports(languages.BASH, drivers))
+        self.assertFalse(adapters.ADAPTERS["python_crap"].profile_rule.supports(languages.LISP, drivers))
+        self.assertTrue(adapters.ADAPTERS["shell_crap"].profile_rule.supports(languages.BASH, drivers))
+        self.assertFalse(adapters.ADAPTERS["shell_crap"].profile_rule.supports(languages.PYTHON, drivers))
+        fails_first = adapters.ADAPTERS["fails_first"].profile_rule
         self.assertTrue(fails_first.supports(languages.PYTHON, drivers))
         self.assertTrue(fails_first.supports(languages.LISP, drivers))
         self.assertFalse(fails_first.supports(languages.BASH, drivers))
@@ -500,22 +506,24 @@ enforcement = "enforced"
                     load_config(self.repo)
 
     def test_shipped_policy_matches_profile(self) -> None:
-        from quality_gate.adapters import ADAPTERS
-        self.assertEqual(set(PROFILE), set(ADAPTERS))
         config = load_config(GATE)
-        mutation = PROFILE["mutation"]
+        mutation = adapters.ADAPTERS["mutation"].profile_rule
         self.assertFalse(mutation.required)
         self.assertEqual(mutation.driver, "mutants")
         for language in (languages.PYTHON, languages.LISP, languages.BASH):
             self.assertTrue(mutation.supports(language, adapters.language_drivers()))
         for check in config.checks.values():
-            for setting, standard in PROFILE[check.adapter].limits:
+            for setting, standard in adapters.ADAPTERS[check.adapter].profile_rule.limits:
                 self.assertEqual(getattr(check.spec, setting), standard, setting)
         self.assertEqual(
-            {name: rule.threshold for name, rule in PROFILE.items() if rule.required},
+            {
+                descriptor.name: descriptor.profile_rule.threshold
+                for descriptor in adapters.ADAPTERS.values()
+                if descriptor.profile_rule.required
+            },
             {
                 check.adapter: check.threshold for check in config.checks.values()
-                if check.enforcement == "enforced" and PROFILE[check.adapter].required
+                if check.enforcement == "enforced" and adapters.ADAPTERS[check.adapter].profile_rule.required
             },
         )
         with self.subTest(policy="test skip declarations"):

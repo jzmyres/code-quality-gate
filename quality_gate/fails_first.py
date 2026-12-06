@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
-from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
+from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule
 from .files import (
     DiffBaseOverride,
     GitExecution,
@@ -901,6 +901,7 @@ ADAPTER = AdapterDescriptor(
     _run,
     runs_suite=True,
     measures="tree",
+    profile_rule=ProfileRule(0, "suite", required=True, coverage_priority=9),
     location_coverage="partial",
     layer="no_debt",
     change_check=True,

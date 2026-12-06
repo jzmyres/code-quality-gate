@@ -13,6 +13,7 @@ from .adapter_core import (
     Reporting,
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     deferred_measurement,
 )
@@ -434,6 +435,10 @@ ADAPTER = AdapterDescriptor(
     requires_adapter="elisp_tests",
     runs_suite=True,
     measures="tree",
+    profile_rule=ProfileRule(
+        6, "crap", "lisp", required=True, coverage_priority=6,
+        threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
+    ),
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
     subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,

@@ -8,7 +8,13 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import comments, policy, ratchet, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    ProfileRule,
+    adapter_selection,
+    language_measurement,
+)
 from .comments import CommentDriver, CommentSource
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement_payload, ratchet_error
@@ -169,5 +175,6 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "names", required=True, coverage_priority=12),
     layer=policy.INTERFACE_LAYER,
 )

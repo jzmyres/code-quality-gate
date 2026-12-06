@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Final
 
 from . import languages, module_graph, policy, python_lang, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .files import (
     DiffBase,
     diff_base,
@@ -619,6 +619,7 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27, detector=True),
     layer=policy.INTERFACE_LAYER,
     relocatable_subject_family=_FAMILY,
 )

@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol, TypedDict, runtime_checkable
 
 from . import command, elisp_tests, languages, policy, python_lang, shape
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .elisp_tests import BATCH_PREFIX
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX,
@@ -1581,5 +1581,6 @@ ADAPTER = AdapterDescriptor(
     explicit_suite_only=True,
     runs_suite=True,
     measures="tree",
+    profile_rule=ProfileRule(0, "mutants", required=False),
     layer=policy.DETAIL_LAYER,
 )

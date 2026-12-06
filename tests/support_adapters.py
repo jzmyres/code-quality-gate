@@ -47,6 +47,9 @@ def floor_entry_direction(subject: str, configured: str) -> str:
     return "min" if subject == "floor-subject" else configured
 
 
+STUB_PROFILE_RULE = adapter_core.ProfileRule(required=False, repository_wide=True)
+
+
 FLOOR_STUB = adapters.AdapterDescriptor(
     "floor-stub",
     ("count", "baseline"),
@@ -57,6 +60,7 @@ FLOOR_STUB = adapters.AdapterDescriptor(
     default_direction="max",
     budget=lambda spec: 3,
     entry_direction=floor_entry_direction,
+    profile_rule=STUB_PROFILE_RULE,
 )
 
 
@@ -133,4 +137,5 @@ SLEEP_STUB = adapters.AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     budget=adapter_core.spec_budget,
+    profile_rule=STUB_PROFILE_RULE,
 )

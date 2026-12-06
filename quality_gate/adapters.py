@@ -419,11 +419,11 @@ for _descriptor in (
     adapter_core.register_adapter(_descriptor)
 
 
-def _selection_can_skip_adapter(context: AdapterContext, rule: profile.ProfileRule) -> bool:
+def _selection_can_skip_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> bool:
+    rule = descriptor.profile_rule
     if rule.repository_wide or rule.driver in ("suite_translation", "suite"):
         return False
-    descriptor = adapter_for(context.check.adapter)
-    predicate = descriptor.can_skip_empty_selection if descriptor is not None else None
+    predicate = descriptor.can_skip_empty_selection
     return predicate is None or predicate(context)
 
 
@@ -432,12 +432,13 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     check = context.check
     if context.config.checks_module_contracts(check.id):
         return None
-    rule = profile.PROFILE.get(check.adapter)
-    if rule is None or not _selection_can_skip_adapter(context, rule):
+    descriptor = adapter_for(check.adapter)
+    if descriptor is None or not _selection_can_skip_adapter(context, descriptor):
         return None
     selected, names = select_files(context.config, check, context.inventory_files, context.classes)
     if selected or set(names).difference(context.config.classes):
         return None
+    rule = descriptor.profile_rule
     return names, rule.empty_selection_reason(context.inventory_files, context.classes, LANGUAGE_DRIVERS)
 
 

@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import policy
-from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, adapter_selection
+from .adapter_core import (
+    OCCURRENCE_FAILURE_WORDING,
+    AdapterContext,
+    AdapterDescriptor,
+    ProfileRule,
+    adapter_selection,
+)
 from .digest_fields import RecordValue, is_record_value
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, format_class_names, read_regular, source_languages
 from .gate_result import (
@@ -996,6 +1002,14 @@ ADAPTER = AdapterDescriptor(
     extras=("files",),
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(
+        0, required=True, coverage_priority=2, limits=(("min_tokens", 50),),
+        limit_reasons={
+            "min_tokens": (
+                "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
+            ),
+        },
+    ),
     layer=policy.INTERFACE_LAYER,
     subject_path_rule=SubjectPathRule.LISTED_FILES,
     full_measurement_reason="the pinned detector requires the complete clone corpus",

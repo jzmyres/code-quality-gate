@@ -31,7 +31,15 @@ from support import (
     stub_check_result,
     with_clones,
 )
-from support_adapters import FLOOR_CONFIG, FLOOR_STUB, StubSpec, floor_entry_direction, parse_stub, run_stub
+from support_adapters import (
+    FLOOR_CONFIG,
+    FLOOR_STUB,
+    STUB_PROFILE_RULE,
+    StubSpec,
+    floor_entry_direction,
+    parse_stub,
+    run_stub,
+)
 from support_python_tests import tests_config
 
 from quality_gate import (
@@ -81,6 +89,7 @@ STUB = adapters.AdapterDescriptor(
     budget=lambda spec: 3,
     entry_direction=floor_entry_direction,
     layer="detail",
+    profile_rule=STUB_PROFILE_RULE,
 )
 
 
@@ -966,6 +975,12 @@ class AdapterRegistrationTests(unittest.TestCase):
                 self.assert_rejected(descriptor, "duplicate name")
                 self.assert_rejected(dataclasses.replace(STUB, name=name), "duplicate name")
 
+    def test_registration_refuses_a_descriptor_without_a_profile_rule(self) -> None:
+        descriptor = dataclasses.replace(STUB, name="missing-profile-rule-fixture")
+        vars(descriptor).pop("profile_rule", None)
+        with mock.patch.dict(adapters.ADAPTERS):
+            self.assert_rejected(descriptor, "profile_rule")
+
     def test_invalid_metadata_is_rejected(self) -> None:
         descriptor = dataclasses.replace(STUB, name="unregistered-fixture")
         cases = [
@@ -1021,6 +1036,7 @@ class CheckDependencyTests(unittest.TestCase):
             "stub", (), parse_stub, run_stub, requires_tests=requires_tests,
             runs_suite=False,
             measures="tree",
+            profile_rule=STUB_PROFILE_RULE,
         )
 
     def test_test_dependencies_use_the_configured_check(self) -> None:

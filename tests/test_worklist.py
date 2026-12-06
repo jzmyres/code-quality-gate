@@ -29,7 +29,7 @@ from support import (
     report_value,
     with_clones,
 )
-from support_adapters import SLEEP_STUB
+from support_adapters import SLEEP_STUB, STUB_PROFILE_RULE
 from support_crap import crap_config
 from support_verification import (
     exclusion_entry,
@@ -259,6 +259,7 @@ def _no_threshold_run(_context: AdapterContext) -> Never:
 NO_THRESHOLD = adapters.AdapterDescriptor(
     "no-threshold", ("baseline",), _no_threshold_parse, _no_threshold_run,
     runs_suite=False, measures="tree", layer="detail",
+    profile_rule=STUB_PROFILE_RULE,
 )
 
 
@@ -771,6 +772,7 @@ class WorklistMinimumTests(FixtureCase):
             runs_suite=False,
             measures="tree",
             requires_adapter="python_tests",
+            profile_rule=STUB_PROFILE_RULE,
         )
         bridge = ('[checks.bridge]\nadapter = "bridge"\ntier = 1\n'
                   'enforcement = "enforced"\nrequires = "tests"\n\n')

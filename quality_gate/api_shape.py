@@ -13,6 +13,7 @@ from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     language_measurement,
 )
@@ -171,6 +172,7 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "api_shape", required=True, coverage_priority=1),
     layer=policy.INTERFACE_LAYER,
     full_measurement_reason="interface dependencies require the full source corpus",
 )

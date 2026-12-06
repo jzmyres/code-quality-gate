@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import policy, shape
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import DiffBaseOverride, read_regular
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
 from .policy import ConfigError, GateError, ParsedSpec, RawTable, optional_string_list
@@ -131,5 +131,6 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, required=False),
     layer=policy.DETAIL_LAYER,
 )

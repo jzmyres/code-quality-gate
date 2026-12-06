@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from . import policy
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .files import (
     GitInspectionError,
     INTERPRETER_LANGUAGE,
@@ -1188,6 +1188,9 @@ def _shape_driver(registry: LanguageRegistry) -> Callable[[str | None], ShapeDri
     return driver_lookup(registry, "shape_facts", lambda record: record.shape_facts)
 
 
+_SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
+
+
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.SHAPE,
     (
@@ -1199,5 +1202,14 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(
+        0, "shape_facts", required=True, coverage_priority=16, detector=True,
+        limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
+        limit_reasons={
+            "max_chain": _SHAPE_REASON,
+            "clone_min_tokens": _SHAPE_REASON,
+            "clone_similarity": _SHAPE_REASON,
+        },
+    ),
     layer=policy.SHAPE_LAYER,
 )

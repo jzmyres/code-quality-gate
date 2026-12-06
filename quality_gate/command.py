@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Final, TypedDict, Unpack
 
 from . import output_patterns, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor, spec_budget, adapter_selection
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
 from .files import format_class_names
 from .gate_result import (
     ERROR,
@@ -503,6 +503,7 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     runs_suite=True,
     measures="tree",
+    profile_rule=ProfileRule(required=False),
     layer="configured",
     subject_path_rule=SubjectPathRule.NONE,
     full_measurement_reason="command runtime dependencies have no measurement contract",

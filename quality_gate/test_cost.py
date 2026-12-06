@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import median
 from typing import NotRequired, TypedDict
 
-from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
+from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import (
@@ -477,6 +477,7 @@ ADAPTER = AdapterDescriptor(
     depends_on_prior_suite_coverage=False,
     runs_suite=True,
     measures="tree",
+    profile_rule=ProfileRule(required=False),
     layer=DETAIL_LAYER,
     sampled=True,
     subject_path_rule=SubjectPathRule.NONE,

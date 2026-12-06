@@ -35,6 +35,7 @@ from support import (
     stub_check_result,
     with_clones,
 )
+from support_adapters import STUB_PROFILE_RULE
 from support_crap import crap_config
 
 from quality_gate import python_tests, runner
@@ -100,6 +101,7 @@ CHAIN_STUB = adapters.AdapterDescriptor(
     "chain-stub", ("requires",), _parse_chain, _run_chain,
     runs_suite=False,
     measures="tree",
+    profile_rule=STUB_PROFILE_RULE,
 )
 
 
@@ -144,6 +146,7 @@ TEST_CHAIN_STUB = adapters.AdapterDescriptor(
     "test-chain-stub", ("requires",), _parse_test_chain, _run_chain,
     runs_suite=False,
     measures="tree",
+    profile_rule=STUB_PROFILE_RULE,
 )
 
 

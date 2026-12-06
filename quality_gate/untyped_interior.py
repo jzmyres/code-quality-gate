@@ -12,6 +12,7 @@ from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     language_measurement,
 )
@@ -176,6 +177,7 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "untyped_interior", required=True, coverage_priority=26),
     layer=policy.INTERFACE_LAYER,
     relocatable_subject_family=_FAMILY,
 )

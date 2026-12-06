@@ -117,8 +117,6 @@ class NamesTests(FixtureCase):
         self.assertIn("expected prefix 'sample--'", result.stderr)
 
     def test_clean_names_pass_and_shell_is_reported_as_unmeasured(self) -> None:
-        from quality_gate.profile import PROFILE
-
         self.add_file(
             "a.py", "from math import prod\n\n"
             "def calculate(values):\n"
@@ -141,7 +139,7 @@ class NamesTests(FixtureCase):
             "not_measured": [{"path": "sample.sh", "reason": "bash: names not measured"}],
         })
         self.assertIn("bash: names not measured", result.stderr)
-        rule = PROFILE["names"]
+        rule = adapters.ADAPTERS["names"].profile_rule
         self.assertTrue(rule.required)
         self.assertTrue(rule.supports(languages.PYTHON, adapters.language_drivers()))
         self.assertTrue(rule.supports(languages.LISP, adapters.language_drivers()))

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import languages, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, load_check_baseline, ratchet_error
 from .languages import shape_suites as _shape_suites
@@ -107,5 +107,6 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "surfaces", required=True, coverage_priority=21),
     layer=policy.ARCHITECTURE_LAYER,
 )

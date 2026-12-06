@@ -10,6 +10,7 @@ from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     language_measurement,
     spec_budget,
@@ -88,6 +89,7 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "types", "python", required=True, coverage_priority=25),
     layer=policy.INTERFACE_LAYER,
     full_measurement_reason="mypy requires the full Python batch and its imports",
 )

@@ -7,7 +7,13 @@ from functools import partial
 from pathlib import Path
 
 from . import policy, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    ProfileRule,
+    adapter_selection,
+    language_measurement,
+)
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import KIND_FIELD, LINE_FIELD, PATH_FIELD, CheckResult
@@ -213,6 +219,9 @@ ADAPTER = AdapterDescriptor(
     _run_speculative_generality,
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(
+        0, "speculative_generality", required=True, coverage_priority=23, detector=True,
+    ),
     default_direction="max",
     layer=policy.SHAPE_LAYER,
 )

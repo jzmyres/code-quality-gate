@@ -9,6 +9,7 @@ from . import comments, policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     language_measurement,
     occurrence_spec,
@@ -120,6 +121,7 @@ ADAPTER = AdapterDescriptor(
     _run_compat_shims,
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5, detector=True),
     default_direction="max",
     layer=policy.INTERFACE_LAYER,
 )

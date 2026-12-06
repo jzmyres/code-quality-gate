@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Final, NamedTuple, NotRequired, TypedDict, TypeGuard
 
 from . import languages, policy, ratchet, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .files import (
     PYTHON_SUFFIX,
     CheckSelection,
@@ -1449,6 +1449,7 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "module_edges", required=True, coverage_priority=11),
     layer=policy.ARCHITECTURE_LAYER,
     map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
     read_only_graph=True,

@@ -12,6 +12,7 @@ from . import policy, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     language_measurement,
     spec_budget,
@@ -242,6 +243,7 @@ ADAPTER = AdapterDescriptor(
     parse_candidate_inputs=True,
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "lint", required=True, coverage_priority=10),
     layer=policy.DETAIL_LAYER,
     full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
 )

@@ -9,6 +9,7 @@ from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
+    ProfileRule,
     adapter_selection,
     language_measurement,
     occurrence_spec,
@@ -104,6 +105,7 @@ ADAPTER = AdapterDescriptor(
     _run_swallowed_errors,
     runs_suite=False,
     measures="tree",
+    profile_rule=ProfileRule(0, "swallowed_errors", required=True, coverage_priority=24, detector=True),
     default_direction="max",
     layer=policy.DETAIL_LAYER,
 )
