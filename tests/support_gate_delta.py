@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -12,7 +13,7 @@ from unittest import mock
 
 import support
 from support import (
-    GATE, PYTHON_TEST_HEADER, baseline_text, fixture_mapping, output, report_array,
+    GATE, PYTHON_TEST_HEADER, TOOLS_LOCK, baseline_text, fixture_mapping, output, report_array,
     report_rows, report_text, report_value,
 )
 
@@ -148,17 +149,27 @@ def gate_inputs_in(gate: Path, lock: Path) -> Iterator[None]:
         yield
 
 
+def graph_before_suite(policy: str, graph: str = "graph") -> str:
+    """Return POLICY with a module graph check GRAPH over sources and tests ordered before its suite."""
+    return (policy.replace('"lint", "tests", "chars"', f'"lint", "tests", "chars", "{graph}"')
+            .replace('checks = ["tests"]', f'checks = ["tests", "{graph}"]')
+            .replace("[checks.tests]", SUITE_GRAPH.lstrip().replace("graph", graph, 1) + "\n[checks.tests]"))
+
+
 def suite_policy(*, run: str = SHARD_COMMAND, graph: bool = True, graph_last: bool = False) -> str:
     """Return CONFIG running RUN, with a module graph over sources and tests before or after the suite."""
     config = CONFIG.replace(SHARD_COMMAND, run)
     if not graph:
         return config
-    policy = (config.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "graph"')
-              .replace('checks = ["tests"]', 'checks = ["tests", "graph"]'))
     if graph_last:
-        return policy + SUITE_GRAPH
-    return policy.replace("[checks.tests]", SUITE_GRAPH.lstrip() + "\n[checks.tests]")
+        return (config.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "graph"')
+                .replace('checks = ["tests"]', 'checks = ["tests", "graph"]')) + SUITE_GRAPH
+    return graph_before_suite(config)
 
+
+RUFF_CONFIG = CONFIG.replace(
+    '["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]', '["{tool:ruff}", "--version"]',
+)
 
 CHARACTERS = """
 [checks.chars]
@@ -267,10 +278,12 @@ class GateDeltaFixture:
     """Seed the same candidate repository for targeted and preflight checks."""
 
     revision: str
+    policy_sha256: object
     tools_dir: Path
 
     def __init__(self, test: support.SharedRepoCase) -> None:
         self.test = test
+        self.full_base = True
 
     def seed_candidate(self) -> None:
         (self.test.repo / "a.py").unlink()
@@ -323,11 +336,14 @@ class GateDeltaFixture:
         )
         return child, self.test.parse_json(child)
 
+    def commit_base(self) -> None:
+        self.test.commit_all()
+        self.revision = self.test.git("rev-parse", "HEAD").stdout.strip()
+
     def verify_base(
         self, *, judged: str | None = None, run: Callable[..., _CheckRun] | None = None,
     ) -> dict[str, object]:
-        self.test.commit_all()
-        self.revision = self.test.git("rev-parse", "HEAD").stdout.strip()
+        self.commit_base()
         run_gate = run or self.run_gate
         result, document = run_gate("--full", "--diff-base", judged or self.revision)
         self.test.assertEqual(result.returncode, 0, output(result))
@@ -335,6 +351,17 @@ class GateDeltaFixture:
         self.test.assertEqual(document["scope"], "full")
         self.test.assertIs(document["dirty"], expr2=False)
         return document
+
+    def accept_base(
+        self, *, judged: str | None = None, expect: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
+        """Commit the base; unless seeding for a preflight, verify it in a full run and EXPECT its result."""
+        if not self.full_base:
+            self.commit_base()
+            return
+        document = self.verify_base(judged=judged)
+        if expect is not None:
+            expect(document)
 
     def measured_src(self, document: dict[str, object]) -> dict[str, object]:
         return fixture_mapping(self.test.check_by_id(document, "graph")["measurement"], "measurement")
@@ -430,14 +457,56 @@ class GateDeltaFixture:
             self.config_for_gate().replace('scope = "changed"\nbase = "HEAD"', 'scope = "all"'),
         )
 
-    def owner_case_coverage_loss_on_untouched_code(self) -> None:
+    def seed(self, case: str) -> Callable[..., _CheckRun]:
+        """Commit CASE's base without a full run and make its candidate under a policy with a module graph
+        check before the suite, as a consumer has; return the candidate's runner."""
+        self.full_base = False
+        write = self.test.write_config
+        gate_changes = {
+            "tool-change": (self.change_tool_lock, RUFF_CONFIG),
+            "gate-change": (self.change_gate_source, CONFIG),
+        }
+        with mock.patch.object(self.test, "write_config", side_effect=lambda text: write(graph_before_suite(
+            text, "imports",
+        ))):
+            self.test.write_config(self.test.config_path.read_text(encoding="utf-8"))
+            if case in gate_changes:
+                return self.seed_gate_checkout(*gate_changes[case])
+            seeding: Callable[[], Callable[..., _CheckRun]] = getattr(self, "seed_" + case.replace("-", "_"))
+            return seeding()
+
+    def seed_gate_checkout(self, change: Callable[[], None], policy: str) -> Callable[..., _CheckRun]:
+        """Commit a gate checkout at gate/ inside the repository, as a consumer has it, then CHANGE it."""
+        gate = self.test.repo / "gate"
+        (gate / "quality_gate").mkdir(parents=True)
+        shutil.copy2(TOOLS_LOCK, gate / "tools.lock.toml")
+        shutil.copy2(GATE / "quality_gate" / "source_chars.py", gate / "quality_gate" / "source_chars.py")
+        self.test.gate = gate
+        self.test.write_config(
+            policy + '\n[classes.gate]\ncode = true\ndescription = "Gate checkout"\nchecks = ["chars"]\n'
+            + '\n[[rule]]\npattern = "gate/quality_gate/*"\nclass = "gate"\nreason = "Gate checkout"\n',
+        )
+        self.accept_base()
+        change()
+
+        def run(*args: str) -> _CheckRun:
+            with gate_inputs_in(gate, gate / "tools.lock.toml"):
+                return self.run_gate(*args)
+        return run
+
+    def seed_coverage_loss_on_untouched_code(self) -> Callable[..., _CheckRun]:
         policy = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "crap"')
         self.test.write_config(policy + CRAP)
         self.test.add_file("pkg/a.py", "def branch(a, b):\n    if a and b:\n        return 1\n    return 0\n")
         self.write_case("from pkg.a import branch", "self.assertEqual((branch(1, 1), branch(0, 0)), (1, 0))")
-        before = self.verify_base()
-        self.test.assertEqual(self.test.check_by_id(before, "crap")["outcome"], "pass")
+        self.accept_base(expect=lambda before: self.test.assertEqual(
+            self.test.check_by_id(before, "crap")["outcome"], "pass",
+        ))
         self.write_case("", "self.assertTrue(True)")
+        return self.run_gate
+
+    def owner_case_coverage_loss_on_untouched_code(self) -> None:
+        self.seed_coverage_loss_on_untouched_code()
         report = self.compare_rejected_candidate("coverage-loss-on-untouched-code")
         self.test.assertEqual(report["changed_paths"], ["tests/test_cases.py"])
         affected = {
@@ -445,7 +514,7 @@ class GateDeltaFixture:
         }
         self.test.assertTrue(affected["pkg/a.py:branch"]["blocking"])
 
-    def owner_case_new_clone_with_untouched_peer(self) -> None:
+    def seed_new_clone_with_untouched_peer(self) -> Callable[..., _CheckRun]:
         from support import with_clones
 
         self.test.write_config(with_clones())
@@ -463,8 +532,12 @@ class GateDeltaFixture:
         )
         self.test.add_file("a.py", original)
         self.test.add_file("quality-gate-clones.toml", baseline_text([]))
-        self.verify_base()
+        self.accept_base()
         self.test.add_file("b.py", original)
+        return self.run_gate
+
+    def owner_case_new_clone_with_untouched_peer(self) -> None:
+        self.seed_new_clone_with_untouched_peer()
         report = self.compare_rejected_candidate("new-clone-with-untouched-peer")
         self.test.assertEqual(report["changed_paths"], ["b.py"])
         rows = self.test.check_by_id(report, "clones")["findings"]
@@ -475,7 +548,7 @@ class GateDeltaFixture:
             )
         )
 
-    def owner_case_last_caller_deletion(self) -> None:
+    def seed_last_caller_deletion(self) -> Callable[..., _CheckRun]:
         self.test.write_config(SHAPE_CONFIG.replace('"chars", "shape"', '"chars", "crap", "shape"'))
         self.test.add_file("pkg/a.py", "def helper():\n    return 1\n")
         self.test.add_file("pkg/caller.py", "from pkg.a import helper\nvalue = helper()\n")
@@ -483,8 +556,12 @@ class GateDeltaFixture:
         self.test.commit_all("original caller")
         initial = self.test.git("rev-parse", "HEAD").stdout.strip()
         self.test.add_file("pkg/caller.py", "from pkg.a import helper\nvalue = helper() + 1\n")
-        self.verify_base(judged=initial)
+        self.accept_base(judged=initial)
         (self.test.repo / "pkg" / "caller.py").unlink()
+        return self.run_gate
+
+    def owner_case_last_caller_deletion(self) -> None:
+        self.seed_last_caller_deletion()
         report = self.compare_rejected_candidate("last-caller-deletion")
         self.test.assertEqual(report["changed_paths"], ["pkg/caller.py"])
         rows = self.test.check_by_id(report, "shape")["findings"]
@@ -496,32 +573,43 @@ class GateDeltaFixture:
             [("UNCALLED", "pkg/a.py")],
         )
 
-    def owner_case_new_cycle_through_untouched_nodes(self) -> None:
+    def seed_new_cycle_through_untouched_nodes(self) -> Callable[..., _CheckRun]:
         self.graph_policy()
         self.test.add_file("pkg/c.py", "import pkg.b\n")
-        self.verify_base()
+        self.accept_base()
         self.test.add_file("pkg/a.py", "import pkg.c\nvalue = 1\n")
+        return self.run_gate
+
+    def owner_case_new_cycle_through_untouched_nodes(self) -> None:
+        self.seed_new_cycle_through_untouched_nodes()
         component = self.assert_graph_rebind("new-cycle-through-untouched-nodes", "pkg/a.py")
         self.test.assertCountEqual(component, ["pkg/a.py", "pkg/b.py", "pkg/c.py"])
 
-    def owner_case_newly_resolved_import(self) -> None:
+    def seed_newly_resolved_import(self) -> Callable[..., _CheckRun]:
         self.graph_policy()
         self.test.add_file("pkg/b.py", "import pkg.new_provider\n")
         self.write_case("", "self.assertTrue(True)")
-        before = self.verify_base()
-        self.test.assertEqual(self.measured_src(before)["edges"], [])
+        self.accept_base(expect=lambda before: self.test.assertEqual(self.measured_src(before)["edges"], []))
         self.test.add_file("pkg/new_provider.py", "import pkg.b\n")
+        return self.run_gate
+
+    def owner_case_newly_resolved_import(self) -> None:
+        self.seed_newly_resolved_import()
         component = self.assert_graph_rebind("newly-resolved-import", "pkg/new_provider.py")
         self.test.assertCountEqual(component, ["pkg/b.py", "pkg/new_provider.py"])
 
-    def owner_case_runtime_data_reads(self) -> None:
+    def seed_runtime_data_reads(self) -> Callable[..., _CheckRun]:
         self.test.add_file(".gitignore", "__pycache__/\nstate.txt\n")
         self.test.add_file("state.txt", "ok")
         self.write_case("from pathlib import Path", "self.assertEqual(Path('state.txt').read_text(), 'ok')")
         command = 'from pathlib import Path; raise SystemExit(Path("state.txt").read_text() != "ok")'
         self.test.write_config(CONFIG.replace("import sys; print(sys.argv[1:])", command.replace('"', r'\"')))
-        self.verify_base()
+        self.accept_base()
         self.test.add_file("state.txt", "bad")
+        return self.run_gate
+
+    def owner_case_runtime_data_reads(self) -> None:
+        self.seed_runtime_data_reads()
         report = self.compare_rejected_candidate("runtime-data-reads")
         self.test.assertEqual(report["changed_paths"], [])
         self.test.assertEqual(self.test.check_by_id(report, "lint")["outcome"], "fail")
@@ -532,89 +620,103 @@ class GateDeltaFixture:
             any("runtime dependencies" in reason for reason in _strings(report["widening_reasons"]))
         )
 
-    def owner_case_ratchet_expiry(self) -> None:
+    def seed_ratchet_expiry(self) -> Callable[..., _CheckRun]:
         self.test.write_config(CONFIG.split("[checks.chars]", 1)[0] + CHARACTERS
                           + "[checks.tests]" + CONFIG.split("[checks.tests]", 1)[1])
         self.test.add_file("pkg/b.py", "# " + chr(27) + "\n")
-        entry = {"subject": "pkg/b.py:U+001B", "bound": 1, "reason": "fixture", "expires": "2030-01-02"}
+        entry = {"subject": "pkg/b.py:U+001B", "bound": 1, "reason": "fixture", "expires": "2020-01-02"}
         baseline = baseline_text([entry], check="chars", metric_version="source-chars/1")
         self.test.add_file("character-baseline.toml", baseline)
+        self.accept_base(expect=lambda before: self.test.assertEqual(
+            before["decision"], "accepted_with_exceptions",
+        ))
+        return self.run_gate
+
+    def owner_case_ratchet_expiry(self) -> None:
         evaluate = gate_result.evaluate
-
-        def at(day: int) -> mock._patch[mock.MagicMock]:
-            return mock.patch.object(gate_result, "evaluate", side_effect=lambda *args, **kwargs: evaluate(
-                *args, **kwargs, today=datetime.date(2030, 1, day),
-            ))
-
-        with at(1):
-            before = self.verify_base()
-        self.test.assertEqual(before["decision"], "accepted_with_exceptions")
-        with at(3):
-            report = self.compare_rejected_candidate("ratchet-expiry")
+        with mock.patch.object(gate_result, "evaluate", side_effect=lambda *args, **kwargs: evaluate(
+            *args, **kwargs, today=datetime.date(2020, 1, 1),
+        )):
+            self.seed_ratchet_expiry()
+        report = self.compare_rejected_candidate("ratchet-expiry")
         self.test.assertEqual(report["changed_paths"], [])
         finding, = report_rows(self.test.check_by_id(report, "chars"), "findings")
         self.test.assertTrue(finding["expired"])
         self.test.assertTrue(finding["blocking"])
 
-    def owner_case_policy_change(self) -> None:
-        before = self.verify_base()
-        self.test.assertEqual(self.test.check_by_id(before, "lint")["outcome"], "pass")
+    def seed_policy_change(self) -> Callable[..., _CheckRun]:
+        def accepted(before: dict[str, object]) -> None:
+            self.test.assertEqual(self.test.check_by_id(before, "lint")["outcome"], "pass")
+            self.policy_sha256 = before["policy_sha256"]
+
+        self.accept_base(expect=accepted)
         self.test.write_config(CONFIG.replace("[checks.lint]", '[checks.lint]\nmust_match = "required text"'))
+        return self.run_gate
+
+    def owner_case_policy_change(self) -> None:
+        self.seed_policy_change()
         targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
         lint = self.test.check_by_id(targeted[1], "lint")
-        self.test.assertNotEqual(targeted[1]["policy_sha256"], before["policy_sha256"])
+        self.test.assertNotEqual(targeted[1]["policy_sha256"], self.policy_sha256)
         self.test.assertEqual(lint["outcome"], "fail")
         self.test.assertIn("required text", report_text(lint, "reason"))
         self.compare_rejected_candidate("policy-change", targeted)
 
+    def change_tool_lock(self) -> None:
+        self.test.set_tool_version("ruff", "missing-fixture-version")
+
     def owner_case_tool_change(self) -> None:
         self.test.fixture_gate()
-        self.test.write_config(CONFIG.replace(
-            '["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]',
-            '["{tool:ruff}", "--version"]',
-        ))
+        self.test.write_config(RUFF_CONFIG)
         before = self.verify_base()
         diagnostics = self.test.check_by_id(before, "lint")["diagnostics"]
         self.test.assertEqual(report_value(diagnostics, "argv"), [str(self.test.ruff_binary()), "--version"])
         self.test.assertIn("ruff ", report_text(diagnostics, "output_tail"))
-        self.test.set_tool_version("ruff", "missing-fixture-version")
+        self.change_tool_lock()
         targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
         lint = self.test.check_by_id(targeted[1], "lint")
         self.test.assertFalse(lint["satisfied"])
         self.test.assertIn("ruff missing-fixture-version is not installed", report_text(lint, "reason"))
         self.compare_rejected_candidate("tool-change", targeted)
 
-    def owner_case_gate_change(self) -> None:
-        gate = self.test.fixture_gate()
-        self.source_policy()
-        before = self.verify_base(run=self.run_gate_process)
-        self.test.assertEqual(self.test.check_by_id(before, "chars")["outcome"], "pass")
-        path = gate / "quality_gate" / "source_chars.py"
+    def change_gate_source(self) -> None:
+        path = self.test.gate / "quality_gate" / "source_chars.py"
         source = path.read_text(encoding="utf-8")
         original = "return _file_findings(relative, source_bytes)"
         self.test.assertEqual(source.count(original), 1)
         path.write_text(source.replace(
             original, r'return _file_findings(relative, source_bytes.replace(b"value", b"\x1balue"))',
         ), encoding="utf-8")
+
+    def owner_case_gate_change(self) -> None:
+        self.test.fixture_gate()
+        self.source_policy()
+        before = self.verify_base(run=self.run_gate_process)
+        self.test.assertEqual(self.test.check_by_id(before, "chars")["outcome"], "pass")
+        self.change_gate_source()
         targeted = self.run_gate_process("--base", self.revision, "--diff-base", self.revision)
         self.test.assertEqual(targeted[1]["changed_paths"], [])
         findings = self.test.check_by_id(targeted[1], "chars")["findings"]
         self.test.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/a.py:U+001B"])
         self.compare_rejected_candidate("gate-change", targeted, run=self.run_gate_process)
 
-    def owner_case_deletion_of_a_rules_last_match(self) -> None:
+    def seed_deletion_of_a_rules_last_match(self) -> Callable[..., _CheckRun]:
         self.test.write_config(
             CONFIG + '\n[[rule]]\npattern = "last.txt"\nclass = "data"\nreason = "fixture"\n',
         )
         self.test.add_file("last.txt", "last match\n")
-        self.verify_base()
+        self.accept_base()
         (self.test.repo / "last.txt").unlink()
+        return self.run_gate
+
+    def owner_case_deletion_of_a_rules_last_match(self) -> None:
+        self.seed_deletion_of_a_rules_last_match()
         report = self.compare_rejected_candidate("deletion-of-a-rules-last-match")
         inventory = self.test.check_by_id(report, "inventory")
         self.test.assertIn("last.txt", report_text(inventory, "reason"))
         self.test.assertIn("matches no file", report_text(inventory, "reason"))
 
-    def owner_case_dependency_sensitive_lint(self) -> None:
+    def seed_dependency_sensitive_lint(self) -> Callable[..., _CheckRun]:
         from support_lint import CLEAN_MODULE, config
 
         for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py"):
@@ -627,8 +729,12 @@ class GateDeltaFixture:
         )
         caller = CLEAN_MODULE.replace("(defun", "(require 'dep)\n\n(defun")
         self.test.add_file("src/lint-sample.el", caller.replace("42)", "fixture-variable)"))
-        self.verify_base()
+        self.accept_base()
         self.test.add_file("src/dep.el", dependency)
+        return self.run_gate
+
+    def owner_case_dependency_sensitive_lint(self) -> None:
+        self.seed_dependency_sensitive_lint()
         report = self.compare_rejected_candidate("dependency-sensitive-lint")
         self.test.assertEqual(report["changed_paths"], ["src/dep.el"])
         lint = self.test.check_by_id(report, "lint")

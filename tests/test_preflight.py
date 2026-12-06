@@ -4,6 +4,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import hashlib
+import json
+import re
+import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -16,7 +19,7 @@ from support import (
     stub_check_result,
 )
 from support_gate_delta import (
-    CHARACTERS, CONFIG, CRAP, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
+    CHARACTERS, CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
 )
 
 from quality_gate import adapter_core, adapters, checks, module_graph
@@ -409,6 +412,75 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
                 self.assertEqual(self.check_by_id(document, "tests")["outcome"], "fail")
         self.assertEqual(self._ran(runs["--preflight"][1]), [THROUGH])
+
+
+DELTA_CASES = Path(__file__).parents[1] / "docs" / "GATE-DELTA-CASES.md"
+ANSWER = "Preflight answer"
+KINDS = {"Caught": 2, "Not caught": 0}
+
+
+def _preflight_answers() -> dict[str, tuple[str, list[str]]]:
+    lines = DELTA_CASES.read_text(encoding="utf-8").splitlines()
+    header, _, *rows = [
+        [cell.strip().strip("`").strip() for cell in line.strip().strip("|").split("|")]
+        for line in lines if line.strip().startswith("|")
+    ]
+    if ANSWER not in header:
+        raise AssertionError(
+            f"{DELTA_CASES.name}: the case table has no {ANSWER!r} column; its columns are {header}",
+        )
+    column = header.index(ANSWER)
+    answers: dict[str, tuple[str, list[str]]] = {}
+    for row in rows:
+        case = row[0]
+        if case in answers:
+            raise AssertionError(f"{DELTA_CASES.name}: row {case!r} appears twice; expected one row per case")
+        kind, _, rest = row[column].partition(":")
+        names = re.findall(r"`([^`]+)`", rest) if kind == "Caught" else []
+        if kind not in KINDS or not rest.strip() or len(names) < KINDS[kind]:
+            raise AssertionError(
+                f"{DELTA_CASES.name}: row {case!r} needs `Caught:` with a quoted check and finding, or "
+                f"`Not caught:` with a reason; got {row[column]!r}",
+            )
+        answers[case] = (kind, names)
+    return answers
+
+
+def _finding_text(row: dict[str, object]) -> str:
+    measurement = row.get("measurement")
+    fields = [*row.items(), *(measurement.items() if isinstance(measurement, dict) else ())]
+    return "\n".join(f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in fields)
+
+
+def _caught(document: dict[str, object], check_id: str, *terms: str) -> bool:
+    check = next(row for row in report_rows(document, "checks") if row["id"] == check_id)
+    rows = report_rows(check, "findings")
+    blocking = [_finding_text(row) for row in rows if row["blocking"]]
+    texts = blocking if rows else [report_text(check, "reason")]
+    return check["outcome"] == "fail" and any(all(term in text for term in terms) for text in texts)
+
+
+class DeltaCasePreflightTests(support_gate_delta.GateDeltaCase):
+    def _fresh_workspace(self) -> None:
+        workspace = tempfile.TemporaryDirectory(prefix="qg-case-")
+        self.addCleanup(workspace.cleanup)
+        self._create_workspace(Path(workspace.name))
+        self._prepare_repo()
+        self.use_tool_cache(self.delta.tools_dir)
+
+    def test_every_delta_case_has_a_tested_preflight_answer(self) -> None:
+        answers = _preflight_answers()
+        self.assertEqual(set(answers), EXPECTED_CASES)
+        for case, (kind, names) in sorted(answers.items()):
+            with self.subTest(case=case):
+                self._fresh_workspace()
+                result, document = self.delta.seed(case)("--preflight", "--diff-base", self.delta.revision)
+                verdict = (result.returncode, document["scope"], document["decision"])
+                if kind == "Not caught":
+                    self.assertEqual(verdict, (0, "preflight", "preflight"), output(result))
+                    continue
+                self.assertEqual(verdict, (1, "preflight", "rejected"), output(result))
+                self.assertTrue(_caught(document, *names), f"{case}: no blocking finding {names}")
 
 
 class GraphReachTests(unittest.TestCase):

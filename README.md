@@ -489,7 +489,8 @@ run over their ordinary inputs. This work still runs when the targeted path unio
 is empty. The result keeps `scope: targeted` and reports its widening reasons.
 
 The [gate delta acceptance cases](docs/GATE-DELTA-CASES.md) exercise coverage,
-corpus membership, runtime inputs, dependency binding, and input identity changes.
+corpus membership, runtime inputs, dependency binding, and input identity changes,
+and their Preflight answer column says what `check --preflight` answers for each case.
 
 A plain `qg.py check` gives the tree's compliance status in the JSON result's
 `state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
