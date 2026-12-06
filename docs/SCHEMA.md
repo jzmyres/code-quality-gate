@@ -935,7 +935,8 @@ passed, failed, skipped, errored or not run and retain the native outcome for re
 executed tests, including an entirely skipped suite, fail with
 `no test executed: N ran, M skipped; zero tests is not a pass`. A nonzero Python command exit is
 included when applicable. The executed count is in `measurement`. Verification reports the executed
-and skipped counts as `tests:ID:executed` and `tests:ID:skipped`.
+and skipped counts as `tests:ID:executed` and `tests:ID:skipped`. Each of those findings carries
+the original `ran` and `skipped` counts in its `measurement`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
 
 A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`,

@@ -164,12 +164,14 @@ def _test_findings(
             f"tests:{check_id}:executed",
             ran - skipped,
             location,
+            measurement={"ran": ran, "skipped": skipped},
             kind=EXECUTED_FIELD,
         ),
         Finding(
             f"tests:{check_id}:skipped",
             skipped,
             location,
+            measurement={"ran": ran, "skipped": skipped},
             kind="skipped",
         ),
     ]

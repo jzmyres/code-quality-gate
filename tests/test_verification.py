@@ -218,10 +218,10 @@ def second_baseline(bound: int) -> str:
     )
 
 
-def skipped_entry() -> dict[str, object]:
+def skipped_entry(bound: int) -> dict[str, object]:
     return {
         "subject": "tests:tests:skipped",
-        "bound": 1,
+        "bound": bound,
         "reason": ADOPTION_REASON,
     }
 
@@ -310,7 +310,7 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_command_producer_feeds_implicit_verification_counts_and_floor(self) -> None:
         self.command_producer("Ran 3 tests in 0.1s\nskipped=1")
-        self.write_verification_baseline([executed_entry(2), skipped_entry()])
+        self.write_verification_baseline([executed_entry(2), skipped_entry(1)])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
@@ -323,6 +323,18 @@ class VerificationTests(FindingMixin, FixtureCase):
         finding = self.finding(check, "tests:tests:executed")
         self.assertEqual((finding["value"], finding["bound"]), (1, 2))
         self.assertIn("tests:tests:executed: value 1 falls below baseline bound 2", result.stderr)
+
+    def test_test_count_findings_carry_ran_and_skipped(self) -> None:
+        self.command_producer("Ran 10 tests in 0.1s\nskipped=3")
+        self.write_verification_baseline([executed_entry(7), skipped_entry(3)])
+        result, _document, check = self.run_verification()
+        self.assertEqual(result.returncode, 0, output(result))
+        executed = self.finding(check, "tests:tests:executed")
+        skipped = self.finding(check, "tests:tests:skipped")
+        self.assertEqual(executed["value"], 7)
+        measurement = {"ran": 10, "skipped": 3}
+        self.assertEqual(executed.get("measurement"), measurement)
+        self.assertEqual(skipped.get("measurement"), measurement)
 
     def test_verification_requires_accepts_command_producer(self) -> None:
         self.command_producer("Ran 1 test in 0.1s", requires="tests")

@@ -18,8 +18,9 @@ Standard profile: required; threshold 0.
 
 The `verification` adapter measures verification loss. For each earlier
 test-producing check it records `tests:CHECK:executed` (direction `min`,
-value `ran - skipped`) and `tests:CHECK:skipped` (direction `max`). For each
-file a `python_crap` check measured it records `exclusions:FILE:no-cover`:
+value `ran - skipped`) and `tests:CHECK:skipped` (direction `max`). Both findings
+carry the original `ran` and `skipped` counts in `measurement`. For each file
+a `python_crap` check measured it records `exclusions:FILE:no-cover`:
 the number of distinct lines CRAP's coverage excluded in that check's measured
 functions, one subject per file even when several CRAP checks measure it. The
 count is read from the `excluded_lines` the checks reported, not from matching
