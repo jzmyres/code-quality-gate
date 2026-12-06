@@ -29,6 +29,7 @@ from support import BASE_CONFIG, GATE, RUFF_VERSION, FixtureCase, output
 
 from quality_gate import tools as gate_tools
 from quality_gate.cli import main
+from quality_gate.coverage_tool import COVERAGE_TOOLS, coverage_tool_name
 from quality_gate.payload import payload_digest
 from quality_gate.policy import GateError, UnsupportedError
 from quality_gate.tools import (
@@ -1901,6 +1902,28 @@ class ToolsTests(FixtureCase):
         self.assertIn("unknown tool 'mystery'", text)
 
 
+class CoveragePinTests(unittest.TestCase):
+    def test_coverage_pin_follows_the_running_interpreter(self) -> None:
+        pinned = gate_tools.load_tools(GATE / "tools.lock.toml")
+        coverage_pins = sorted(name for name in pinned if name.startswith("coverage"))
+        self.assertEqual(coverage_pins, sorted(COVERAGE_TOOLS))
+        for version in ((3, 12), (3, 13)):
+            with self.subTest(version=version):
+                name = coverage_tool_name(version)
+                self.assertEqual(name, f"coverage_cp{version[0]}{version[1]}")
+                self.assertIn(f"-cp{version[0]}{version[1]}-", pinned[name].url)
+        with self.subTest(version=(3, 11)):
+            with self.assertRaises(UnsupportedError) as raised:
+                coverage_tool_name((3, 11))
+            for needle in ("Python 3.11", "coverage_cp312", "coverage_cp313"):
+                self.assertIn(needle, str(raised.exception))
+        running = f"{sys.version_info[0]}{sys.version_info[1]}"
+        self.assertEqual(coverage_tool_name(), f"coverage_cp{running}")
+        _tool, installation = gate_tools.installed_tool(coverage_tool_name())
+        tracer = installation / "coverage" / f"tracer.cpython-{running}-x86_64-linux-gnu.so"
+        self.assertTrue(tracer.is_file(), tracer)
+
+
 class ToolUseVerificationTests(FixtureCase):
     def unsupported_check(
         self, result: subprocess.CompletedProcess[str], document: dict[str, object], *needles: str
@@ -1981,7 +2004,7 @@ class ToolUseVerificationTests(FixtureCase):
     def test_modified_coverage_is_unsupported_before_it_runs(self) -> None:
         version = "7.16.2"
         tools = self.base / "tools"
-        destination = tools / f"coverage-{version}"
+        destination = tools / f"{coverage_tool_name()}-{version}"
         package = destination / "coverage"
         package.mkdir(parents=True)
         sentinel = self.base / "coverage-imported"
@@ -1992,7 +2015,7 @@ class ToolUseVerificationTests(FixtureCase):
         )
         self.fixture_gate()
         expected = self.payload_digest(destination)
-        self.set_tool_payload("coverage", expected)
+        self.set_tool_payload(coverage_tool_name(), expected)
         init.write_text(init.read_text() + "TAMPERED = 1\n", encoding="utf-8")
         actual = self.payload_digest(destination)
         probe = self.add_file(
@@ -2016,7 +2039,7 @@ class ToolUseVerificationTests(FixtureCase):
         self.unsupported_check(
             result,
             document,
-            "coverage 7.16.2",
+            f"{coverage_tool_name()} 7.16.2",
             str(destination),
             expected,
             actual,

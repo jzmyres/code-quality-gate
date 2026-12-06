@@ -137,7 +137,9 @@ selected by `--policy-from` together with the gate pin.
 * Emacs 30.1 or later for the Emacs Lisp checks.
 * The pinned jscpd binary in the tools cache for clone checks.
 * The pinned ruff binary in the tools cache for Python lint.
-* The pinned coverage 7.16.2 wheel in the tools cache for the Python adapters.
+* The pinned coverage 7.16.2 wheel for the running interpreter in the tools cache for the Python
+  adapters: `coverage_cp312` on Python 3.12 and `coverage_cp313` on Python 3.13, Linux x86_64. On any
+  other interpreter the Python adapters are unsupported and name the running version and the pins.
 
 `tools fetch` downloads every pinned tool once; checks never download. The core is standard-library
 Python; only the Python adapters put the pinned coverage wheel on `sys.path`. The command is intended
@@ -431,7 +433,8 @@ Imports of the installed coverage package run with bytecode writing disabled in 
 
 An archive without `format` is a tar archive. `format = "wheel"` marks a Python wheel: it is a zip, so
 it is extracted with `zipfile` under the same safety rules. The wheel's install directory is what the
-Python adapters put on `sys.path`; for coverage that is `coverage-7.16.2/`, and its `binary` entry
+Python adapters put on `sys.path`; for coverage that is `coverage_cp312-7.16.2/` on Python 3.12 and
+`coverage_cp313-7.16.2/` on Python 3.13, and its `binary` entry
 `coverage/__init__.py` is looked up inside the verified tree.
 `format = "conda"` marks a conda v2 artifact. The gate verifies the pinned archive SHA-256 before
 opening the ZIP with Python's `zipfile`. The ZIP must contain exactly three regular members:
@@ -1214,6 +1217,12 @@ Notes:
 * A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
   with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets), and standalone `{workers}` expands to the gate's worker count.
   Test-cost confirmation can re-run a single pytest node ID with the suite's configured xdist options.
+  `coverage = "line"` (the default) or `coverage = "branch"` chooses what the dependent `python_crap`
+  check scores; any other value is a configuration error. Line mode runs coverage's sysmon core;
+  branch mode runs its C tracer and also measures branches. Branch mode refuses two cases: coverage
+  fails the suite when it cannot import its C tracer, and the CRAP check fails when the combined
+  data has no arcs. The tests and CRAP measurements report `coverage_mode`. See
+  [Python CRAP](docs/checks/python_crap.md) for the formula.
   Pytest's base temporary directory is `pytest-basetemp` in the check's data directory, and a `--basetemp` given before the first `--` in `run` is kept unchanged.
   Coverage includes local pytest-xdist workers: each worker measures itself with the pinned coverage
   package and saves `.coverage.WORKER_ID` in the data directory. A worker that finds another
@@ -1393,7 +1402,8 @@ supported. See the [baseline format and recording rules](docs/SCHEMA.md#recordin
 ## Pinned tools and this repository
 
 `tools.lock.toml` in the gate repository pins the external check tools: jscpd 5.4.1,
-ruff 0.17.0, coverage 7.16.2, shfmt 3.14.1, betterleaks 1.10.1, mypy 1.18.2 (with mypy_extensions,
+ruff 0.17.0, coverage 7.16.2 (one Linux x86_64 wheel with the C tracer per supported Python:
+`coverage_cp312` and `coverage_cp313`), shfmt 3.14.1, betterleaks 1.10.1, mypy 1.18.2 (with mypy_extensions,
 pathspec and typing_extensions), and pytest 9.0.2 (with iniconfig, packaging, pluggy, pygments,
 pytest_xdist and execnet for the gate's own test suite), including the archive URL, SHA-256,
 payload SHA-256, archive format and binary path.

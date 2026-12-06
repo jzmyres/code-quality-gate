@@ -123,6 +123,7 @@ tests_pattern = "^Ran (\\d+) tests? in"   # required; one capture group
 skipped_pattern = "skipped=(\\d+)"        # optional; one capture group
 budget_seconds = 900          # optional
 reasons.budget_seconds = "allow up to 15 minutes for the configured command"
+coverage = "line"             # optional; "line" (default) or "branch"
 
 [checks.legacy-tests]
 adapter = "elisp_tests"
@@ -425,6 +426,12 @@ format = "tar"                  # optional; tar or wheel
 missing, non-string or non-hexadecimal `payload_sha256`. `sha256` is the
 SHA-256 of the downloaded archive; `payload_sha256` is the digest of the
 installed tree, computed from a fresh install of that archive.
+
+Coverage is pinned once per supported interpreter as `coverage_cp312` and
+`coverage_cp313`, each a Linux x86_64 platform wheel that contains coverage's
+C tracer. The Python adapters use `coverage_cp{major}{minor}` for the running
+interpreter and refuse any other interpreter as `unsupported`, naming the
+running version and the pinned names.
 
 ### Payload digest encoding
 
@@ -980,7 +987,8 @@ report fields for `python_tests` and `elisp_tests`. Both adapters translate nati
 passed, failed, skipped, errored or not run and retain the native outcome for reporting. Zero
 executed tests, including an entirely skipped suite, fail with
 `no test executed: N ran, M skipped; zero tests is not a pass`. A nonzero Python command exit is
-included when applicable. The executed count is in `measurement`. Verification reports the executed
+included when applicable. The executed count is in `measurement`; a `python_tests` measurement and
+the measurement of a `python_crap` check that requires it also carry `coverage_mode` (`line` or `branch`). Verification reports the executed
 and skipped counts as `tests:ID:executed` and `tests:ID:skipped`. Each of those findings carries
 the original `ran` and `skipped` counts in its `measurement`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
@@ -1242,7 +1250,14 @@ measurement's reason in the diagnostic. Python supplies `no coverage statements 
 Emacs Lisp supplies `no Edebug stop point in this definition`, and Bash supplies
 `no Bash traceable statements`.
 
-Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`.
+Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`;
+in branch mode they also carry `branches` and `covered_branches`, and `coverage` is the smaller of
+statement and branch coverage. The metric version is `python-lines/1` in line mode and
+`python-lines-branches/1` in branch mode.
+Branch mode has two refusals. Branch collection runs on coverage's C tracer, and the pinned
+coverage exits nonzero with `can't import CTracer` when the tracer is missing, so the suite fails
+instead of falling back to the pure-Python tracer. Branch scoring of combined data with no arcs
+is a CRAP error naming the dataset.
 Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), `points` (Edebug
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.
 Shell CRAP findings carry `measurement` with `cc`, `statements` and `executed`.
@@ -1253,9 +1268,10 @@ All three checks retain the numeric `measurement.functions` count and add
 `measurement.function_measurements`, an array with one row per scored subject, including
 subjects within threshold. Each row includes `subject`, `path`, one-based inclusive
 `start_line` and `end_line`, the unrounded CRAP `value` and the language's `measurement` counts
-with `coverage` as the fraction of points executed. Python and shell include scored module
-subjects, and Python also includes scored lambda subjects. A partially completed check can
-report scored rows alongside its failure reason.
+with `coverage` as the fraction of points executed; for Python in branch mode, `coverage` also
+counts untaken branches, as the smaller of statement and branch coverage. Python and shell include
+scored module subjects, and Python also includes scored lambda subjects. A partially completed check can
+report scored rows alongside its failure reason; a partial Python report carries `coverage_mode` too.
 Python and Emacs Lisp CRAP rows include a boolean `public` flag in complete and partial reports.
 Python uses its leading-underscore rule on each dot-separated name component, preserving
 double-underscore special names. Emacs Lisp treats names containing `--` as private.
@@ -1774,7 +1790,7 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
 * Debt result: `schema = 1`.
 * Repository map: `schema = "repo-map/1"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
-  `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
+  `jscpd-clone-occurrences/1`, `python-lines/1`, `python-lines-branches/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,
   `inventory/1`, `hygiene/1`, `module-graph/4`.
 
@@ -1783,8 +1799,7 @@ of the version-2 contract:
 
 * mandatory tier 3 for every module;
 * a separate `[[waiver]]` table;
-* MCP and SARIF result surfaces before a consumer exists;
-* the `python-lines-branches/1` metric (line coverage only is version 2).
+* MCP and SARIF result surfaces before a consumer exists.
 
 The plans remain as design history. Use this document when implementing or
 consuming the gate.

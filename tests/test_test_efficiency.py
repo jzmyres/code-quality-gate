@@ -382,7 +382,7 @@ class TestEvidenceTests(FixtureCase):
         argv = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
         self.write_config(python_policy(argv, skipped_pattern=r"skipped=(\d+)"))
         check = self.gate_rows("tests")
-        self.assertEqual(check["measurement"], {"tests": 3})
+        self.assertEqual(check["measurement"], {"tests": 3, "coverage_mode": "line"})
         self.assertEqual(len(report_rows(check, "test_results")), 5)
         self.clear_work_logs()
         argv = [sys.executable, "-c", "print('Ran 5 tests in 1s')"]

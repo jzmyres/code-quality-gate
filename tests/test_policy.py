@@ -589,6 +589,21 @@ allowed_dependencies = []
             "allowed keys",
         )
 
+    def test_unknown_coverage_mode_is_a_configuration_error(self) -> None:
+        for value, shown in (('"arcs"', "'arcs'"), ("true", "True")):
+            with self.subTest(value=value):
+                self.config_error(
+                    BASE_CONFIG
+                    + '\n[checks.tests]\nadapter = "python_tests"\ntier = 1\n'
+                    'enforcement = "enforced"\n'
+                    'run = ["{python}", "-m", "unittest", "discover"]\n'
+                    "tests_pattern = 'Ran (\\d+) tests'\n"
+                    f"coverage = {value}\n",
+                    "checks.tests.coverage",
+                    shown,
+                    "'line' or 'branch'",
+                )
+
     def test_python_tests_needs_a_tests_pattern(self) -> None:
         self.config_error(
             BASE_CONFIG

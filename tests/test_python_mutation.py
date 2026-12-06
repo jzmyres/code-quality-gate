@@ -33,6 +33,7 @@ from support_mutation import MutationCase, mutation_config
 
 from quality_gate import adapters, module_graph, mutation, python_lang, shape
 from quality_gate import mutation as engine
+from quality_gate.coverage_tool import coverage_tool_name
 from quality_gate.files import DiffBase
 from quality_gate.languages import FunctionShape, Mutation
 from quality_gate.policy import ClassDef
@@ -1194,12 +1195,12 @@ class IsolationTests(MutationCase):
         self, tools_dir: Path, cache_option: str | None = None,
     ) -> None:
         gate = self.fixture_gate()
-        installation = tools_dir / "coverage-1.0"
+        installation = tools_dir / f"{coverage_tool_name()}-1.0"
         module = installation / "coverage" / "__init__.py"
         module.parent.mkdir(parents=True)
         module.write_text("VERSION = 'fixture'\n", encoding="utf-8")
-        self.set_tool_version("coverage", "1.0")
-        self.set_tool_payload("coverage", self.payload_digest(installation))
+        self.set_tool_version(coverage_tool_name(), "1.0")
+        self.set_tool_payload(coverage_tool_name(), self.payload_digest(installation))
 
         self.base_commit()
         self.commit({

@@ -150,6 +150,7 @@ class AdapterDescriptor:
     selects_spec_classes: bool = False
     missing_test_cpu_reason: str | None = None
     file_local: bool = False
+    metric_version: Callable[[CheckDef], str] | None = None
 
     @property
     def needs_suite_evidence(self) -> bool:
@@ -189,6 +190,12 @@ class AdapterDescriptor:
                 if descriptor.provides_suite_coverage:
                     dependencies.append(check.id)
         return tuple(dependencies)
+
+    def resolve_metric_version(self, default: str, required: CheckDef | None) -> str:
+        """Return the metric version the adapter derives from its required check, else DEFAULT."""
+        if self.metric_version is None or required is None:
+            return default
+        return self.metric_version(required)
 
 
 @runtime_checkable
@@ -338,6 +345,8 @@ class _CoverageDetails(TypedDict, total=False):
     """Additional coverage observations supplied by a language driver."""
 
     excluded_lines: list[int] | tuple[int, ...]
+    branches: int
+    covered_branches: int
 
 
 @dataclass(frozen=True)

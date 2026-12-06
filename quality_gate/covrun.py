@@ -21,6 +21,7 @@ for the same reason.
 """
 from __future__ import annotations
 
+import configparser
 from dataclasses import dataclass
 import importlib.util
 import json
@@ -37,6 +38,7 @@ sys.dont_write_bytecode = True
 _NOTHING_RUNS = (
     "nothing from this install runs; run 'python3 -I qg.py tools fetch'"
 )
+_CORES = {False: "sysmon", True: "ctrace"}
 
 
 def _fail(message: str) -> int:
@@ -94,10 +96,25 @@ def _remove_overrides() -> None:
             del os.environ[name]
 
 
+def _core(config_file: Path) -> str:
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(config_file.read_text(encoding="utf-8"))
+        return _CORES[parser.getboolean("run", "branch")]
+    except (OSError, UnicodeDecodeError, configparser.Error, ValueError) as error:
+        raise ValueError(
+            f"coverage configuration {config_file}: expected a [run] branch boolean, got {error}"
+        ) from error
+
+
 def _program(command: list[str]) -> str:
-    if command[0] == "-m":
-        return " ".join(command[:2])
-    return command[0]
+    end = 2 if command[0] == "-m" else 1
+    head = command[:end]
+    if len(head) < end or head[-1].startswith("-"):
+        raise ValueError(
+            f"expected a script or '-m MODULE' as the Python command, got {head[-1]!r}"
+        )
+    return " ".join(head)
 
 
 def _register(registry: Path, dataset: str, program: str) -> None:
@@ -160,7 +177,7 @@ def _run_dataset(
 
 def _prepared(
     argv: list[str],
-) -> tuple[Path, Path, Path, Path, Path, list[str]]:
+) -> tuple[Path, Path, Path, Path, Path, list[str], str]:
     data_dir = Path(argv[1])
     source_root = Path(argv[2])
     coverage_dir = Path(argv[3])
@@ -169,6 +186,7 @@ def _prepared(
     config_file = Path(argv[6])
     registry = Path(argv[7])
     command = argv[8:]
+    _program(command)
     if not coverage_dir.is_dir():
         raise ValueError(
             f"coverage is not installed at {coverage_dir}; "
@@ -180,14 +198,14 @@ def _prepared(
             f"coverage configuration is missing at {config_file}; "
             "the python_tests adapter creates it"
         )
-    return data_dir, source_root, coverage_dir, config_file, registry, command
+    return data_dir, source_root, coverage_dir, config_file, registry, command, _core(config_file)
 
 
 def _run(argv: list[str]) -> int | None:
     """Run coverage with the gate-owned metric settings.
 
-    The metric measures lines only. The consumer's configuration cannot
-    add branch measurement or omit rules.
+    Line mode runs on the sysmon core and branch mode on the C tracer. The
+    consumer's configuration cannot change the mode or add omit rules.
     """
     if len(argv) < 9:
         return _usage()
@@ -200,12 +218,13 @@ def _run(argv: list[str]) -> int | None:
             config_file,
             registry,
             command,
+            core,
         ) = _prepared(argv)
     except ValueError as error:
         return _fail(str(error))
 
     sys.path.insert(0, str(coverage_dir))
-    os.environ["COVERAGE_CORE"] = "sysmon"
+    os.environ["COVERAGE_CORE"] = core
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
     entry = _coverage_main(coverage_dir)

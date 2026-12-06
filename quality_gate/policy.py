@@ -427,6 +427,10 @@ class PolicyAdapter(Protocol):
         """Resolve this check's required predecessors from the validated earlier entries."""
         ...
 
+    def resolve_metric_version(self, default: str, required: CheckDef | None) -> str:
+        """Resolve this check's metric version from its parsed default and its validated required check."""
+        ...
+
 
 class _CandidatePolicyAdapter(Protocol):
     @property
@@ -1260,7 +1264,9 @@ def _complete_check(
     required = descriptor.required_checks(parts.requires, list(checks.values()))
     return replace(
         check,
-        metric_version=check.metric_version or parts.metric_version,
+        metric_version=check.metric_version or descriptor.resolve_metric_version(
+            parts.metric_version, checks.get(parts.requires) if parts.requires is not None else None,
+        ),
         evidence=parts.evidence,
         spec=parts.spec,
         threshold=parts.threshold,

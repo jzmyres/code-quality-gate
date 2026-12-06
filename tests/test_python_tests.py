@@ -46,6 +46,7 @@ from support_python_tests import tests_config
 from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, test_results
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult, CoverageEvidence
+from quality_gate.payload import payload_digest
 from quality_gate.resources import Sampler
 
 __all__ = ()
@@ -68,7 +69,8 @@ def assert_tests_pass(
     case.assertEqual(result.returncode, 0, output(result))
     check = case.check_by_id(document, "tests")
     case.assertEqual(check["outcome"], "pass")
-    case.assertEqual(check["measurement"], {"tests": expected})
+    mode = {"coverage_mode": "line"} if check["adapter"] == "python_tests" else {}
+    case.assertEqual(check["measurement"], {"tests": expected, **mode})
     return check
 
 
@@ -212,7 +214,7 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail")
         self.assertIn(str(paths[0]), report_text(check, "reason"))
         self.assertIn(os.strerror(errno.EISDIR), report_text(check, "reason"))
-        self.assertEqual(check["measurement"], {"tests": 1})
+        self.assertEqual(check["measurement"], {"tests": 1, "coverage_mode": "line"})
         self.assertIn("test_resources", check)
         self.assertIn("check: tests: failed (1 tests", result.stderr)
 
@@ -403,7 +405,7 @@ class PythonTestsTests(FixtureCase):
             "no test executed: 1 ran, 1 skipped",
             "zero tests is not a pass",
         )
-        self.assertEqual(check["measurement"], {"tests": 0})
+        self.assertEqual(check["measurement"], {"tests": 0, "coverage_mode": "line"})
 
     def test_ambiguous_test_summary_is_unsupported(self) -> None:
         self.add_file(
@@ -522,7 +524,7 @@ class PackageOrigin(unittest.TestCase):
             ("test_failures.Sample.test_one", "failure", "first failure"),
             ("test_failures.Sample.test_two", "failure", "second failure"),
         )
-        self.assertEqual(check["measurement"], {"tests": 2})
+        self.assertEqual(check["measurement"], {"tests": 2, "coverage_mode": "line"})
 
     def test_workers_token_expands_to_the_worker_count(self) -> None:
         recorded_path = self.base / "workers.json"
@@ -647,7 +649,7 @@ class PackageOrigin(unittest.TestCase):
             "command exited 1 and no test executed: 1 ran, 1 skipped",
             "zero tests is not a pass",
         )
-        self.assertEqual(check["measurement"], {"tests": 0})
+        self.assertEqual(check["measurement"], {"tests": 0, "coverage_mode": "line"})
 
     def test_timeout_reports_budget(self) -> None:
         self.write_config(tests_config(budget=1))
@@ -739,7 +741,7 @@ class PackageOrigin(unittest.TestCase):
         destination = tools / source.name
         shutil.copytree(source, destination, symlinks=True)
         self.fixture_gate()
-        self.set_tool_payload("coverage", self.payload_digest(destination))
+        self.set_tool_payload(coverage_tool.coverage_tool_name(), self.payload_digest(destination))
         self.add_test(
             "test_sample",
             "    def test_one(self):\n        self.assertTrue(True)\n",
@@ -796,7 +798,7 @@ class AuthorizedCoverageTests(FixtureCase):
             "authorized\n", encoding="utf-8"
         )
         payload = self.payload_digest(destination)
-        pinned = gate_tools.load_tools(GATE / "tools.lock.toml")["coverage"]
+        pinned = gate_tools.load_tools(GATE / "tools.lock.toml")[coverage_tool.coverage_tool_name()]
         self.assertNotEqual(payload, pinned.payload_sha256)
         changed = lock.replace(
             f'payload_sha256 = "{pinned.payload_sha256}"',
@@ -834,8 +836,7 @@ class CovrunTests(unittest.TestCase):
                         "0" * 64,
                         str(Path(temporary) / "config"),
                         str(Path(temporary) / "registry"),
-                        "-c",
-                        "pass",
+                        "prog.py",
                     ]
                 )
             self.assertEqual(code, 2)
@@ -866,10 +867,10 @@ class CovrunTests(unittest.TestCase):
         self.source_root.mkdir()
         self.coverage_dir = coverage_tool._coverage_installation()
         self.coverage = gate_tools.load_tools(GATE / "tools.lock.toml")[
-            "coverage"
+            coverage_tool.coverage_tool_name()
         ]
         self.config_file = coverage_tool.write_coverage_config(
-            self.data_dir, self.source_root
+            self.data_dir, self.source_root, coverage_tool.CoverageMode.LINE
         )
         self.registry = coverage_tool.registry_dir(self.data_dir)
         self.runner = GATE / "quality_gate" / "covrun.py"
@@ -935,8 +936,82 @@ class CovrunTests(unittest.TestCase):
         coverage_tool.combine_coverage(
             self.data_dir,
             self.base / "combined" / ".coverage",
-            coverage_tool.coverage_config_text(self.source_root),
+            coverage_tool.coverage_config_text(self.source_root, coverage_tool.CoverageMode.LINE),
         )
+
+    def test_branch_mode_uses_the_c_tracer_and_records_arcs(self) -> None:
+        self.config_file = coverage_tool.write_coverage_config(
+            self.data_dir, self.source_root, coverage_tool.CoverageMode.BRANCH,
+        )
+        script = self.script(
+            "choice.py",
+            "import sys\nflag = len(sys.argv) > 1\nif flag:\n    flag = False\nprint(flag)\n",
+        )
+        result = self.run_program(str(script))
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertNotIn("no-ctracer", result.stderr)
+        self.assertNotIn("CTracer", result.stderr)
+        combined = self.base / "combined" / ".coverage"
+        coverage_tool.combine_coverage(
+            self.data_dir, combined,
+            coverage_tool.coverage_config_text(self.source_root, coverage_tool.CoverageMode.BRANCH),
+        )
+        recorded = coverage_tool.import_coverage().CoverageData(str(combined))
+        recorded.read()
+        self.assertTrue(recorded.has_arcs())
+        self.assertIn((3, 5), recorded.arcs(str(script)) or [])
+
+    def test_a_command_whose_program_is_an_option_is_refused(self) -> None:
+        script = str(self.script("prog.py", "print('ran')\n"))
+        cases = (
+            (["--timid", script], "--timid"),
+            (["-p", script], "-p"),
+            (["--branch", script], "--branch"),
+            (["-m", "--timid", "unittest"], "--timid"),
+            (["-m"], "-m"),
+        )
+        for command, offending in cases:
+            with self.subTest(command=command):
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    code = covrun._run(
+                        [
+                            "covrun.py", str(self.data_dir), str(self.source_root),
+                            *self.prefix_arguments(self.coverage_dir), *command,
+                        ]
+                    )
+                self.assertEqual(code, 2)
+                self.assertIn(f"got {offending!r}", stderr.getvalue())
+                self.assertIn("expected a script or '-m MODULE'", stderr.getvalue())
+                self.assertFalse(self.registry.exists())
+
+    def test_an_option_after_the_module_goes_to_the_module(self) -> None:
+        result = self.run_program("-m", "unittest", "--timid", cwd=self.source_root)
+        self.assertNotIn("expected a script or '-m MODULE'", result.stderr)
+        self.assertIn("unrecognized arguments: --timid", result.stderr)
+        self.assertTrue(self.registry.exists())
+
+    def test_branch_mode_without_the_c_tracer_is_refused(self) -> None:
+        destination = copy_tree_writable(self.coverage_dir, self.base / "no-ctracer" / self.coverage_dir.name)
+        tracers = list((destination / "coverage").glob("tracer.cpython-*.so"))
+        self.assertEqual(len(tracers), 1, tracers)
+        tracers[0].unlink()
+        self.config_file = coverage_tool.write_coverage_config(
+            self.data_dir, self.source_root, coverage_tool.CoverageMode.BRANCH,
+        )
+        sentinel = self.base / "ran"
+        script = self.script("probe.py", f"open({str(sentinel)!r}, 'w').write('ran\\n')\n")
+        result = subprocess.run(
+            [
+                sys.executable, "-I", str(self.runner), str(self.data_dir), str(self.source_root),
+                str(destination), self.coverage.version, payload_digest(destination),
+                str(self.config_file), str(self.registry), str(script),
+            ],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0, output(result))
+        self.assertIn("can't import CTracer", result.stderr)
+        self.assertNotIn("no-ctracer", result.stderr)
+        self.assertFalse(sentinel.exists())
 
     def test_program_imports_its_own_quality_gate_package(self) -> None:
         package = self.source_root / "quality_gate"
@@ -1171,7 +1246,7 @@ class CoverageRegistryTests(unittest.TestCase):
         self.addCleanup(self._temporary.cleanup)
         self.data_dir = Path(self._temporary.name) / "data"
         self.data_dir.mkdir()
-        coverage_tool.write_coverage_config(self.data_dir, self.data_dir)
+        coverage_tool.write_coverage_config(self.data_dir, self.data_dir, coverage_tool.CoverageMode.LINE)
         self.registry = coverage_tool.registry_dir(self.data_dir)
         self.registry.mkdir()
 
@@ -1194,7 +1269,7 @@ class CoverageRegistryTests(unittest.TestCase):
         coverage_tool.combine_coverage(
             self.data_dir,
             self.data_dir / "combined" / ".coverage",
-            coverage_tool.coverage_config_text(self.data_dir),
+            coverage_tool.coverage_config_text(self.data_dir, coverage_tool.CoverageMode.LINE),
         )
 
     def test_no_registration_is_unsupported(self) -> None:
@@ -1289,6 +1364,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             skipped_pattern=skipped_pattern,
             skipped_pattern_re=re.compile(skipped_pattern, re.MULTILINE),
             budget_seconds=600,
+            coverage=coverage_tool.CoverageMode.LINE,
         )
         self.check = policy.CheckDef(
             id="tests",
@@ -1562,11 +1638,11 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
     def test_missing_or_unreadable_coverage_configuration_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             data_dir = Path(temporary)
-            settings = coverage_tool.coverage_config_text(data_dir)
+            settings = coverage_tool.coverage_config_text(data_dir, coverage_tool.CoverageMode.LINE)
             missing = coverage_tool.coverage_config_problem(data_dir, settings)
             self.assertIn("coverage.ini", missing)
             self.assertIn("cannot be read", missing)
-            coverage_tool.write_coverage_config(data_dir, data_dir)
+            coverage_tool.write_coverage_config(data_dir, data_dir, coverage_tool.CoverageMode.LINE)
             with mock.patch.object(coverage_tool.os, "open", side_effect=PermissionError("denied")):
                 unreadable = coverage_tool.coverage_config_problem(data_dir, settings)
             self.assertIn("coverage.ini", unreadable)
@@ -1633,7 +1709,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertTrue(data_dir.is_dir())
         self.assertEqual(data_dir, evidence_dir / "data")
         self.assertEqual(python_prefix, ["prefix"])
-        prefix.assert_called_once_with(Path("/repo"), data_dir)
+        prefix.assert_called_once_with(Path("/repo"), data_dir, "line")
 
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
@@ -1804,7 +1880,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         evidence_dir = Path(temporary.name)
         data_dir = evidence_dir / "data"
         data_dir.mkdir()
-        coverage_tool.write_coverage_config(data_dir, data_dir)
+        coverage_tool.write_coverage_config(data_dir, data_dir, coverage_tool.CoverageMode.LINE)
         with mock.patch.object(python_tests, "combine_coverage", return_value=None):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
@@ -1819,7 +1895,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         assert isinstance(coverage, CoverageEvidence)
         self.assertEqual(coverage.configuration, data_dir / "coverage.ini")
         self.assertEqual(
-            coverage.settings, coverage_tool.coverage_config_text(data_dir)
+            coverage.settings, coverage_tool.coverage_config_text(data_dir, coverage_tool.CoverageMode.LINE)
         )
 
 
@@ -1840,6 +1916,7 @@ class TestSummaryTests(unittest.TestCase):
                 else None
             ),
             budget_seconds=600,
+            coverage=coverage_tool.CoverageMode.LINE,
         )
 
     def summarize(

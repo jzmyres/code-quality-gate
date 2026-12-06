@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import io
 import json
+import re
 import sys
 import tempfile
 import tokenize
@@ -70,6 +71,7 @@ from quality_gate import (
     worklist,
 )
 from quality_gate.adapter_core import occurrence_spec
+from quality_gate.coverage_tool import CoverageMode
 from quality_gate.adapters import _evaluate, _load_baseline, load_config
 from quality_gate.runner import Diagnostics, RunResult
 
@@ -469,7 +471,10 @@ requires = "python-suite"
 
             return SimpleNamespace(
                 load=lambda: None, analysis2=analyse,
-                get_data=lambda: SimpleNamespace(lines=lambda _filename: [1, 2, 3, 4]),
+                get_data=lambda: SimpleNamespace(
+                    lines=lambda _filename: [1, 2, 3, 4],
+                    measured_files=lambda: [str(self.repo / "measured.py")],
+                ),
             )
 
         return SimpleNamespace(Coverage=coverage, CoverageException=RuntimeError)
@@ -479,6 +484,7 @@ requires = "python-suite"
         with (
             mock.patch.object(python_crap, "import_coverage", return_value=self.coverage_double(analyses)),
             mock.patch.object(python_crap, "coverage_config_data", side_effect=lambda settings, _: settings),
+            mock.patch.object(python_crap, "coverage_mode", return_value="line"),
         ):
             yield
 
@@ -1058,6 +1064,23 @@ class CheckDependencyTests(unittest.TestCase):
             ),
             ("unit", "acceptance", "crap"),
         )
+
+    def test_metric_version_follows_the_required_suite_coverage_mode(self) -> None:
+        descriptor = adapters.adapter_for("python_crap")
+        assert descriptor is not None
+        for mode, expected in (
+            (CoverageMode.LINE, "python-lines/1"), (CoverageMode.BRANCH, "python-lines-branches/1"),
+        ):
+            with self.subTest(mode=mode):
+                spec = python_tests._PythonTestsSpec(
+                    run=(), tests_pattern="Ran", tests_pattern_re=re.compile("Ran"),
+                    skipped_pattern=None, skipped_pattern_re=None, budget_seconds=1, coverage=mode,
+                )
+                suite = fixture_check("unit", "python_tests", spec)
+                self.assertEqual(descriptor.resolve_metric_version("parsed/1", suite), expected)
+                without_hook = self.descriptor(requires_tests=False)
+                self.assertEqual(without_hook.resolve_metric_version("parsed/1", suite), "parsed/1")
+        self.assertEqual(descriptor.resolve_metric_version("parsed/1", None), "parsed/1")
 
     def test_required_checks_without_tests_keeps_its_own_requires(self) -> None:
         descriptor = self.descriptor(requires_tests=False)

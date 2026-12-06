@@ -406,7 +406,7 @@ class ShardsTests(unittest.TestCase):
         self, name: str, command: list[str], invocations: int,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, list[int]]]:
         data_dir = self.temporary / name
-        prefix = python_tests._coverage_prefix(self.root, data_dir)
+        prefix = python_tests._coverage_prefix(self.root, data_dir, coverage_tool.CoverageMode.LINE)
         if command[0] == str(self.script):
             command = [*command, "--python-prefix", json.dumps(prefix)]
         result = subprocess.run(
@@ -415,7 +415,10 @@ class ShardsTests(unittest.TestCase):
         )
         self.assertEqual(len(coverage_tool._registered_datasets(data_dir)), invocations)
         combined = data_dir / "combined" / ".coverage"
-        coverage_tool.combine_coverage(data_dir, combined, coverage_tool.coverage_config_text(self.root))
+        coverage_tool.combine_coverage(
+            data_dir, combined,
+            coverage_tool.coverage_config_text(self.root, coverage_tool.CoverageMode.LINE),
+        )
         manifest = coverage_tool.import_coverage().CoverageData(str(combined))
         manifest.read()
         lines = {

@@ -396,7 +396,9 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                     result, document = self._preflight()
                 self.assertIn("preflight", document, output(result))
                 tests = self.check_by_id(document, "tests")
-                self.assertEqual(tests.get("measurement"), {"tests": 2}, output(result))
+                self.assertEqual(
+                    tests.get("measurement"), {"tests": 2, "coverage_mode": "line"}, output(result),
+                )
                 self.assertEqual(report_value(document, "preflight", "selected"), [])
                 rows = report_rows(document, "preflight", "widened")
                 widened, = [row for row in rows if row["id"] == "tests"]

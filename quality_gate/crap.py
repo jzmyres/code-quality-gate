@@ -32,6 +32,8 @@ _CC_FIELD = "cc"
 EXCLUDED_LINES: Final = "excluded_lines"
 POINTS = "points"
 HITS = "hits"
+BRANCHES: Final = "branches"
+COVERED_BRANCHES: Final = "covered_branches"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -120,6 +122,8 @@ class _FunctionCoverage(TypedDict, total=False):
     executed: int
     points: int
     hits: int
+    branches: int
+    covered_branches: int
     coverage: float
 
 
@@ -161,7 +165,10 @@ def partial_report(
 
 def _is_function_coverage[Value](counts: Mapping[str, Value]) -> TypeGuard[_FunctionCoverage]:
     excluded = counts.get(EXCLUDED_LINES, ())
-    numbers = (counts.get(key, 0) for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS))
+    numbers = (
+        counts.get(key, 0)
+        for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS, BRANCHES, COVERED_BRANCHES)
+    )
     return (
         isinstance(excluded, (list, tuple))
         and all(isinstance(value, int) for value in chain(excluded, numbers))
@@ -178,12 +185,21 @@ def _function_row(finding: Finding) -> _FunctionReport:
     assert _is_function_coverage(counts)
     location = finding.locations[0]
     coverage = counts.copy()
-    coverage["coverage"] = hits / points
+    coverage["coverage"] = _scored_coverage(hits, points, counts)
     return _FunctionReport(
         subject=finding.subject, value=finding.value,
         path=location.path, start_line=location.start_line, end_line=location.end_line,
         measurement=coverage,
     )
+
+
+def _scored_coverage[Value](hits: int, points: int, counts: Mapping[str, Value]) -> float:
+    """The smaller of statement coverage and, when the span has branches, branch coverage."""
+    statement = hits / points
+    branches = counts.get(BRANCHES, 0)
+    covered = counts.get(COVERED_BRANCHES, 0)
+    assert isinstance(branches, int) and isinstance(covered, int)
+    return min(statement, covered / branches) if branches else statement
 
 
 def _location(record: adapter_core.Measurement) -> str:
@@ -211,7 +227,7 @@ def score(records: list[adapter_core.Measurement]) -> Scores:
 
 
 def _finding(record: adapter_core.Measurement, location: str) -> Finding:
-    coverage = record.hits / record.points
+    coverage = _scored_coverage(record.hits, record.points, record.extra_fields)
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     return Finding(
         record.identity, value, location,

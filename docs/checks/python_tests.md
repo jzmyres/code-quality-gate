@@ -67,7 +67,7 @@ expands in place to a prefix that starts the current interpreter under coverage:
 `covrun.py`, a fresh data directory, the source root, the pinned coverage install, that install's
 version and payload digest from the effective tool lock, the gate-owned coverage configuration path,
 and the registry directory. The adapter writes and every child uses one
-gate-owned coverage configuration (line mode, `branch = False`, `sigterm = true`, `source` the
+gate-owned coverage configuration (`branch` from the check's `coverage` key, `sigterm = true`, `source` the
 repository root, `exclude_lines` exactly `#[ \t]*pragma:[ \t]*no cover`) for collection,
 combination and analysis. Coverage matches that expression against the whole source text, so the
 pattern's whitespace never crosses a line break; because the match is not limited to Python
@@ -81,8 +81,12 @@ the pinned coverage parser and the analysis parser; building the settings text n
 Repository `.coveragerc`, `setup.cfg`, `tox.ini` and
 `pyproject.toml` configuration is ignored, and every `COVERAGE_*` environment variable other than
 `COVERAGE_CORE` is removed before the test command and by `covrun.py`. The prefix runs `coverage run --data-file=DATA_DIR/.coverage.ID
---source=ROOT --rcfile=GATE_CONFIG` with `COVERAGE_CORE=sysmon` on the rest of the arguments, so
-`run` can name a script or `-m MODULE`; each invocation gets its own data file. `covrun.py` verifies
+--source=ROOT --rcfile=GATE_CONFIG` with `COVERAGE_CORE` set from that configuration's mode on the rest of the arguments, so
+`run` can name a script or `-m MODULE`; each invocation gets its own data file. In `coverage run`, `-m` is a flag
+and option parsing stops at the first positional argument, the program. `covrun.py` refuses a command
+unless it is an optional `-m` followed by a program name that does not start with `-`, naming the
+offending element and the expected form, so no coverage option such as `--timid` can reach coverage's
+own parser, while `-m unittest --timid` passes `--timid` to unittest. `covrun.py` verifies
 the install against that version and payload digest with the same encoding `tools.py` uses, loading
 the shared verifier by path, so it starts no extra interpreter and adds no gate package or gate
 repository path to the measured program's imports. Two tests hold that invariant: one runs the
@@ -90,6 +94,17 @@ runner with a measured script that reports every `quality_gate` module in its `s
 one parses `covrun.py` for a `quality_gate` import. With `--policy-from`, the version and payload
 digest are the authorized effective lock's, so the parent and the coverage runner agree on an
 authorized coverage upgrade.
+
+`coverage = "line" | "branch"` chooses the mode; it defaults to `"line"`, and any other value is a
+configuration error naming the key, the value and the two allowed values. The mode chooses the
+tracer and nothing is read back from coverage: line mode sets `COVERAGE_CORE=sysmon`, branch mode
+sets `COVERAGE_CORE=ctrace`. Python 3.12's `sys.monitoring` cannot measure branches, so branch
+mode needs coverage's C tracer, which coverage refuses to start without; the pure-Python tracer is
+never used. The tool lock therefore pins coverage's Linux x86_64 platform wheels, which contain the
+C tracer, once per supported interpreter: `coverage_cp312` and `coverage_cp313`. The gate uses the
+pin named for the running interpreter, `coverage_cp{major}{minor}`; on any other interpreter the
+check is `unsupported` and names the running version and the pinned names. The measurement carries
+`coverage_mode`.
 
 When `run` starts with `{python}` immediately followed by this gate installation's
 `test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh

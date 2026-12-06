@@ -83,7 +83,9 @@ with the reason `no coverage statements in the measured span`.
 
 Python, Emacs Lisp and shell supply per-subject identities, source spans, complexity, measurable
 points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings.
-Coverage is points hit divided by measurable points, and CRAP is
+Coverage is points hit divided by measurable points. When the measurement also carries `branches`
+(branch exits in the span) and `covered_branches` (exits taken), coverage is the smaller of that
+fraction and `covered_branches / branches`; a span without branches uses the statement fraction. CRAP is
 `CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
 reason. The adapter registry supplies the generic finding and location constructors.
 Findings go through the generic
@@ -92,7 +94,19 @@ decimal, comparisons do not. An untested CC-3 function has value `3^2 * 1^3 + 3 
 
 Each finding carries `measurement`: `cc`, `statements`, `executed` and `excluded_lines` (the lines
 excluded by `# pragma: no cover` inside the measured span). An added pragma is therefore visible in
-`check --json`. The metric version is `python-lines/1`.
+`check --json`. When the required `python_tests` check sets `coverage = "branch"`, each finding also
+carries `branches` and `covered_branches`, summed from coverage's per-line branch statistics over the
+span's statement lines, and CRAP uses the smaller of statement and branch coverage. The gate sets
+coverage's `report:partial_branches` to an empty list, so `# pragma: no branch` marks nothing as
+covered and branch scoring counts every branch. In line mode nothing changes. The check's
+`measurement` carries `coverage_mode`.
+
+The metric version follows the required suite's mode: `python-lines/1` for line and
+`python-lines-branches/1` for branch, so a baseline recorded in one mode is refused in the other.
+Loading the combined data refuses unusable evidence: data with no measured file (a missing, emptied or
+vanished file loads as empty) fails the check with an error naming the combined data file, and so does
+branch-mode data without arcs. A check that fails with partly scored functions still carries
+`coverage_mode` in its `measurement`.
 
 ## Policy
 

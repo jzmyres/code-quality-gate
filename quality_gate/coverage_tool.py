@@ -11,6 +11,7 @@ import errno
 import os
 import stat
 import sys
+from enum import StrEnum
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -23,6 +24,16 @@ from .tools import installed_tool
 COVERAGE_CONFIG_NAME = "coverage.ini"
 REGISTRY_NAME = "registry"
 PRAGMA_NO_COVER = r"#[ \t]*pragma:[ \t]*no cover"
+COVERAGE_TOOLS = ("coverage_cp312", "coverage_cp313")
+
+
+class CoverageMode(StrEnum):
+    """What the gate's coverage measures behind CRAP: statements only, or statements and branches."""
+
+    LINE = "line"
+    BRANCH = "branch"
+
+
 _COVERAGE_FILE_KINDS = {
     "d": "directory",
     "p": "FIFO",
@@ -33,7 +44,18 @@ _COVERAGE_FILE_KINDS = {
 }
 
 
-def coverage_config_text(root: Path) -> str:
+def coverage_tool_name(version: tuple[int, ...] = sys.version_info[:2]) -> str:
+    """The pinned coverage tool built for the interpreter VERSION, or UnsupportedError."""
+    name = f"coverage_cp{version[0]}{version[1]}"
+    if name not in COVERAGE_TOOLS:
+        raise UnsupportedError(
+            f"coverage: no pinned coverage tool for Python {version[0]}.{version[1]}; "
+            f"expected one of {', '.join(COVERAGE_TOOLS)}, got {name}"
+        )
+    return name
+
+
+def coverage_config_text(root: Path, mode: CoverageMode) -> str:
     """The one gate-owned coverage configuration for collection and analysis.
 
     Coverage splits at commas and line feeds, substitutes variables and
@@ -51,7 +73,7 @@ def coverage_config_text(root: Path) -> str:
             )
     return (
         "[run]\n"
-        "branch = False\n"
+        f"branch = {mode is CoverageMode.BRANCH}\n"
         "sigterm = true\n"
         f"source =\n    {source}\n"
         "[report]\n"
@@ -64,10 +86,21 @@ def _analysis_list(value: str) -> list[str]:
     return [line.strip() for line in value.splitlines() if line.strip()]
 
 
-def coverage_config_data(settings: str, data_file: Path) -> str:
-    """The canonical configuration as coverage's in-memory `:data:` value."""
+def _settings_parser(settings: str) -> configparser.ConfigParser:
     parser = configparser.ConfigParser(interpolation=None)
     parser.read_string(settings)
+    return parser
+
+
+def coverage_mode(settings: str) -> CoverageMode:
+    """The coverage mode that the gate-owned SETTINGS measure."""
+    branch = _settings_parser(settings).getboolean("run", "branch")
+    return CoverageMode.BRANCH if branch else CoverageMode.LINE
+
+
+def coverage_config_data(settings: str, data_file: Path) -> str:
+    """The canonical configuration as coverage's in-memory `:data:` value."""
+    parser = _settings_parser(settings)
     install = import_coverage()
     config = install.config.CoverageConfig()
     config.set_option("run:branch", parser.getboolean("run", "branch"))
@@ -81,6 +114,7 @@ def coverage_config_data(settings: str, data_file: Path) -> str:
         "report:exclude_lines",
         _analysis_list(parser.get("report", "exclude_lines")),
     )
+    config.set_option("report:partial_branches", [])
     config.post_process()
     serialized: str = config.serialize()
     return ":data:" + serialized
@@ -142,12 +176,12 @@ def coverage_config_problem(data_dir: Path, settings: str) -> str | None:
     return None
 
 
-def write_coverage_config(data_dir: Path, root: Path) -> Path:
-    """Write canonical line-coverage settings and return the settings used for analysis."""
+def write_coverage_config(data_dir: Path, root: Path, mode: CoverageMode) -> Path:
+    """Write the gate-owned settings for coverage MODE and return their path."""
     path = coverage_config_path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(coverage_config_text(root), encoding="utf-8")
+        path.write_text(coverage_config_text(root, mode), encoding="utf-8")
     except OSError as error:
         raise GateError(
             f"cannot write coverage configuration at {path}: {error}"
@@ -157,7 +191,7 @@ def write_coverage_config(data_dir: Path, root: Path) -> Path:
 
 def _coverage_installation() -> Path:
     """The pinned coverage install directory, or UnsupportedError naming fetch."""
-    _, directory = installed_tool("coverage")
+    _, directory = installed_tool(coverage_tool_name())
     return directory
 
 

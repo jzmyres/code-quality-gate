@@ -26,9 +26,11 @@ from .adapter_core import (
     suite_spec,
 )
 from .coverage_tool import (
+    CoverageMode,
     combine_coverage,
     coverage_config_path,
     coverage_config_text,
+    coverage_tool_name,
     registry_dir,
     write_coverage_config,
 )
@@ -65,6 +67,17 @@ class _PythonTestsSpec:
     skipped_pattern: str | None
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
+    coverage: CoverageMode
+
+
+def _coverage_mode(raw: RawTable, path: Path, full_key: str) -> CoverageMode:
+    mode = raw.get("coverage", CoverageMode.LINE)
+    if mode not in CoverageMode:
+        raise config_error(
+            path, f"{full_key}.coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
+        )
+    assert isinstance(mode, str)
+    return CoverageMode(mode)
 
 
 def _parse_spec(
@@ -100,12 +113,13 @@ def _parse_spec(
         skipped_pattern_text,
         skipped_pattern,
         budget,
+        _coverage_mode(raw, path, full_key),
     )
 
 
 def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
     """Build the coverage command before creating its support files."""
-    tool, installation = installed_tool("coverage")
+    tool, installation = installed_tool(coverage_tool_name())
     runner = Path(__file__).with_name("covrun.py")
     return [
         sys.executable,
@@ -122,9 +136,9 @@ def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
     ]
 
 
-def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
-    """Write the coverage configuration and return the coverage command prefix."""
-    write_coverage_config(data_dir, root)
+def _coverage_prefix(root: Path, data_dir: Path, mode: CoverageMode) -> list[str]:
+    """Write the coverage configuration for MODE and return the coverage command prefix."""
+    write_coverage_config(data_dir, root, mode)
     return _coverage_prefix_values(root, data_dir)
 
 
@@ -556,7 +570,7 @@ def _tests_setup(
     try:
         data_dir.mkdir()
         mark_step("coverage setup")
-        python_prefix = _coverage_prefix(root, data_dir)
+        python_prefix = _coverage_prefix(root, data_dir, spec.coverage)
         if trace_shell:
             mark_step("Bash trace setup")
             operation = "set up Bash trace evidence"
@@ -600,7 +614,7 @@ def _tests_evidence(
 ) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import coverage_config_problem
 
-    settings = coverage_config_text(root)
+    settings = coverage_config_text(root, status.spec.coverage)
     mark_step("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
@@ -633,6 +647,10 @@ def _run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = (
     """Execute the configured suite, or the runner arguments' selection, with coverage and case totals."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, selection=selection)
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    if result.measurement is not None:
+        result.measurement = {**result.measurement, "coverage_mode": spec.coverage}
     return test_results.report_resources(context, result, sampler)
 
 
@@ -903,7 +921,7 @@ def _python_tests_spec(raw: RawTable, _root: Path, path: Path, key: str) -> Pars
 
 ADAPTER = AdapterDescriptor(
     "python_tests",
-    ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
+    ("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
     _python_tests_spec,
     _run_python_tests,
     budget=spec_budget,

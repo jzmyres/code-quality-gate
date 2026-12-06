@@ -1,4 +1,4 @@
-"""Python CRAP measurement: ast complexity joined with coverage line data.
+"""Python CRAP measurement: ast complexity joined with coverage line and branch data.
 
 Cyclomatic complexity starts at one, then adds the table counter's
 result for each matching construct. The walk includes nested function
@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, overload, runtime_checkable
 
-from . import crap, policy
+from . import crap, gate_result, policy
 from .adapter_core import (
     Measurement,
     Reporting,
@@ -25,7 +25,7 @@ from .adapter_core import (
     adapter_selection,
     deferred_measurement,
 )
-from .coverage_tool import coverage_config_data, import_coverage
+from .coverage_tool import CoverageMode, coverage_config_data, coverage_mode, import_coverage
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
     measurement_payload,
@@ -49,6 +49,21 @@ class _PythonCrapSpec:
     requires: str
 
 
+_METRIC_VERSIONS = {CoverageMode.LINE: "python-lines/1", CoverageMode.BRANCH: "python-lines-branches/1"}
+
+
+@runtime_checkable
+class _SuiteCoverage(Protocol):
+    @property
+    def coverage(self) -> CoverageMode:
+        ...
+
+
+def _metric_version(suite: CheckDef) -> str:
+    assert isinstance(suite.spec, _SuiteCoverage)
+    return _METRIC_VERSIONS[suite.spec.coverage]
+
+
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
@@ -58,7 +73,7 @@ def _parse_spec(
                root,
                path,
                full_key,
-               metric=crap.CrapMetric(spec_type=_PythonCrapSpec, version="python-lines/1"))
+               metric=crap.CrapMetric(spec_type=_PythonCrapSpec, version=_METRIC_VERSIONS[CoverageMode.LINE]))
 
 
 @dataclass(frozen=True)
@@ -870,11 +885,31 @@ def _coverage_measurement(
     )
 
 
-def _measure_lambda(
-    function: _MeasuredFunction,
-    excluded: list[int],
-    executed_lines: list[int],
-) -> Measurement:
+@dataclass(frozen=True)
+class _FileCoverage:
+    """One file's coverage analysis: statement lines and, in branch mode, branch exits by line."""
+    statements: list[int]
+    excluded: list[int]
+    missing: list[int]
+    executed: list[int]
+    branches: Mapping[int, tuple[int, int]] | None
+
+    def measured(
+        self, function: _MeasuredFunction, lines: list[int], excluded_lines: list[int],
+    ) -> Measurement:
+        """Score the function's LINES, adding its branch exits and those taken in branch mode."""
+        executed = _executed_count(lines, self.missing)
+        record = _coverage_measurement(function, len(lines), excluded_lines, executed)
+        if self.branches is None:
+            return record
+        counts = [self.branches[line] for line in lines if line in self.branches]
+        extra_fields = record.extra_fields.copy()
+        extra_fields["branches"] = sum(total for total, _taken in counts)
+        extra_fields["covered_branches"] = sum(taken for _total, taken in counts)
+        return replace(record, extra_fields=extra_fields)
+
+
+def _measure_lambda(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
     lines = list(function.lines or ())
     if not lines:
         return _coverage_measurement(
@@ -883,30 +918,24 @@ def _measure_lambda(
                 zero_points_reason="lambda body shares the declaration line; put the body on its own line",
             ),
         )
-    excluded_lines = _lines_in(excluded, set(lines))
-    missing = [line for line in lines if line not in executed_lines]
-    executed = _executed_count(lines, missing)
-    return _coverage_measurement(function, len(lines), excluded_lines, executed)
+    excluded_lines = _lines_in(file.excluded, set(lines))
+    return replace(file, missing=[line for line in lines if line not in file.executed]).measured(
+        function, lines, excluded_lines,
+    )
 
 
-def _measure_one(
-    function: _MeasuredFunction,
-    statements: list[int],
-    excluded: list[int],
-    missing: list[int],
-    executed_lines: list[int],
-) -> Measurement:
+def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
     """Measure whether the tests exercised the function body.
 
     The definition and decorator lines run during import. Only the body's
     statements count toward coverage of the function.
     """
     if isinstance(function.node, ast.Lambda):
-        return _measure_lambda(function, excluded, executed_lines)
+        return _measure_lambda(function, file)
     if function.lines is not None:
         owned = set(function.lines)
-        lines = _lines_in(statements, owned)
-        excluded_lines = _lines_in(excluded, owned)
+        lines = _lines_in(file.statements, owned)
+        excluded_lines = _lines_in(file.excluded, owned)
     else:
         assert isinstance(
             function.node, (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -918,16 +947,21 @@ def _measure_one(
                 ),
             )
         body_start = function.node.body[0].lineno
-        lines = _lines_between(statements, body_start, function.end_line)
+        lines = _lines_between(file.statements, body_start, function.end_line)
         excluded_lines = _lines_between(
-            excluded, body_start, function.end_line
+            file.excluded, body_start, function.end_line
         )
-    executed = _executed_count(lines, missing)
-    return _coverage_measurement(function, len(lines), excluded_lines, executed)
+    return file.measured(function, lines, excluded_lines)
 
 
 class _CoverageData(Protocol):
     def lines(self, filename: str) -> list[int] | None:
+        ...
+
+    def has_arcs(self) -> bool:
+        ...
+
+    def measured_files(self) -> set[str]:
         ...
 
 
@@ -935,6 +969,7 @@ class _Coverage(Protocol):
     load: Callable[[], None]
     get_data: Callable[[], _CoverageData]
     analysis2: Callable[[str], tuple[str, list[int], list[int], list[int], str]]
+    branch_stats: Callable[[str], dict[int, tuple[int, int]]]
 
 
 def _executed_lines(cover: _Coverage, filename: str) -> list[int]:
@@ -976,32 +1011,48 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
 
 
 def _analyse_file(
-    cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction],
+    cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction], *, branch: bool,
 ) -> list[Measurement]:
     if not functions:
         return []
     filename = str(root / relative)
     _filename, statements, excluded, missing, _formatted = cover.analysis2(filename)
-    executed_lines = _executed_lines(cover, filename)
-    return [_measure_one(function, statements, excluded, missing, executed_lines) for function in functions]
+    branches = cover.branch_stats(filename) if branch else None
+    file = _FileCoverage(statements, excluded, missing, _executed_lines(cover, filename), branches)
+    return [_measure_one(function, file) for function in functions]
+
+
+def _load_usable_evidence(cover: _Coverage, evidence: Path, *, branch: bool) -> None:
+    """Load the combined data, refusing it when no file was measured or branch mode has no arcs."""
+    cover.load()
+    combined = cover.get_data()
+    if not combined.measured_files():
+        raise GateError(
+            f"combined coverage data at {evidence}: expected at least one measured file, "
+            "got none; the data is missing or empty"
+        )
+    if branch and not combined.has_arcs():
+        raise GateError(
+            f"combined coverage data at {evidence}: expected branch data for coverage = 'branch', "
+            "got line data with no arcs"
+        )
 
 
 def _analyse_coverage(
     root: Path, selected: list[str], evidence: Path, settings: str,
     parsed: dict[str, tuple[str, list[_MeasuredFunction]]],
 ) -> list[Measurement]:
-    if not evidence.is_file():
-        raise GateError(f"combined coverage data is missing at {evidence}")
     coverage = import_coverage()
     cover: _Coverage = coverage.Coverage(
         config_file=coverage_config_data(settings, evidence)
     )
     records: list[Measurement] = []
+    branch = coverage_mode(settings) is CoverageMode.BRANCH
     try:
-        cover.load()
+        _load_usable_evidence(cover, evidence, branch=branch)
         for relative in selected:
             _source, functions = parsed[relative]
-            records.extend(_analyse_file(cover, root, relative, functions))
+            records.extend(_analyse_file(cover, root, relative, functions, branch=branch))
     except (coverage.CoverageException, OSError) as error:
         raise GateError(
             f"cannot analyse coverage data at {evidence}: {error}"
@@ -1088,6 +1139,28 @@ def _crap_required(
     return None, None, Diagnostics(error=message), message
 
 
+@overload
+def _measurement_with_mode(report: crap.CoverageReport, settings: str) -> gate_result.Measurement:
+    ...
+
+
+@overload
+def _measurement_with_mode(
+    report: crap.CoverageReport | None, settings: str
+) -> gate_result.Measurement | None:
+    ...
+
+
+def _measurement_with_mode(
+    report: crap.CoverageReport | None, settings: str
+) -> gate_result.Measurement | None:
+    """The CRAP measurement payload of REPORT with the coverage mode that SETTINGS measure."""
+    payload = measurement_payload(report)
+    if payload is None:
+        return None
+    return {**payload, "coverage_mode": coverage_mode(settings)}
+
+
 def _crap_measure(
     root: Path,
     measure: CrapDriver = measure_records,
@@ -1131,7 +1204,7 @@ def _crap_measure(
         start,
         "fail",
         evidence=RatchetEvidence(
-            measurement=measurement_payload(measurement.partial_report),
+            measurement=_measurement_with_mode(measurement.partial_report, inputs.settings),
             diagnostics=diagnostics, reason=diagnostics.output_tail,
         ),
     )
@@ -1173,7 +1246,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     )
     if failure is not None:
         return failure
-    assert measurement is not None
+    assert measurement is not None and settings is not None
     result = finish_crap_ratchet(
         check,
         prefix,
@@ -1182,7 +1255,9 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
             findings=measurement.findings,
             domain_for=lambda _entries: crap.crap_domain(selected),
             nouns=("functions", "function"),
-            measurement=measurement_payload(crap.report(measurement.findings, is_private_name)),
+            measurement=_measurement_with_mode(
+                crap.report(measurement.findings, is_private_name), settings
+            ),
         ),
     )
     if result.ratchet is not None:
@@ -1211,4 +1286,5 @@ ADAPTER = AdapterDescriptor(
     coverage_scored_functions=True,
     provides_suite_coverage=True,
     declaration_evidence="excluded_lines",
+    metric_version=_metric_version,
 )

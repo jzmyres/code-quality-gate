@@ -12,11 +12,19 @@ sha256 = "c94fc1dc71f054d06d9f1149442dcb471516aa2b7d4b7e8124e05d082d4c91d3"
 payload_sha256 = "720b5c33ea890631d66ca66568d65e180ef0d14bdf0e7026d13115570636cacb"
 binary = "ruff-x86_64-unknown-linux-gnu/ruff"
 
-[coverage]
+[coverage_cp312]
 version = "7.16.2"
-url = "https://files.pythonhosted.org/packages/3f/0c/7a64e1ac90541a8edf50daef0914848011fb057a5bf55284a4811e21939a/coverage-7.16.2-py3-none-any.whl"
-sha256 = "11d28e9123a9156cb405d8d27b44256c9a58fb5decc2073a8f17862057e3aa0f"
-payload_sha256 = "b56d7f388b537710d20cd81e71cc65d6c5dbe9097d6625a730beb2bb5c518527"
+url = "https://files.pythonhosted.org/packages/d1/36/6c45f15be4eca4ac1062c6a55a323286494c99726a7e58951fe85967ac08/coverage-7.16.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+sha256 = "5375ebd99038021b35e99dc88255022912c06565d316212f4a576e4b08d30f5d"
+payload_sha256 = "448130d9b298162c566bdb5b3b9cba5fb1e420cffb889497386bce69777cb04f"
+format = "wheel"
+binary = "coverage/__init__.py"
+
+[coverage_cp313]
+version = "7.16.2"
+url = "https://files.pythonhosted.org/packages/1d/56/6785397d07c29c8e70fbb9a07e97d062b43c21ffc5f12385917847f09f63/coverage-7.16.2-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+sha256 = "4358b9c8c0125b460407f3017c6cce8156e904b32772c5630d27112f52bdbfe5"
+payload_sha256 = "58bd161b43cadd1d6cad379d7eee3dcc73bb58d2ec0cb64e44e86529f75792ef"
 format = "wheel"
 binary = "coverage/__init__.py"
 
