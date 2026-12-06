@@ -13,7 +13,7 @@ from pathlib import Path
 from . import policy, shape, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import DiffBaseOverride, read_regular
-from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, ratchet_error
+from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
 from .policy import ConfigError, GateError, ParsedSpec, RawTable, optional_string_list
 from .ratchet import FindingResult
 
@@ -116,9 +116,9 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
     try:
         occurrences = _measure(context, selected, spec.test_classes)
     except GateError as error:
-        result = ratchet_error(check, start, context.prefix, error)
-        result.configuration_error = isinstance(error, ConfigError)
-        return result
+        if isinstance(error, ConfigError):
+            return configuration_error(check, start, context.prefix, error)
+        return ratchet_error(check, start, context.prefix, error)
     for row in occurrences:
         print(
             f"{context.prefix}: {row.locations[0]}: {row.identity!r}: expected {_EXPECTED}",

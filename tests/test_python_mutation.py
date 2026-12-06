@@ -2480,16 +2480,14 @@ class ContractTests(unittest.TestCase):
         spec = engine._MutationSpec("changed", "no-such", 10, 20, 10)
         check = fixture_check("mutation", "mutation", spec)
         context = fixture_context(check=check)
-        stub = SimpleNamespace(configuration_error=False, budget_seconds=None)
         with mock.patch.object(
             engine, "diff_base",
             side_effect=engine.GateError("no such revision"),
-        ), mock.patch(
-            "quality_gate.mutation.ratchet_error", return_value=stub
         ):
             result = engine._run_mutation(context)
-        self.assertIs(result, stub)
+        self.assertEqual(result.outcome, "error")
         self.assertTrue(result.configuration_error)
+        self.assertIn("no such revision", result.reason or "")
         self.assertEqual(result.budget_seconds, spec.run_seconds)
 
     def test_mutation_result_records_the_run_budget(self) -> None:

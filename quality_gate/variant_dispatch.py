@@ -41,9 +41,9 @@ from .gate_result import (
     PATH_FIELD,
     CheckResult,
     RatchetEvidence,
+    configuration_error,
     evaluate_ratchet,
     load_check_baseline,
-    ratchet_error,
     ratchet_result,
 )
 from .graph_evidence import Edge
@@ -576,9 +576,7 @@ def _run_variant_dispatch(
         driver_for = partial(_variant_driver, context.language_drivers)
         measured = _measure(context, driver_for, _shape_suites, _variant_edges)
     except (GateError, ValueError, RecursionError) as error:
-        result = ratchet_error(check, start, context.prefix, error)
-        result.configuration_error = True
-        return result
+        return configuration_error(check, start, context.prefix, error)
     mark_step("variant-dispatch rules")
     return _finish(context, check, start, measured)
 

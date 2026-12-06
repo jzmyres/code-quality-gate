@@ -1,7 +1,21 @@
 """Exercise path-scope through the gate on disposable repositories."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, FixtureCase, _add_check_to_class, output, report_object, report_rows
+from unittest import mock
+
+from support import (
+    BASE_CONFIG,
+    FixtureCase,
+    _add_check_to_class,
+    fixture_check,
+    fixture_context,
+    output,
+    report_object,
+    report_rows,
+)
+
+from quality_gate import path_scope
+from quality_gate.policy import ConfigError, GateError
 
 __all__ = ()
 
@@ -102,6 +116,20 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
 """)
         self.commit_all()
         self.assert_paths([])
+
+    def test_measurement_errors_mark_configuration_errors_by_kind(self) -> None:
+        check = fixture_check(CHECK, "path_scope", path_scope._PathScopeSpec(frozenset()))
+        context = fixture_context(check=check)
+        cases = (
+            (ConfigError("bad policy field"), True),
+            (GateError("no such revision"), False),
+        )
+        for error, configuration in cases:
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(path_scope, "_measure", side_effect=error):
+                    result = path_scope._run_path_scope(context)
+                self.assertEqual(result.outcome, "error")
+                self.assertIs(result.configuration_error, configuration)
 
     def test_delta_ignores_unchanged_line(self) -> None:
         path = "pkg/local settings.md"

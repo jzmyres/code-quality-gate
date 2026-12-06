@@ -29,8 +29,8 @@ from .files import (
 from .gate_result import (
     CheckResult,
     RatchetEvidence,
+    configuration_error,
     evaluate_ratchet,
-    ratchet_error,
     ratchet_result,
     measurement_payload,
 )
@@ -1451,8 +1451,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
             for function in unfinished
         )
     except (GateError, OSError, ValueError, SyntaxError) as error:
-        result = ratchet_error(check, start, context.prefix, error)
-        result.configuration_error = True
+        result = configuration_error(check, start, context.prefix, error)
         result.budget_seconds = original_spec.run_seconds
         return result
     mark_step("mutation rules")
