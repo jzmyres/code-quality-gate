@@ -495,13 +495,19 @@ class PackageOrigin(unittest.TestCase):
         )
         self.assertEqual(evidence.collection_errors, {})
 
-    def assert_failed_ids(self, check: dict[str, object], *ids: str) -> None:
-        self.assertEqual(check["findings"], [{
+    def assert_failed_ids(self, check: dict[str, object], *failures: tuple[str, str, str]) -> None:
+        findings = report_rows(check, "findings")
+        self.assertEqual([
+            {key: value for key, value in finding.items() if key != "measurement"} for finding in findings
+        ], [{
             "subject": test_id, "value": 1, "threshold": 0, "blocking": True,
             "bound": None, "baseline_reason": None, "covered_by_baseline": False,
             "expired": False, "location": "unittest", "locations": None,
-            "measurement": mock.ANY,
-        } for test_id in ids])
+        } for test_id, _, _ in failures])
+        for finding, (_, outcome, text) in zip(findings, failures, strict=True):
+            measurement = report_object(finding, "measurement")
+            self.assertEqual(report_text(measurement, "outcome"), outcome)
+            self.assertIn(text, report_text(measurement, "failure"))
 
     def test_shard_suite_reports_two_failing_test_ids(self) -> None:
         self.use_shard_runner()
@@ -511,7 +517,11 @@ class PackageOrigin(unittest.TestCase):
             "    def test_two(self):\n        self.fail('second failure')\n",
         )
         _result, check = self.failed_tests("command exited 1", "first failure", "second failure")
-        self.assert_failed_ids(check, "test_failures.Sample.test_one", "test_failures.Sample.test_two")
+        self.assert_failed_ids(
+            check,
+            ("test_failures.Sample.test_one", "failure", "first failure"),
+            ("test_failures.Sample.test_two", "failure", "second failure"),
+        )
         self.assertEqual(check["measurement"], {"tests": 2})
 
     def test_workers_token_expands_to_the_worker_count(self) -> None:
@@ -578,7 +588,9 @@ class PackageOrigin(unittest.TestCase):
         self.use_shard_runner()
         self.add_file("tests/test_broken.py", "raise ImportError('broken fixture import')\n")
         _result, check = self.failed_tests("command exited 1", "broken fixture import")
-        self.assert_failed_ids(check, "unittest.loader._FailedTest.test_broken")
+        self.assert_failed_ids(
+            check, ("unittest.loader._FailedTest.test_broken", "error", "broken fixture import"),
+        )
 
     def test_shard_suite_reports_setup_class_error_id(self) -> None:
         self.use_shard_runner()
@@ -589,7 +601,7 @@ class PackageOrigin(unittest.TestCase):
             "    def test_blocked(self):\n        self.fail('must not run')\n",
         )
         _result, check = self.failed_tests("command exited 5", "broken class fixture")
-        self.assert_failed_ids(check, "setUpClass (test_setup.Sample)")
+        self.assert_failed_ids(check, ("setUpClass (test_setup.Sample)", "error", "broken class fixture"))
 
     def test_shard_discovery_failure_preserves_the_exit_reason(self) -> None:
         self.use_shard_runner("missing")
