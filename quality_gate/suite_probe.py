@@ -430,7 +430,9 @@ def _pytest_run(argv: list[str]) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(1, str(Path.cwd()))
     pytest = import_module("pytest")
-    return int(pytest.main(["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, *arguments]))
+    basetemp = f"--basetemp={Path(report).parent / 'pytest-basetemp'}"
+    options = ["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, basetemp, *arguments]
+    return int(pytest.main(options))
 
 
 if __name__ == "__main__":

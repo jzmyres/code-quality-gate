@@ -107,6 +107,8 @@ When a test's defining file lies outside the repository, the row uses line 1 of 
 collecting test file. Findings for failed or errored items use those locations. A pytest row that
 ran without a valid `path` and `line` makes the report invalid; a `not run` row carries neither.
 
+Pytest's base temporary directory is `pytest-basetemp` in the check's data directory, and a `--basetemp` given before the first `--` in `run` is kept unchanged.
+
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
 for both suite adapters. A suite with zero executed tests fails, including when every selected

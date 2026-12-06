@@ -242,3 +242,41 @@ class PytestRealTests(FixtureCase):
                     failure["locations"],
                     [{"path": "tests/test_external.py", "start_line": 1, "end_line": 1}],
                 )
+
+    def _run_tmp_path_suite(self, run: str) -> Path:
+        """Run one test that uses tmp_path and return the tmp_path it received."""
+        marker = self.base / "tmp-path.txt"
+        self.write_config(pytest_config(run=run))
+        self.add_file(
+            "tests/test_sample.py",
+            "from pathlib import Path\n\n"
+            "def test_tmp_path_user(tmp_path) -> None:\n"
+            f"    Path({str(marker)!r}).write_text(str(tmp_path))\n",
+        )
+        result, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "pass", output(result))
+        return Path(marker.read_text(encoding="utf-8"))
+
+    def test_pytest_tmp_path_leaves_nothing_in_suite_tmpdir(self) -> None:
+        """Pytest's default base temporary directory is in the check's data directory, not the suite."""
+        tmp_path = self._run_tmp_path_suite('["{python}", "-m", "pytest", "-q", "--", "tests"]')
+        self.assertEqual(tmp_path.parent.name, "pytest-basetemp")
+        self.assertEqual(tmp_path.parent.parent.name, "data")
+
+    def test_xdist_tmp_path_leaves_nothing_in_suite_tmpdir(self) -> None:
+        """An xdist worker's tmp_path is under pytest-basetemp, one level above its worker directory."""
+        tmp_path = self._run_tmp_path_suite('["{python}", "-m", "pytest", "-n", "2", "-q", "--", "tests"]')
+        self.assertEqual(tmp_path.parent.parent.name, "pytest-basetemp")
+        self.assertEqual(tmp_path.parent.parent.parent.name, "data")
+
+    def test_explicit_basetemp_is_kept(self) -> None:
+        """An explicit --basetemp before the first -- is the directory pytest writes into."""
+        for form, option in (
+            ("joined", f'"--basetemp={self.base / "joined"}"'),
+            ("separate", f'"--basetemp", "{self.base / "separate"}"'),
+        ):
+            with self.subTest(form=form):
+                run = f'["{{python}}", "-m", "pytest", {option}, "-q", "--", "tests"]'
+                tmp_path = self._run_tmp_path_suite(run)
+                self.assertEqual(tmp_path.parent, (self.base / form).resolve())
