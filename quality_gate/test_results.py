@@ -19,6 +19,7 @@ from .gate_result import (
     ERROR,
     NAME_FIELD,
     OUTCOME_FIELD,
+    PASS,
     TESTS_FIELD,
     CheckResult,
     EdebugDefinition,
@@ -422,6 +423,20 @@ def _zero_tests_reason(counts: _Counts) -> str | None:
     return None
 
 
+def no_selected_test(source: TimedCheck) -> CheckResult:
+    """Pass a file selection that holds no test, since no test file imports the change."""
+    return tests_result(
+        "no test file imports the change: no test ran", evidence=TestEvidence(outcome=PASS), source=source,
+    )
+
+
+def _selection_collected_no_test(
+    child: RunResult, records: list[TestRecord] | None, report_files: PythonReportFiles,
+) -> bool:
+    clean = report_files.temporary_reason is None
+    return report_files.file_selection and clean and child.returncode == 5 and records == []
+
+
 def _unexpected_reason(failures: Sequence[TestRecord]) -> str:
     details = "; ".join(
         f"{record.name}: {record.failure_text or record.native_outcome}" for record in failures
@@ -487,10 +502,11 @@ class PythonReportTools:
 
 @dataclass(frozen=True, kw_only=True)
 class PythonReportFiles:
-    """Identify a shard receipt and any cleanup problem reported for its temporary tree."""
+    """Identify a shard receipt, its temporary tree's cleanup problem and whether it ran a file selection."""
     report: Path | None
     temporary_reason: str | None
     driver: str = "unittest"
+    file_selection: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -634,6 +650,38 @@ def translate[Native, Evidence](driver: Callable[[Native], Evidence], evidence: 
     return driver(evidence)
 
 
+def _verdict_before_summary(
+    context: _SuiteContext,
+    start: float,
+    child: RunResult,
+    *,
+    translator: Callable[[Path | None], UnittestEvidence],
+    report_files: PythonReportFiles,
+) -> CheckResult | UnittestEvidence:
+    """Decide a Python suite verdict that needs no summary, or return the translated case evidence."""
+    temporary_reason = report_files.temporary_reason
+    spec = context.check.spec
+    assert isinstance(spec, TimedSpec)
+    source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
+    failure = _python_execution_failure(
+        child,
+        child.diagnostics(),
+        status=_PythonExecutionStatus(check=context.check, spec=spec, prefix=context.prefix, start=start),
+    )
+    if failure is not None:
+        return finish_test_result(failure, temporary_reason, context.prefix, child.combined_text)
+    try:
+        records, error = translate(translator, report_files.report)
+    except MeasurementUnavailableError as unavailable:
+        result = tests_result(
+            str(unavailable), evidence=TestEvidence(outcome="unsupported", report=False), source=source,
+        )
+        return finish_test_result(result, temporary_reason, context.prefix, child.combined_text)
+    if _selection_collected_no_test(child, records, report_files):
+        return no_selected_test(source)
+    return records, error
+
+
 def finish_python(
     context: _SuiteContext,
     start: float,
@@ -646,24 +694,12 @@ def finish_python(
     report = report_files.report
     temporary_reason = report_files.temporary_reason
     combined = child.combined_text
-    spec = context.check.spec
-    assert isinstance(spec, TimedSpec)
-    failure = _python_execution_failure(
-        child,
-        child.diagnostics(),
-        status=_PythonExecutionStatus(check=context.check, spec=spec, prefix=context.prefix, start=start),
+    verdict = _verdict_before_summary(
+        context, start, child, translator=report_tools.translator, report_files=report_files,
     )
-    if failure is not None:
-        return finish_test_result(failure, temporary_reason, context.prefix, combined)
-    try:
-        records, error = translate(report_tools.translator, report)
-    except MeasurementUnavailableError as unavailable:
-        result = tests_result(
-            str(unavailable),
-            evidence=TestEvidence(outcome="unsupported", report=False),
-            source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
-        )
-        return finish_test_result(result, temporary_reason, context.prefix, combined)
+    if isinstance(verdict, CheckResult):
+        return verdict
+    records, error = verdict
     findings = _findings(_failures(records or []), report_files.driver)
     error = _unittest_report_error(report, child, findings, error, driver=report_files.driver)
     result = _python_summary_result(context, child, start, report_tools.read_summary())

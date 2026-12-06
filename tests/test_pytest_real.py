@@ -1,6 +1,8 @@
 """Real pytest integration tests using the pinned pytest wheels."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -13,9 +15,11 @@ from unittest import mock
 from support import FixtureCase, baseline_text, output, report_rows, report_value
 from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
+from support_python_tests import tests_config
 
 from quality_gate import adapters, python_tests
-from quality_gate.adapter_core import AdapterContext
+from quality_gate.adapter_core import AdapterContext, SelectedRun
+from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import load_config
 from quality_gate.test_results import reported_test_rows
@@ -122,25 +126,28 @@ class PytestRealTests(FixtureCase):
             "def test_unselected() -> None:\n"
             "    raise AssertionError('sibling test must not run')\n",
         )
-        config = load_config(self.repo, adapters=adapters.ADAPTERS)
-        evidence_dir = self.base / "alone-evidence"
-        evidence_dir.mkdir()
-        context = AdapterContext(
-            root=self.repo,
-            config=config,
-            check=config.checks["tests"],
-            files=[path],
-            classes={path: "test"},
-            prefix="check: tests (alone)",
-            prior={},
-            evidence_dir=evidence_dir,
-            inventory_files=[path],
-            language_drivers=adapters.LANGUAGE_DRIVERS,
-        )
+        context = self._tests_context("alone", [path])
         run_alone = python_tests.ADAPTER.run_alone
         assert run_alone is not None
         with mock.patch.object(sys, "executable", str(self.pytest_python)):
             return run_alone(context, name)
+
+    def _tests_context(self, label: str, files: list[str]) -> AdapterContext:
+        config = load_config(self.repo, adapters=adapters.ADAPTERS)
+        evidence_dir = self.base / f"{label}-evidence"
+        evidence_dir.mkdir()
+        return AdapterContext(
+            root=self.repo,
+            config=config,
+            check=config.checks["tests"],
+            files=files,
+            classes=dict.fromkeys(files, "test"),
+            prefix=f"check: tests ({label})",
+            prior={},
+            evidence_dir=evidence_dir,
+            inventory_files=files,
+            language_drivers=adapters.LANGUAGE_DRIVERS,
+        )
 
     def test_one_pytest_node_runs_alone(self) -> None:
         """Run a single pytest node on a worker without executing sibling tests."""
@@ -151,6 +158,109 @@ class PytestRealTests(FixtureCase):
         self.assertEqual(row["id"], name)
         self.assertEqual(row["outcome"], "passed")
         self.assertIsInstance(row.get("cpu_seconds"), (int, float))
+
+    def _select(self, label: str, files: list[str], reached: set[str]) -> SelectedRun | str:
+        context = self._tests_context(label, files)
+        run_selection = python_tests.ADAPTER.run_selection
+        assert run_selection is not None
+        with mock.patch.object(sys, "executable", str(self.pytest_python)):
+            return run_selection(context, frozenset(reached))
+
+    def _assert_ran(self, selection: SelectedRun | str, files: list[str], ids: list[str]) -> None:
+        assert isinstance(selection, SelectedRun), selection
+        self.assertEqual(selection.files, files)
+        self.assertEqual(selection.result.outcome, "pass", selection.result.reason)
+        self.assertEqual([row["id"] for row in reported_test_rows(selection.result)], ids)
+
+    def test_pytest_runs_only_the_selected_files(self) -> None:
+        """Collect the paths the command names, then run only the tests defined in the selected file."""
+        run = '["{python}", "-m", "pytest", "-q", "--basetemp=pytest-tmp", "tests"]'
+        self.write_config(pytest_config(run=run))
+        selected, other = "tests/test_selected.py", "tests/test_other.py"
+        self.add_file(selected, "def test_selected() -> None:\n    assert True\n")
+        self.add_file(other, "def test_other() -> None:\n    raise AssertionError('must not run')\n")
+        selection = self._select("selection", [other, selected], {selected, "a.py"})
+        self._assert_ran(selection, [selected], [f"{selected}::test_selected"])
+
+    def test_unittest_selection_keeps_the_commands_own_discovery(self) -> None:
+        """Select a changed file that the command's own -s and -p discover, whatever its name."""
+        self.write_config(tests_config(
+            run='["{python}", "-m", "unittest", "discover", "-s", "specs", "-p", "check_*.py"]',
+        ))
+        selected, other = "specs/check_selected.py", "specs/check_other.py"
+        case = "import unittest\n\nclass {name}(unittest.TestCase):\n    def test_it(self):\n        {body}\n"
+        self.add_file(selected, case.format(name="Selected", body="pass"))
+        self.add_file(other, case.format(name="Other", body="self.fail('must not run')"))
+        selection = self._select("custom", [other, selected], {selected})
+        self._assert_ran(selection, [selected], ["check_selected.Selected.test_it"])
+
+    def test_selection_without_tests_passes_on_every_runner(self) -> None:
+        """Pass and say so, without the zero-tests line, when the selected files define no test."""
+        shards = Path(python_tests.__file__).with_name("test_shards.py")
+        self.add_file("tests/helper.py", "value = 1\n")
+        self.add_file(
+            "tests/test_other.py", "def test_other() -> None:\n    raise AssertionError('must not run')\n",
+        )
+        for runner, run in (
+            ("unittest", '["{python}", "-m", "unittest", "discover", "-s", "tests"]'),
+            ("shards", json.dumps(["{python}", str(shards), "-s", "tests"])),
+            ("pytest", '["{python}", "-m", "pytest", "-q", "--basetemp=pytest-tmp", "tests"]'),
+        ):
+            with self.subTest(runner=runner):
+                self.write_config(pytest_config(run=run))
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    selection = self._select(
+                        runner, ["tests/test_other.py", "tests/helper.py"], {"tests/helper.py"},
+                    )
+                assert isinstance(selection, SelectedRun), selection
+                self.assertEqual(selection.files, ["tests/helper.py"])
+                self.assertEqual(selection.result.outcome, "pass", stderr.getvalue())
+                self.assertEqual(selection.result.reason, "no test file imports the change: no test ran")
+                self.assertNotIn("zero tests is not a pass", stderr.getvalue())
+
+    def test_selection_that_reaches_no_test_file_runs_nothing_and_passes(self) -> None:
+        """Pass without starting the runner when the change reaches none of the check's files."""
+        self.add_file("tests/test_other.py", "raise AssertionError('must not import')\n")
+        self.write_config(tests_config(run='["{python}", "-m", "unittest", "discover", "-s", "tests"]'))
+        selection = self._select("empty", ["tests/test_other.py"], {"pkg/a.py"})
+        assert isinstance(selection, SelectedRun), selection
+        self.assertEqual(selection.files, [])
+        self.assertEqual(selection.result.outcome, "pass", selection.result.reason)
+        self.assertEqual(selection.result.reason, "no test file imports the change: no test ran")
+
+    def test_unittest_selection_widens_where_loading_by_name_cannot_follow(self) -> None:
+        """Name the command, and the package whose load_tests discovery runs, without running a test."""
+        self.add_file("tests/__init__.py", "def load_tests(loader, tests, pattern):\n    return tests\n")
+        self.add_file("tests/test_a.py", "raise AssertionError('must not import')\n")
+        for label, run, reason in (
+            ("named target", '["{python}", "-m", "unittest", "tests.test_a"]',
+             "the suite command '{python} -m unittest tests.test_a' is not discovery with -s"),
+            ("package load_tests", '["{python}", "-m", "unittest", "discover", "-s", "tests", "-t", "."]',
+             "-t .' cannot load files by name: package tests/__init__.py defines load_tests"),
+        ):
+            with self.subTest(case=label):
+                self.write_config(tests_config(run=run))
+                self.assertIn(reason, str(self._select(label, ["tests/test_a.py"], {"tests/test_a.py"})))
+
+    def test_runners_that_cannot_select_files_name_why(self) -> None:
+        """Name the command and kind, or the probe failure, when the command cannot carry a selection."""
+        run_selection = python_tests.ADAPTER.run_selection
+        run_alone = python_tests.ADAPTER.run_alone
+        assert run_selection is not None and run_alone is not None
+        for label, run, reason in (
+            ("doctest", '["{python}", "-m", "doctest", "a.py"]',
+             "the suite command '{python} -m doctest a.py' (doctest) cannot select files"),
+            ("opaque", '["{python}", "run_suite.py"]', "the suite command cannot select files: "),
+            ("sharder", '["{python}", "quality_gate/test_shards.py", "-s", "tests"]',
+             "'{python} quality_gate/test_shards.py -s tests' (shards) cannot select files"),
+        ):
+            with self.subTest(runner=label):
+                self.write_config(pytest_config(run=run))
+                context = self._tests_context(label, ["tests/test_a.py"])
+                self.assertIn(reason, str(run_selection(context, frozenset())))
+                with self.assertRaises(MeasurementUnavailableError):
+                    run_alone(context, "test_a.Case.test_it")
 
     def test_unknown_node_is_an_error_naming_it(self) -> None:
         """Reject an unknown node and explain which rows pytest reported."""

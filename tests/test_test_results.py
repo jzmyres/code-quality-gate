@@ -6,7 +6,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from quality_gate import elisp_tests, test_results
+from support import GATE
+
+from quality_gate import adapters, elisp_tests, runner, test_results
+from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import CheckDef
 from quality_gate.runner import RunResult
@@ -104,3 +107,37 @@ class SuiteResultsTests(unittest.TestCase):
             {**unmeasured, "position": 1, "id": "a-error", "outcome": "native-error", "duration_seconds": 0.2,
              "expected": False, "condition": "interrupted"},
         ])
+
+    def test_verdict_before_summary_decides_only_summary_free_verdicts(self) -> None:
+        check = adapters.load_config(GATE).checks["tests"]
+        context = SimpleNamespace(check=check, prefix="check: tests")
+        completed = RunResult(argv=(), execution="completed", returncode=0)
+        empty = RunResult(argv=(), execution="completed", returncode=5)
+        budget = RunResult(argv=(), execution=runner.BUDGET_EXCEEDED, returncode=None)
+        record = TestRecord("t", Outcome.PASSED, 0.1, None, "native")
+
+        def unavailable(_report: Path | None) -> test_results.UnittestEvidence:
+            raise MeasurementUnavailableError("python: suite translation not measured")
+
+        selection = test_results.PythonReportFiles(report=None, temporary_reason=None, file_selection=True)
+        whole = test_results.PythonReportFiles(report=None, temporary_reason=None)
+        for name, child, translator, files, expected in (
+            ("execution failure", budget, lambda _report: ([record], None), whole,
+             ("fail", "second budget")),
+            ("unavailable report", completed, unavailable, whole,
+             ("unsupported", "python: suite translation not measured")),
+            ("empty file selection", empty, lambda _report: ([], None), selection,
+             ("pass", "no test file imports the change: no test ran")),
+            ("summary needed", completed, lambda _report: ([record], None), selection, None),
+        ):
+            with self.subTest(case=name):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    verdict = test_results._verdict_before_summary(
+                        context, time.monotonic(), child, translator=translator, report_files=files,
+                    )
+                if expected is None:
+                    self.assertEqual(verdict, ([record], None))
+                    continue
+                assert isinstance(verdict, CheckResult)
+                self.assertEqual(verdict.outcome, expected[0])
+                self.assertIn(expected[1], verdict.reason or "")

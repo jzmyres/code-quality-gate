@@ -20,6 +20,7 @@ from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
+    SelectedRun,
     deferred_measurement,
     spec_budget,
     suite_spec,
@@ -31,7 +32,7 @@ from .coverage_tool import (
     registry_dir,
     write_coverage_config,
 )
-from .files import MeasurementUnavailableError
+from .files import MeasurementUnavailableError, select_files
 from .gate_result import ERROR, TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
@@ -156,13 +157,14 @@ def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
 
 
 def _refuse_selection(arguments: tuple[str, ...], *, shards: bool) -> None:
-    spellings = ("--o", "--on", "--onl", "--only") if shards else ("--only",)
+    plugin = suite_probe.plugin_spelling("--files")
+    spellings = {**suite_probe.selection_spellings(abbreviated=shards), plugin: plugin}
     for argument, following in zip(arguments, (*arguments[1:], None), strict=False):
         option, equals, inline = argument.partition("=")
         if option in spellings:
             value = inline if equals else following
             detail = "without a value" if value is None else repr(value)
-            raise UsageError(f"--only {detail}: the adapter supplies the selection")
+            raise UsageError(f"{spellings[option]} {detail}: the adapter supplies the selection")
 
 
 def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
@@ -178,10 +180,15 @@ def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
         raise UsageError(f"{option} {detail}: the adapter supplies the worker count")
 
 
+def _bundled_runner(argv: tuple[str, ...], *, trusted: bool) -> bool:
+    return trusted and argv[:2] == ("{python}", "quality_gate/test_shards.py")
+
+
 def _test_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path, *, trusted: bool = False, only: str | None = None,
+    root: Path, argv: tuple[str, ...], data_dir: Path, *,
+    trusted: bool = False, selection: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], Path | None]:
-    if trusted and argv[:2] == ("{python}", "quality_gate/test_shards.py"):
+    if _bundled_runner(argv, trusted=trusted):
         bundled_runner = Path(__file__).with_name("test_shards.py")
         argv = (argv[0], str(bundled_runner), *argv[2:])
         shards = True
@@ -189,15 +196,14 @@ def _test_command(
         shards = _uses_shard_runner(root, argv)
     _refuse_selection(argv, shards=shards)
     if not shards:
-        return _instrumented_command(root, argv, data_dir, only=only)
+        return _instrumented_command(root, argv, data_dir, selection=selection)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
-    selection = ("--only", only) if only is not None else ()
     return (*argv, "--result-report", str(report), "--workers", str(default_workers()), *selection), report
 
 
 def _instrumented_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path, *, only: str | None = None,
+    root: Path, argv: tuple[str, ...], data_dir: Path, *, selection: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], Path | None]:
     try:
         executable, kind, arguments = _probe_command(root, argv)
@@ -214,8 +220,7 @@ def _instrumented_command(
     else:
         return argv, None
     python = _instrumented_python(argv, executable)
-    selection = ("--only", only) if only is not None else ()
-    return (*python, script, mode, str(report), *selection, *arguments), report
+    return (*python, script, mode, str(report), *arguments, *selection), report
 
 
 def _instrumented_python(argv: tuple[str, ...], executable: str) -> tuple[str, ...]:
@@ -305,6 +310,7 @@ class _CollectedTestEvidence:
     report: Path | None
     temporary_reason: str | None
     sampler: resources.Sampler | None = None
+    file_selection: bool = False
 
 
 def _unittest_record(
@@ -623,22 +629,58 @@ def _tests_evidence(
 type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
 
 
-def _run_python_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
-    """Execute the configured test suite and assemble verified coverage and case totals."""
+def _run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = ()) -> CheckResult:
+    """Execute the configured suite, or the runner arguments' selection, with coverage and case totals."""
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler, only=only)
+    result = _run_suite(context, sampler, selection=selection)
     return test_results.report_resources(context, result, sampler)
 
 
-def _run_alone(context: AdapterContext, name: str) -> CheckResult:
+def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | str:
+    """Name the runner kind and its arguments, or the command and kind when it cannot carry a selection."""
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
-    _, kind, _ = _probe_command(context.root, spec.run)
-    if kind in ("shards", "unittest", suite_probe.PYTEST):
-        return _run_python_tests(context, only=name)
+    trusted = context.config.trusted_policy
+    if _bundled_runner(spec.run, trusted=trusted) or _uses_shard_runner(context.root, spec.run):
+        return "shards", spec.run[2:]
+    _, kind, arguments = _probe_command(context.root, spec.run)
+    if kind in ("unittest", suite_probe.PYTEST):
+        return kind, arguments
+    return f"{' '.join(spec.run)!r} ({kind})"
+
+
+def _run_alone(context: AdapterContext, name: str) -> CheckResult:
+    runner = _selection_runner(context)
+    if not isinstance(runner, str):
+        return _run_python_tests(context, selection=("--only", name))
     raise MeasurementUnavailableError(
-        f"expected a suite that can run one test alone, got adapter {context.check.adapter} ({kind})"
+        f"expected a suite that can run one test alone, got adapter {context.check.adapter} command {runner}"
     )
+
+
+def _run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedRun | str:
+    """Run the suite on the check's files among REACHED, or name why its command cannot select files."""
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    try:
+        runner = _selection_runner(context)
+    except MeasurementUnavailableError as error:
+        return f"the suite command cannot select files: {error}"
+    if isinstance(runner, str):
+        return f"the suite command {runner} cannot select files"
+    kind, arguments = runner
+    selected, _ = select_files(context.config, context.check, context.files, context.classes)
+    chosen = sorted(reached.intersection(selected))
+    reason = (
+        None if kind == suite_probe.PYTEST
+        else test_shards.selection_widening(context.root, kind, arguments, chosen)
+    )
+    if reason is not None:
+        return f"the suite command {' '.join(spec.run)!r} {reason}"
+    if not chosen:
+        source = TimedCheck(check=context.check, spec=spec, start=time.monotonic(), prefix=context.prefix)
+        return SelectedRun(result=test_results.no_selected_test(source), files=chosen)
+    return SelectedRun(result=_run_python_tests(context, selection=("--files", *chosen)), files=chosen)
 
 
 def _needs_shell_trace(context: AdapterContext) -> bool:
@@ -649,7 +691,7 @@ def _needs_shell_trace(context: AdapterContext) -> bool:
 
 
 def _run_suite(
-    context: AdapterContext, sampler: resources.Sampler, *, only: str | None = None,
+    context: AdapterContext, sampler: resources.Sampler, *, selection: tuple[str, ...] = (),
 ) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
@@ -659,7 +701,7 @@ def _run_suite(
     evidence_dir = context.evidence_dir
     try:
         argv, result_report = _test_command(
-            root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, only=only,
+            root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, selection=selection,
         )
         argv = _expand_workers(argv)
     except (OSError, UsageError) as error:
@@ -705,13 +747,14 @@ def _run_suite(
         context,
         run_result,
         start,
-        translate=_suite_translator(context, result_report, only=only),
+        translate=_suite_translator(context, result_report, selection=selection),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
             data_dir=data_dir,
             report=result_report,
             temporary_reason=temporary_reason,
             sampler=sampler,
+            file_selection=selection[:1] == ("--files",),
         ),
     )
 
@@ -721,8 +764,9 @@ def _is_pytest_report(report: Path | None) -> bool:
 
 
 def _suite_translator(
-    context: AdapterContext, report: Path | None, *, only: str | None = None,
+    context: AdapterContext, report: Path | None, *, selection: tuple[str, ...] = (),
 ) -> _Translator:
+    only = selection[1] if selection[:1] == ("--only",) else None
     if _is_pytest_report(report):
         return partial(_pytest_result_report, only=only)
     if only is not None:
@@ -771,6 +815,7 @@ def _finish_python_tests(
         report_files=test_results.PythonReportFiles(
             report=evidence.report, temporary_reason=evidence.temporary_reason,
             driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
+            file_selection=evidence.file_selection,
         ),
     )
 
@@ -863,6 +908,7 @@ ADAPTER = AdapterDescriptor(
     _run_python_tests,
     budget=spec_budget,
     run_alone=_run_alone,
+    run_selection=_run_selection,
     runs_suite=True,
     measures="tree",
     profile_rule=ProfileRule(

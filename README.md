@@ -536,7 +536,9 @@ Pruning uses complete measurements and reports `scope: prune`, including when co
 
 `check --preflight --diff-base REV` runs inventory and hygiene, then every configured check that
 needs no test suite, in policy order, and reports `scope: preflight`. A check needs a suite when its
-adapter runs one or requires test or suite evidence, or when any check it requires needs one.
+adapter runs one or requires test or suite evidence, or when any check it requires needs one. A
+`python_tests` check is the exception: a preflight runs its suite on selected files, as
+described below.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
 `--base`, `--full`, `--only`, `--prune` or `--record`; each is a usage error naming both flags
@@ -558,6 +560,29 @@ repository, or the check's baseline file or the file it links to, or when the ch
 has an entry that expired before today or cannot be read. The reason names each path, entry
 subject or read error. `changed_only` and `widened` describe the plan; a check that an inventory
 failure skipped reports that in its own check row.
+
+A preflight runs a `python_tests` suite only on the files that reach the change. It selects the
+files the check selects that are changed paths or that transitively import a changed path through
+the edges the policy's `module_graph` check measured earlier in the same run, whatever their names,
+and lists `{id, files}` in `preflight.selected`. A unittest command, or the shared unittest runner,
+loads each selected file that its discovery would load, under the `-s` start directory and matching
+the `-p` pattern, by module name with the standard unittest loader, so the file contributes exactly
+what unittest loads from that module. A pytest command collects as it does in full and keeps the
+items whose collecting file is selected. The test count is the check result's own.
+When no selected file reaches the change, or the runner reports with exit status 5 that it
+discovered no test in the selected files, no test runs, the check passes, and its reason says
+`no test file imports the change: no test ran`. The suite runs whole instead, with
+`{id, reason}` in `preflight.widened`, when the policy has no `module_graph` check that the preflight
+runs or orders it after the suite check, the graph was not extracted or has an unresolved import or
+a reader refusal, a changed path is not a module in the graph or no longer exists, a changed path is
+the policy file, the tool lock, a gate source file or in the gate checkout, or the command built for
+the suite cannot carry a selection, a unittest command is not discovery with `-s`, or a package
+`__init__.py` at or below its start directory on the way to a selected file defines `load_tests`.
+A preflight never refuses to run a suite. A selected failing test rejects
+the preflight as it rejects the full run.
+
+Ownership is static: a test that reaches changed code without a static import, for example through
+a subprocess or a data file, is not selected. The full gate is the final check.
 
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their

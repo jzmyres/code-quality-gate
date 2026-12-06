@@ -1,8 +1,10 @@
 """Exercise preflight selection, reporting, and verdicts."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
+import unittest
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -10,15 +12,20 @@ from unittest import mock
 import support_gate_delta
 import support_trust
 from support import (
-    BASE_CONFIG, baseline_text, output, report_array, report_rows, report_text, report_value,
+    BASE_CONFIG, baseline_text, fixture_check, output, report_array, report_rows, report_text, report_value,
+    stub_check_result,
 )
-from support_gate_delta import CHARACTERS, CONFIG, CRAP, _CheckRun
+from support_gate_delta import (
+    CHARACTERS, CONFIG, CRAP, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
+)
 
-from quality_gate import adapter_core, adapters, checks
+from quality_gate import adapter_core, adapters, checks, module_graph
+from quality_gate.graph_evidence import Extraction, ReaderRefusal
 
 __all__ = ()
 
-COVERED = ["inventory", "hygiene", "chars"]
+COVERED = ["inventory", "hygiene", "chars", "tests"]
+NO_GRAPH = "the policy has no module graph check that a preflight runs"
 ESCAPE = chr(27)
 FILE_LOCAL = {
     "comments": ("", "# note\n"),
@@ -88,11 +95,11 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(document["preflight"], {
             "not_covered": [
                 {"id": "lint", "reason": "runs a test suite"},
-                {"id": "tests", "reason": "runs a test suite"},
                 {"id": "crap", "reason": "requires suite evidence"},
             ],
             "changed_only": ["chars"],
-            "widened": [],
+            "widened": [{"id": "tests", "reason": NO_GRAPH}],
+            "selected": [],
         })
 
     def test_preflight_without_diff_base_is_a_usage_error(self) -> None:
@@ -253,17 +260,187 @@ class FileLocalWideningTests(support_gate_delta.GateDeltaCase):
                 self.git("reset", "-q", "--hard", base)
                 self.delta.revision = base
                 change()
-                with (
-                    mock.patch.object(checks, "_GATE_SOURCE", gate / "quality_gate"),
-                    mock.patch.object(checks, "_GATE_CHECKOUT", gate),
-                    mock.patch.object(checks, "default_lock_path", return_value=gate / "tools.lock.toml"),
-                ):
+                with gate_inputs_in(gate, gate / "tools.lock.toml"):
                     result, document = self.delta.run_gate("--preflight", "--diff-base", self.delta.revision)
                 self.assertIn("preflight", document, output(result))
                 self.assertNotIn("chars", report_array(document, "preflight", "changed_only"))
                 rows = report_rows(document, "preflight", "widened")
                 widened, = [row for row in rows if row["id"] == "chars"]
                 self.assertIn(reason, report_text(widened, "reason"))
+
+
+UNSELECTABLE_SCRIPT = (
+    "import sys\nimport unittest\n\nsys.path.insert(0, '.')\n"
+    "run = unittest.main(module=None, argv=['run', 'discover', '-s', 'tests'], exit=False)\n"
+    "sys.exit(not run.result.wasSuccessful())\n"
+)
+THROUGH = "test_through.Through.test_through"
+EMPTY = "no test file imports the change: no test ran"
+UNRESOLVED = "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\nvalue = 4\n"
+
+
+def _reader_refusal() -> contextlib.AbstractContextManager[object]:
+    read_graph = module_graph.read_graph
+
+    def refused(
+        context: adapter_core.AdapterContext, sources: dict[str, str], execution: module_graph.GraphExecution,
+    ) -> Extraction:
+        extraction = read_graph(context, sources, execution)
+        extraction.evidence.reader_refusals.append(
+            ReaderRefusal(file="pkg/a.py", line=1, message="unreadable", kind="reader", stage="reader"),
+        )
+        return extraction
+    return mock.patch.object(module_graph, "read_graph", side_effect=refused)
+
+
+class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
+    def _preflight(self) -> _CheckRun:
+        return self.delta.run_gate("--preflight", "--diff-base", self.delta.revision)
+
+    def _ran(self, document: dict[str, object]) -> list[str]:
+        rows = report_rows(self.check_by_id(document, "tests"), "test_results")
+        return sorted(str(row["id"]) for row in rows)
+
+    def test_preflight_runs_only_tests_that_import_the_change(self) -> None:
+        self.delta.seed_suite_selection(suite_policy())
+        base = self.delta.revision
+        for runner, policy in (("shards", suite_policy()), ("unittest", suite_policy(run=UNITTEST_COMMAND))):
+            with self.subTest(runner=runner):
+                self.git("reset", "-q", "--hard", base)
+                self.write_config(policy)
+                self.git("commit", "-q", "--allow-empty", "-am", runner)
+                self.delta.revision = self.git("rev-parse", "HEAD").stdout.strip()
+                self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+                result, document = self._preflight()
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
+                self.assertEqual(self._ran(document), [THROUGH])
+                self.assertEqual(report_value(document, "preflight", "selected"), [
+                    {"id": "tests", "files": ["pkg/a.py", "pkg/b.py", "tests/test_through.py"]},
+                ])
+                self.assertEqual(report_value(document, "preflight", "widened"), [])
+                self.assertEqual(report_value(document, "preflight", "not_covered"), [
+                    {"id": "lint", "reason": "runs a test suite"},
+                ])
+
+    def test_preflight_selection_is_empty_when_no_test_imports_the_change(self) -> None:
+        self.delta.seed_suite_selection(suite_policy())
+        self.add_file("pkg/d.py", "value = 5\n")
+        result, document = self._preflight()
+        self.assertEqual(result.returncode, 0, output(result))
+        tests = self.check_by_id(document, "tests")
+        self.assertEqual(tests["outcome"], "pass")
+        self.assertIn(EMPTY, report_text(tests, "reason"))
+        self.assertIn(EMPTY, result.stderr)
+        self.assertNotIn("zero tests is not a pass", result.stderr)
+        selected = report_value(document, "preflight", "selected")
+        self.assertEqual(selected, [{"id": "tests", "files": ["pkg/d.py"]}])
+
+    def test_preflight_suite_widens_with_reason(self) -> None:
+        gate = self.repo / "gate"
+        self.add_file("gate/tools.lock", "schema = 1\n")
+        self.add_file("gate/quality_gate/notes.txt", "notes\n")
+        self.add_file("gate/notes.txt", "notes\n")
+        gate_class = ('\n[classes.gate]\ncode = false\ndescription = "Gate copy"\n'
+                      '\n[[rule]]\npattern = "gate/*"\nclass = "gate"\nreason = "Gate copy"\n')
+        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND) + gate_class)
+        base = self.delta.revision
+
+        def append(relative: str) -> None:
+            with (self.repo / relative).open("a", encoding="utf-8") as stream:
+                stream.write("\n")
+
+        def repolicy(policy: str, *files: tuple[str, str]) -> Callable[[], None]:
+            def change() -> None:
+                self.write_config(policy + gate_class)
+                for relative, text in files:
+                    self.add_file(relative, text)
+                self.commit_all()
+                self.delta.revision = self.git("rev-parse", "HEAD").stdout.strip()
+                append("pkg/a.py")
+            return change
+
+        unselectable = suite_policy(run='["{python}", "tests/run_suite.py"]')
+        cases: tuple[tuple[str, Callable[[], object], str], ...] = (
+            ("no module graph check", repolicy(suite_policy(run=UNITTEST_COMMAND, graph=False)), NO_GRAPH),
+            ("graph ordered after the suite", repolicy(suite_policy(run=UNITTEST_COMMAND, graph_last=True)),
+             "the policy orders the module graph check graph after tests"),
+            ("runner cannot select", repolicy(unselectable, ("tests/run_suite.py", UNSELECTABLE_SCRIPT)),
+             "the suite command cannot select files: "),
+            ("failed extraction", lambda: self.add_file("pkg/broken.py", "def broken(:\n"),
+             "the module graph check graph did not extract the graph: "),
+            ("unresolved import", lambda: self.add_file("pkg/d.py", UNRESOLVED),
+             "the module graph check graph has unresolved imports or reader refusals"),
+            ("reader refusal", lambda: append("pkg/a.py"),
+             "the module graph check graph has unresolved imports or reader refusals"),
+            ("not a module", lambda: append("README.md"),
+             "changed path README.md is not a module in the graph"),
+            ("deleted", lambda: (self.repo / "pkg/d.py").unlink(), "changed path pkg/d.py no longer exists"),
+            ("policy", lambda: append("quality-gate.toml"), "the policy file quality-gate.toml changed"),
+            ("lock", lambda: append("gate/tools.lock"), "the tool lock gate/tools.lock changed"),
+            ("source", lambda: append("gate/quality_gate/notes.txt"),
+             "the gate source gate/quality_gate/notes.txt changed"),
+            ("checkout", lambda: append("gate/notes.txt"), "the gate checkout gate/notes.txt changed"),
+        )
+        for name, change, reason in cases:
+            with self.subTest(condition=name):
+                self.git("reset", "-q", "--hard", base)
+                self.git("clean", "-q", "-fd")
+                self.delta.revision = base
+                change()
+                refusal = _reader_refusal() if name == "reader refusal" else contextlib.nullcontext()
+                with gate_inputs_in(gate, gate / "tools.lock"), refusal:
+                    result, document = self._preflight()
+                self.assertIn("preflight", document, output(result))
+                tests = self.check_by_id(document, "tests")
+                self.assertEqual(tests.get("measurement"), {"tests": 2}, output(result))
+                self.assertEqual(report_value(document, "preflight", "selected"), [])
+                rows = report_rows(document, "preflight", "widened")
+                widened, = [row for row in rows if row["id"] == "tests"]
+                self.assertIn(reason, report_text(widened, "reason"))
+
+    def test_preflight_selected_failure_is_rejected(self) -> None:
+        self.delta.seed_suite_selection(suite_policy())
+        self.add_file("pkg/a.py", "value = 2\n")
+        runs = {scope: self.delta.run_gate(scope, "--diff-base", self.delta.revision)
+                for scope in ("--full", "--preflight")}
+        for scope, (result, document) in runs.items():
+            with self.subTest(scope=scope):
+                self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+                self.assertEqual(self.check_by_id(document, "tests")["outcome"], "fail")
+        self.assertEqual(self._ran(runs["--preflight"][1]), [THROUGH])
+
+
+class GraphReachTests(unittest.TestCase):
+    def test_graph_reach_names_gaps_and_transitive_importers(self) -> None:
+        def reach(measurement: dict[str, object], reason: str | None = None) -> checks._GraphReach:
+            result = stub_check_result(fixture_check("graph"), 1, measurement=measurement)
+            return checks._GraphReach("graph", {"graph": dataclasses.replace(result, reason=reason)})
+
+        here = Path(__file__)
+        graph: dict[str, object] = {
+            "modules": ["pkg/a.py", "pkg/b.py", "tests/test_b.py", "tests/test_c.py"],
+            "edges": [
+                {"source": "pkg/b.py", "target": "pkg/a.py"},
+                {"source": "tests/test_b.py", "target": "pkg/b.py"},
+            ],
+            "unresolved": [],
+            "reader_refusals": [],
+        }
+        complete = reach(graph)
+        self.assertEqual(complete.gaps(here.parent, frozenset({"pkg/a.py"})), [])
+        reached = {"pkg/a.py", "pkg/b.py", "tests/test_b.py"}
+        self.assertEqual(complete.reached(frozenset({"pkg/a.py"})), reached)
+        self.assertEqual(complete.missing(here.parent, frozenset({here.name, "gone.py"})), [
+            "changed path gone.py no longer exists",
+            f"changed path {here.name} is not a module in the graph",
+        ])
+        self.assertEqual(reach({}, "parse failed").gaps(here.parent, frozenset()), [
+            "the module graph check graph did not extract the graph: parse failed",
+        ])
+        self.assertEqual(reach({**graph, "reader_refusals": ["pkg/c.py"]}).gaps(here.parent, frozenset()), [
+            "the module graph check graph has unresolved imports or reader refusals",
+        ])
 
 
 class TrustedPreflightTests(support_trust.TrustCase):
@@ -299,5 +476,6 @@ class TrustedPreflightTests(support_trust.TrustCase):
                 "not_covered": [{"id": "smoke", "reason": "runs a test suite"}],
                 "changed_only": ["chars"],
                 "widened": [],
+                "selected": [],
             },
         )

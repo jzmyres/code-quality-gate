@@ -423,10 +423,32 @@ def _probe_main(argv: list[str]) -> None:
     request.report.write_text(json.dumps(evidence), encoding="utf-8")
 
 
+def selection_spellings(*, abbreviated: bool) -> dict[str, str]:
+    """Map the spellings of --only and --files to their option, adding argparse prefixes when ABBREVIATED."""
+    return {
+        name[:end]: name
+        for name in ("--only", "--files")
+        for end in range(3 if abbreviated else len(name), len(name) + 1)
+    }
+
+
+def split_selection(arguments: list[str]) -> tuple[list[str], list[str]]:
+    """Split a run's own arguments from the trailing --only ID or --files PATH... that the adapter appends."""
+    spellings = selection_spellings(abbreviated=False)
+    marks = [index for index, argument in enumerate(arguments) if argument in spellings]
+    end = marks[0] if marks else len(arguments)
+    return arguments[:end], arguments[end:]
+
+
+def plugin_spelling(option: str) -> str:
+    """Name the pytest cost plugin's spelling of the adapter's selection OPTION."""
+    return option.replace("--", "--qg-", 1)
+
+
 def _pytest_run(argv: list[str]) -> int:
-    report, *arguments = argv
-    if arguments[:1] == ["--only"]:
-        arguments = [f"--qg-only={arguments[1]}", *arguments[2:]]
+    report, *command = argv
+    own, selection = split_selection(command)
+    arguments = [*(f"{plugin_spelling(selection[0])}={value}" for value in selection[1:]), *own]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(1, str(Path.cwd()))
     pytest = import_module("pytest")

@@ -131,7 +131,8 @@ class TestCostTests(FixtureCase):
         parser = mock.Mock()
         pytest_cost.pytest_addoption(parser)
         self.assertEqual(
-            parser.addoption.call_args_list, [mock.call("--qg-cost-report"), mock.call("--qg-only")],
+            parser.addoption.call_args_list,
+            [mock.call("--qg-cost-report"), mock.call("--qg-only"), mock.call("--qg-files", action="append")],
         )
         with mock.patch.object(pytest_cost, "import_module", return_value=pytest):
             pytest_cost.pytest_configure(worker)
@@ -142,11 +143,12 @@ class TestCostTests(FixtureCase):
         missing = "test_sample.py::test_deselected"
         sibling = SimpleNamespace(nodeid=missing)
         items = [sibling, node]
-        worker.getoption.return_value = None
+        options = {"--qg-only": None, "--qg-files": None}
+        worker.getoption.side_effect = options.get
         recorder.pytest_collection_modifyitems(items)
         self.assertEqual(items, [sibling, node])
         worker.hook.pytest_deselected.assert_not_called()
-        worker.getoption.return_value = node.nodeid
+        options["--qg-only"] = node.nodeid
         worker.hook.pytest_deselected.side_effect = lambda *, items: recorder.pytest_deselected(items)
         recorder.pytest_collection_modifyitems(items)
         self.assertEqual(items, [node])

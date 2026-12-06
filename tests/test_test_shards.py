@@ -14,6 +14,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +28,7 @@ shards = importlib.import_module("quality_gate.test_shards")
 python_tests = importlib.import_module("quality_gate.python_tests")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 runner = importlib.import_module("quality_gate.runner")
+test_results = importlib.import_module("quality_gate.test_results")
 
 FIXTURE = Path(__file__).parent / "fixtures" / "shards" / "project.toml"
 SCRIPT = GATE / "quality_gate" / "test_shards.py"
@@ -103,12 +105,15 @@ class UnittestSelectionTests(unittest.TestCase):
         self.assertIn("Ran 1 test in", output)
         self.assert_selected_records(pid, [1])
 
-    def test_shards_select_with_no_worker_limit(self) -> None:
+    def enter_runner_process(self) -> io.StringIO:
         self.enterContext(contextlib.chdir(self.root))
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        return self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def test_shards_select_with_no_worker_limit(self) -> None:
+        stderr = self.enter_runner_process()
         arguments = ["-s", "tests", "--result-report", str(self.report), "--only"]
         self.assertEqual(shards.main([*arguments, self.test_id]), 0)
         self.assert_selected_records(os.getpid(), [1])
@@ -118,12 +123,12 @@ class UnittestSelectionTests(unittest.TestCase):
         self.assertFalse(self.report.exists())
 
     def test_unittest_entry_points_reject_an_unknown_id(self) -> None:
-        for prefix, suffix in (
-            (("-s", "tests", "-j", "2"), ("--result-report", str(self.report))),
-            (("--_qg-unittest-run", str(self.report)), ("discover", "-s", "tests")),
+        for command in (
+            ("-s", "tests", "-j", "2", "--result-report", str(self.report)),
+            ("--_qg-unittest-run", str(self.report), "discover", "-s", "tests"),
         ):
-            with self.subTest(entry=prefix[0]):
-                status, output, _ = self.run_selection(*prefix, "--only", "missing.ID", *suffix)
+            with self.subTest(entry=command[0]):
+                status, output, _ = self.run_selection(*command, "--only", "missing.ID")
                 self.assertEqual(status, 1, output)
                 self.assertIn(
                     "unittest shards: --only 'missing.ID': expected a discovered test ID, got none among 3",
@@ -144,10 +149,217 @@ class UnittestSelectionTests(unittest.TestCase):
 
     def test_unittest_program_runs_only_the_selected_id(self) -> None:
         status, output, pid = self.run_selection(
-            "--_qg-unittest-run", str(self.report), "--only", self.test_id, "discover", "-s", "tests",
+            "--_qg-unittest-run", str(self.report), "discover", "-s", "tests", "--only", self.test_id,
         )
         self.assertEqual(status, 0, output)
         self.assert_selected_records(pid, [1])
+
+    def assert_selected_files_ran(self) -> None:
+        document = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(document["ids"]), ["test_b.Target.test_selected", "test_c.Other.test_other"])
+        self.assertEqual(sorted(record[1] for record in document["records"]), sorted(document["ids"]))
+        self.report.unlink()
+
+    def test_shards_and_unittest_run_only_the_selected_files(self) -> None:
+        files = ("tests/test_b.py", "tests/test_c.py")
+        for command in (
+            ("-s", "tests", "-j", "2", "--result-report", str(self.report), "--files", *files),
+            ("--_qg-unittest-run", str(self.report), "discover", "-s", "tests", "--files", *files),
+        ):
+            with self.subTest(entry=command[0]):
+                status, output, _ = self.run_selection(*command)
+                self.assertEqual(status, 0, output)
+                self.assert_selected_files_ran()
+        with self.subTest(entry="in process"):
+            stderr = self.enter_runner_process()
+            arguments = ["-s", "tests", "-j", "1", "--result-report", str(self.report), "--files", *files]
+            self.assertEqual(shards.main(arguments), 0, stderr.getvalue())
+            self.assert_selected_files_ran()
+
+    def selected_ids(self, files: str) -> dict[str, tuple[int, list[str]]]:
+        runs = {}
+        for command in (
+            ("-s", "tests", "-j", "2", "--result-report", str(self.report), "--files", files),
+            ("--_qg-unittest-run", str(self.report), "discover", "-s", "tests", "--files", files),
+        ):
+            status, output, _ = self.run_selection(*command)
+            document = json.loads(self.report.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(record[1] for record in document["records"]), sorted(document["ids"]))
+            runs[command[0]] = (status, sorted(document["ids"]))
+            self.report.unlink()
+        return runs
+
+    def test_selected_files_keep_the_tests_their_module_collects(self) -> None:
+        with (self.root / "tests" / "test_c.py").open("a", encoding="utf-8") as stream:
+            stream.write("from test_b import Target\n")
+        self.assertEqual(self.selected_ids("tests/test_c.py"), dict.fromkeys(
+            ("-s", "--_qg-unittest-run"), (0, ["test_b.Target.test_selected", "test_c.Other.test_other"]),
+        ))
+        self.assertEqual(self.selected_ids("tests/test_b.py"), dict.fromkeys(
+            ("-s", "--_qg-unittest-run"), (0, ["test_b.Target.test_selected"]),
+        ))
+
+    def test_selected_files_run_what_their_module_load_tests_adds(self) -> None:
+        with (self.root / "tests" / "test_c.py").open("a", encoding="utf-8") as stream:
+            stream.write(
+                "import test_b\n"
+                "def added_function():\n"
+                "    raise AssertionError('function added by load_tests')\n"
+                "def load_tests(loader, standard, pattern):\n"
+                "    standard.addTest(test_b.Target('test_selected'))\n"
+                "    standard.addTest(unittest.FunctionTestCase(added_function))\n"
+                "    return standard\n",
+            )
+        self.assertEqual(self.selected_ids("tests/test_c.py"), dict.fromkeys(
+            ("-s", "--_qg-unittest-run"),
+            (1, ["added_function", "test_b.Target.test_selected", "test_c.Other.test_other"]),
+        ))
+
+    def test_selected_files_load_their_module_with_the_discovery_pattern(self) -> None:
+        with (self.root / "tests" / "test_c.py").open("a", encoding="utf-8") as stream:
+            stream.write(
+                "def added_function():\n"
+                "    raise AssertionError('function added with the pattern')\n"
+                "def load_tests(loader, standard, pattern):\n"
+                "    if pattern is not None:\n"
+                "        standard.addTest(unittest.FunctionTestCase(added_function))\n"
+                "    return standard\n",
+            )
+        self.assertEqual(self.selected_ids("tests/test_c.py"), dict.fromkeys(
+            ("-s", "--_qg-unittest-run"), (1, ["added_function", "test_c.Other.test_other"]),
+        ))
+
+    def test_selected_files_outside_the_discovery_contribute_no_test(self) -> None:
+        (self.root / "specs").mkdir()
+        (self.root / "specs" / "test_d.py").write_text(
+            (self.root / "tests" / "test_c.py").read_text(encoding="utf-8"), encoding="utf-8",
+        )
+        (self.root / "tests" / "check_e.py").write_text(
+            (self.root / "tests" / "test_c.py").read_text(encoding="utf-8"), encoding="utf-8",
+        )
+        for files in ("specs/test_d.py", "tests/check_e.py"):
+            with self.subTest(files=files):
+                self.assertEqual(self.selected_ids(files), dict.fromkeys(
+                    ("-s", "--_qg-unittest-run"), (5, []),
+                ))
+        self.assertFalse((self.root / "other-ran").exists())
+
+    def test_selection_widens_where_loading_by_name_cannot_follow_discovery(self) -> None:
+        tests = self.root / "tests"
+        files = ["tests/test_b.py"]
+        for label, kind, arguments, reason in (
+            ("named target", "unittest", ("tests.test_b",), "is not discovery with -s"),
+            ("no start", "unittest", ("discover", "tests"), "is not discovery with -s"),
+            ("unreadable", "shards", ("-s",), "has unreadable discovery options: "),
+        ):
+            with self.subTest(case=label):
+                self.assertIn(reason, shards.selection_widening(self.root, kind, arguments, files) or "")
+        (self.root / "__init__.py").write_text("def load_tests(*_):\n    pass\n", encoding="utf-8")
+        (tests / "__init__.py").write_text("value = 1\n", encoding="utf-8")
+        self.assertIsNone(shards.selection_widening(self.root, "shards", ("-s", "tests"), files))
+        outside = ["specs/test_d.py"]
+        commands: tuple[tuple[str, tuple[str, ...]], ...] = (
+            ("shards", ("-j", "{workers}", "-s", "tests")),
+            ("unittest", ("discover", "-s", "tests", "-t", ".")),
+        )
+        for label, text, reason in (
+            ("load_tests", "from helper import load_tests\n", "package tests/__init__.py defines load_tests"),
+            ("unparsable", "def broken(:\n", "package tests/__init__.py does not parse"),
+        ):
+            (tests / "__init__.py").write_text(text, encoding="utf-8")
+            for kind, command in commands:
+                with self.subTest(case=label, kind=kind):
+                    widening = shards.selection_widening(self.root, kind, command, files)
+                    self.assertIn(f"cannot load files by name: {reason}", widening or "")
+                    self.assertIsNone(shards.selection_widening(self.root, kind, command, outside))
+
+    def test_selection_widens_on_a_start_or_package_discovery_alone_reads(self) -> None:
+        tests = self.root / "tests"
+        files = ["tests/test_b.py"]
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        not_under = "that is not a directory under the root"
+        for label, command, reason in (
+            ("dotted start", ("-s", "tests.unit"), f"has start 'tests.unit' {not_under}"),
+            ("outside start", ("-s", str(outside)), f"has start {str(outside)!r} {not_under}"),
+        ):
+            with self.subTest(case=label):
+                self.assertIn(reason, shards.selection_widening(self.root, "shards", command, files) or "")
+        (tests / "__init__.py").write_text("value = 1\n", encoding="utf-8")
+        with self.subTest(case="selected package"):
+            selected = [*files, "tests/__init__.py"]
+            widening = shards.selection_widening(self.root, "shards", ("-s", "tests"), selected)
+            self.assertIn("cannot load files by name: package tests/__init__.py is selected", widening or "")
+        for label, text, expected in (
+            ("latin-1", b"# -*- coding: latin-1 -*-\nvalue = '\xe9'\n", None),
+            ("undecodable", b"value = '\xe9'\n", "package tests/__init__.py does not parse"),
+        ):
+            (tests / "__init__.py").write_bytes(text)
+            with self.subTest(case=label):
+                widening = shards.selection_widening(self.root, "shards", ("-s", "tests"), files)
+                if expected is None:
+                    self.assertIsNone(widening)
+                else:
+                    self.assertIn(expected, widening or "")
+
+    def test_shard_runner_files_need_a_path(self) -> None:
+        status, output, _ = self.run_selection("-s", "tests", "--result-report", str(self.report), "--files")
+        self.assertEqual(status, 2, output)
+        self.assertIn("--files: expected at least one argument", output)
+        self.assertFalse(self.report.exists())
+
+    def test_status_five_is_an_empty_selection_only_without_a_discovered_id(self) -> None:
+        (self.root / "tests" / "test_d.py").write_text(
+            "import unittest\n"
+            "def setUpModule():\n"
+            "    raise RuntimeError('module fixture failed')\n"
+            "class Blocked(unittest.TestCase):\n"
+            "    def test_blocked(self):\n"
+            "        pass\n",
+            encoding="utf-8",
+        )
+        for name, files, empty in (
+            ("no discovered ID", "tests/__init__.py", True),
+            ("blocked by a fixture", "tests/test_d.py", False),
+        ):
+            with self.subTest(case=name):
+                (self.root / "tests" / "__init__.py").touch()
+                status, output, _ = self.run_selection(
+                    "-s", ".", "-j", "1", "--result-report", str(self.report), "--files", files,
+                )
+                self.assertEqual(status, 5, output)
+                child = runner.RunResult(("python",), "completed", status)
+                records, error = python_tests.result_report(self.report)
+                self.assertIsNone(error)
+                report_files = test_results.PythonReportFiles(
+                    report=self.report, temporary_reason=None, file_selection=True,
+                )
+                collected_no_test = test_results._selection_collected_no_test
+                self.assertIs(collected_no_test(child, records, report_files), empty)
+                for other in (
+                    replace(report_files, file_selection=False),
+                    replace(report_files, temporary_reason="left"),
+                ):
+                    self.assertFalse(collected_no_test(child, records, other))
+        for status, records in ((5, None), (1, [])):
+            child = runner.RunResult(("python",), "completed", status)
+            self.assertFalse(test_results._selection_collected_no_test(child, records, report_files))
+
+    def test_policy_runs_cannot_select_files(self) -> None:
+        for option, run in (
+            ("--files", ("{python}", str(SCRIPT), "-s", "tests", "--files", "tests/test_b.py")),
+            ("--files", ("{python}", str(SCRIPT), "-s", "tests", "--fi=tests/test_b.py")),
+            ("--files", (
+                "{python}", "-m", "unittest", "discover", "-s", "tests", "--files", "tests/test_b.py",
+            )),
+            ("--qg-files", ("{python}", "-m", "pytest", "--qg-files", "tests/test_b.py", "tests")),
+            ("--qg-files", ("{python}", "-m", "pytest", "--qg-files=tests/test_b.py", "tests")),
+        ):
+            with self.subTest(run=run):
+                with self.assertRaises(python_tests.UsageError) as caught:
+                    python_tests._test_command(self.root, run, self.root / "data")
+                self.assertIn(
+                    f"{option} 'tests/test_b.py': the adapter supplies the selection", str(caught.exception),
+                )
 
 
 class ShardsTests(unittest.TestCase):

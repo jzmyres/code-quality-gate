@@ -325,6 +325,10 @@ in that file remain measurable. Refusals produce a contract finding when `[modul
 declared and limit the graph's measured baseline domain. Inventory or policy failure can
 prevent extraction.
 
+A preflight selects the tests of a covered suite check from the first `module_graph` check's
+measured `modules` and `edges` in the same run, so that check must come before the suite check in
+policy order. A failed extraction, an unresolved import or a reader refusal makes the suite run whole.
+
 ## Module contracts and consumer cutover
 
 With `[modules]` declared, `module-graph` assigns each inventoried code file exactly one module. It uses present tracked

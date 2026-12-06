@@ -19,7 +19,14 @@ The `run` value above uses the shared unittest runner from a gate submodule at
 and optionally `-p GLOB` (`--pattern GLOB`) to change unittest's default `test*.py` pattern.
 For a standalone full run, pass `-j N` (`--workers N`) with a positive worker limit. Use `-j 1` to run
 in-process. Use `--only ID` to run every occurrence of one exact discovered ID in-process. The
-worker limit is optional for a selected run.
+worker limit is optional for a selected run. Use `--files PATH...` with at least one path to load,
+instead of discovering, each given repository-relative file that discovery would load: one under
+the start directory whose base name matches the pattern. The standard unittest loader loads it by
+module name, relative to the discovery top-level directory, so it contributes exactly the tests
+unittest loads from that module, including an imported test class and its own `load_tests`
+additions. Any other given file contributes no test. The adapter supplies `--only` and `--files`
+itself, after the command's own arguments, so a `run` value that passes either, or the pytest
+plugin's `--qg-files`, is refused.
 The gate adapter supplies `--workers` and `--result-report` for the command above.
 By default, the gate counts the logical CPUs in the process's affinity mask. With
 `check --cpu-unit physical`, it counts the distinct physical cores represented in that mask.
@@ -136,6 +143,36 @@ Run peaks include the suite subprocess and its descendants. Each worker and test
 the RSS of that worker and its descendants. Per-test memory is null with a reason when the
 worker has no sample during the test or when memory inputs are unreadable. Test durations
 are recorded independently of memory. Opaque Python commands still get run-level peaks.
+
+## Preflight selection
+
+In `check --preflight` the gate passes the adapter the changed paths and every module that
+transitively imports one through the `module_graph` edges. The adapter intersects them with the
+files the check selects, whatever their names, and hands those files to its runner.
+The shared unittest runner and `unittest` receive `--files` and load each selected file that their
+discovery would load, the file under the command's `-s` start directory whose base name matches its
+`-p` pattern, by module name with the standard `unittest.TestLoader.loadTestsFromNames`. The name
+is the file's path relative to the discovery top-level directory, the command's `-t` or else its
+`-s`. A module therefore contributes exactly what unittest loads from it, including test classes it
+imports and what its own `load_tests` adds, and every other selected file contributes nothing.
+Loading by name cannot follow discovery in two cases, so the suite runs whole with the reason in
+`preflight.widened`: the command is not discovery with `-s`, for example because it names targets,
+and a package `__init__.py` at the start directory or between it and a selected file defines
+`load_tests`, which discovery runs and loading by name does not. That check reads each such
+`__init__.py` once, statically. Pytest receives `--qg-files`: it collects exactly as the command
+does, including the paths it names, and the gate's pytest plugin keeps only the items whose
+collecting file is in the selection. A selected file that defines no test contributes none. The run is listed as `{id, files}` in
+`preflight.selected`, and the test count is the check result's own. An empty selection, or a run
+whose runner exits with its no-tests status 5 having discovered no test, passes with the reason
+`no test file imports the change: no test ran`, for unittest, the shared runner and pytest alike,
+and the zero-tests failure line is not printed. The same rule decides whether a
+preflight selection and `--only` can be carried: the shared unittest runner, `unittest` and pytest
+commands carry them. Any other command, such as an opaque script or a sharder that is not the shared
+runner, makes the suite run whole with the reason `the suite command COMMAND (KIND) cannot select
+files` in `preflight.widened`.
+
+The proof boundary is static ownership. A test that reaches changed code without a static import,
+for example through a subprocess or a data file, is not selected. The full gate is the final check.
 
 ## Policy
 

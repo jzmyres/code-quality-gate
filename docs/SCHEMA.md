@@ -713,7 +713,7 @@ Top-level keys:
 * `selected` - present only on a `check --only` result (including with `--policy-from`). Lists the requested check IDs and
   prerequisites in policy order.
 * `preflight` - present only on a finalized `check --preflight` result (including with
-  `--policy-from`). It has three keys, each in policy order. `not_covered` lists one `{id, reason}`
+  `--policy-from`). It has four keys, each in policy order. `not_covered` lists one `{id, reason}`
   object per configured check the run did not run, or `[]`. The reason is `runs a test suite`,
   `requires suite evidence`, or `requires uncovered check A, B` naming the checks in its
   requirement closure that did not run. A check skipped because inventory failed keeps its own
@@ -724,7 +724,18 @@ Top-level keys:
   `the gate checkout PATH changed`, `its baseline PATH changed` (for the declared path or the
   file it links to), `its baseline entry SUBJECT expired on DATE`, or
   `its baseline could not be read: ERROR`. Both keys describe the plan: a check that an inventory
-  failure skipped reports that in its own check row.
+  failure skipped reports that in its own check row. `widened` also lists each suite check that a
+  preflight could run on selected files but ran whole. Its reason joins the changed policy,
+  tool lock, gate source and gate checkout clauses above with the policy-order clause
+  `the policy has no module graph check that a preflight runs` or
+  `the policy orders the module graph check ID after CHECK`. When none of these apply, it names the
+  measured graph's gap, `the module graph check ID did not extract the graph: REASON`,
+  `the module graph check ID has unresolved imports or reader refusals`, or one
+  `changed path PATH no longer exists` or `changed path PATH is not a module in the graph` clause
+  per changed path outside the graph. Otherwise it is the suite adapter's own reason, such as
+  `the suite command COMMAND (KIND) cannot select files`. `selected` lists one `{id, files}`
+  object per suite check that ran on selected files, or `[]`: the sorted file paths handed to its
+  runner. The test count is the check result's own.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
   `partial` for `--only`, and `preflight` for `--preflight`.

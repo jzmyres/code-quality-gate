@@ -96,6 +96,13 @@ def detected_languages(inventory: InventoryClasses) -> dict[str, list[str]]:
 
 
 @dataclass(frozen=True)
+class SelectedRun:
+    """Hold a suite run on selected files and the files handed to its runner."""
+    result: CheckResult
+    files: list[str]
+
+
+@dataclass(frozen=True)
 class AdapterDescriptor:
     """Describe an adapter. A sampled measurement can vary on reruns of the same tree."""
 
@@ -123,6 +130,7 @@ class AdapterDescriptor:
     change_check: bool = False
     sampled: bool = False
     run_alone: Callable[[AdapterContext, str], CheckResult] | None = None
+    run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None = None
     subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
     full_measurement_reason: str | None = None
     read_only_graph: bool = False
@@ -144,9 +152,14 @@ class AdapterDescriptor:
     file_local: bool = False
 
     @property
+    def needs_suite_evidence(self) -> bool:
+        """Report whether the adapter consumes suite evidence: test outcomes or another adapter's result."""
+        return self.requires_tests or self.requires_adapter is not None
+
+    @property
     def needs_suite(self) -> bool:
         """Report whether the adapter runs a test suite or consumes a suite's evidence."""
-        return self.runs_suite or self.requires_tests or self.requires_adapter is not None
+        return self.runs_suite or self.needs_suite_evidence
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import faulthandler
 import fcntl
@@ -21,6 +22,7 @@ import unittest.util
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
@@ -46,7 +48,7 @@ if not __package__:
     sys.modules[__package__] = support
 
 from .run_state import Failure, FailureKind
-from .suite_probe import describe_failure
+from .suite_probe import describe_failure, split_selection
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
@@ -366,6 +368,122 @@ def _fixture_module(test: unittest.TestCase, test_id: str) -> str:
     if isinstance(test, _failed_test(unittest.loader)):
         return test_id.removeprefix("unittest.loader._FailedTest.")
     return type(test).__module__
+
+
+@dataclass(frozen=True)
+class _DiscoveryScope:
+    root: Path
+    start: Path
+    top: Path
+    pattern: str
+
+    def loaded(self, files: Iterable[str]) -> list[Path]:
+        """Keep the FILES under the start directory whose base name matches the pattern."""
+        paths = ((self.root / name).resolve() for name in files)
+        return [
+            path for path in paths if path.is_relative_to(self.start) and fnmatch(path.name, self.pattern)
+        ]
+
+    def names(self, files: Iterable[str]) -> list[str]:
+        """Name each loaded file as a module relative to the top-level directory."""
+        return [".".join(path.relative_to(self.top).with_suffix("").parts) for path in self.loaded(files)]
+
+    def package_reason(self, files: Sequence[str]) -> str | None:
+        """Name why a package __init__.py may change what loading FILES by name runs, or None."""
+        reason = self.selected_package(files) or self.package_hook(files)
+        return None if reason is None else f"cannot load files by name: {reason}"
+
+    def selected_package(self, files: Sequence[str]) -> str | None:
+        """Name the first selected package __init__.py under the start directory, or None."""
+        inits = sorted(
+            path for path in ((self.root / name).resolve() for name in files)
+            if path.name == "__init__.py" and path.is_relative_to(self.start)
+        )
+        return f"package {inits[0].relative_to(self.root)} is selected" if inits else None
+
+    def package_hook(self, files: Sequence[str]) -> str | None:
+        """Name the first package __init__.py above a loaded file that defines load_tests, or None."""
+        inits = {
+            self.start / directory / "__init__.py"
+            for path in self.loaded(files) for directory in path.relative_to(self.start).parents
+        }
+        for init in sorted(inits):
+            hook = _package_hook(init, init.relative_to(self.root)) if init.is_file() else None
+            if hook is not None:
+                return hook
+        return None
+
+
+def _package_hook(init: Path, shown: Path) -> str | None:
+    try:
+        tree = ast.parse(init.read_bytes(), str(shown))
+    except SyntaxError as error:
+        return f"package {shown} does not parse, so it may define load_tests: {error}"
+    names = {getattr(node, attr, None) for node in ast.walk(tree) for attr in ("id", "name", "asname")}
+    return f"package {shown} defines load_tests" if "load_tests" in names else None
+
+
+def _scope(root: Path, start: str, top: str | None, pattern: str) -> _DiscoveryScope:
+    base = root.resolve()
+    first = (base / start).resolve()
+    return _DiscoveryScope(base, first, (base / top).resolve() if top is not None else first, pattern)
+
+
+class _SelectingLoader(unittest.TestLoader):
+    """Load by module name the selected files that discovery would load, instead of discovering."""
+
+    def __init__(self, files: Sequence[str]) -> None:
+        super().__init__()
+        self.files = files
+
+    @override
+    def discover(
+        self, start_dir: str, pattern: str = "test*.py", top_level_dir: str | None = None,
+    ) -> unittest.TestSuite:
+        scope = _scope(Path.cwd(), start_dir, top_level_dir, pattern)
+        if str(scope.top) not in sys.path:
+            sys.path.insert(0, str(scope.top))
+        return unittest.TestSuite(self._module_tests(name, pattern) for name in scope.names(self.files))
+
+    def _module_tests(self, name: str, pattern: str) -> unittest.TestSuite:
+        try:
+            module: ModuleType = _get_module_from_name(self)(name)
+        except ImportError:
+            return self.loadTestsFromName(name)
+        return self.loadTestsFromModule(module, pattern=pattern)
+
+
+def _loader(files: Sequence[str]) -> unittest.TestLoader:
+    return _SelectingLoader(files) if files else unittest.TestLoader()
+
+
+_DISCOVERY_PREFIXES = {"shards": (), "unittest": ("discover",)}
+
+
+def _discovery_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    parser.add_argument("-s", "--start-directory", dest="start")
+    parser.add_argument("-p", "--pattern", default="test*.py")
+    parser.add_argument("-t", "--top-level-directory", dest="top")
+    return parser
+
+
+def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: Sequence[str]) -> str | None:
+    """Name why loading FILES by name may run other tests than the KIND command's discovery, or None."""
+    prefix = _DISCOVERY_PREFIXES[kind]
+    try:
+        options, _ = _discovery_parser().parse_known_args(arguments[len(prefix):])
+    except argparse.ArgumentError as error:
+        return f"has unreadable discovery options: {error}"
+    if tuple(arguments[:len(prefix)]) != prefix or options.start is None:
+        return "is not discovery with -s, so loading files by name cannot follow it"
+    scope = _scope(root, options.start, options.top, options.pattern)
+    if not scope.start.is_dir() or not scope.start.is_relative_to(scope.root):
+        return (
+            f"has start {options.start!r} that is not a directory under the root, "
+            "so loading files by name cannot follow it"
+        )
+    return scope.package_reason(files)
 
 
 def _ordered_blocks(tests: Sequence[unittest.TestCase], ids: Sequence[str]) -> list[list[int]]:
@@ -744,7 +862,7 @@ def _worker(options: _ShardOptions) -> None:
     plan_file, index = options.worker
     path = Path(plan_file).with_name(f"worker-{index}.json")
     plan = _read_worker_plan(Path(plan_file))
-    tests = _discover(options.start, options.pattern)
+    tests = _discover(options.start, options.pattern, _loader(options.files))
     ids = _test_ids(tests)
     with path.with_suffix(".jsonl").open("w", encoding="utf-8") as journal:
         if ids == plan["ids"]:
@@ -852,7 +970,9 @@ def _parallel(
     if blocks is None:
         blocks = _ordered_blocks(tests, ids)
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
-    command = [*prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern]
+    script = str(Path(__file__).resolve())
+    selection = ["--files", *options.files] if options.files else []
+    command = [*prefix, script, "-s", options.start, "-p", options.pattern, *selection]
     with temporary_directory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
         plan = Path(directory) / "plan.json"
         counter = plan.with_name("counter")
@@ -953,6 +1073,7 @@ def _build_parser() -> argparse.ArgumentParser:
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--only", metavar="ID")
     selection.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
+    parser.add_argument("--files", nargs="+", default=[], metavar="PATH")
     parser.add_argument("--result-report", type=Path, metavar="PATH")
     parser.add_argument("--python-prefix", type=_worker_prefix, metavar="JSON")
     return parser
@@ -965,6 +1086,7 @@ class _ShardOptions:
     workers: int | None
     only: str | None
     worker: list[str] | None
+    files: list[str]
     result_report: Path | None
     python_prefix: list[str] | None
 
@@ -1011,7 +1133,7 @@ def _parallel_blocks(
 
 def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
-        tests = _discover(options.start, options.pattern)
+        tests = _discover(options.start, options.pattern, _loader(options.files))
         ids = _test_ids(tests)
         if options.only is not None:
             return ids, [_execute(tests, ids, _selected_positions(ids, options.only))]
@@ -1058,10 +1180,12 @@ class _TimedUnittestRunner(unittest.TextTestRunner):
         )
 
 
-def _run_unittest_selection(report: Path, only: str, arguments: list[str]) -> int:
+def _run_unittest_selection(
+    report: Path, arguments: list[str], *, only: str | None = None, files: Sequence[str] = (),
+) -> int:
     start = time.monotonic()
     try:
-        tests = _unittest_discovery("unittest", arguments, unittest.TestLoader())
+        tests = _unittest_discovery("unittest", arguments, _loader(files))
         ids = _test_ids(tests)
         reports = [_execute(tests, ids, _selected_positions(ids, only))]
         _validate_reports(ids, reports, only=only)
@@ -1073,12 +1197,14 @@ def _run_unittest_selection(report: Path, only: str, arguments: list[str]) -> in
 
 def _run_unittest(argv: list[str]) -> int:
     sys.path.insert(0, str(Path.cwd()))
-    report, *arguments = argv
-    if arguments[:1] == ["--only"]:
-        if len(arguments) < 2:
-            print("unittest shards: --only: expected a test ID", file=sys.stderr)
-            return 1
-        return _run_unittest_selection(Path(report), arguments[1], arguments[2:])
+    report, *command = argv
+    arguments, selection = split_selection(command)
+    if selection:
+        parser = argparse.ArgumentParser(prog="unittest shards")
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--only", metavar="ID")
+        group.add_argument("--files", nargs="+", default=(), metavar="PATH")
+        return _run_unittest_selection(Path(report), arguments, **vars(parser.parse_args(selection)))
     program = unittest.TestProgram(
         module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
     )

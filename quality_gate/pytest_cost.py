@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from argparse import Namespace
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from importlib import import_module
 from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
@@ -36,8 +36,7 @@ class _PluginManager(Protocol):
 
 
 class _Parser(Protocol):
-    @property
-    def addoption(self) -> Callable[[str], None]:
+    def addoption(self, name: str, *, action: str = "store") -> None:
         ...
 
 
@@ -58,7 +57,7 @@ class _Config(Protocol):
     option: Namespace
     workeroutput: _WorkerOutput
 
-    def getoption(self, name: str) -> str | None:
+    def getoption(self, name: str) -> str | list[str] | None:
         ...
 
 
@@ -114,6 +113,7 @@ class _Recorder:
     def add_report_option(parser: _Parser) -> None:
         parser.addoption("--qg-cost-report")
         parser.addoption("--qg-only")
+        parser.addoption("--qg-files", action="append")
 
     @classmethod
     def configure(cls, config: _Config) -> None:
@@ -156,18 +156,19 @@ class _Recorder:
     def pytest_configure_node(self, node: _Node) -> None:
         node.workerinput["qg_coverage"] = vars(import_module("coverage"))["__file__"]
         report = self.config.getoption("--qg-cost-report")
-        assert report is not None
+        assert isinstance(report, str)
         node.workerinput["qg_coverage_data"] = str(Path(report).parent)
 
     def pytest_collection_modifyitems(self, items: list[_Item]) -> None:
         only = self.config.getoption("--qg-only")
-        if only is None:
-            return
+        files = self.config.getoption("--qg-files")
         selected: list[_Item] = []
         deselected: list[_Item] = []
         for item in items:
-            (selected if item.nodeid == only else deselected).append(item)
-        self.config.hook.pytest_deselected(items=deselected)
+            if files is None or self._repo_relative(item.path) in files:
+                (selected if only in (None, item.nodeid) else deselected).append(item)
+        if deselected:
+            self.config.hook.pytest_deselected(items=deselected)
         items[:] = selected
 
     def pytest_runtest_protocol(self, item: _Item) -> Iterator[None]:
@@ -234,7 +235,7 @@ class _Recorder:
             self.config.workeroutput["qg_test_cost"] = self.records()
             return
         report = self.config.getoption("--qg-cost-report")
-        assert report is not None
+        assert isinstance(report, str)
         Path(report).write_text(json.dumps(self.records(), allow_nan=False), encoding="utf-8")
 
     def records(self) -> list[_Timing]:

@@ -1502,16 +1502,23 @@ class PreflightUncovered(TypedDict):
 
 
 class PreflightWidened(TypedDict):
-    """Name one file-local check a preflight run measured whole and why."""
+    """Name one file-local or suite check a preflight run measured whole and why."""
     id: str
     reason: str
 
 
+class PreflightSelected(TypedDict):
+    """Name the selected files one suite check's runner received in a preflight."""
+    id: str
+    files: list[str]
+
+
 class PreflightReport(TypedDict):
-    """List in policy order the checks a preflight left out, measured on changed files only or widened."""
+    """List in policy order the checks a preflight left out, narrowed, widened or ran on selected tests."""
     not_covered: list[PreflightUncovered]
     changed_only: list[str]
     widened: list[PreflightWidened]
+    selected: list[PreflightSelected]
 
 
 class RunDocument(ScopeReport, LayerReport, total=False):

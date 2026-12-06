@@ -1,11 +1,12 @@
 """Reusable repositories and candidate cases for gate delta tests."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -15,7 +16,7 @@ from support import (
     report_rows, report_text, report_value,
 )
 
-from quality_gate import gate_result, module_graph, resources, tools
+from quality_gate import checks, gate_result, module_graph, resources, tools
 from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 
@@ -123,6 +124,41 @@ enforcement = "enforced"
 classes = ["source"]
 
 """
+
+SUITE_GRAPH = """
+[checks.graph]
+adapter = "module_graph"
+tier = 1
+enforcement = "enforced"
+classes = ["source", "test"]
+"""
+
+
+UNITTEST_COMMAND = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
+
+
+@contextlib.contextmanager
+def gate_inputs_in(gate: Path, lock: Path) -> Iterator[None]:
+    """Make GATE's quality_gate directory, the LOCK file and GATE the gate inputs a preflight watches."""
+    with (
+        mock.patch.object(checks, "_GATE_SOURCE", gate / "quality_gate"),
+        mock.patch.object(checks, "_GATE_CHECKOUT", gate),
+        mock.patch.object(checks, "default_lock_path", return_value=lock),
+    ):
+        yield
+
+
+def suite_policy(*, run: str = SHARD_COMMAND, graph: bool = True, graph_last: bool = False) -> str:
+    """Return CONFIG running RUN, with a module graph over sources and tests before or after the suite."""
+    config = CONFIG.replace(SHARD_COMMAND, run)
+    if not graph:
+        return config
+    policy = (config.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "graph"')
+              .replace('checks = ["tests"]', 'checks = ["tests", "graph"]'))
+    if graph_last:
+        return policy + SUITE_GRAPH
+    return policy.replace("[checks.tests]", SUITE_GRAPH.lstrip() + "\n[checks.tests]")
+
 
 CHARACTERS = """
 [checks.chars]
@@ -243,6 +279,20 @@ class GateDeltaFixture:
         self.test.add_file("pkg/a.py", "value = 1\n")
         self.test.add_file("pkg/b.py", "import pkg.a\n")
         self.write_case("from pkg import a", "self.assertEqual(a.value, 1)")
+
+    def seed_suite_selection(self, policy: str) -> None:
+        """Commit a suite where test_through.py reaches pkg/a.py through pkg/b.py, unlike test_cases.py."""
+        self.test.write_config(policy)
+        self.test.add_file("pkg/c.py", "value = 3\n")
+        self.test.add_file("pkg/d.py", "value = 4\n")
+        self.write_case("from pkg import c", "self.assertEqual(c.value, 3)")
+        self.test.add_file(
+            "tests/test_through.py",
+            PYTHON_TEST_HEADER + "\nimport pkg.b\nclass Through(unittest.TestCase):\n"
+            "    def test_through(self):\n        self.assertEqual(pkg.b.pkg.a.value, 1)\n",
+        )
+        self.test.commit_all()
+        self.revision = self.test.git("rev-parse", "HEAD").stdout.strip()
 
     def write_case(self, imports: str, body: str) -> None:
         self.test.add_file(
