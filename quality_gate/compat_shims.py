@@ -110,7 +110,7 @@ def _shim_problems(
 
 
 
-_compat_shims_spec = partial(occurrence_spec, adapter=policy.AdapterName.COMPAT_SHIMS)
+_compat_shims_spec = partial(occurrence_spec, metric_version="compat-shims/1")
 
 
 ADAPTER = AdapterDescriptor(

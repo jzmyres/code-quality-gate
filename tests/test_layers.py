@@ -27,7 +27,13 @@ from quality_gate.trust import RevisionPolicyView, read_revision_config, revisio
 __all__ = ()
 
 ORDER = ("elimination", "architecture", "interface", "shape", "detail")
-GENERIC_MODULES = ("quality_gate/ratchet.py", "quality_gate/checks.py", "quality_gate/gate_result.py")
+GENERIC_MODULES = (
+    "quality_gate/ratchet.py",
+    "quality_gate/checks.py",
+    "quality_gate/gate_result.py",
+    "quality_gate/adapter_core.py",
+    "quality_gate/adapters.py",
+)
 CHECKS = r"""
 [checks.tree]
 adapter = "module_graph"

@@ -522,7 +522,7 @@ def _run_comments(context: AdapterContext) -> CheckResult:
 
 
 
-_comments_spec = partial(occurrence_spec, adapter=policy.AdapterName.COMMENTS)
+_comments_spec = partial(occurrence_spec, metric_version="comments/1")
 
 
 ADAPTER = AdapterDescriptor(

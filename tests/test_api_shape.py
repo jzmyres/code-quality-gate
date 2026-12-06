@@ -129,10 +129,10 @@ if __name__ == "__main__":
         self.add_file("fixture.sh", "#!/bin/sh\nexit 0\n")
         self.assertEqual(self._findings(0), set())
         result, document = self.run_json("--only", "api-shape")
-        self.assertIn("bash: api_shape not measured", result.stderr)
+        self.assertIn("bash: api shape not measured", result.stderr)
         self.assertEqual(
             report_value(self.check_by_id(document, "api-shape"), "measurement", "not_measured"),
             [
-                {"path": "fixture.sh", "reason": "bash: api_shape not measured"},
+                {"path": "fixture.sh", "reason": "bash: api shape not measured"},
             ],
         )

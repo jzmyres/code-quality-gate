@@ -334,6 +334,13 @@ def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
     return isinstance(rows, list) and all(_edebug_definition(row) for row in rows)
 
 
+def _has_edebug_evidence(context: AdapterContext) -> bool:
+    spec = context.check.spec
+    assert isinstance(spec, ElispCrapSpec)
+    suite = context.prior.get(spec.requires)
+    return suite is not None and suite.outcome == gate_result.PASS and suite.adapter_data is not None
+
+
 def _required(
     context: AdapterContext, start: float,
 ) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
@@ -432,4 +439,5 @@ ADAPTER = AdapterDescriptor(
     subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
     reports_function_measurements=True,
     coverage_scored_functions=True,
+    can_skip_empty_selection=_has_edebug_evidence,
 )

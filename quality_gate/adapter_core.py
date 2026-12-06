@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
-from . import policy, ratchet
+from . import ratchet
 from .files import DiffBaseOverride, MeasurementUnavailableError, select_files
 from .gate_result import CheckResult
 from .graph_evidence import GraphCache
@@ -69,6 +69,10 @@ class AdapterDescriptor:
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
     relocatable_subject_family: str | None = None
+    explicit_suite_only: bool = False
+    depends_on_prior_suite_coverage: bool = True
+    provides_suite_coverage: bool = False
+    can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
@@ -87,14 +91,16 @@ class AdapterDescriptor:
     def required_checks(
         self, requires: str | None, earlier: list[CheckDef]
     ) -> tuple[str, ...]:
-        """The earlier check ids a check of this adapter depends on."""
-        if not self.requires_tests or self.name == policy.AdapterName.MUTATION:
+        """Return the required check ids from the validated earlier checks."""
+        if not self.requires_tests or self.explicit_suite_only:
             return tuple(test_check_dependencies(requires, ()))
         dependencies = test_check_dependencies(requires, earlier)
-        if self.name != policy.AdapterName.TEST_COST:
-            dependencies.extend(
-                check.id for check in earlier if check.adapter == policy.AdapterName.PYTHON_CRAP
-            )
+        if self.depends_on_prior_suite_coverage:
+            for check in earlier:
+                descriptor = check.descriptor
+                assert descriptor is not None
+                if descriptor.provides_suite_coverage:
+                    dependencies.append(check.id)
         return tuple(dependencies)
 
 
@@ -302,36 +308,20 @@ class ElispTestsSpec:
 suite_spec = partial(ParsedSpec, metric_version="test-count/1", evidence=("tests",))
 
 
-_OCCURRENCE_METRIC_VERSIONS = {
-    policy.AdapterName.COMMENTS: "comments/1",
-    policy.AdapterName.COMPAT_SHIMS: "compat-shims/1",
-    policy.AdapterName.SWALLOWED_ERRORS: "swallowed-errors/1",
-}
-
-
 def occurrence_spec(
-    raw: RawTable, root: Path, path: Path, key: str, *, adapter: str,
+    raw: RawTable, root: Path, path: Path, key: str, *, metric_version: str,
 ) -> ParsedSpec:
     """Read the baseline for a static occurrence check with a zero threshold."""
     return ParsedSpec(
-        None, _OCCURRENCE_METRIC_VERSIONS[adapter], ("static",), threshold=0,
+        None, metric_version, ("static",), threshold=0,
         baseline=baseline_path(raw, root, path, key),
     )
-
-
-_MEASUREMENT_LABELS = {
-    "crap": "CRAP",
-    policy.AdapterName.API_SHAPE: "api_shape",
-    policy.AdapterName.COMPAT_SHIMS: "compatibility shims",
-    policy.AdapterName.ENV_SURFACE: "environment access",
-}
 
 
 def unavailable_measurement(kind: str, language: str | None) -> MeasurementUnavailableError:
     """Explain why a language cannot produce evidence for a requested measurement."""
     name = language or "unknown language"
-    label = _MEASUREMENT_LABELS.get(kind, kind.replace("_", " "))
-    return MeasurementUnavailableError(f"{name}: {label} not measured")
+    return MeasurementUnavailableError(f"{name}: {kind.replace('_', ' ')} not measured")
 
 
 def language_measurement[**Args, Result](

@@ -11,7 +11,7 @@
     enforcement = "enforced"
 
 `api_shape` is an interface-layer static check with a zero threshold and no baseline. The
-standard profile requires it for Python and Emacs Lisp. Shell reports `bash: api_shape not measured`.
+standard profile requires it for Python and Emacs Lisp. Shell reports `bash: api shape not measured`.
 
 * Production files must use other files' public symbols. Python underscore-prefixed names and Lisp
   `stem--name` symbols are private to the defining file. Tests can reach private symbols in code
@@ -35,7 +35,7 @@ Both collect evidence from production files and report findings in the check's s
   no baseline. Any policy declaring this adapter must also declare a fully qualified Python
   class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
   The standard profile requires enforced coverage for Python and Emacs Lisp. Shell reports
-  `bash: api_shape not measured`.
+  `bash: api shape not measured`.
 * Interface findings use the rules `cross-file-private`, `unused-public`,
   `placeholder-docstring`, and `foreign-exception`. Each measurement finding has `path`,
   `line`, `name`, `rule` and `message`. `not_measured` rows give the input `path` and

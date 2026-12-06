@@ -94,7 +94,7 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
 
 
 
-_swallowed_errors_spec = partial(occurrence_spec, adapter=policy.AdapterName.SWALLOWED_ERRORS)
+_swallowed_errors_spec = partial(occurrence_spec, metric_version="swallowed-errors/1")
 
 
 ADAPTER = AdapterDescriptor(

@@ -1578,6 +1578,7 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     budget=_mutation_budget,
     requires_tests=True,
+    explicit_suite_only=True,
     runs_suite=True,
     measures="tree",
     layer=policy.DETAIL_LAYER,

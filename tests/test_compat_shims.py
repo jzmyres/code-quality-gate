@@ -153,7 +153,7 @@ class CompatShimsTests(FixtureCase):
         reason = report_text(self.check_shims(1), "reason")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertIn(f"cannot read {path}", reason)
-        self.assertIn("sample.js: javascript: compatibility shims not measured", reason)
+        self.assertIn("sample.js: javascript: compat shims not measured", reason)
 
     def test_near_misses_pass(self) -> None:
         self.add_file("sample_target.py", "def old(): pass\n")

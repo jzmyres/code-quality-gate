@@ -338,6 +338,11 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def provides_suite_coverage(self) -> bool:
+        """Indicate whether later checks can depend on this check for suite coverage."""
+        ...
+
+    @property
     def no_tests_hint(self) -> str:
         """Add context when naming a configured prerequisite with no test evidence."""
         ...

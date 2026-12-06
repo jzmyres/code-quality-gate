@@ -115,6 +115,12 @@ def is_files_argument(argument: str) -> bool:
     return argument == "{files}"
 
 
+def _uses_file_selection(context: AdapterContext) -> bool:
+    spec = context.check.spec
+    assert isinstance(spec, CommandSpec)
+    return any(map(is_files_argument, spec.run))
+
+
 _TOOL_ARGUMENT = re.compile(rf"\{{tool:(?P<{NAME_FIELD}>[^{{}}]+)\}}")
 _OUTCOME_FIELD: Final = "outcome"
 _TEST_COUNT = "tests"
@@ -414,7 +420,7 @@ def _run_command(context: AdapterContext) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec, start, selected, names = adapter_selection(context)
     assert isinstance(spec, CommandSpec)
-    if any(map(is_files_argument, spec.run)) and not selected:
+    if not selected and _uses_file_selection(context):
         return _command_failure(
             check,
             spec,
@@ -500,4 +506,5 @@ ADAPTER = AdapterDescriptor(
     layer="configured",
     subject_path_rule=SubjectPathRule.NONE,
     full_measurement_reason="command runtime dependencies have no measurement contract",
+    can_skip_empty_selection=_uses_file_selection,
 )

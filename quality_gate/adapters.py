@@ -58,7 +58,6 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .adapter_core import adapter_for as adapter_for
 from .files import select_files
-from .gate_result import PASS
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
@@ -421,23 +420,11 @@ for _descriptor in (
 
 
 def _selection_can_skip_adapter(context: AdapterContext, rule: profile.ProfileRule) -> bool:
-    check = context.check
     if rule.repository_wide or rule.driver in ("suite_translation", "suite"):
         return False
-    if check.adapter == policy.AdapterName.COMMAND:
-        spec = check.spec
-        assert isinstance(spec, command.CommandSpec)
-        return any(map(command.is_files_argument, spec.run))
-    if check.adapter == policy.AdapterName.ELISP_CRAP:
-        return _has_elisp_crap_evidence(context)
-    return True
-
-
-def _has_elisp_crap_evidence(context: AdapterContext) -> bool:
-    spec = context.check.spec
-    assert isinstance(spec, elisp_crap.ElispCrapSpec)
-    suite = context.prior.get(spec.requires)
-    return suite is not None and suite.outcome == PASS and suite.adapter_data is not None
+    descriptor = adapter_for(context.check.adapter)
+    predicate = descriptor.can_skip_empty_selection if descriptor is not None else None
+    return predicate is None or predicate(context)
 
 
 def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | None] | None:

@@ -103,7 +103,7 @@ class LanguageRegistryTests(unittest.TestCase):
     def test_crap_refuses_an_unavailable_measurement(self) -> None:
         shell = replace(self.drivers["bash"], crap=None)
         with (mock.patch.dict(self.drivers, {"bash": shell}),
-              self.assertRaisesRegex(MeasurementUnavailableError, "bash: CRAP not measured")):
+              self.assertRaisesRegex(MeasurementUnavailableError, "bash: crap not measured")):
             language_measurement(self.drivers, "crap", "bash")
 
     def test_crap_checks_report_missing_registered_drivers(self) -> None:
@@ -117,8 +117,8 @@ class LanguageRegistryTests(unittest.TestCase):
             lisp_result = elisp_crap._analyse(
                 Path("."), [], [], measure=deferred_measurement(self.drivers, "crap", "lisp"),
             )
-        self.assertEqual(python_result.failures, ["python: CRAP not measured"])
-        self.assertEqual(lisp_result.failures, ["lisp: CRAP not measured"])
+        self.assertEqual(python_result.failures, ["python: crap not measured"])
+        self.assertEqual(lisp_result.failures, ["lisp: crap not measured"])
         self.assertEqual((python_result.findings, lisp_result.findings), ([], []))
 
     def test_shape_descriptor_uses_the_shared_spec_and_rules(self) -> None:

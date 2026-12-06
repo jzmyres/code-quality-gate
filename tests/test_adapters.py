@@ -1005,7 +1005,9 @@ class AdapterRegistrationTests(unittest.TestCase):
 class CheckDependencyTests(unittest.TestCase):
     def earlier(self) -> list[policy.CheckDef]:
         return [
-            dataclasses.replace(fixture_check(name, adapter), evidence=(evidence,))
+            dataclasses.replace(
+                fixture_check(name, adapter), evidence=(evidence,), descriptor=adapters.adapter_for(adapter),
+            )
             for name, adapter, evidence in (
                 ("lint", "command", "static"),
                 ("unit", "python_tests", "tests"),

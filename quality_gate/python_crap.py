@@ -1204,4 +1204,5 @@ ADAPTER = AdapterDescriptor(
     map_fields=MAP_CRAP_FIELDS,
     reports_function_measurements=True,
     coverage_scored_functions=True,
+    provides_suite_coverage=True,
 )

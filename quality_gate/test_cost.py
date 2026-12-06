@@ -474,6 +474,7 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     subject_noun="test",
     requires_tests=True,
+    depends_on_prior_suite_coverage=False,
     runs_suite=True,
     measures="tree",
     layer=DETAIL_LAYER,
