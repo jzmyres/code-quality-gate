@@ -22,7 +22,6 @@ from .gate_result import (
     not_measured,
 )
 from .policy import (
-    AdapterName,
     BaselineEntry,
     CheckDef,
     DETAIL_LAYER,
@@ -467,7 +466,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    AdapterName.TEST_COST,
+    "test_cost",
     ("max_test_cost_medians", "max_changed_test_cost_medians", "baseline", "requires"),
     _parse_spec,
     _run,

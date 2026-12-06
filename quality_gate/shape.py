@@ -68,7 +68,6 @@ from .languages import driver_lookup
 from .languages import shape_suites as _shape_suites
 from .policy import (
     RULE_FIELD,
-    AdapterName,
     Config,
     ConfigError,
     GateError,
@@ -746,7 +745,8 @@ def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
             f"crap_check {spec.crap_check!r}: expected the id of a python_crap or elisp_crap "
             f"check, got an unknown check; known checks: {known}"
         )
-    if check.adapter not in (AdapterName.PYTHON_CRAP, AdapterName.ELISP_CRAP) or check.threshold is None:
+    descriptor = check.descriptor
+    if descriptor is None or not descriptor.coverage_scored_functions or check.threshold is None:
         raise GateError(
             f"crap_check {spec.crap_check!r}: expected the id of a python_crap or elisp_crap "
             f"check, got a {check.adapter} check"
@@ -1192,7 +1192,7 @@ _SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.SHAPE,
+    "shape",
     (
         "scope", "base", "max_chain", "clone_min_tokens", "clone_similarity",
         "crap_check",

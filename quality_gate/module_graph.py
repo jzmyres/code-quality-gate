@@ -1441,7 +1441,7 @@ def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.MODULE_GRAPH,
+    "module_graph",
     (_CLASSES_KEY, "suites", "programs", "baseline"),
     _module_graph_spec,
     _run_module_graph,

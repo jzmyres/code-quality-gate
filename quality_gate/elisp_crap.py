@@ -426,7 +426,7 @@ def _run_crap(context: AdapterContext, *, measure: _ComplexityDriver) -> CheckRe
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.ELISP_CRAP,
+    "elisp_crap",
     ("requires", "threshold", "baseline", "decision_rules"),
     _parse_spec,
     _run_elisp_crap,

@@ -1067,7 +1067,7 @@ class CheckDependencyTests(unittest.TestCase):
         self.assertEqual(descriptor.required_checks(None, self.earlier()), ())
 
     def test_mutation_dependencies_keep_only_the_explicit_suite(self) -> None:
-        descriptor = adapters.adapter_for(policy.AdapterName.MUTATION)
+        descriptor = adapters.adapter_for("mutation")
         assert descriptor is not None
         required = adapters.AdapterDescriptor.required_checks(descriptor, "unit", self.earlier())
         self.assertEqual(required, ("unit",))

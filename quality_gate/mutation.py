@@ -1545,7 +1545,7 @@ def _required_mutation_command(context: AdapterContext, check: CheckDef, files: 
     if isinstance(spec, command.CommandSpec):
         expand = partial(_mutation_command_argument, files=files)
         return tuple(itertools.chain.from_iterable(map(expand, spec.run)))
-    if check.adapter == policy.AdapterName.PYTHON_TESTS and isinstance(spec, _PythonSuite):
+    if check.adapter == "python_tests" and isinstance(spec, _PythonSuite):
         return _python_mutation_argv(context.root, spec.run)
     raise GateError(f"check {check.id}: test adapter {check.adapter!r} has no mutation runner")
 
@@ -1571,7 +1571,7 @@ def _mutation_budget(spec: policy.AdapterSpec) -> int:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.MUTATION,
+    "mutation",
     ("scope", "base", "mutant_seconds", "function_mutants", "run_seconds", "test_runner", "requires"),
     _parse_spec,
     _run_mutation,

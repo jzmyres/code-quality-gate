@@ -137,7 +137,7 @@ def _parse_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
 def _run(context: AdapterContext) -> CheckResult:
     """Check the selected interfaces using repository-wide source evidence."""
     driver_for: Callable[[str | None], ApiDriver] = partial(
-        language_measurement, context.language_drivers, policy.AdapterName.API_SHAPE,
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
     _, start, selected, _ = adapter_selection(context)
     try:
@@ -154,7 +154,7 @@ def _run(context: AdapterContext) -> CheckResult:
         start,
         f"{len(rows)} interface findings measured",
         record=RatchetRecord(
-            findings=static_findings.aggregate(policy.AdapterName.API_SHAPE, occurrences),
+            findings=static_findings.aggregate(ADAPTER.name, occurrences),
             entries=[],
             domain=ratchet.Domain.all(),
             measurement=measurement_payload(_report(context.prefix, rows, unavailable)),
@@ -164,7 +164,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.API_SHAPE,
+    "api_shape",
     (),
     _parse_spec,
     _run,

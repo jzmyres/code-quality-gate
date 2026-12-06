@@ -141,7 +141,7 @@ def _report(
         start,
         f"{len(findings)} naming findings measured",
         record=RatchetRecord(
-            findings=static_findings.aggregate(policy.AdapterName.NAMES, occurrences),
+            findings=static_findings.aggregate(ADAPTER.name, occurrences),
             entries=[],
             domain=ratchet.Domain.all(),
             measurement=measurement_payload(measurement),
@@ -156,7 +156,7 @@ def _names_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSp
 
 def _run_names(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], comments.CommentDriver[comments.CommentSource, Binding]] = partial(
-        language_measurement, context.language_drivers, policy.AdapterName.NAMES,
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
     return _run(
         context,
@@ -167,7 +167,7 @@ def _run_names(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.NAMES,
+    "names",
     (),
     _names_spec,
     _run_names,

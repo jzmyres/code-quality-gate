@@ -627,7 +627,7 @@ def _measure_environment(
     shell = [path for path, language in sources.items() if language == "bash"]
     other = [path for path, language in sources.items() if language != "bash"]
     shell_driver: _EnvironmentDriver = language_measurement(
-        context.language_drivers, policy.AdapterName.ENV_SURFACE, "bash",
+        context.language_drivers, ADAPTER.name, "bash",
     )
     rows = shell_driver(context.root, shell, parse_shell)
     return measure(context.root, other, shell=rows)
@@ -639,7 +639,7 @@ type _EnvironmentDriver = Callable[
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.ENV_SURFACE,
+    "env_surface",
     ("allow", "allow_computed_python", "baseline"),
     _env_surface_spec,
     _run_env_surface,

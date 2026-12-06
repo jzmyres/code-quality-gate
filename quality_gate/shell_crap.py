@@ -157,7 +157,7 @@ def _run_shell_crap(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.SHELL_CRAP,
+    "shell_crap",
     ("requires", "threshold", "baseline"),
     _parse_spec,
     _run_shell_crap,

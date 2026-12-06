@@ -22,10 +22,10 @@ DEFAULT_TESTS_BUDGET_SECONDS = 900
 DEFAULT_PYTHON_IMPORT_ROOTS = (".",)
 SUPPORTED_SCHEMA = 2
 DETAIL_LAYER = "detail"
-LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
+SHAPE_LAYER = "shape"
+LAYER_ORDER = ("elimination", "architecture", "interface", SHAPE_LAYER, DETAIL_LAYER)
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
 INTERFACE_LAYER = LAYER_ORDER[2]
-SHAPE_LAYER = LAYER_ORDER[3]
 _DIRECTION_KEY = "direction"
 _HISTORY_KEY = "history"
 _SURVEY_HISTORY_COMMITS = 500
@@ -66,37 +66,6 @@ TOP_LEVEL_KEYS = (
     MODULES_KEY,
     CAPABILITIES_KEY,
 )
-
-
-class AdapterName:
-    """Adapter identifiers shared by policy and reporting."""
-
-    API_SHAPE = "api_shape"
-    CLONES = "clones"
-    COMMAND = "command"
-    COMMENTS = "comments"
-    COMPAT_SHIMS = "compat_shims"
-    ELISP_CRAP = "elisp_crap"
-    ELISP_TESTS = "elisp_tests"
-    ENV_SURFACE = "env_surface"
-    LINT = "lint"
-    MODULE_GRAPH = "module_graph"
-    MUTATION = "mutation"
-    NAMES = "names"
-    PATH_SCOPE = "path_scope"
-    PYTHON_CRAP = "python_crap"
-    PYTHON_TESTS = "python_tests"
-    SHAPE = "shape"
-    SHELL_CRAP = "shell_crap"
-    SOURCE_CHARS = "source_chars"
-    SPECULATIVE_GENERALITY = "speculative_generality"
-    SURFACE_OWNER = "surface_owner"
-    SWALLOWED_ERRORS = "swallowed_errors"
-    TEST_COST = "test_cost"
-    TYPES = "types"
-    UNTYPED_INTERIOR = "untyped_interior"
-    VARIANT_DISPATCH = "variant_dispatch"
-    VERIFICATION = "verification"
 
 
 class GateError(Exception):

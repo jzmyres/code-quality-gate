@@ -792,7 +792,7 @@ def _python_tests_spec(raw: RawTable, _root: Path, path: Path, key: str) -> Pars
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.PYTHON_TESTS,
+    "python_tests",
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
     _python_tests_spec,
     _run_python_tests,

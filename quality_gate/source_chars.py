@@ -340,7 +340,7 @@ def _run_source_chars(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.SOURCE_CHARS,
+    "source_chars",
     ("scope", "base", "include_untracked", "allow", "deny", "baseline"),
     _parse_spec,
     _run_source_chars,

@@ -401,7 +401,7 @@ def _run_verification(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.VERIFICATION,
+    "verification",
     ("requires", "baseline"),
     _parse_spec,
     _run_verification,

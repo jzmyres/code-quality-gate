@@ -151,7 +151,7 @@ def _finish(
 def _run(context: AdapterContext) -> CheckResult:
     """Measure selected Python modules and apply the ordinary source occurrence baseline."""
     driver_for: Callable[[str | None], Driver] = partial(
-        language_measurement, context.language_drivers, "untyped_interior",
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
     spec, start, selected, _ = adapter_selection(context)
     assert isinstance(spec, _Policy)
@@ -169,7 +169,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.UNTYPED_INTERIOR,
+    "untyped_interior",
     ("boundary", "sources", "baseline"),
     _parse_spec,
     _run,

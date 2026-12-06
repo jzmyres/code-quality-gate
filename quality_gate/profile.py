@@ -9,7 +9,7 @@ from . import languages
 from .adapter_core import ADAPTERS, ProfileRule, adapter_for, detected_languages
 from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
-from .policy import AdapterName, CheckDef, Config, ConfigError
+from .policy import CheckDef, Config, ConfigError
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -34,7 +34,7 @@ class _AlarmReview:
 
 ALARMS = (
     _AlarmReview(
-        adapter=AdapterName.VARIANT_DISPATCH, repository="spacemacs-config", date="2026-12-01",
+        adapter="variant_dispatch", repository="spacemacs-config", date="2026-12-01",
         findings=143, false_alarms=76,
         fixes=(
             _AlarmFix(
@@ -50,7 +50,7 @@ ALARMS = (
         ),
     ),
     _AlarmReview(
-        adapter=AdapterName.SPECULATIVE_GENERALITY, repository="spacemacs-config", date="2026-12-01",
+        adapter="speculative_generality", repository="spacemacs-config", date="2026-12-01",
         findings=37, false_alarms=18,
         fixes=(_AlarmFix(
             commit="0b638c0",
@@ -59,7 +59,7 @@ ALARMS = (
         ),),
     ),
     _AlarmReview(
-        adapter=AdapterName.SHAPE, repository="spacemacs-config", date="2026-12-01",
+        adapter="shape", repository="spacemacs-config", date="2026-12-01",
         findings=10, false_alarms=9,
         fixes=(_AlarmFix(
             commit="0b638c0",

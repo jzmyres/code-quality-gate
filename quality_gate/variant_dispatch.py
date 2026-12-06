@@ -612,7 +612,7 @@ def _variant_edges(
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.VARIANT_DISPATCH,
+    "variant_dispatch",
     ("scope", "base", "baseline"),
     _parse_spec,
     _run_variant_dispatch,

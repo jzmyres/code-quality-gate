@@ -533,7 +533,7 @@ class BaselineFileTests(unittest.TestCase):
             (root / "selected.py").touch()
             (root / "unselected.py").touch()
             scope = ratchet.baseline_scope(
-                root, adapters.ADAPTERS[policy.AdapterName.PYTHON_CRAP],
+                root, adapters.ADAPTERS["python_crap"],
                 [selected, unselected, missing], {"selected.py"},
             )
         self.assertEqual(scope.entries, [selected, unselected])
@@ -543,7 +543,7 @@ class BaselineFileTests(unittest.TestCase):
 
     def test_stale_finding_has_baseline_location_and_prune_command(self) -> None:
         check = policy.CheckDef(
-            "crap", policy.AdapterName.PYTHON_CRAP, 1, "advisory", "python-lines/1",
+            "crap", "python_crap", 1, "advisory", "python-lines/1",
             (), None, 6, Path("baseline.toml"),
         )
         entry = ratchet.BaselineEntry("missing.py:func", 7, "existing exception")

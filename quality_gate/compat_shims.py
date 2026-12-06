@@ -10,12 +10,12 @@ from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
-    adapter_selection,
     language_measurement,
     occurrence_spec,
+    source_selection,
 )
 from .comments import CommentDriver, CommentSource, ReadError
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, TARGET_FIELD, CheckResult
 from .runner import remaining_budget
 from .shell_syntax import parse_shell
@@ -75,10 +75,9 @@ def _shim_occurrence(row: Finding) -> static_findings.Occurrence:
 
 def _run_compat_shims(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], comments.CommentDriver[Source, Finding]] = partial(
-        language_measurement, context.language_drivers, "compat_shims",
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
-    _spec, start, selected, _classes = adapter_selection(context)
-    languages = source_languages(context.root, selected, context.config, context.classes)
+    start, _, languages = source_selection(context)
     source = Source(
         context.root, parse_shell, remaining_budget, 30, context.config.python_import_roots,
     )
@@ -115,7 +114,7 @@ _compat_shims_spec = partial(occurrence_spec, metric_version="compat-shims/1")
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.COMPAT_SHIMS,
+    "compat_shims",
     ("baseline",),
     _compat_shims_spec,
     _run_compat_shims,

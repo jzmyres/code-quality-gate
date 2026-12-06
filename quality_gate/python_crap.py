@@ -1192,7 +1192,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.PYTHON_CRAP,
+    "python_crap",
     ("requires", "threshold", "baseline"),
     _parse_spec,
     _run_python_crap,

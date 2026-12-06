@@ -6,9 +6,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
-from . import policy, static_findings
+from . import policy, ratchet, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -29,6 +29,7 @@ from .gate_result import (
 )
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
+    BaselineEntry,
     GateError,
     IntegerBounds,
     ParsedSpec,
@@ -100,7 +101,7 @@ class LintToolError(GateError):
         super().__init__(f"{tool} for {', '.join(files)}: {reason}")
 
 
-def occurrence(row: Diagnostic) -> static_findings.Occurrence:
+def _occurrence(row: Diagnostic) -> static_findings.Occurrence:
     """Map a diagnostic to a stable occurrence keyed by tool rule and message."""
     return static_findings.Occurrence.from_line(row.path, row.line, (row.rule, row.message), asdict(row))
 
@@ -108,10 +109,17 @@ def occurrence(row: Diagnostic) -> static_findings.Occurrence:
 type DiagnosticDriver[Spec] = Callable[[Path, list[str], Spec], list[Diagnostic]]
 
 
+class _DiagnosticBatch(NamedTuple):
+    """Keep the tool diagnostics and the sources the tool could not measure."""
+
+    diagnostics: list[Diagnostic]
+    unavailable: dict[str, str]
+
+
 def collect[Spec](
     root: Path, spec: Spec, sources: Mapping[str, str | None],
     driver_for: Callable[[str | None], DiagnosticDriver[Spec]],
-) -> tuple[list[Diagnostic], dict[str, str]]:
+) -> _DiagnosticBatch:
     """Group selected sources by language and collect diagnostics or explicit unavailable reasons."""
     diagnostics: list[Diagnostic] = []
     unavailable: dict[str, str] = {}
@@ -122,7 +130,7 @@ def collect[Spec](
             unavailable.update(dict.fromkeys(paths, str(error)))
         else:
             diagnostics.extend(driver(root, paths, spec))
-    return sorted(diagnostics), unavailable
+    return _DiagnosticBatch(sorted(diagnostics), unavailable)
 
 
 class _UnmeasuredDiagnostic(TypedDict):
@@ -135,7 +143,7 @@ class _LintMeasurement(TypedDict):
     not_measured: list[_UnmeasuredDiagnostic]
 
 
-def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> _LintMeasurement:
+def _report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> _LintMeasurement:
     """Print diagnostics and prepare the corresponding structured measurement."""
     for row in diagnostics:
         print(f"{prefix}: {row.path}:{row.line}: {row.rule}: {row.message}", file=sys.stderr)
@@ -149,35 +157,49 @@ def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, st
     }
 
 
+def finish_diagnostics(
+    source: TimedCheck, batch: _DiagnosticBatch, *,
+    summary: str, entries: list[BaselineEntry], domain: ratchet.Domain,
+) -> CheckResult:
+    """Report tool diagnostics and evaluate their occurrences against the measured baseline."""
+    findings = static_findings.aggregate(
+        source.check.adapter, (_occurrence(row) for row in batch.diagnostics),
+    )
+    return finish_ratchet(
+        source.check,
+        source.prefix,
+        source.start,
+        summary,
+        record=RatchetRecord(
+            findings=findings,
+            entries=entries,
+            domain=domain,
+            measurement=measurement_payload(_report(source.prefix, batch.diagnostics, batch.unavailable)),
+        ),
+    )
+
+
 def _run(context: AdapterContext) -> CheckResult:
     """Measure tool diagnostics and compare them with the configured lint baseline."""
     driver_for: Callable[[str | None], DiagnosticDriver[LintSpec]] = partial(
-        language_measurement, context.language_drivers, "lint",
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
     spec, start, selected, _ = adapter_selection(context)
     assert isinstance(spec, LintSpec)
+    source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
     try:
         sources = source_languages(context.root, selected, context.config, context.classes)
         if spec.ruff_config is not None and "python" in sources.values():
             _validate_ruff_config(context, spec.ruff_config)
-        diagnostics, unavailable = collect(context.root, spec, sources, driver_for)
+        batch = collect(context.root, spec, sources, driver_for)
         entries = load_check_baseline(context.check)
     except GateError as error:
-        return tests_result(
-                   str(error),
-                   source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix))
-    findings = static_findings.aggregate("lint", (occurrence(row) for row in diagnostics))
-    return finish_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        f"{len(diagnostics)} lint diagnostics measured",
-        record=RatchetRecord(
-            findings=findings,
-            entries=entries,
-            domain=static_findings.measured_subjects(entries, unavailable, ":lint/"),
-            measurement=measurement_payload(report(context.prefix, diagnostics, unavailable)),
-        ),
+        return tests_result(str(error), source=source)
+    return finish_diagnostics(
+        source, batch,
+        summary=f"{len(batch.diagnostics)} lint diagnostics measured",
+        entries=entries,
+        domain=static_findings.measured_subjects(entries, batch.unavailable, ":lint/"),
     )
 
 
@@ -233,7 +255,7 @@ def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.LINT,
+    "lint",
     ("baseline", "load_path", "budget_seconds", "ruff_config"),
     _lint_spec,
     _run,

@@ -10,12 +10,12 @@ from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
-    adapter_selection,
     language_measurement,
     occurrence_spec,
+    source_selection,
 )
 from .comments import CommentDriver, CommentSource, ReadError
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
 from .runner import remaining_budget
 from .shell_syntax import parse_shell
@@ -74,10 +74,9 @@ def _swallowed_occurrence(row: Finding) -> static_findings.Occurrence:
 
 def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]] = partial(
-        language_measurement, context.language_drivers, "swallowed_errors",
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
-    _spec, start, selected, _classes = adapter_selection(context)
-    languages = source_languages(context.root, selected, context.config, context.classes)
+    start, _, languages = source_selection(context)
     source = CommentSource(context.root, parse_shell, remaining_budget, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
@@ -99,7 +98,7 @@ _swallowed_errors_spec = partial(occurrence_spec, metric_version="swallowed-erro
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.SWALLOWED_ERRORS,
+    "swallowed_errors",
     ("baseline",),
     _swallowed_errors_spec,
     _run_swallowed_errors,

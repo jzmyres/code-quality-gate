@@ -12,6 +12,7 @@ from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpac
 from . import ratchet
 from .files import (
     DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages, select_files,
+    source_languages,
 )
 from .gate_result import CheckResult
 from .graph_evidence import GraphCache
@@ -367,6 +368,12 @@ def adapter_selection(context: AdapterContext) -> _AdapterSelection:
         context.config, check, context.files, context.classes
     )
     return _AdapterSelection(spec, start, selected, names)
+
+
+def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[str, str | None]]:
+    """Select the check's source paths and classify their languages."""
+    _, start, selected, _ = adapter_selection(context)
+    return start, selected, source_languages(context.root, selected, context.config, context.classes)
 
 
 @dataclass(frozen=True)

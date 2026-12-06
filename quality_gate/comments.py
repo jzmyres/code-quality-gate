@@ -17,11 +17,11 @@ from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
-    adapter_selection,
     language_measurement,
     occurrence_spec,
+    source_selection,
 )
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
 from .json_input import JsonObject
 from .runner import remaining_budget
@@ -498,10 +498,9 @@ def _comments_problems(findings: list[Finding], errors: list[ReadError]) -> list
 
 def _run_comments(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]] = partial(
-        language_measurement, context.language_drivers, "comments",
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
-    _spec, start, selected, _classes = adapter_selection(context)
-    languages = source_languages(context.root, selected, context.config, context.classes)
+    start, selected, languages = source_selection(context)
     findings, errors = _measure(
         CommentSource(context.root, parse_shell, remaining_budget, 30),
         selected, languages, driver_for=driver_for,
@@ -527,7 +526,7 @@ _comments_spec = partial(occurrence_spec, metric_version="comments/1")
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.COMMENTS,
+    "comments",
     ("baseline",),
     _comments_spec,
     _run_comments,

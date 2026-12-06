@@ -79,7 +79,7 @@ def _run(context: AdapterContext) -> CheckResult:
     try:
         entries = load_check_baseline(context.check)
         driver_for = languages.driver_lookup(
-            context.language_drivers, policy.AdapterName.SURFACE_OWNER, lambda record: record.surfaces,
+            context.language_drivers, ADAPTER.name, lambda record: record.surfaces,
         )
         rows, unmeasured = _read_surfaces(context, selected, driver_for, _shape_suites)
     except (GateError, OSError, ValueError, RecursionError) as error:
@@ -99,7 +99,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.SURFACE_OWNER,
+    "surface_owner",
     ("baseline",),
     _parse_spec,
     _run,

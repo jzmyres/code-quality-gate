@@ -992,7 +992,7 @@ def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: _Clo
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.CLONES,
+    "clones",
     (_MIN_TOKENS_FIELD, "baseline"),
     _parse_spec,
     _run_clones,

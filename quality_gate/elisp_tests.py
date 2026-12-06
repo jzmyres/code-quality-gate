@@ -13,7 +13,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
 
-from quality_gate import lint, policy, resources, test_results
+from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -982,7 +982,7 @@ def _elisp_tests_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.ELISP_TESTS,
+    "elisp_tests",
     ("suite", "load_path", "budget_seconds"),
     _elisp_tests_spec,
     _run_tests,

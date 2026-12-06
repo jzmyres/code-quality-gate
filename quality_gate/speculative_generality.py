@@ -197,7 +197,7 @@ def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: st
 
 def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]] = partial(
-        language_measurement, context.language_drivers, policy.AdapterName.SPECULATIVE_GENERALITY,
+        language_measurement, context.language_drivers, ADAPTER.name,
     )
     spec, start, selected, _classes = adapter_selection(context)
     assert isinstance(spec, Policy)
@@ -213,7 +213,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.SPECULATIVE_GENERALITY,
+    "speculative_generality",
     ("public_entry_points", "settings_files"),
     _speculative_generality_spec,
     _run_speculative_generality,

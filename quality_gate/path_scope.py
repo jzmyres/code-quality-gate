@@ -124,7 +124,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
 
 
 ADAPTER = AdapterDescriptor(
-    policy.AdapterName.PATH_SCOPE,
+    "path_scope",
     ("test_classes",),
     _parse_spec,
     _run_path_scope,

@@ -19,22 +19,14 @@ from support import (
     report_value,
 )
 
-from quality_gate import adapter_core, adapters, checks, files, gate_result, ratchet
+from quality_gate import adapter_core, adapters, checks, files, gate_result, policy, ratchet
 from quality_gate import command as command_adapter
-from quality_gate.policy import AdapterName, BaselineEntry, ConfigError
+from quality_gate.policy import BaselineEntry, ConfigError
 from quality_gate.trust import RevisionPolicyView, read_revision_config, revision_staging_area
 
 __all__ = ()
 
 ORDER = ("elimination", "architecture", "interface", "shape", "detail")
-GENERIC_MODULES = (
-    "quality_gate/ratchet.py",
-    "quality_gate/checks.py",
-    "quality_gate/gate_result.py",
-    "quality_gate/adapter_core.py",
-    "quality_gate/adapters.py",
-    "quality_gate/policy.py",
-)
 CHECKS = r"""
 [checks.tree]
 adapter = "module_graph"
@@ -659,8 +651,8 @@ class LayerOrderTests(FixtureCase):
                 self.assertIn(expected, changes.growth[0])
         check = replace(
             config.checks["crap"],
-            adapter=AdapterName.UNTYPED_INTERIOR,
-            descriptor=adapters.ADAPTERS[AdapterName.UNTYPED_INTERIOR],
+            adapter="untyped_interior",
+            descriptor=adapters.ADAPTERS["untyped_interior"],
         )
         config = replace(config, checks={**config.checks, "crap": check})
         suffix = f"untyped-interior/{'a' * 64}"
@@ -759,10 +751,11 @@ class LayerRegistryTests(FixtureCase):
 
 
 class RatchetArchitectureTests(unittest.TestCase):
-    def test_generic_modules_name_no_adapter(self) -> None:
-        for module in GENERIC_MODULES:
-            with self.subTest(module=module):
-                tree = ast.parse((GATE / module).read_text(encoding="utf-8"))
+    def test_no_module_lists_adapter_names(self) -> None:
+        self.assertFalse("AdapterName" in vars(policy), "quality_gate.policy defines AdapterName")
+        for path in sorted((GATE / "quality_gate").glob("*.py")):
+            with self.subTest(module=path.name):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
                 references = sorted(
                     node.lineno for node in ast.walk(tree)
                     if (isinstance(node, ast.Name) and node.id == "AdapterName")
