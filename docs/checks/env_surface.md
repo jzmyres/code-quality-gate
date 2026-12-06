@@ -13,8 +13,9 @@ mappings and writes while still blocking unresolved keyed reads and enforcing th
 for known names. The gate's own policy uses this setting for process environment handling.
 The Python AST and Emacs Lisp reader handle `.py`, Python shebang scripts, and
 `.el` files. The shell driver uses the shared pinned shfmt JSON parser.
-Reader errors and selected files without a driver fail with the file path in
-the report. A shfmt schema mismatch also names the mismatched field.
+Reader errors and selected files without a driver produce an `error` outcome
+with the file path in the report. A shfmt schema mismatch also names the
+mismatched field.
 
 The Python reader follows direct local aliases such as `env = os.environ`.
 A wildcard import from `os` produces a computed finding at the import line.
@@ -41,7 +42,9 @@ This command prints the inventory for a policy that declares the check.
 python3 -I qg.py check --only env_surface --json
 ```
 
-The `measurement.findings` array includes allowed accesses. See the
+The result reports disallowed accesses in `findings` with or without a baseline.
+Each finding contains the locations of matching occurrences. The
+`measurement.findings` array includes allowed accesses. See the
 [policy schema](#environment-access-policy) for the full table.
 
 ## Environment access policy
@@ -68,7 +71,7 @@ allow = [
 The Python AST driver reads `.py` files and Python shebang scripts. The Emacs
 reader handles `.el` files in batch mode. Shell sources use the inventory language
 and the shared pinned shfmt JSON parser. A selected file without a driver or
-with a reader error fails the check and appears in its reason. A shfmt JSON
+with a reader error produces an `error` outcome and appears in its reason. A shfmt JSON
 schema mismatch identifies the mismatched field.
 
 The Python reader follows direct local aliases such as `env = os.environ` and resolves

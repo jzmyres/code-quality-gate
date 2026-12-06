@@ -37,14 +37,21 @@ class CompatShimsTests(FixtureCase):
         self.assertEqual(result.returncode, code, output(result))
         return self.check_by_id(report, CHECK)
 
+    def test_violation_without_a_baseline_is_a_finding(self) -> None:
+        self.add_file("sample.py", "def old(): pass\nnew = old\n")
+        findings = report_rows(self.check_shims(1), "findings")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["locations"], [{"path": "sample.py", "start_line": 2, "end_line": 2}])
+
     def assert_shim(self, path: str, line: int, alias: str, target: str) -> None:
         check = self.check_shims(1)
         self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(report_value(check, "measurement", "findings"), [
-            {"path": path, "line": line, "alias": alias, "target": target},
+        measurement = {"path": path, "line": line, "alias": alias, "target": target}
+        self.assertEqual(report_value(check, "measurement", "findings"), [measurement])
+        findings = report_rows(check, "findings")
+        self.assertEqual([(row["location"], row["measurement"]) for row in findings], [
+            (f"{path}:{line}", measurement),
         ])
-        for item in (f"{path}:{line}", alias, target):
-            self.assertIn(item, report_text(check, "reason"))
 
     def test_python_function_assignment(self) -> None:
         self.add_file("sample.py", "def old(): pass\nnew = old\n")
@@ -114,7 +121,9 @@ class CompatShimsTests(FixtureCase):
         }
         for path, source in fixtures.items():
             self.add_file(path, source)
-        reason = report_text(self.check_shims(1), "reason")
+        check = self.check_shims(1)
+        self.assertEqual(check["outcome"], "error")
+        reason = report_text(check, "reason")
         for path in fixtures:
             self.assertRegex(reason, rf"{path}:1: .*not measured")
 
@@ -131,6 +140,7 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
         check = self.check_shims(1)
         self.assertFalse(check["satisfied"])
+        self.assertEqual(check["outcome"], "error")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertRegex(report_text(check, "reason"), rf"{path}:1: .*not measured")
         self.assertIn("sample.py:4: other aliases dynamic: target not measured", report_text(check, "reason"))
@@ -150,7 +160,9 @@ class CompatShimsTests(FixtureCase):
         for path, source in (("sample.py", "def incomplete("), ("sample.el", "(incomplete"),
                              ("sample.sh", "incomplete() {"), ("sample.js", "let a = 1;")):
             self.add_file(path, source)
-        reason = report_text(self.check_shims(1), "reason")
+        check = self.check_shims(1)
+        self.assertEqual(check["outcome"], "error")
+        reason = report_text(check, "reason")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertIn(f"cannot read {path}", reason)
         self.assertIn("sample.js: javascript: compat shims not measured", reason)
@@ -179,7 +191,8 @@ class CompatShimsTests(FixtureCase):
         )
         result = compat_shims._run_compat_shims(context)
         self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.reason, "sample.py:2: new aliases old")
+        findings = report_rows(result.to_json(), "findings")
+        self.assertEqual([row["location"] for row in findings], ["sample.py:2"])
 
     def test_policy_exception_and_baseline(self) -> None:
         self.write_config(CONFIG + '''baseline = "gate-baseline.toml"
@@ -212,6 +225,7 @@ reason = "A supported public name"
         self.add_file(path, source + "unknown = missing\n")
         check = self.check_shims(1)
         self.assertFalse(check["satisfied"])
+        self.assertEqual(check["outcome"], "error")
         self.assertIn(f"{path}:3: unknown aliases missing: target not measured", report_text(check, "reason"))
 
 

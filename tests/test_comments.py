@@ -64,9 +64,35 @@ enforcement = "enforced"
         self.git("add", "-A")
         result, report = self.run_json("--only", "comments")
         self.assertEqual(result.returncode, expected, output(result))
+        return self.check_by_id(report, "comments")
+
+    def test_violation_without_a_baseline_is_a_finding(self) -> None:
+        self.add_file("sample.py", "\n# forbidden\n")
+        self.git("add", "-A")
+        result, report = self.run_json("--only", "comments")
+        self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(report, "comments")
-        self.assertEqual(check["outcome"], "fail" if expected else "pass", output(result))
-        return check
+        findings = report_rows(check, "findings")
+        self.assertEqual(len(findings), 1)
+        finding, = findings
+        self.assertEqual(finding["locations"], [{"path": "sample.py", "start_line": 2, "end_line": 2}])
+        self.assertTrue(report_text(finding, "subject").startswith("sample.py:comment/"))
+        self.assertEqual((finding["value"], finding["threshold"], finding["blocking"]), (1, 0, True))
+        self.assertEqual(finding["location"], "sample.py:2")
+        self.assertEqual(finding["measurement"], {"path": "sample.py", "line": 2, "text": "# forbidden"})
+        self.assertIn("at sample.py:2", result.stderr)
+
+    def test_read_error_without_a_baseline_is_an_error(self) -> None:
+        self.add_file("sample.py", b"\n\n\xff\n")
+        self.git("add", "-A")
+        result, report = self.run_json("--only", "comments")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(report, "comments")
+        self.assertEqual(check["outcome"], "error")
+        error = report_text(check, "diagnostics", "error")
+        self.assertIn("cannot read sample.py:", error)
+        self.assertIn("invalid start byte", error)
+        self.assertIn(error, result.stderr)
 
     def test_comments_none_adapter_spec_and_selected_files(self) -> None:
         config = load_config(self.repo)
@@ -110,7 +136,10 @@ enforcement = "enforced"
             {"path": "sample.py", "line": 2, "text": "# inline"},
             {"path": "sample.py", "line": 3, "text": "# noqa"},
         ])
-        self.assertIn("sample.py:2: # inline", report_text(check, "reason"))
+        self.assertEqual(
+            {row["location"] for row in report_rows(check, "findings")},
+            {"sample.py:1", "sample.py:2", "sample.py:3"},
+        )
 
     def test_comments_none_python_shebang_and_literals(self) -> None:
         self.add_file("sample", fixture_source("python"))
@@ -126,13 +155,18 @@ enforcement = "enforced"
     def test_comments_none_python_late_shebang(self) -> None:
         self.add_file("sample.py", "\n" + fixture_source("python"))
         check = self.check_comments_none(1)
-        self.assertIn("sample.py:2: #!/usr/bin/env python3", report_text(check, "reason"))
+        self.assertIn(
+            {"path": "sample.py", "line": 2, "text": "#!/usr/bin/env python3"},
+            [row["measurement"] for row in report_rows(check, "findings")],
+        )
 
     def test_comments_none_python_unterminated_source(self) -> None:
         for source in ('value = (\n', 'value = "unfinished\n'):
             with self.subTest(source=source):
                 self.add_file("sample.py", source)
-                self.assertIn("sample.py", report_text(self.check_comments_none(1), "reason"))
+                check = self.check_comments_none(1)
+                self.assertEqual(check["outcome"], "error")
+                self.assertIn("cannot read sample.py:", report_text(check, "reason"))
 
     def test_comments_none_elisp_findings(self) -> None:
         self.add_file("sample.el", "(list ?; ; single\n  2 ;; double\n  3)\n;;; History:\n")
@@ -146,6 +180,7 @@ enforcement = "enforced"
     def test_comments_none_elisp_invalid_reader_syntax(self) -> None:
         self.add_file("a.el", "(list 1 #|a|#) ; c\n")
         check = self.check_comments_none(1)
+        self.assertEqual(check["outcome"], "error")
         self.assertIn("cannot read a.el: Invalid read syntax:", report_text(check, "reason"))
         self.assertEqual(report_rows(check, "measurement", "findings"), [])
 
@@ -196,24 +231,31 @@ enforcement = "enforced"
 
     def test_comments_none_elisp_unterminated_source(self) -> None:
         self.add_file("sample.el", "(list 1\n")
-        self.assertIn("cannot read sample.el", report_text(self.check_comments_none(1), "reason"))
+        check = self.check_comments_none(1)
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("cannot read sample.el", report_text(check, "reason"))
 
     def test_comments_none_reason_orders_errors_and_findings(self) -> None:
         self.add_file("a.unknown", "unknown source\n")
         self.add_file("a.py", "# first\n# second\n")
         self.add_file("z.py", "x = 1  # c\n")
+        self.add_file("z.unknown", "unknown source\n")
         check = self.check_comments_none(1)
-        reason = report_text(check, "reason").splitlines()
-        self.assertEqual(reason, [
-            "a.py:1: # first", "a.py:2: # second", "a.unknown: no comments driver", "z.py:1: # c",
+        self.assertEqual(check["outcome"], "error")
+        self.assertEqual(report_text(check, "reason").splitlines(), [
+            "a.unknown: no comments driver", "z.unknown: no comments driver",
         ])
-        self.assertEqual([*reason[:2], reason[-1]], [
-            "{path}:{line}: {text}".format(**row) for row in report_rows(check, "measurement", "findings")
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
+            {"path": "a.py", "line": 1, "text": "# first"},
+            {"path": "a.py", "line": 2, "text": "# second"},
+            {"path": "z.py", "line": 1, "text": "# c"},
         ])
 
     def test_comments_names_language_without_a_measurement(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
-        reason = report_text(self.check_comments_none(1), "reason")
+        check = self.check_comments_none(1)
+        self.assertEqual(check["outcome"], "error")
+        reason = report_text(check, "reason")
         self.assertIn("javascript: comments not measured", reason)
 
     def shell_check(
@@ -411,27 +453,27 @@ reason = "Reference outside the repository"
 
     def test_comments_none_shell_deadline_already_spent(self) -> None:
         result = self.shell_check("sample.sh", "true\n", {}, timing=_ShellTiming(elapsed=31))
-        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.outcome, "error")
         self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
 
     def test_comments_none_shell_deadline_spent_during_decoding(self) -> None:
         tree = {"Last": [{"Hash": {"Line": 1}, "Text": " late"}]}
         result = self.shell_check("sample.sh", "# late\n", tree, timing=_ShellTiming(decode_budget=0))
-        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.outcome, "error")
         self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
         self.assertEqual(report_rows(result.measurement, "findings"), [])
 
     def test_comments_none_shell_deadline_spent_during_scan(self) -> None:
         tree = {"Last": [{"Hash": {"Line": 1}, "Text": " late"}]}
         result = self.shell_check("sample.sh", "# late\n", tree, timing=_ShellTiming(scan_expires=True))
-        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.outcome, "error")
         self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
         self.assertEqual(report_rows(result.measurement, "findings"), [])
 
     def test_comments_none_shell_schema_error(self) -> None:
         tree = {"Last": [{"Hash": {}, "Text": " missing position"}]}
         result = self.shell_check("sample.sh", "# missing position\n", tree)
-        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.outcome, "error")
         self.assertIn("cannot read sample.sh", result.reason or "")
         self.assertIn("missing field Hash.Line", result.reason or "")
         self.assertEqual(report_rows(result.measurement, "findings"), [])
@@ -515,7 +557,7 @@ reason = "Unmeasured configuration"
             {"path": "sample.yml", "line": 3, "text": "# plain scalar"},
             {"path": "sample.yml", "line": 4, "text": "# flow"},
         ])
-        self.assertIn("sample.yml:2: # trailing", report_text(check, "reason"))
+        self.assertIn("sample.yml:2", [row["location"] for row in report_rows(check, "findings")])
 
     def test_comments_yaml_respects_quoted_and_block_scalars(self) -> None:
         self.add_file("sample.yaml", (

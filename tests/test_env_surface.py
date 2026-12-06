@@ -80,6 +80,13 @@ reason = "selected shell fixture"
         self.assertEqual(result.returncode, expected, output(result))
         return self.check_by_id(report, "env_surface")
 
+    def test_violation_without_a_baseline_is_a_finding(self) -> None:
+        self.configure()
+        self.add_file("a.py", 'import os\nos.getenv("OTHER")\n')
+        findings = report_rows(self.inventory(1), "findings")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["locations"], [{"path": "a.py", "start_line": 2, "end_line": 2}])
+
     def assert_rows(self, path: str, source: str, expected: list[tuple[int, str | None, str]]) -> None:
         self.add_file(path, source)
         rows, errors = env_surface.measure(self.repo, [path])
@@ -553,6 +560,7 @@ def local(argv):
         self.configure(shell=True)
         self.add_file("broken.sh", fixture_source("shell-broken"))
         check = self.inventory(1)
+        self.assertEqual(check["outcome"], "error")
         self.assertIn("broken.sh", report_text(check, "reason"))
         self.assertIn("shfmt parse failed", report_text(check, "reason"))
 
@@ -577,7 +585,7 @@ def local(argv):
             mock.patch.object(shell_syntax, "run", return_value=result),
         ):
             checked = env_surface._run_env_surface(context)
-        self.assertEqual(checked.outcome, "fail")
+        self.assertEqual(checked.outcome, "error")
         self.assertIn("sample.sh", checked.reason or "")
         self.assertIn("field Param.Value", checked.reason or "")
 
@@ -587,6 +595,7 @@ def local(argv):
         self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
         self.add_file("a.unknown", "data\n")
         check = self.inventory(1)
+        self.assertEqual(check["outcome"], "error")
         self.assertIn("a.unknown", report_text(check, "reason"))
         self.assertEqual(report_rows(check, "measurement", "findings")[0]["name"], "HOME")
 
@@ -696,9 +705,9 @@ def local(argv):
             }
             self.assertSetEqual(expected, actual, f"findings for {name}")
         for relative, line in forbidden:
-            self.assertIn(f"{relative}:{line}: read 'OTHER'", result.stderr)
+            self.assertIn(f"at {relative}:{line}\n", result.stderr)
         for relative, line in allowed:
-            self.assertNotIn(f"{relative}:{line}: read '{allowed_name}'", result.stderr)
+            self.assertNotIn(f"at {relative}:{line}\n", result.stderr)
 
 
 if __name__ == "__main__":

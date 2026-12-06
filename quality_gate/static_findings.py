@@ -92,11 +92,10 @@ type ReportFields = Mapping[str, object]
 
 @dataclass(frozen=True, kw_only=True)
 class SourceEvidence:
-    """Hold occurrence rows, reader errors, and subjects the reader could not measure."""
+    """Hold occurrence rows and any errors that prevented a complete scan."""
 
     rows: Iterable[Occurrence]
     errors: list[str]
-    unmeasured: frozenset[str] = frozenset()
 
 
 def source_occurrences(
@@ -107,25 +106,25 @@ def source_occurrences(
     *,
     evidence: SourceEvidence,
 ) -> CheckResult:
-    """Evaluate source occurrences against the check baseline when every reader succeeds."""
+    """Evaluate source occurrences against the threshold and any configured baseline."""
     if evidence.errors:
-        return ratchet_error(context.check, start, context.prefix, GateError("\n".join(evidence.errors)))
+        result = ratchet_error(context.check, start, context.prefix, GateError("\n".join(evidence.errors)))
+        if context.check.baseline is None:
+            result.measurement = measurement_payload(measurement)
+        return result
     try:
         entries = load_check_baseline(context.check)
     except GateError as error:
         return ratchet_error(context.check, start, context.prefix, error)
     findings = aggregate(family, evidence.rows)
-    domain = ratchet.Domain.all()
-    if evidence.unmeasured:
-        subjects = {entry.subject for entry in entries} - evidence.unmeasured
-        domain = ratchet.Domain.of_subjects(tuple(sorted(subjects)))
     return finish_ratchet(
         context.check,
         context.prefix,
         start,
         f"{len(findings)} distinct source findings measured",
         record=RatchetRecord(
-            findings=findings, entries=entries, domain=domain, measurement=measurement_payload(measurement),
+            findings=findings, entries=entries, domain=ratchet.Domain.all(),
+            measurement=measurement_payload(measurement),
         ),
     )
 

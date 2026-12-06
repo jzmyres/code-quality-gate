@@ -593,6 +593,12 @@ ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
 and a fingerprint of stable finding data. The bound is the count of matching occurrences.
 Moving an occurrence within its file leaves its identity intact.
 
+The `comments`, `swallowed_errors`, `compat_shims` and `env_surface` checks
+report violations in `findings` with or without a baseline. A finding groups
+matching occurrences by subject and reports their count, location ranges, and
+measurement details. Selected files the readers cannot read produce an `error`
+outcome with the reader's diagnostic.
+
 ## Result: `check --json`
 
 The example shows the configured tests result from the `checks` array.
@@ -1118,10 +1124,11 @@ Graph `selection` lists the measured supported paths from the configured classes
 An `env_surface` check reports `measurement.findings`, an array sorted by
 repository-relative `path` and one-based `line`. Each row has `name`, `path`,
 `line`, and `access`. Access is `read`, `write`, or `computed`. A computed row
-has a null `name` because the source provides no literal name. The check fails
-on any computed row, any name outside the allowlist, or any file the drivers
-cannot read. The inventory includes allowed rows and retains rows from files
-that were read successfully when other files fail.
+has a null `name` because the source provides no literal name. Accesses outside
+the allowlist and computed accesses disallowed by policy count toward the
+threshold or baseline bound. The inventory includes allowed rows. Without a
+baseline it retains rows from files read successfully when other files cause
+an error.
 
 A `names` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row includes `name`, `rule`, and `message`.
@@ -1138,8 +1145,9 @@ without a driver.
 
 A `comments` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row has `path`, `line`, and `text`. The text
-contains the first 60 characters of the forbidden comment. Findings from
-successfully parsed files remain in the result when another file fails to parse.
+contains the first 60 characters of the forbidden comment. Without a baseline,
+measurement rows from successfully parsed files remain when another file fails
+to parse.
 
 A `swallowed_errors` check reports `measurement.findings` in path and line
 order. Each row gives the repository-relative `path`, one-based `line`,
@@ -1152,8 +1160,8 @@ A `compat_shims` check reports `measurement.findings` in path and line
 order. Each entry has a repository-relative `path`, one-based `line`,
 `alias`, and `target`. Baseline subjects bind the path and a fingerprint of
 the two names. A bound covers the count of matching pairs. Moving an alias
-within its file preserves its identity. An unresolved target fails even when
-the file has a baseline entry.
+within its file preserves its identity. An unresolved target produces an
+`error` outcome even when the file has a baseline entry.
 
 The CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
 builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.

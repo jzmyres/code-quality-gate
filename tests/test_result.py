@@ -798,9 +798,14 @@ enforcement = "enforced"
 """]) + self.module_policy.replace('"*.py"', '"missing/*.py"'))
         self.add_file("a.py", "print('a')\n# private comment marker\n")
         self.commit_all()
-        result, _ = self.run_json()
+        result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("private comment marker", result.stderr)
+        findings = report_rows(self.check_by_id(document, "comments"), "findings")
+        self.assertEqual(
+            [finding["locations"] for finding in findings],
+            [[{"path": "a.py", "start_line": 2, "end_line": 2}]],
+        )
+        self.assertIn("at a.py:2\n", result.stderr)
 
     def test_interruption_keeps_completed_checks_and_times_only_the_active_attempt(self) -> None:
         self.write_config(_policy_with(("smoke", "abort", "unreached"), [

@@ -37,10 +37,6 @@ class Finding:
             "construct": self.construct,
         }
 
-    def diagnostic(self) -> str:
-        """Describe the discarded failure at the reported source location."""
-        return f"{self.path}:{self.line}: {self.language}: {self.construct}"
-
 
 def _measure(
     source: CommentSource, languages: Mapping[str, str | None],
@@ -80,18 +76,21 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
     source = CommentSource(context.root, parse_shell, remaining_budget, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
-    problems = [error.text for error in errors]
-    if context.check.baseline is None:
-        problems.extend(map(Finding.diagnostic, findings))
-        return static_findings.source_diagnostics(context, start, measurement, problems)
-    return static_findings.source_occurrences(
+    result = static_findings.source_occurrences(
         context,
         start,
         measurement,
         "swallowed-error",
-        evidence=static_findings.SourceEvidence(rows=map(_swallowed_occurrence, findings), errors=problems),
+        evidence=static_findings.SourceEvidence(
+            rows=map(_swallowed_occurrence, findings), errors=[error.text for error in errors],
+        ),
     )
-
+    match result.baseline_path, result.outcome:
+        case None, "fail":
+            result.reason = "\n".join(
+                f"{row.path}:{row.line}: {row.language}: {row.construct}" for row in findings
+            )
+    return result
 
 
 _swallowed_errors_spec = partial(occurrence_spec, metric_version="swallowed-errors/1")

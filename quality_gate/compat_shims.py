@@ -82,32 +82,16 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
         context.root, parse_shell, remaining_budget, 30, context.config.python_import_roots,
     )
     findings, errors = _measure(source, languages, driver_for=driver_for)
-    return _shim_result(context, start, findings, errors)
-
-
-def _shim_result(
-    context: AdapterContext, start: float, findings: list[Finding],
-    errors: list[comments.ReadError],
-) -> CheckResult:
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
-    if errors or context.check.baseline is None:
-        return static_findings.source_diagnostics(
-            context, start, measurement, _shim_problems(findings, errors),
-        )
     return static_findings.source_occurrences(
         context,
         start,
         measurement,
         "compat-shim",
-        evidence=static_findings.SourceEvidence(rows=map(_shim_occurrence, findings), errors=[]),
+        evidence=static_findings.SourceEvidence(
+            rows=map(_shim_occurrence, findings), errors=[error.text for error in errors],
+        ),
     )
-
-
-def _shim_problems(
-    findings: list[Finding], errors: list[comments.ReadError],
-) -> list[str]:
-    return [error.text for error in errors] + [row.diagnostic() for row in findings]
-
 
 
 _compat_shims_spec = partial(occurrence_spec, metric_version="compat-shims/1")

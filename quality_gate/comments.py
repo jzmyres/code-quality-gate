@@ -489,13 +489,6 @@ def _comment_occurrence(row: Finding) -> static_findings.Occurrence:
     return static_findings.Occurrence(row.path, row.signature, (location,), dict(row.report()))
 
 
-def _comments_problems(findings: list[Finding], errors: list[ReadError]) -> list[str]:
-    ordered = [(error.path, 0, error.text) for error in errors]
-    ordered.extend((row.path, row.line, f"{row.path}:{row.line}: {row.text}") for row in findings)
-    ordered.sort(key=lambda item: item[:2])
-    return [text for _, _, text in ordered]
-
-
 def _run_comments(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
@@ -506,10 +499,6 @@ def _run_comments(context: AdapterContext) -> CheckResult:
         selected, languages, driver_for=driver_for,
     )
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
-    if context.check.baseline is None:
-        return static_findings.source_diagnostics(
-            context, start, measurement, _comments_problems(findings, errors),
-        )
     return static_findings.source_occurrences(
         context,
         start,

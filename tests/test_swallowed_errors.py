@@ -54,6 +54,13 @@ class SwallowedErrorsTests(FixtureCase):
         self.assertEqual(result.returncode, exit_code, output(result))
         return self.check_by_id(report, CHECK)
 
+    def test_violation_without_a_baseline_is_a_finding(self) -> None:
+        path, source, _ = PYTHON[0]
+        self.add_file(path, source)
+        findings = report_rows(self.check_errors(1), "findings")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["locations"], [{"path": path, "start_line": 3, "end_line": 3}])
+
     def assert_constructs(
         self, language: str, fixtures: tuple[tuple[str, str, str], ...], lines: tuple[int, ...],
     ) -> None:
@@ -93,15 +100,19 @@ class SwallowedErrorsTests(FixtureCase):
         for path, source in (("sample.py", "try:\n"), ("sample.sh", "if true; then\n"),
                              ("sample.el", "(work\n")):
             self.add_file(path, source)
-        reason = report_text(self.check_errors(1), "reason")
+        check = self.check_errors(1)
+        self.assertEqual(check["outcome"], "error")
+        reason = report_text(check, "reason")
         for path in ("sample.py", "sample.sh", "sample.el"):
             self.assertIn(f"cannot read {path}", reason)
 
     def test_missing_driver_fails_closed(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
+        check = self.check_errors(1)
+        self.assertEqual(check["outcome"], "error")
         self.assertIn(
             "sample.js: javascript: swallowed errors not measured",
-            report_text(self.check_errors(1), "reason"),
+            report_text(check, "reason"),
         )
 
     def test_only_the_exact_path_in_the_exception_class_is_exempt(self) -> None:

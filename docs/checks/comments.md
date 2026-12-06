@@ -20,9 +20,8 @@ basic, literal, and multiline strings. In YAML it counts full-line and trailing
 comments and treats hashes in quoted scalars, block scalars, and unbroken plain
 scalars such as URL fragments as content. The gate's own workflow is selected
 through its `build` class.
-Parser errors, timeouts, and missing drivers fail the check and name the file.
-The failure reason lists findings and file errors in path and line order, with
-file errors at line 0.
+Parser errors, timeouts, and missing drivers produce an `error` outcome and
+name the file.
 
 The check matches each exception against the whole physical line. `NAME.el`
 must be the file's own base name, and `SUMMARY` is the library summary.
@@ -105,7 +104,8 @@ driver reads `Hash.Line` and `Text` from every object with a `Hash` key and
 treats omitted `Text` as an empty comment body. The shell exception applies to
 a line-1 shebang that matches the allowed form.
 
-Any forbidden comment, parser error, timeout, or selected file without a driver produces
-an outcome of `fail`. The reason includes each finding and each file error,
-sorted by repository-relative path and line. File errors sort at line 0.
-A complete scan with zero findings passes.
+The result reports forbidden comments in `findings` with or without a baseline.
+Each finding contains the locations of matching occurrences. The
+`measurement.findings` list records the individual comments in path and line
+order. The check passes when every reader succeeds and all occurrences are
+within the threshold of zero or their baseline bounds.

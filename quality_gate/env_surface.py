@@ -5,12 +5,11 @@ import ast
 import hashlib
 import json
 import re
-import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, TypedDict, TypeGuard
+from typing import Final, TypeGuard
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
@@ -23,11 +22,7 @@ from .adapter_core import (
 from .comments import ShellCommentParser
 from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    check_result,
-)
+from .gate_result import CheckResult
 from .languages import EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, config_error, describe, string
 from .run_state import RunState, read_result
@@ -573,48 +568,21 @@ def _env_occurrence(row: EnvironmentFinding) -> static_findings.Occurrence:
     return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
 
 
-def _env_failure_reason(errors: list[str], violations: int) -> str | None:
-    messages = list(errors)
-    if violations:
-        messages.append(f"{violations} environment accesses are outside the allowlist or computed")
-    return "\n".join(messages) or None
-
-
-class _EnvironmentMeasurement(TypedDict):
-    findings: list[dict[str, str | int | None]]
-
-
-def _env_result_without_baseline(
-    context: AdapterContext, start: float, measurement: _EnvironmentMeasurement,
-    errors: list[str], violations: list[EnvironmentFinding],
-) -> CheckResult:
-    for problem in errors:
-        print(f"{context.prefix}: {problem}", file=sys.stderr)
-    for row in violations:
-        print(f"{context.prefix}: {row.path}:{row.line}: {row.access} {row.name!r}", file=sys.stderr)
-    reason = _env_failure_reason(errors, len(violations))
-    return check_result(
-        context.check, start, "fail" if reason else "pass", reason=reason,
-        measurement=measurement_payload(measurement),
-    )
-
-
 def _run_env_surface(context: AdapterContext) -> CheckResult:
     """Report the complete inventory and fail on unapproved access or unread files."""
     spec, start, selected, _classes = adapter_selection(context)
     assert isinstance(spec, _EnvSurfaceSpec)
     findings, errors = _measure_environment(context, selected)
-    measurement: _EnvironmentMeasurement = {"findings": [row.report() for row in findings]}
-    violations = [row for row in findings if not spec.permits(row)]
-    if context.check.baseline is not None:
-        occurrences = map(_env_occurrence, violations)
-        return static_findings.source_occurrences(
-                   context,
-                   start,
-                   dict(measurement),
-                   "environment",
-                   evidence=static_findings.SourceEvidence(rows=occurrences, errors=errors))
-    return _env_result_without_baseline(context, start, measurement, errors, violations)
+    measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
+    return static_findings.source_occurrences(
+        context,
+        start,
+        measurement,
+        "environment",
+        evidence=static_findings.SourceEvidence(
+            rows=(_env_occurrence(row) for row in findings if not spec.permits(row)), errors=errors,
+        ),
+    )
 
 
 def _measure_environment(
