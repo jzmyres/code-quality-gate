@@ -14,6 +14,16 @@ CHECK = "swallowed_errors"
 SWALLOWED_BASELINE = "quality-gate-swallowed-errors.toml"
 
 
+class CpuUnitCliTests(FixtureCase):
+    """Validate the caller's worker sizing unit."""
+
+    def test_cpu_unit_rejects_unknown_value(self) -> None:
+        result = self.run_qg("check", "--cpu-unit", "cores")
+        self.assertEqual(result.returncode, 2, output(result))
+        for text in ("--cpu-unit", "'cores'", "logical", "physical"):
+            self.assertIn(text, result.stderr)
+
+
 class StaleBaselineCliTests(FixtureCase):
     def swallowed_baseline(self, *paths: str) -> list[str]:
         config = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["smoke", "{CHECK}"]')

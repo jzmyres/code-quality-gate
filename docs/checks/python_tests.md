@@ -21,12 +21,13 @@ For a standalone full run, pass `-j N` (`--workers N`) with a positive worker li
 in-process. Use `--only ID` to run every occurrence of one exact discovered ID in-process. The
 worker limit is optional for a selected run.
 The gate adapter supplies `--workers` and `--result-report` for the command above.
-The gate sets the worker limit to the smaller of the process's CPU affinity size and its effective
-cgroup v2 CPU quota, with a minimum of one worker. It walks from the process's cgroup through
-the cgroup root, taking the smallest rounded-up `quota / period` from each `cpu.max`.
-A missing `cpu.max` or a quota of
-`max` sets no limit at that level. With no finite quota or no cgroup v2 entry, the gate uses the
-affinity size. A cgroup read error, including an unreadable or unparsable `cpu.max` at any level,
+By default, the gate counts the logical CPUs in the process's affinity mask. With
+`check --cpu-unit physical`, it counts the distinct physical cores represented in that mask.
+The effective cgroup v2 CPU quota caps either count, with a minimum of one worker. The gate walks
+from the process's cgroup through the cgroup root, taking the smallest rounded-up
+`quota / period` from each `cpu.max`. A missing `cpu.max` or a quota of `max` sets no limit at
+that level. With no finite quota or no cgroup v2 entry, the gate uses the count from the affinity
+mask. A cgroup read error, including an unreadable or unparsable `cpu.max` at any level,
 makes the check report an error naming the file. If the process's cgroup directory is missing, the
 error names the directory.
 

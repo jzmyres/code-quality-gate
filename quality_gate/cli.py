@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Never
 
-from . import checks
+from . import checks, runner
 from .adapters import load_config
 from .files import (
     STANDALONE_BUILTINS,
@@ -24,7 +24,7 @@ from .files import (
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
 from .outline import command_outline
 from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
-from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
+from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
     TOOL_RESOLUTIONS,
@@ -105,6 +105,10 @@ def _build_parser() -> argparse.ArgumentParser:
     path = tool_commands.add_parser(PATH_FIELD, help="print a pinned tool's binary")
     path.add_argument(NAME_FIELD, metavar="NAME")
     check = commands.add_parser(_CHECK_COMMAND, help="run every configured check")
+    check.add_argument(
+        "--cpu-unit", choices=runner.CPU_UNITS, default=runner.LOGICAL_CPU_UNIT,
+        help="size the worker count by logical CPUs or physical cores (default: logical)",
+    )
     check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
     check.add_argument("--full", action="store_true", help="run full verification")
     check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
@@ -186,6 +190,7 @@ class _Options:
     name: str = ""
     base: str | None = None
     full: bool = False
+    cpu_unit: str = runner.LOGICAL_CPU_UNIT
     diff_base: str | None = None
     map_path: str | None = None
     json: bool = False
@@ -465,6 +470,13 @@ def _main(raw: list[str], args: _Options) -> int:
         return _report_cli_error(error, root, args, raw, invocation)
 
 
+def _configure_process(args: _Options, *, limit_memory: bool) -> None:
+    if args.command == _CHECK_COMMAND:
+        runner.set_cpu_unit(args.cpu_unit)
+    if limit_memory:
+        print(runner.apply_memory_limit(), file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run a gate command, applying the process-wide memory limit at CLI startup."""
     raw = list(sys.argv[1:] if argv is None else argv)
@@ -474,8 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         args, error = _read_options(raw)
         if error is not None:
             raise error
-        if argv is None:
-            print(apply_memory_limit(), file=sys.stderr)
+        _configure_process(args, limit_memory=argv is None)
         if args.command == _OUTLINE_COMMAND:
             return command_outline(args.snapshot, args.section, args.module, args.file, args.depth)
     except UsageError as error:

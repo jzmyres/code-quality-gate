@@ -21,6 +21,7 @@ import fcntl
 import json
 import multiprocessing
 import os
+import re
 import resource
 import selectors
 import shutil
@@ -45,7 +46,13 @@ from .policy import UsageError
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
+CPU_TOPOLOGY_ROOT = Path("/sys/devices/system/cpu")
 MEMINFO = Path("/proc/meminfo")
+LOGICAL_CPU_UNIT = "logical"
+PHYSICAL_CPU_UNIT = "physical"
+CPU_UNITS = (LOGICAL_CPU_UNIT, PHYSICAL_CPU_UNIT)
+_cpu_unit: str | None = None
+_SIBLING_MASK = re.compile(rb"[0-9a-fA-F]{1,8}(?:,[0-9a-fA-F]{8})*\n?")
 _MIB = 1024 * 1024
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
@@ -324,9 +331,58 @@ def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
     return min((quota for quota in quotas if quota is not None), default=None)
 
 
+def set_cpu_unit(unit: str) -> None:
+    """Set the process's worker sizing unit before starting checks."""
+    global _cpu_unit
+    if unit not in CPU_UNITS:
+        raise UsageError(f"CPU unit {unit!r} must be one of {', '.join(CPU_UNITS)}")
+    if _cpu_unit is None:
+        _cpu_unit = unit
+    elif _cpu_unit != unit:
+        raise UsageError(f"CPU unit is already set to {_cpu_unit!r}, cannot change to {unit!r}")
+
+
+def _thread_siblings(cpu: int) -> tuple[Path, bytes, int]:
+    """Read the kernel mask of comma-separated 32-bit words, most significant first."""
+    path = CPU_TOPOLOGY_ROOT / f"cpu{cpu}" / "topology" / "thread_siblings"
+    expected = f"{path}: expected a hexadecimal CPU mask that contains cpu{cpu}"
+    try:
+        content = path.read_bytes()
+    except OSError as error:
+        raise UsageError(f"{expected}, content unavailable: {error}") from error
+    if _SIBLING_MASK.fullmatch(content) is None:
+        raise UsageError(f"{expected}, got {content!r}")
+    mask = int(content.strip().replace(b",", b""), 16)
+    if not mask & (1 << cpu):
+        raise UsageError(f"{expected}, got {content!r}")
+    return path, content, mask
+
+
+def _physical_cores(cpus: set[int]) -> int:
+    """Count distinct, disjoint sibling masks represented in the affinity mask."""
+    groups: dict[int, Path] = {}
+    for cpu in sorted(cpus):
+        path, content, mask = _thread_siblings(cpu)
+        if mask in groups:
+            continue
+        for other_mask, other_path in groups.items():
+            if mask & other_mask:
+                raise UsageError(
+                    f"{path}: expected a mask identical to or disjoint from {other_path} "
+                    f"(0x{other_mask:x}), got {content!r}"
+                )
+        groups[mask] = path
+    return len(groups)
+
+
+def _selected_cpu_unit() -> str:
+    return _cpu_unit or LOGICAL_CPU_UNIT
+
+
 def default_workers() -> int:
     """Bound test concurrency using CPU affinity and any readable cgroup quota."""
-    affinity = len(os.sched_getaffinity(0))
+    cpus = os.sched_getaffinity(0)
+    affinity = _physical_cores(cpus) if _selected_cpu_unit() == PHYSICAL_CPU_UNIT else len(cpus)
     quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
     return max(1, min(affinity, quota if quota is not None else affinity))
 
@@ -380,10 +436,11 @@ def apply_memory_limit() -> str:
         "checks run one at a time (inherited data limit)" if inherited
         else f"checks run up to {CHECK_POOL} at once"
     )
+    worker_count = f"{workers} {_selected_cpu_unit()} workers"
     if limit < share:
-        return f"memory: kept inherited limit of {limit // _MIB} MiB per process; {dispatch}"
+        return f"memory: kept inherited limit of {limit // _MIB} MiB per process ({worker_count}); {dispatch}"
     return (
-        f"memory: {limit // _MIB} MiB per process ({budget // _MIB} MiB available / {workers} workers)"
+        f"memory: {limit // _MIB} MiB per process ({budget // _MIB} MiB available / {worker_count})"
         f"; {dispatch}"
     )
 

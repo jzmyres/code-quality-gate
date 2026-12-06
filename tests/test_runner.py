@@ -22,7 +22,7 @@ from typing import IO
 from unittest import mock
 
 from support import GATE
-from support_runner import _detached_child_program, _kill_and_reap, _run_detached
+from support_runner import _detached_child_program, _kill_and_reap, _run_detached, write_siblings
 
 from quality_gate.runner import _Worker
 
@@ -37,13 +37,13 @@ class CheckPoolTests(unittest.TestCase):
         self.assertEqual(runner.CHECK_POOL, 1)
         unlimited = resource.RLIM_INFINITY
         for workers, inherited, expected_pool, expected_line in (
-            (7, unlimited, 3, "memory: 73 MiB per process (512 MiB available / 7 workers)"
+            (7, unlimited, 3, "memory: 73 MiB per process (512 MiB available / 7 logical workers)"
                               "; checks run up to 3 at once"),
-            (1, unlimited, 1, "memory: 512 MiB per process (512 MiB available / 1 workers)"
+            (1, unlimited, 1, "memory: 512 MiB per process (512 MiB available / 1 logical workers)"
                               "; checks run up to 1 at once"),
-            (7, 2**30, 1, "memory: 73 MiB per process (512 MiB available / 7 workers)"
+            (7, 2**30, 1, "memory: 73 MiB per process (512 MiB available / 7 logical workers)"
                           "; checks run one at a time (inherited data limit)"),
-            (7, 2**20, 1, "memory: kept inherited limit of 1 MiB per process"
+            (7, 2**20, 1, "memory: kept inherited limit of 1 MiB per process (7 logical workers)"
                           "; checks run one at a time (inherited data limit)"),
         ):
             with (
@@ -176,6 +176,59 @@ class WorkerCountTests(unittest.TestCase):
         self.enterContext(mock.patch.object(runner, "CGROUP_MEMBERSHIP", self.cgroup_membership, create=True))
         self.enterContext(mock.patch.object(runner.os, "cpu_count", return_value=16))
         self.enterContext(mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(12))))
+
+    def test_cpu_unit_physical_counts_sibling_groups(self) -> None:
+        topology = self.cgroup_root / "cpus"
+        write_siblings(topology, {0: b"5\n", 1: b"a\n", 2: b"5\n", 3: b"a\n"})
+        with (
+            mock.patch.object(runner, "CPU_TOPOLOGY_ROOT", topology, create=True),
+            mock.patch.object(runner, "_cpu_unit", None, create=True),
+            mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(4))),
+        ):
+            self.assertEqual(runner.default_workers(), 4)
+            runner.set_cpu_unit("physical")
+            self.assertEqual(runner.default_workers(), 2)
+            runner.set_cpu_unit("physical")
+            with self.assertRaisesRegex(runner.UsageError, "physical.*logical"):
+                runner.set_cpu_unit("logical")
+            with self.assertRaisesRegex(runner.UsageError, "cores.*logical.*physical"):
+                runner.set_cpu_unit("cores")
+            with mock.patch.object(runner.os, "sched_getaffinity", return_value={0, 2}):
+                self.assertEqual(runner.default_workers(), 1)
+            self.cpu_max.write_text("100000 100000\n", encoding="ascii")
+            self.assertEqual(runner.default_workers(), 1)
+
+    def test_inconsistent_topology_is_an_error_naming_the_file(self) -> None:
+        topology = self.cgroup_root / "cpus"
+        with (
+            mock.patch.object(runner, "CPU_TOPOLOGY_ROOT", topology, create=True),
+            mock.patch.object(runner, "_cpu_unit", None, create=True),
+            mock.patch.object(runner.os, "sched_getaffinity", return_value={0, 1}),
+        ):
+            runner.set_cpu_unit("physical")
+            cpu0 = topology / "cpu0/topology/thread_siblings"
+            with self.assertRaises(runner.UsageError) as missing:
+                runner.default_workers()
+            self.assertIn(f"{cpu0}: expected a hexadecimal CPU mask", str(missing.exception))
+            self.assertIn("content unavailable", str(missing.exception))
+            for content in (b"1,3\n", b"2\n"):
+                with self.subTest(content=content):
+                    write_siblings(topology, {0: content})
+                    with self.assertRaises(runner.UsageError) as invalid:
+                        runner.default_workers()
+                    self.assertEqual(
+                        str(invalid.exception),
+                        f"{cpu0}: expected a hexadecimal CPU mask that contains cpu0, got {content!r}",
+                    )
+            write_siblings(topology, {0: b"5\n", 1: b"6\n"})
+            with self.assertRaises(runner.UsageError) as inconsistent:
+                runner.default_workers()
+            cpu1 = topology / "cpu1/topology/thread_siblings"
+            self.assertIn(
+                f"{cpu1}: expected a mask identical to or disjoint from {cpu0}",
+                str(inconsistent.exception),
+            )
+            self.assertIn(repr(b"6\n"), str(inconsistent.exception))
 
     def test_default_workers_respect_quota_and_affinity(self) -> None:
         for content, expected in (

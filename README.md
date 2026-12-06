@@ -280,13 +280,17 @@ writable memory. Runtimes can still reserve address space without making it writ
 The gate reads `MemAvailable` from `/proc/meminfo` and walks its cgroup v2 path up to the cgroup
 root. It takes the smaller of `MemAvailable` and the tightest readable `memory.max` minus
 `memory.current`, skipping unlimited cgroups and unreadable memory files. It divides that budget
-by the worker count from CPU affinity and cgroup CPU quotas, rounding down. The gate keeps a
-smaller inherited limit, including in a nested run. If `/proc/meminfo` is unreadable or lacks
-`MemAvailable`, the command stops with an error naming the file and the expected field.
+by the worker count, rounding down. The worker count defaults to the number of logical CPUs in
+the process's affinity mask, capped by the effective cgroup CPU quota. Run
+`python3 -I qg.py check --cpu-unit physical` to count the physical cores represented in the
+affinity mask under the same quota. Physical mode requires readable, consistent CPU sibling masks
+from Linux sysfs. The gate keeps a smaller inherited limit, including in a nested run.
+If `/proc/meminfo` is unreadable or lacks `MemAvailable`, the command stops with an error naming
+the file and the expected field.
 
 The command reports the cap once on stderr as
-`memory: <N> MiB per process (<A> MiB available / <W> workers)` or
-`memory: kept inherited limit of <N> MiB per process`.
+`memory: <N> MiB per process (<A> MiB available / <W> <unit> workers)` or
+`memory: kept inherited limit of <N> MiB per process (<W> <unit> workers)`.
 
 ### inventory
 

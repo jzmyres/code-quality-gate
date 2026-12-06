@@ -12,6 +12,14 @@ from quality_gate.runner import RunResult
 __all__ = ()
 
 
+def write_siblings(root: Path, masks: dict[int, bytes]) -> None:
+    """Write Linux CPU sibling masks into a fixture topology tree."""
+    for cpu, content in masks.items():
+        path = root / f"cpu{cpu}" / "topology" / "thread_siblings"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+
 def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is None:
         process.kill()
