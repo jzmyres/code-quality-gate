@@ -478,6 +478,7 @@ class PackageOrigin(unittest.TestCase):
             "subject": test_id, "value": 1, "threshold": 0, "blocking": True,
             "bound": None, "baseline_reason": None, "covered_by_baseline": False,
             "expired": False, "location": "unittest", "locations": None,
+            "measurement": mock.ANY,
         } for test_id in ids])
 
     def test_shard_suite_reports_two_failing_test_ids(self) -> None:

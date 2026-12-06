@@ -292,12 +292,16 @@ def _failures(records: Sequence[TestRecord]) -> list[TestRecord]:
 def _findings(
     failures: Sequence[TestRecord], location: str,
 ) -> list[FindingResult]:
+    first_failures: dict[str, TestRecord] = {}
+    for record in failures:
+        first_failures.setdefault(record.name, record)
     return [
         FindingResult(
-            subject=name, value=1, bound=None, threshold=0, baseline_reason=None,
+            subject=record.name, value=1, bound=None, threshold=0, baseline_reason=None,
             blocking=True, location=location,
+            measurement={"failure": record.failure_text, OUTCOME_FIELD: record.native_outcome},
         )
-        for name in sorted({record.name for record in failures})
+        for _, record in sorted(first_failures.items())
     ]
 
 

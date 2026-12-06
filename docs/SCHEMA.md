@@ -856,6 +856,9 @@ Check keys:
   discards any later bytes.
 * `findings`, `resolved_baseline_entries`, `unmeasured_baseline_entries`.
   Numeric findings for minimum metrics include `direction: "min"`.
+  Findings from `python_tests` and `elisp_tests` include `measurement.failure` (the failure
+  text or null) and `measurement.outcome` (the native outcome) from the first failing record
+  for the subject in run order.
 * `location_coverage` - `complete`, `partial` or `none` for the check's
   violations. Verification is partial because test counts have no location;
   a clone finding without complete ranges makes its check partial.

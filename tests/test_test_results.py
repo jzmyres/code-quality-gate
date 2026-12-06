@@ -67,6 +67,18 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(result.reason, "ERT did not complete all selected tests")
         self.assertEqual(result.findings, [])
 
+    def test_failed_test_finding_carries_its_failure_text(self) -> None:
+        records = [
+            TestRecord("failing", Outcome.FAILED, 0.1, "assertion failed: 1 != 2", "ert-test-failed", 0),
+            TestRecord("failing", Outcome.ERRORED, 0.2, "later error", "ert-test-quit", 1),
+            TestRecord("textless", Outcome.FAILED, 0.1, None, "ert-test-passed", 2),
+        ]
+        first, textless = self.judge(records).to_json()["findings"]
+        self.assertEqual(first["measurement"], {
+            "failure": "assertion failed: 1 != 2", "outcome": "ert-test-failed",
+        })
+        self.assertEqual(textless["measurement"], {"failure": None, "outcome": "ert-test-passed"})
+
     def test_failure_and_error_have_findings_and_native_rows(self) -> None:
         records = [
             TestRecord(

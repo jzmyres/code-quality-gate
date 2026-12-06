@@ -53,7 +53,9 @@ ordered selections or instrumented definitions disagree, a position is missing o
 a child's result count differs from its assigned share. The gate writes one `result.json` with the
 results in the suite's original selection order, summed test totals, and coverage computed by
 summing visits at each Edebug stop point. Each unexpected result yields a finding whose subject is
-the ERT symbol name. An expected failure and an unexpected pass have distinct native outcomes.
+the ERT symbol name. In JSON, the finding's `measurement` contains `failure` (the failure text or
+null) and `outcome` (the native ERT outcome) from the first failing record for that subject in
+run order. An expected failure and an unexpected pass have distinct native outcomes.
 
 `elisp_tests` applies the `python_tests` temporary-directory rule to each child. The gate creates a
 check directory in the run's scratch root with the same short prefix. Each child gets its

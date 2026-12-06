@@ -90,7 +90,9 @@ that includes `-j` or `--workers` is a usage error because the adapter supplies 
 The adapter supplies test selection through `--only`. A policy `run` may not use this option.
 The check validates the report even when the command exits zero.
 Failing occurrences and fixture errors produce findings, with subtest failures
-attributed to their parent case. A missing or invalid report fails the check and
+attributed to their parent case. In JSON, each finding's `measurement` contains `failure`
+(the failure text or null) and `outcome` (the native outcome) from the first failing record
+for that subject in run order. A missing or invalid report fails the check and
 the reason names the report and any identifiable occurrence. The configured
 summary patterns still supply aggregate counts for verification and other consumers.
 The gate also collects per-case timing for `python -m unittest` and pytest. Custom Python and
