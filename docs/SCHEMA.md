@@ -1163,6 +1163,14 @@ the two names. A bound covers the count of matching pairs. Moving an alias
 within its file preserves its identity. An unresolved target produces an
 `error` outcome even when the file has a baseline entry.
 
+A `path_scope` check groups violations in `findings` by repository-relative file
+path and a fingerprint of the offending literal under the `path-scope` family.
+Each finding's `value` counts distinct scanned lines containing the literal,
+and `threshold` is `0`. `location` gives the first matching line, and `locations`
+contains a point range for each matching line. `measurement` contains `path`, the
+first one-based `line`, and the offending `literal`. With `--diff-base`, only
+added lines count, including every line of a new file.
+
 A `speculative_generality` check reports one row per violation in
 `measurement.findings`. Each row gives the repository-relative `path`,
 one-based `line`, `definition` name, `kind`, and `subject` when present.

@@ -45,7 +45,13 @@ paths are allowed.
 With `--diff-base REV`, the adapter judges only added lines, including all lines in new files.
 With no diff base, it scans the whole selected tree.
 
-Each finding includes `path` for the source file, the one-based `line`, the offending
-`literal`, `locations`, and the `message`.
+Each finding groups one offending literal in one file. Its `subject` combines the
+repository-relative path with a fingerprint of the literal. Its `value` counts
+the distinct scanned lines containing the literal, and its `threshold` is `0`.
+`location` gives the first matching line, and `locations` contains a point range
+for every matching line. `measurement` contains the source `path`, the first
+one-based `line`, and the offending `literal`.
+
+The check writes the diagnostic for each matching line to stderr.
 
     FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable

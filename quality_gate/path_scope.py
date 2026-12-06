@@ -10,12 +10,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import policy, shape
+from . import policy, shape, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import DiffBaseOverride, read_regular
-from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
+from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, ratchet_error
 from .policy import ConfigError, GateError, ParsedSpec, RawTable, optional_string_list
-from .ratchet import Location
+from .ratchet import FindingResult
 
 _HOME_PATH = re.compile(r"^/(?:home/[^/]+|Users/[^/]+|root)(?:/|$)")
 _SYSTEM_PATHS = frozenset(Path("/") / name for name in ("dev/null", "bin/sh", "usr/bin/env", "tmp"))
@@ -64,37 +64,39 @@ def _violates_scope(root: Path, relative: str, literal: str, *, test_file: bool)
 def _lines_with_paths(text: str, added: frozenset[int] | None) -> Iterator[tuple[int, str]]:
     for line, content in enumerate(text.split("\n"), 1):
         if added is None or line in added:
-            yield from ((line, literal) for literal in _literals(content))
+            yield from ((line, literal) for literal in dict.fromkeys(_literals(content)))
 
 
-def _file_findings(
+def _file_occurrences(
     root: Path, relative: str, added: frozenset[int] | None, *, test_file: bool,
-) -> Iterator[RawTable]:
+) -> Iterator[static_findings.Occurrence]:
     raw = read_regular(root, relative)
     if raw is None or b"\x00" in raw:
         return
     for line, literal in _lines_with_paths(raw.decode("utf-8", "surrogateescape"), added):
         if _violates_scope(root, relative, literal, test_file=test_file):
-            message = f"{relative}:{line}: {literal!r}: expected {_EXPECTED}"
-            yield {
-                PATH_FIELD: relative, LINE_FIELD: line, "literal": literal, "message": message,
-                "locations": [Location(relative, line, line).to_json()],
-            }
+            yield static_findings.Occurrence.from_line(
+                relative, line, literal, {PATH_FIELD: relative, LINE_FIELD: line, "literal": literal},
+            )
 
 
-def _findings(
+def _occurrences(
     context: AdapterContext, selected: list[str], test_classes: frozenset[str], diff: shape.Diff | None,
-) -> Iterator[RawTable]:
+) -> Iterator[static_findings.Occurrence]:
     root = context.root.resolve()
     for relative in selected:
         if diff is None or relative in diff.whole:
             added = None
         elif not (added := diff.added.get(relative)):
             continue
-        yield from _file_findings(root, relative, added, test_file=context.classes[relative] in test_classes)
+        yield from _file_occurrences(
+            root, relative, added, test_file=context.classes[relative] in test_classes,
+        )
 
 
-def _measure(context: AdapterContext, selected: list[str], test_classes: frozenset[str]) -> list[RawTable]:
+def _measure(
+    context: AdapterContext, selected: list[str], test_classes: frozenset[str],
+) -> list[static_findings.Occurrence]:
     if unknown := test_classes.difference(context.config.classes):
         raise policy.config_error(
             context.config.path, f"checks.{context.check.id}.test_classes",
@@ -104,7 +106,7 @@ def _measure(context: AdapterContext, selected: list[str], test_classes: frozens
     if choice.error is not None:
         raise choice.error
     diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)
-    return list(_findings(context, selected, test_classes, diff))
+    return list(_occurrences(context, selected, test_classes, diff))
 
 
 def _run_path_scope(context: AdapterContext) -> CheckResult:
@@ -112,13 +114,24 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _PathScopeSpec)
     check = context.check
     try:
-        findings = _measure(context, selected, spec.test_classes)
-    except ConfigError as error:
-        return configuration_error(check, start, context.prefix, error)
+        occurrences = _measure(context, selected, spec.test_classes)
     except GateError as error:
-        return ratchet_error(check, start, context.prefix, error)
-    for finding in findings:
-        print(f"{context.prefix}: {finding['message']}", file=sys.stderr)
+        result = ratchet_error(check, start, context.prefix, error)
+        result.configuration_error = isinstance(error, ConfigError)
+        return result
+    for row in occurrences:
+        print(
+            f"{context.prefix}: {row.locations[0]}: {row.identity!r}: expected {_EXPECTED}",
+            file=sys.stderr,
+        )
+    findings = [
+        FindingResult(
+            subject=row.subject, value=row.value, bound=None, threshold=0, baseline_reason=None,
+            blocking=check.enforcement == "enforced", location=row.location,
+            measurement=row.measurement, locations=row.locations,
+        )
+        for row in static_findings.aggregate("path-scope", occurrences)
+    ]
     outcome, reason = ("fail", f"{len(findings)} path scope findings") if findings else ("pass", None)
     return check_result(check, start, outcome, findings=findings, reason=reason)
 

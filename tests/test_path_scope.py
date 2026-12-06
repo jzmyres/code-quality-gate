@@ -1,7 +1,7 @@
 """Exercise path-scope through the gate on disposable repositories."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, FixtureCase, _add_check_to_class, output, report_rows
+from support import BASE_CONFIG, FixtureCase, _add_check_to_class, output, report_object, report_rows
 
 __all__ = ()
 
@@ -33,14 +33,15 @@ enforcement = "enforced"
 test_classes = ["test-data"]
 """)
 
-    def assert_paths(self, expected: list[tuple[str, int, str]], *args: str) -> None:
+    def assert_paths(self, expected: list[tuple[str, int, str]], *args: str) -> list[dict[str, object]]:
         result, document = self.run_json("--only", CHECK, *args)
         self.assertEqual(result.returncode, int(bool(expected)), output(result))
         check = self.check_by_id(document, CHECK)
         self.assertEqual(check["outcome"], "fail" if expected else "pass", output(result))
         findings = report_rows(check, "findings")
-        self.assertEqual(
-            [(row["path"], row["line"], row["literal"]) for row in findings], expected,
+        measurements = [report_object(row, "measurement") for row in findings]
+        self.assertCountEqual(
+            [(row["path"], row["line"], row["literal"]) for row in measurements], expected,
         )
         for path, line, literal in expected:
             self.assertIn(f"{path}:{line}: {literal!r}", result.stderr)
@@ -48,6 +49,7 @@ test_classes = ["test-data"]
                 "expected a path relative to the checkout, or a location from $HOME, XDG or a named variable",
                 result.stderr,
             )
+        return findings
 
     def test_home_root_paths_are_found(self) -> None:
         literals = ["/home/alice/settings", "/Users/bob/settings", "/root/settings"]
@@ -67,6 +69,17 @@ test_classes = ["test-data"]
         self.add_file(SOURCE, f'settings = "{literal}"\n')
         self.commit_all()
         self.assert_paths([(SOURCE, 1, literal)])
+
+    def test_violation_has_subject_value_and_threshold(self) -> None:
+        self.add_file(SOURCE, 'settings = "/home/alice/settings"\n')
+        self.commit_all()
+        result, document = self.run_json("--only", CHECK)
+        self.assertEqual(result.returncode, 1, output(result))
+        finding, = report_rows(self.check_by_id(document, CHECK), "findings")
+        self.assertTrue(finding.get("subject"), finding)
+        self.assertEqual(finding["value"], 1)
+        self.assertEqual(finding["threshold"], 0)
+        self.assertEqual(finding["locations"], [{"path": SOURCE, "start_line": 1, "end_line": 1}])
 
     def test_inside_relative_path_is_allowed(self) -> None:
         self.add_file(SOURCE, f"settings = {PARENT}/local/settings\n")
@@ -92,7 +105,14 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
 
     def test_delta_ignores_unchanged_line(self) -> None:
         path = "pkg/local settings.md"
-        self.add_file(path, "/home/alice/old\nsettings = default\n")
+        literal = "/home/alice/settings"
+        self.add_file(path, f"{literal}\nsettings = default\n")
         self.commit_all()
-        self.add_file(path, "/home/alice/old\nsettings = /home/alice/new\n")
-        self.assert_paths([(path, 2, "/home/alice/new")], "--diff-base", "HEAD")
+        self.add_file(path, f"{literal}\nsettings = {literal} {literal}\nbackup = {literal}\n")
+        finding, = self.assert_paths([(path, 2, literal)], "--diff-base", "HEAD")
+        self.assertEqual(finding["value"], 2)
+        self.assertEqual(finding["location"], f"{path}:2")
+        self.assertEqual(finding["locations"], [
+            {"path": path, "start_line": 2, "end_line": 2},
+            {"path": path, "start_line": 3, "end_line": 3},
+        ])
