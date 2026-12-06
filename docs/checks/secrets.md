@@ -13,10 +13,14 @@ tier = 1
 enforcement = "enforced"
 ```
 
-When included in a gate run, the check scans the working-tree contents of
-tracked and stageable files with pinned Betterleaks 1.10.1. It scans offline
-with credential validation disabled. A missing or modified installation makes
-the check unsupported.
+When included in a gate run, the check copies the working-tree contents of
+tracked and stageable files into a private snapshot directory and invokes
+pinned Betterleaks 1.10.1 once on that directory. When the snapshot has a root
+`.betterleaksignore` or `.gitleaksignore`, the check temporarily removes it during
+the directory scan, then restores it and scans it as an explicit file target.
+This keeps candidate ignore rules from suppressing findings and covers the
+ignore files' contents. The scanner runs offline with credential validation
+disabled. A missing or modified installation makes the check unsupported.
 
 Betterleaks prints redacted findings to stderr with the repository-relative
 path, line, and rule. Gate checks print paths, so a credential in a filename

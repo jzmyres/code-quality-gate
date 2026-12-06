@@ -216,6 +216,20 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
         self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
 
+    def test_digest_field_exemption_requires_policy_from(self) -> None:
+        binary = self._require_scanner()
+        self.write_config(self._digest_field_config())
+        self._add_digest_field_record()
+        trusted = self._digest_field_trust()
+
+        _, trusted_check = self._run_provenance(binary, trusted, 0, 0)
+        self.assertEqual(report_value(trusted_check, "measurement", "verified_digest_fields"), 1)
+
+        result, candidate_check = self._run_provenance(binary, None, 1, None)
+        self.assertEqual(candidate_check["outcome"], "fail")
+        self.assertIn("records/digest.json", result.stderr)
+        self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
+
     def test_prune_only_uses_digest_fields_from_the_trusted_directory(self) -> None:
         binary = self._require_scanner()
         self.add_file("chars.toml", 'check = "chars"\nmetric_version = "source-chars/1"\n')
@@ -493,14 +507,46 @@ class SecretsTests(SharedRepoCase):
 
     def test_stageable_credential_fails_with_candidate_controls_disabled(self) -> None:
         self._require_scanner()
-        self.add_file(".betterleaksignore", "new.txt:github-pat:2\n")
         self.add_file(".betterleaks.toml", "invalid scanner config\n")
         self._plant("new.txt", " # betterleaks:allow")
         self.assertIn("?? new.txt", self.git("status", "--short").stdout)
 
+        for name in (".betterleaksignore", ".gitleaksignore"):
+            with self.subTest(name=name):
+                ignore_file = self.add_file(name, "new.txt:github-pat:2\n")
+                try:
+                    result, _, stderr = self._check()
+                    self.assertEqual(result.outcome, "fail", stderr)
+                    self.assertIn("path: new.txt", stderr)
+                finally:
+                    ignore_file.unlink()
+
+
+    def test_root_scanner_ignore_file_reports_its_own_credential(self) -> None:
+        self._require_scanner()
+        for name in (".betterleaksignore", ".gitleaksignore"):
+            with self.subTest(name=name):
+                credential = _synthetic_credential()
+                ignore_file = self.add_file(name, f'{name}:github-pat:2\ntoken = "{credential}"\n')
+                try:
+                    result, _, stderr = self._check()
+                    self.assertEqual(result.outcome, "fail", stderr)
+                    self.assertIn(f"path: {name}", stderr)
+                finally:
+                    ignore_file.unlink()
+
+    def test_force_added_file_named_by_gitignore_is_scanned(self) -> None:
+        self._require_scanner()
+        path = "ignored.txt"
+        self.add_file(".gitignore", f"{path}\n")
+        self._plant(path)
+        self.git("add", "--force", "--", path)
+        self.commit_all()
+
         result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn("path: new.txt", stderr)
+        self.assertIn(f"path: {path}", stderr)
+
 
     def test_fresh_gate_process_does_not_import_the_candidate_package(self) -> None:
         binary = self._require_scanner()
@@ -640,15 +686,14 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual(list(self.evidence.iterdir()), [])
         launch.assert_not_called()
 
-    def test_later_clean_batch_does_not_erase_a_finding(self) -> None:
-        selected = [f"source-{index:02}.txt" for index in range(secrets._MAX_FILES_PER_INVOCATION + 1)]
+    def test_scanner_runs_once_for_more_files_than_the_old_batch(self) -> None:
+        selected = [f"source-{index:02}.txt" for index in range(25)]
         for path in selected:
             self.add_file(path, "ordinary text\n")
-        first = runner.RunResult(
+        expected = runner.RunResult(
             (), "completed", 1, stdout=b"redacted finding\n", stderr=b"scanned source-\xff.txt\n",
         )
-        second = runner.RunResult((), "completed", 0)
-        launch = mock.Mock(side_effect=[first, second])
+        launch = mock.Mock(return_value=expected)
         stderr = io.BytesIO()
         with contextlib.redirect_stderr(io.TextIOWrapper(stderr, encoding="utf-8")):
             result = secrets._scan(
@@ -658,10 +703,94 @@ class SecretsTests(SharedRepoCase):
                 selected,
                 execution=secrets._ScannerExecution(open_parent=files.parent_fd, run=launch),
             )
-            self.assertEqual(stderr.getvalue(), first.stdout + first.stderr)
-        self.assertIs(result, first)
+            self.assertEqual(launch.call_count, 1)
+            self.assertEqual(stderr.getvalue(), expected.stdout + expected.stderr)
+        self.assertIs(result, expected)
+        targets = launch.call_args.args[0][launch.call_args.args[0].index("--") + 1:]
+        self.assertEqual(targets, ["."])
+
+    def test_single_scan_reports_a_finding_in_a_dot_directory(self) -> None:
+        binary = self._require_scanner()
+        credential = self._plant(".hidden/secret.txt")
+        self.add_file("notes.txt", "ordinary text\n")
+        launch = mock.Mock(
+            wraps=partial(
+                runner.run,
+                cwd=self.evidence,
+                env={},
+                limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
+            )
+        )
+        stderr = io.BytesIO()
+        stream = io.TextIOWrapper(stderr, encoding="utf-8", write_through=True)
+        with contextlib.redirect_stderr(stream):
+            result = secrets._scan(
+                binary,
+                self.repo,
+                self.evidence,
+                (".hidden/secret.txt", "notes.txt"),
+                execution=secrets._ScannerExecution(open_parent=files.parent_fd, run=launch),
+            )
+            stderr_text = stderr.getvalue().decode("utf-8")
         targets = [call.args[0][call.args[0].index("--") + 1:] for call in launch.call_args_list]
-        self.assertEqual(targets, [selected[:-1], selected[-1:]])
+        self.assertEqual(targets, [["."]])
+        self.assertEqual(result.execution, "completed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("path: .hidden/secret.txt", stderr_text)
+        self.assertRegex(stderr_text, r"(?m)^RuleID:\s+github-pat$")
+        self.assertNotIn(credential, stderr_text)
+
+    def test_verified_scan_does_not_scan_pinned_payload_copies(self) -> None:
+        binary = self._require_scanner()
+        payload = f'token = "{_synthetic_credential()}"\n'.encode()
+        digest = hashlib.sha256(payload).hexdigest()
+        self.add_file("history/pack.raw", payload)
+        self.commit_all()
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        blob = self.git("rev-parse", "HEAD:history/pack.raw").stdout.strip()
+        self.git("rm", "history/pack.raw")
+        self.add_file("report.json", self._digest_record(digest))
+        self.commit_all()
+        declaration = secrets._Provenance(
+            "report.json",
+            ("pack", "0", "tokens_sha256"),
+            secrets._GitPayload("history/pack.raw", commit, blob, len(payload)),
+            digest,
+        )
+        scanned_targets: list[list[str]] = []
+        snapshot_files: list[list[str]] = []
+
+        def record_run(argv: list[str]) -> runner.RunResult:
+            scanned_targets.append(list(argv[argv.index("--") + 1:]))
+            snapshot_files.append(
+                sorted(
+                    entry.relative_to(self.evidence).as_posix()
+                    for entry in self.evidence.rglob("*")
+                    if entry.is_file()
+                )
+            )
+            return runner.run(
+                argv,
+                cwd=self.evidence,
+                env={},
+                limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
+            )
+
+        result = secrets._scan_verified(
+            binary,
+            ("report.json",),
+            proofs=secrets._PayloadProofs(declarations=(declaration,), tracked={"report.json"}),
+            execution=secrets._VerifiedScannerExecution(
+                open_parent=files.parent_fd,
+                run=record_run,
+                git_run=partial(secrets._secrets_git_command, self.repo, 60),
+            ),
+            checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
+        )
+        self.assertEqual(scanned_targets, [["."]])
+        self.assertEqual(snapshot_files, [["report.json"]])
+        self.assertEqual(result.child.execution, "completed")
+        self.assertEqual((result.verified, result.unresolved), (1, 0))
 
     def _provenance_fixture(
         self, *, declare_in_trusted: bool = True, tracked_payload: bool = True,
