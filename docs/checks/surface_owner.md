@@ -1,5 +1,7 @@
 # surface_owner
 
+Standard profile: required; threshold 0.
+
 ## External surface ownership
 
 Assign `surface_owner` to the code classes you want it to scan. The check

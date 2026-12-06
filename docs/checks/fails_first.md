@@ -1,5 +1,7 @@
 # fails_first
 
+Standard profile: required; threshold 0.
+
 ## Tests that fail on the base
 
     [checks.fails-first]

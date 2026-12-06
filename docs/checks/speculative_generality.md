@@ -1,5 +1,7 @@
 # speculative_generality
 
+Standard profile: required, detector; threshold 0.
+
 ## Speculative generality
 
 Add `speculative_generality` to the classes whose source it should measure.

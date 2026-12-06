@@ -1,5 +1,7 @@
 # test_cost
 
+Standard profile: optional; no threshold.
+
 ## Per-test CPU budgets
 
 The unittest runner, gate-owned pytest plugin, and supported ERT build report `cpu_seconds`

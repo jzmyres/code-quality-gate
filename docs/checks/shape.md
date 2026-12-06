@@ -1,5 +1,7 @@
 # shape
 
+Standard profile: required, detector; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95.
+
 ## Function shape
 
     [checks.shape]

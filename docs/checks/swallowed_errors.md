@@ -1,5 +1,7 @@
 # swallowed_errors
 
+Standard profile: required, detector; threshold 0.
+
 ## Swallowed errors
 
 Add the `swallowed_errors` check to the classes whose source it should measure.

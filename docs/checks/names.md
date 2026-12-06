@@ -1,5 +1,7 @@
 # names
 
+Standard profile: required; threshold 0.
+
 ## Source names
 
 The gate's Python Ruff configuration enables pep8-naming (`N`). Its exact

@@ -1,5 +1,7 @@
 # variant_dispatch
 
+Standard profile: required, detector; threshold 0.
+
 ## Variant dispatch
 
     [checks.variant-dispatch]

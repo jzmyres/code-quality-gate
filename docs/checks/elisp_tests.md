@@ -1,5 +1,7 @@
 # elisp_tests
 
+Standard profile: required; no threshold.
+
 ## Emacs Lisp tests
 
     [checks.legacy-tests]

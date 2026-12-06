@@ -26,6 +26,22 @@ class CheckDocsTests(unittest.TestCase):
                 with doc.open(encoding="utf-8") as stream:
                     self.assertTrue(stream.readline().startswith("# "), filename)
 
+    def test_each_check_doc_states_its_profile_rule(self) -> None:
+        for adapter, descriptor in sorted(ADAPTERS.items()):
+            with self.subTest(adapter=adapter):
+                rule = descriptor.profile_rule
+                requirement = "required" if rule.required else "optional"
+                if rule.detector:
+                    requirement += ", detector"
+                threshold = "no threshold" if rule.threshold is None else f"threshold {rule.threshold}"
+                parts = [requirement, threshold]
+                parts.extend(f"`{key}` at most {value}" for key, value in rule.limits)
+                expected = "Standard profile: " + "; ".join(parts) + "."
+
+                doc = _CHECK_DOCS / f"{adapter}.md"
+                lines = doc.read_text(encoding="utf-8").splitlines()
+                self.assertEqual([line for line in lines if line.startswith("Standard profile:")], [expected])
+
     def test_no_check_doc_without_an_adapter(self) -> None:
         with TemporaryDirectory() as temporary:
             directory = shutil.copytree(_CHECK_DOCS, Path(temporary) / "checks")

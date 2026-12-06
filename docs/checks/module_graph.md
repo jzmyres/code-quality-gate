@@ -1,5 +1,7 @@
 # module_graph
 
+Standard profile: required; threshold 0.
+
 ## Module graph
 
 The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory

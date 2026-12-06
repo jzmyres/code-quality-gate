@@ -1,5 +1,7 @@
 # clones
 
+Standard profile: required; threshold 0; `min_tokens` at most 50.
+
 ## Clone checks
 
     python3 -I qg.py check

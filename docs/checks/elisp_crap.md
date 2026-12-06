@@ -1,5 +1,7 @@
 # elisp_crap
 
+Standard profile: required; threshold 6.
+
 ## Emacs Lisp CRAP
 
     [checks.legacy-crap]

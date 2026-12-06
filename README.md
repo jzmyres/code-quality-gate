@@ -84,10 +84,10 @@ in how each one invokes the gate.
 ### Standard profile and consumer migration
 
 Every consuming repository runs the gate's standard profile for the languages detected in its
-inventory. The [profile table](docs/SCHEMA.md#standard-profile) lists the required adapters, the
-languages each can measure and the standard thresholds. The gate's own policy uses those thresholds.
+inventory. Each [check document](docs/checks) states its standard profile rule.
+The gate's own policy uses the standard thresholds.
 
-Policy loading fails if a required adapter lacks the coverage described in the profile table or
+Policy loading fails if a required adapter lacks its standard coverage or
 if a check loosens a standard threshold. A coverage error names the adapter and, when applicable,
 the language and file count. A threshold error names the check, configured threshold and standard.
 A reasoned baseline can accept existing debt. Bash requires the available shell checks, and lint
@@ -1329,40 +1329,6 @@ ruff 0.17.0 and coverage 7.16.2, including the archive URL, SHA-256, payload SHA
 archive format and binary path.
 `tools fetch` accepts `--lock FILE` for testing or for a private mirror; `file://` URLs exercise
 installation without a network.
-
-This repository gates itself with `quality-gate.toml`:
-
-* the `python` class lists `lint`, `clones`, `tests` and `crap`; the `test` class lists
-  `lint`, `clones` and `tests`;
-* lint runs pinned Ruff with `--no-cache` on the inventory's Python files. Its `ruff.toml` selects
-  `E`, `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and
-  `D100`–`D103`. `RUF100` reports a `# noqa` directive that suppresses no diagnostic.
-* `api_shape` checks the production Python and Emacs Lisp interfaces, with
-  `quality_gate.policy.GateError` as the error root;
-* `untyped_interior` checks the `python` class and `variant_dispatch` checks the
-  source tree, both with a threshold of zero and no baseline;
-* `clones` uses jscpd with `min_tokens = 50` and the generic baseline format;
-* `tests` runs the gate's own unittest suite under the pinned coverage wheel;
-* `crap` measures every function and each module/class body in `qg.py` and `quality_gate/*.py` and
-  requires `tests`; the gate's own CRAP check has no baseline, because every measured subject is at
-  or below CRAP 6;
-* `shell-crap` scores `scripts/pre-push` from the Bash trace recorded by `tests` without a baseline;
-* `verification` uses the `tests` counts and measures inline `# noqa` and file-wide lint suppressions
-  in its selected Python files; its `no-cover` subjects are the lines the `crap` check's coverage
-  excluded in measured functions, one subject per file; `quality-gate-verification.toml` floors the
-  executed tests and ceilings the skips and exclusions measured at adoption;
-* the `elisp` class lists `elisp-tests`, `elisp-crap` and `lint`, so this
-  repository gates its Emacs Lisp helpers with the gate's own Elisp checks; the ERT suite
-  `tests/elisp/qg-elisp-tests.el` exercises the complexity, child and lint helpers, `elisp-crap` scores
-  every helper function from that run at or below CRAP 6 with no baseline entries, and the suite's
-  `elisp-suite` class includes `lint`. The suite is never instrumented.
-* `module-graph` is enforced at tier 1.
-  The graph rejects dependency cycles across the configured Python, Emacs Lisp, and shell classes.
-  The tree rejects cyclic file edges, bypassed folder interfaces, and folder cycles across
-  the full source inventory. The JSON reports record the dependency locations.
-* `levels.required_tiers = [1]` makes tier 1 mandatory for every code class; the `tests` check
-  provides the Python classes' required `tests` evidence, `elisp-tests` provides it for `elisp`, and the
-  `elisp-suite` obligation is exempted because the suite is measured only by its own run.
 
 `make check` is the single entry point and runs only `python3 -I qg.py check`; Ruff, the tests and
 CRAP are policy checks, so the Makefile does not duplicate them.

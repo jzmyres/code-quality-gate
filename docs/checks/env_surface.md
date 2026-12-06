@@ -1,5 +1,7 @@
 # env_surface
 
+Standard profile: required; threshold 0.
+
 ## Environment access
 
 Use `env_surface` to enforce a policy for environment reads and writes. Give

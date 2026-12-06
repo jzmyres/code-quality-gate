@@ -1,5 +1,7 @@
 # path_scope
 
+Standard profile: optional; threshold 0.
+
 ## Path scope
 
     [checks.path-scope]

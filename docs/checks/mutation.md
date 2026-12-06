@@ -1,5 +1,7 @@
 # mutation
 
+Standard profile: optional; threshold 0.
+
 ## Mutation testing
 
 The `mutation` adapter measures changed Python, Emacs Lisp, and shell functions. It replaces

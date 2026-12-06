@@ -1,5 +1,7 @@
 # api_shape
 
+Standard profile: required; threshold 0.
+
 ## API shape
 
     [api_shape]

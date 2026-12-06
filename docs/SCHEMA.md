@@ -234,35 +234,7 @@ Ordinary check selection comes from `[classes.NAME].checks`. The module graph us
 `[checks.ID].classes`.
 Repository-wide requirements without a language condition apply to every consumer.
 
-| Adapter | Required | Languages or scope | Standard threshold |
-| --- | --- | --- | --- |
-| `api_shape` | Yes | Python, Emacs Lisp | 0 |
-| `clones` | Yes | All | 0 findings, `min_tokens` at most 50 |
-| `command` | No | Consumer-defined | — |
-| `comments` | Yes | Python, Emacs Lisp, Bash | 0 |
-| `compat_shims` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
-| `elisp_crap` | Yes | Emacs Lisp | 6 |
-| `elisp_tests` | Yes | Emacs Lisp | — |
-| `env_surface` | Yes | Python, Emacs Lisp, Bash | 0 |
-| `fails_first` | Yes | Python, Emacs Lisp | 0 |
-| `lint` | Yes | Python, Emacs Lisp | 0 |
-| `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
-| `names` | Yes | Python, Emacs Lisp | 0 |
-| `python_crap` | Yes | Python | 6 |
-| `mutation` | No | Python, Emacs Lisp, Bash | 0 |
-| `path_scope` | No | Selected text files | 0 findings |
-| `shape` | Yes, detector | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
-| `python_tests` | Yes | Python | — |
-| `secrets` | Yes | Repository | — |
-| `shell_crap` | Yes | Bash | 6 |
-| `source_chars` | Yes | All | 0 |
-| `speculative_generality` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
-| `surface_owner` | Yes | Python, Emacs Lisp | 0 |
-| `swallowed_errors` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
-| `types` | Yes | Python | 0 |
-| `untyped_interior` | Yes | Python | 0 |
-| `variant_dispatch` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
-| `verification` | Yes | Python | 0 |
+Each [check document](checks/) states its standard profile rule.
 
 Detector rules require enforced coverage when `ALARMS` records reviews for that adapter on at least
 two distinct repositories and none of its reviews is open. Until then, any configured advisory or

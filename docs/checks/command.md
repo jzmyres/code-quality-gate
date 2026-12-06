@@ -1,5 +1,7 @@
 # command
 
+Standard profile: optional; no threshold.
+
 ## Policy
 
 * A command's `run` is an argument list; no element may contain NUL.

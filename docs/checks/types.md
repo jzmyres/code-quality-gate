@@ -1,5 +1,7 @@
 # types
 
+Standard profile: required; threshold 0.
+
 ## Python types
 
     [checks.types]

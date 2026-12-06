@@ -1,5 +1,7 @@
 # source_chars
 
+Standard profile: required; threshold 0.
+
 ## Source-character checks
 
     [checks.source-chars]

@@ -1,5 +1,7 @@
 # python_tests
 
+Standard profile: required; no threshold.
+
 ## Python tests
 
     [checks.tests]

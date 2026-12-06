@@ -1,5 +1,7 @@
 # compat_shims
 
+Standard profile: required, detector; threshold 0.
+
 ## Compatibility shims
 
 Add the `compat_shims` check to the classes whose source it should measure.

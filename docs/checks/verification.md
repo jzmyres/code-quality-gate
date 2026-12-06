@@ -1,5 +1,7 @@
 # verification
 
+Standard profile: required; threshold 0.
+
 ## Policy
 
 * `verification.requires`, when present, names an earlier test-producing

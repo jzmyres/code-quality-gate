@@ -1,5 +1,7 @@
 # comments
 
+Standard profile: required; threshold 0.
+
 ## Source comments
 
 Use the `comments` check to reject comments in all files of the classes that

@@ -1,5 +1,7 @@
 # lint
 
+Standard profile: required; threshold 0.
+
 ## Lint
 
     [checks.lint]

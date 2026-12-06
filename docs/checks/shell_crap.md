@@ -1,5 +1,7 @@
 # shell_crap
 
+Standard profile: required; threshold 6.
+
 ## Shell CRAP
 
     [checks.shell-crap]

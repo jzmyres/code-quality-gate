@@ -1,5 +1,7 @@
 # untyped_interior
 
+Standard profile: required; threshold 0.
+
 ## Untyped data boundaries
 
 List an enforced `untyped_interior` check in the Python classes it should measure.

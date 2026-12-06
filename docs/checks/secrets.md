@@ -1,5 +1,7 @@
 # secrets
 
+Standard profile: required; no threshold.
+
 ## Secrets
 
 Every consumer policy requires an enforced `secrets` check. A minimal declaration is
