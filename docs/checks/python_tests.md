@@ -150,16 +150,20 @@ In `check --preflight` the gate passes the adapter the changed paths and every m
 transitively imports one through the `module_graph` edges. The adapter intersects them with the
 files the check selects, whatever their names, and hands those files to its runner.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
-discovery would load, the file under the command's `-s` start directory whose base name matches its
-`-p` pattern, by module name with the standard `unittest.TestLoader.loadTestsFromNames`. The name
-is the file's path relative to the discovery top-level directory, the command's `-t` or else its
-`-s`. A module therefore contributes exactly what unittest loads from it, including test classes it
-imports and what its own `load_tests` adds, and every other selected file contributes nothing.
-Loading by name cannot follow discovery in two cases, so the suite runs whole with the reason in
-`preflight.widened`: the command is not discovery with `-s`, for example because it names targets,
-and a package `__init__.py` at the start directory or between it and a selected file defines
-`load_tests`, which discovery runs and loading by name does not. That check reads each such
-`__init__.py` once, statically. Pytest receives `--qg-files`: it collects exactly as the command
+discovery would load: the file under the command's `-s` start directory whose base name matches its
+`-p` pattern and whose stem is a Python identifier, the module name discovery requires, so
+`test_api.extra.py` is not one. Each is loaded by module name with the standard
+`unittest.TestLoader.loadTestsFromNames`. The name is the file's path relative to the discovery
+top-level directory, the command's `-t` or else its `-s`. A module therefore contributes exactly
+what unittest loads from it, including test classes it imports and what its own `load_tests` adds,
+and every other selected file contributes nothing.
+Loading by name cannot follow discovery in three cases, so the suite runs whole with the reason in
+`preflight.widened`: the command is not discovery with `-s`, for example because it names targets;
+a `unittest` discover command has a positional argument, which discover reads as its start, pattern
+or top directory (`-k NAME` and flags such as `-v` are not positional); and a package `__init__.py`
+at the start directory or between it and a selected file defines `load_tests`, which discovery runs
+and loading by name does not. That check reads each such `__init__.py` once, statically.
+Pytest receives `--qg-files`: it collects exactly as the command
 does, including the paths it names, and the gate's pytest plugin keeps only the items whose
 collecting file is in the selection. A selected file that defines no test contributes none. The run is listed as `{id, files}` in
 `preflight.selected`, and the test count is the check result's own. An empty selection, or a run

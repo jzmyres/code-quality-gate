@@ -576,7 +576,7 @@ discovered no test in the selected files, no test runs, the check passes, and it
 runs or orders it after the suite check, the graph was not extracted or has an unresolved import or
 a reader refusal, a changed path is not a module in the graph or no longer exists, a changed path is
 the policy file, the tool lock, a gate source file or in the gate checkout, or the command built for
-the suite cannot carry a selection, a unittest command is not discovery with `-s`, or a package
+the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, or a package
 `__init__.py` at or below its start directory on the way to a selected file defines `load_tests`.
 A preflight never refuses to run a suite. A selected failing test rejects
 the preflight as it rejects the full run.

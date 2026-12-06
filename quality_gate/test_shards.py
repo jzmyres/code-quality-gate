@@ -378,10 +378,12 @@ class _DiscoveryScope:
     pattern: str
 
     def loaded(self, files: Iterable[str]) -> list[Path]:
-        """Keep the FILES under the start directory whose base name matches the pattern."""
+        """Keep the FILES under the start directory that match the pattern and name a module."""
         paths = ((self.root / name).resolve() for name in files)
         return [
-            path for path in paths if path.is_relative_to(self.start) and fnmatch(path.name, self.pattern)
+            path for path in paths
+            if path.is_relative_to(self.start) and fnmatch(path.name, self.pattern)
+            if path.stem.isidentifier()
         ]
 
     def names(self, files: Iterable[str]) -> list[str]:
@@ -465,22 +467,40 @@ def _discovery_parser() -> argparse.ArgumentParser:
     parser.add_argument("-s", "--start-directory", dest="start")
     parser.add_argument("-p", "--pattern", default="test*.py")
     parser.add_argument("-t", "--top-level-directory", dest="top")
+    parser.add_argument("-k", action="append")
     return parser
 
 
-def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: Sequence[str]) -> str | None:
-    """Name why loading FILES by name may run other tests than the KIND command's discovery, or None."""
+def _positional_arguments(kind: str, unknown: Sequence[str]) -> list[str]:
+    return [argument for argument in unknown if not argument.startswith("-")] if kind == "unittest" else []
+
+
+def _discovery_reading(kind: str, arguments: Sequence[str]) -> argparse.Namespace | str:
     prefix = _DISCOVERY_PREFIXES[kind]
     try:
-        options, _ = _discovery_parser().parse_known_args(arguments[len(prefix):])
+        options, unknown = _discovery_parser().parse_known_args(arguments[len(prefix):])
     except argparse.ArgumentError as error:
         return f"has unreadable discovery options: {error}"
     if tuple(arguments[:len(prefix)]) != prefix or options.start is None:
         return "is not discovery with -s, so loading files by name cannot follow it"
-    scope = _scope(root, options.start, options.top, options.pattern)
+    positional = _positional_arguments(kind, unknown)
+    if positional:
+        return (
+            f"has positional discovery argument {positional[0]!r}, "
+            "so loading files by name cannot follow it"
+        )
+    return options
+
+
+def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: Sequence[str]) -> str | None:
+    """Name why loading FILES by name may run other tests than the KIND command's discovery, or None."""
+    reading = _discovery_reading(kind, arguments)
+    if isinstance(reading, str):
+        return reading
+    scope = _scope(root, reading.start, reading.top, reading.pattern)
     if not scope.start.is_dir() or not scope.start.is_relative_to(scope.root):
         return (
-            f"has start {options.start!r} that is not a directory under the root, "
+            f"has start {reading.start!r} that is not a directory under the root, "
             "so loading files by name cannot follow it"
         )
     return scope.package_reason(files)

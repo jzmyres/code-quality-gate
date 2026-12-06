@@ -244,6 +244,15 @@ class UnittestSelectionTests(unittest.TestCase):
                 ))
         self.assertFalse((self.root / "other-ran").exists())
 
+    def test_selected_files_with_a_non_identifier_stem_contribute_no_test(self) -> None:
+        (self.root / "tests" / "test_api.extra.py").write_text(
+            (self.root / "tests" / "test_c.py").read_text(encoding="utf-8"), encoding="utf-8",
+        )
+        self.assertEqual(self.selected_ids("tests/test_api.extra.py"), dict.fromkeys(
+            ("-s", "--_qg-unittest-run"), (5, []),
+        ))
+        self.assertFalse((self.root / "other-ran").exists())
+
     def test_selection_widens_where_loading_by_name_cannot_follow_discovery(self) -> None:
         tests = self.root / "tests"
         files = ["tests/test_b.py"]
@@ -300,6 +309,21 @@ class UnittestSelectionTests(unittest.TestCase):
                     self.assertIsNone(widening)
                 else:
                     self.assertIn(expected, widening or "")
+
+    def test_selection_widens_on_a_positional_discovery_argument(self) -> None:
+        files = ["tests/test_b.py"]
+        for label, command, widens in (
+            ("positional start", ("discover", "-s", "tests", "specs"), "specs"),
+            ("after the separator", ("discover", "-s", "tests", "--", "specs"), "specs"),
+            ("keyword name", ("discover", "-s", "tests", "-k", "name"), None),
+            ("verbose flag", ("discover", "-s", "tests", "-v"), None),
+        ):
+            with self.subTest(case=label):
+                widening = shards.selection_widening(self.root, "unittest", command, files)
+                if widens is None:
+                    self.assertIsNone(widening)
+                else:
+                    self.assertIn(f"has positional discovery argument {widens!r}", widening or "")
 
     def test_shard_runner_files_need_a_path(self) -> None:
         status, output, _ = self.run_selection("-s", "tests", "--result-report", str(self.report), "--files")
