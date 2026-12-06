@@ -820,7 +820,10 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
     """Each candidate or orphan without an outside call, value reference or direct test."""
     findings: dict[str, Finding] = {}
     for function in (*shape.candidates, *shape.orphans):
-        if function.identity in findings or not _has_no_use(function, shape.uses):
+        if (
+            function.identity in findings or function.protocol_method
+            or not _has_no_use(function, shape.uses)
+        ):
             continue
         subject = (
             f"UNCALLED {function.identity} (0 call sites, no value reference or direct test; "

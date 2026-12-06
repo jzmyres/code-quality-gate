@@ -3012,6 +3012,12 @@ class ShapeFunction:
         return self.node.lineno
 
     @property
+    def protocol_method(self) -> bool:
+        """Recognize a data-model method, which Python calls through its protocol, never by name."""
+        name = self.final_name
+        return self.is_method and len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+    @property
     def definition(self) -> str:
         """Return an AST representation suitable for comparing callable definitions."""
         return ast.dump(self.node)

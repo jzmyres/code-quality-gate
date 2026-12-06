@@ -254,6 +254,11 @@ class FunctionShape(Protocol):
         """Indicate whether method receiver semantics apply to the definition."""
         ...
 
+    @property
+    def protocol_method(self) -> bool:
+        """Indicate whether the language calls this method through a protocol rather than by name."""
+        ...
+
 
     @property
     def signature_line(self) -> int:
@@ -298,6 +303,11 @@ class NativeFunction:
     def final_name(self) -> str:
         """Expose the Lisp or shell name used to match calls."""
         return self.name
+
+    @property
+    def protocol_method(self) -> bool:
+        """Report that Lisp and shell definitions have no protocol-invoked methods."""
+        return False
 
     @property
     def signature_line(self) -> int:

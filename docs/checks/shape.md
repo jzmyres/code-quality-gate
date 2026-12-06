@@ -60,7 +60,8 @@ threshold of `0`. The adapter accepts no `baseline` key.
   reference. A finding points to the current definition. Matching uses the callable's name, so an
   unrelated name with the same spelling can count as a use. A string such as `"handle"` in
   `getattr(obj, "handle")` supplies no use evidence by itself. Private functions that call only
-  each other are not reported.
+  each other are not reported. Python data-model methods, methods named `__x__` such as
+  `__post_init__` or `__enter__`, are not judged, because Python calls them through the protocol.
 
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 

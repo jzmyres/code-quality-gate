@@ -104,6 +104,73 @@ render_dynamic one
 }
 
 
+PYTHON_PROTOCOL_BASE = """\
+from dataclasses import dataclass
+
+
+@dataclass
+class Names:
+    value: str
+
+    def label(self):
+        return self.value
+
+
+class Resource:
+    def close(self):
+        return None
+
+
+Names("a").label()
+Resource().close()
+"""
+
+PYTHON_PROTOCOL_CASES = {
+    "dataclass __post_init__": ("clean", PYTHON_PROTOCOL_BASE.replace(
+        "    def label(self):\n",
+        "    def __post_init__(self):\n        self.value.strip()\n\n    def label(self):\n",
+    )),
+    "class __enter__": ("clean", PYTHON_PROTOCOL_BASE.replace(
+        "    def close(self):\n",
+        "    def __enter__(self):\n        return self\n\n    def close(self):\n",
+    )),
+    "unused method": ("UNCALLED", PYTHON_PROTOCOL_BASE.replace(
+        "    def close(self):\n",
+        "    def _helper(self):\n        return self\n\n    def close(self):\n",
+    )),
+    "module-level __x__": ("UNCALLED", PYTHON_PROTOCOL_BASE + "\n\ndef __x__():\n    return 1\n"),
+}
+
+
+def shape_checks(adapter: str) -> str:
+    return f"""
+[checks.fixture-tests]
+adapter = "python_tests"
+tier = 1
+enforcement = "enforced"
+run = ["{{python}}", "-m", "unittest"]
+tests_pattern = '^Ran ([0-9]+) tests? in'
+
+[checks.fixture-crap]
+adapter = "python_crap"
+tier = 1
+enforcement = "enforced"
+requires = "fixture-tests"
+threshold = 6
+reasons.threshold = "exercise CRAP at the standard threshold"
+
+[checks.shape]
+adapter = "{adapter}"
+tier = 1
+enforcement = "enforced"
+scope = "changed"
+base = "HEAD"
+crap_check = "fixture-crap"
+max_chain = 2
+reasons.max_chain = "make the fixture chain exceed the cutoff"
+"""
+
+
 class SharedShapeTests(FixtureCase):
     def test_diff_lines_handles_unquoted_path_with_spaces(self) -> None:
         path = "src/local settings.py"
@@ -132,39 +199,19 @@ reason = "Native source"
 pattern = "tests/*.{suffix}"
 class = "native"
 reason = "Native suite"
-
-[checks.fixture-tests]
-adapter = "python_tests"
-tier = 1
-enforcement = "enforced"
-run = ["{{python}}", "-m", "unittest"]
-tests_pattern = '^Ran ([0-9]+) tests? in'
-
-[checks.fixture-crap]
-adapter = "python_crap"
-tier = 1
-enforcement = "enforced"
-requires = "fixture-tests"
-threshold = 6
-reasons.threshold = "exercise CRAP at the standard threshold"
-
-[checks.shape]
-adapter = "{adapter}"
-tier = 1
-enforcement = "enforced"
-scope = "changed"
-base = "HEAD"
-crap_check = "fixture-crap"
-max_chain = 2
-reasons.max_chain = "make the fixture chain exceed the cutoff"
-""")
+""" + shape_checks(adapter))
 
     def assert_rules(self, cases: dict[str, tuple[str, str]]) -> None:
         self.configure_shape("el")
-        path = "src/sample.el"
         self.commit_all("base")
-        for rule, (before, after) in cases.items():
-            with self.subTest(rule=rule):
+        self.assert_cases(
+            "src/sample.el",
+            {rule: (rule, before, after) for rule, (before, after) in cases.items()},
+        )
+
+    def assert_cases(self, path: str, cases: dict[str, tuple[str, str, str]]) -> None:
+        for case, (rule, before, after) in cases.items():
+            with self.subTest(case=case):
                 self.add_file(path, before)
                 self.git("add", "-A")
                 self.git("commit", "-q", "--allow-empty", "-m", "fixture base")
@@ -286,6 +333,14 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
         self.assert_rules({
             "UNCALLED": ("", source),
             "clean": ("", source + "'(sample-forgotten)\n"),
+        })
+
+    def test_python_protocol_method_is_not_uncalled(self) -> None:
+        code = self.read_file("quality-gate.toml")
+        python_shape = code.replace('checks = ["smoke"]', 'checks = ["smoke", "shape"]', 1)
+        self.write_config(python_shape + shape_checks("shape"))
+        self.assert_cases("src/sample.py", {
+            case: (rule, PYTHON_PROTOCOL_BASE, after) for case, (rule, after) in PYTHON_PROTOCOL_CASES.items()
         })
 
     def test_shell_rules(self) -> None:

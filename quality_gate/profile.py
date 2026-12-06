@@ -75,6 +75,14 @@ ALARMS = (
             "test_protocol_method_parameters_are_not_judged",
         ),),
     ),
+    _AlarmReview(
+        adapter="shape", repository="code-quality-gate", date="2026-12-06",
+        findings=1, false_alarms=1,
+        fixes=(_AlarmFix(
+            commit="4572b61",
+            test_id="test_shape.SharedShapeTests.test_python_protocol_method_is_not_uncalled",
+        ),),
+    ),
 )
 
 
