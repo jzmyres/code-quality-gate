@@ -78,6 +78,8 @@ enforcement = "enforced"
 baseline = "chars.toml"
 """
 
+TRACKED_PAYLOAD = b"synthetic tracked bytes whose digest is public\x00"
+
 BLOCK_INTERNET = """
 import ctypes
 import os
@@ -225,7 +227,7 @@ class SecretsTests(SharedRepoCase):
         _, trusted_check = self._run_provenance(binary, trusted, 0, 0)
         self.assertEqual(report_value(trusted_check, "measurement", "verified_digest_fields"), 1)
 
-        result, candidate_check = self._run_provenance(binary, None, 1, None)
+        result, candidate_check = self._run_provenance(binary, None, 1, 0)
         self.assertEqual(candidate_check["outcome"], "fail")
         self.assertIn("records/digest.json", result.stderr)
         self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
@@ -272,7 +274,7 @@ class SecretsTests(SharedRepoCase):
         result, check = self._run_provenance(binary, trusted, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 5)
         self.assertNotIn(digest, result.stdout + result.stderr)
-        self._run_provenance(binary, None, 1, None)
+        self._run_provenance(binary, None, 1, 0)
 
     def test_digest_fields_keep_noncanonical_values_and_provider_tokens(self) -> None:
         binary = self._require_scanner()
@@ -325,6 +327,7 @@ class SecretsTests(SharedRepoCase):
         content = b'{"tokens_sha256": "' + digest + b'"}'
         record = secrets._record(content)
         width = len(content) - 3
+        span = secrets._hex_value_span
         row: dict[str, object] = dict.fromkeys(secrets._RAW_FINDING_FIELDS, "")
         row.update(File=path, Match='tokens_sha256": "REDACTED"', Secret="REDACTED", Tags=[],
                    Attributes={"path": path, "resource": "fs.content", "confidence": "low"},
@@ -333,13 +336,13 @@ class SecretsTests(SharedRepoCase):
             with self.subTest(rule=rule):
                 parsed = secrets._parse_finding(dict(row, RuleID=rule, Fingerprint=f"{path}:{rule}:1"))
                 self.assertEqual(secrets._digest_field_row(parsed, path), rule.startswith("generic-"))
-                self.assertIsNotNone(secrets._digest_field_span(parsed, record, frozenset({64})))
+                self.assertIsNotNone(span(parsed, record, frozenset({64}), digest_fields.is_lower_hex))
 
         (self.evidence / path).write_bytes(content)
         finding = dict(row, RuleID="generic-api-key", Fingerprint=f"{path}:generic-api-key:1")
         for altered in (dict(finding, EndLine=2), dict(finding, Match="REDACTED")):
             parsed = secrets._parse_finding(altered)
-            self.assertIsNone(secrets._digest_field_span(parsed, record, frozenset({64})))
+            self.assertIsNone(span(parsed, record, frozenset({64}), digest_fields.is_lower_hex))
         declaration = digest_fields.Declaration((path,), ("tokens_sha256",), "sha256", "fixture", "fixture")
         report = runner.RunResult((), "completed", 3, stdout=json.dumps([finding]).encode())
         replay = mock.Mock(return_value=report)
@@ -500,7 +503,7 @@ class SecretsTests(SharedRepoCase):
         result, stdout, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
         self.assertFalse(result.is_satisfied())
-        self.assertIn("path: nested/settings.txt", stderr)
+        self.assertIn("path: 'nested/settings.txt'", stderr)
         self.assertRegex(stderr, r"(?m)^Line:\s+2$")
         self.assertRegex(stderr, r"(?m)^RuleID:\s+github-pat$")
         self.assertNotIn(credential, stdout + stderr + json.dumps(result.to_json()))
@@ -517,7 +520,7 @@ class SecretsTests(SharedRepoCase):
                 try:
                     result, _, stderr = self._check()
                     self.assertEqual(result.outcome, "fail", stderr)
-                    self.assertIn("path: new.txt", stderr)
+                    self.assertIn("path: 'new.txt'", stderr)
                 finally:
                     ignore_file.unlink()
 
@@ -531,7 +534,7 @@ class SecretsTests(SharedRepoCase):
                 try:
                     result, _, stderr = self._check()
                     self.assertEqual(result.outcome, "fail", stderr)
-                    self.assertIn(f"path: {name}", stderr)
+                    self.assertIn(f"path: {name!r}", stderr)
                 finally:
                     ignore_file.unlink()
 
@@ -545,7 +548,7 @@ class SecretsTests(SharedRepoCase):
 
         result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn(f"path: {path}", stderr)
+        self.assertIn(f"path: {path!r}", stderr)
 
 
     def test_fresh_gate_process_does_not_import_the_candidate_package(self) -> None:
@@ -560,7 +563,7 @@ class SecretsTests(SharedRepoCase):
             cwd=self.repo,
         )
         self.assertEqual(completed.returncode, 1, completed.stderr)
-        self.assertIn("path: new.md", completed.stderr)
+        self.assertIn("path: 'new.md'", completed.stderr)
         self.assertFalse(marker.exists())
 
     def test_gitignored_file_is_not_scanned_in_clean_tree(self) -> None:
@@ -597,14 +600,13 @@ class SecretsTests(SharedRepoCase):
         assert argv is not None
         self.assertEqual(Path(argv[0]), binary)
 
-    def test_verified_scanner_runs_offline_and_output_is_forwarded(self) -> None:
+    def test_verified_scanner_runs_offline(self) -> None:
         binary = self._require_scanner()
         self._plant("settings.txt")
         blocker = [sys.executable, "-I", "-c", BLOCK_INTERNET]
         for family in (socket.AF_INET, socket.AF_INET6):
             command = [*blocker, sys.executable, "-I", "-c", f"import socket; socket.socket({int(family)})"]
             self.assertEqual(subprocess.run(command, cwd=self.base, check=False).returncode, -signal.SIGSYS)
-        forwarded: list[str] = []
 
         def offline_run(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> runner.RunResult:
             self.assertEqual(Path(argv[0]), binary)
@@ -613,34 +615,21 @@ class SecretsTests(SharedRepoCase):
                 [arg for arg in argv if "update" in arg and arg.startswith("--")], [],
             )
             child = runner.run([*blocker, *argv], **options)
-            self.assertEqual(child.returncode, 1, child.combined_text)
-            forwarded.extend((child.stdout_text, child.stderr_text))
+            self.assertEqual(child.returncode, 3, child.combined_text)
             return child
 
-        with mock.patch.object(secrets, "run", side_effect=offline_run):
+        with mock.patch.object(secrets, "run", side_effect=offline_run) as launch:
             result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn("github-pat", stderr)
-        self.assertEqual(stderr, "".join(forwarded))
+        self.assertRegex(stderr, r"(?m)^RuleID: github-pat$")
+        launch.assert_called_once()
 
-    def test_invalid_utf8_filename_in_scanner_output_is_forwarded_byte_for_byte(self) -> None:
+    def test_invalid_utf8_filename_fails_under_the_scanner_replacement_name(self) -> None:
         self._require_scanner()
-        filename = b"nested/settings-\xff.txt"
-        self._plant(os.fsdecode(filename))
-
-        forwarded: list[bytes] = []
-
-        def run_scanner(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> runner.RunResult:
-            child = runner.run(argv, **options)
-            forwarded.extend((child.stdout, child.stderr))
-            return child
-
-        with mock.patch.object(secrets, "run", side_effect=run_scanner):
-            result, _, stderr = self._check_bytes()
-        expected = b"".join(forwarded)
+        self._plant(os.fsdecode(b"nested/settings-\xff.txt"))
+        result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn(b"path: " + filename, expected)
-        self.assertEqual(stderr, expected)
+        self.assertIn("path: 'nested/settings-\ufffd.txt'", stderr)
 
     def test_budget_termination_removes_copied_input(self) -> None:
         self.add_file("nested/settings.txt", "ordinary text\n")
@@ -686,59 +675,18 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual(list(self.evidence.iterdir()), [])
         launch.assert_not_called()
 
-    def test_scanner_runs_once_for_more_files_than_the_old_batch(self) -> None:
-        selected = [f"source-{index:02}.txt" for index in range(25)]
-        for path in selected:
-            self.add_file(path, "ordinary text\n")
-        expected = runner.RunResult(
-            (), "completed", 1, stdout=b"redacted finding\n", stderr=b"scanned source-\xff.txt\n",
-        )
-        launch = mock.Mock(return_value=expected)
-        stderr = io.BytesIO()
-        with contextlib.redirect_stderr(io.TextIOWrapper(stderr, encoding="utf-8")):
-            result = secrets._scan(
-                Path(sys.executable),
-                self.repo,
-                self.evidence,
-                selected,
-                execution=secrets._ScannerExecution(open_parent=files.parent_fd, run=launch),
-            )
-            self.assertEqual(launch.call_count, 1)
-            self.assertEqual(stderr.getvalue(), expected.stdout + expected.stderr)
-        self.assertIs(result, expected)
-        targets = launch.call_args.args[0][launch.call_args.args[0].index("--") + 1:]
-        self.assertEqual(targets, ["."])
-
     def test_single_scan_reports_a_finding_in_a_dot_directory(self) -> None:
-        binary = self._require_scanner()
+        self._require_scanner()
         credential = self._plant(".hidden/secret.txt")
         self.add_file("notes.txt", "ordinary text\n")
-        launch = mock.Mock(
-            wraps=partial(
-                runner.run,
-                cwd=self.evidence,
-                env={},
-                limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
-            )
-        )
-        stderr = io.BytesIO()
-        stream = io.TextIOWrapper(stderr, encoding="utf-8", write_through=True)
-        with contextlib.redirect_stderr(stream):
-            result = secrets._scan(
-                binary,
-                self.repo,
-                self.evidence,
-                (".hidden/secret.txt", "notes.txt"),
-                execution=secrets._ScannerExecution(open_parent=files.parent_fd, run=launch),
-            )
-            stderr_text = stderr.getvalue().decode("utf-8")
+        with mock.patch.object(secrets, "run", wraps=runner.run) as launch:
+            result, _, stderr = self._check()
         targets = [call.args[0][call.args[0].index("--") + 1:] for call in launch.call_args_list]
         self.assertEqual(targets, [["."]])
-        self.assertEqual(result.execution, "completed")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("path: .hidden/secret.txt", stderr_text)
-        self.assertRegex(stderr_text, r"(?m)^RuleID:\s+github-pat$")
-        self.assertNotIn(credential, stderr_text)
+        self.assertEqual(result.outcome, "fail", stderr)
+        self.assertIn("path: '.hidden/secret.txt'", stderr)
+        self.assertRegex(stderr, r"(?m)^RuleID:\s+github-pat$")
+        self.assertNotIn(credential, stderr)
 
     def test_verified_scan_does_not_scan_pinned_payload_copies(self) -> None:
         binary = self._require_scanner()
@@ -846,8 +794,8 @@ payload_sha256 = "{digest}"
         )
         self.assertEqual(result.returncode, status, result.stderr)
         check = self.check_by_id(self.parse_json(result), "secrets")
-        actual = (report_object(check.get("measurement") or {})).get("verified_sha256_provenance")
-        self.assertEqual(actual, verified, result.stderr)
+        measurement = report_object(check.get("measurement") or {})
+        self.assertEqual(measurement.get("verified_sha256_provenance"), verified, result.stderr)
         return result, check
 
     def _git_fixture(self, filename: str = "proofs/old.raw") -> tuple[secrets._GitPayload, str]:
@@ -1035,15 +983,14 @@ payload_sha256 = "{digest}"
         trusted = self._declare_typed_proof(operand, digest, record, archive=True)
         self._run_provenance(binary, trusted, 0, 1)
         self.add_file("report.json.gz", gzip.compress(record.encode(), mtime=1))
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, trusted, 0, 0)
 
-        for invalid in (
-            json.dumps({"pack": [{"tokens_sha256": digest}] * 2}),
-            record.replace('"tokens_sha256"', '"tokens_sha256": "placeholder", "tokens_sha256"'),
+        for invalid, status in (
+            (json.dumps({"pack": [{"tokens_sha256": digest}] * 2}), 1),
+            (record.replace('"tokens_sha256"', '"tokens_sha256": "placeholder", "tokens_sha256"'), 0),
         ):
             trusted = self._declare_typed_proof(operand, digest, invalid, archive=True)
-            result, _ = self._run_provenance(binary, trusted, 1, 0)
-            self.assertIn("RuleID: generic-api-key", result.stderr)
+            self._run_provenance(binary, trusted, status, 0)
 
     def _python_provenance_fixture(self) -> tuple[Path, Path, bytes, str]:
         binary = self._require_scanner()
@@ -1066,7 +1013,7 @@ payload_sha256 = "{digest}"
         trusted = self.trusted_directory("HEAD")
         return binary, trusted, payload, digest
 
-    def test_python_provenance_requires_two_tracked_files_and_trusted_policy(self) -> None:
+    def test_python_provenance_requires_two_tracked_files(self) -> None:
         binary, trusted, payload, digest = self._python_provenance_fixture()
         self.add_file("checksums.py", f"DIGESTS = {{'token_config.json': '{digest}'}}\n")
         self.git("add", "checksums.py")
@@ -1077,7 +1024,7 @@ payload_sha256 = "{digest}"
         result, check = self._run_provenance(binary, trusted, 0, 1)
         self.assertEqual(report_value(check, "diagnostics", "exit_code"), 3)
         self.assertNotIn(digest, result.stdout + result.stderr)
-        self._run_provenance(binary, None, 1, None)
+        self._run_provenance(binary, None, 0, 1)
 
         self.add_file("pack.raw", b"other synthetic payload bytes")
         self._run_provenance(binary, trusted, 1, 0)
@@ -1096,9 +1043,9 @@ payload_sha256 = "{digest}"
         self._run_provenance(binary, trusted, 1, 0)
         self.git("add", "checksums.py")
         result, check = self._run_provenance(binary, trusted, 1, 1)
-        self.assertEqual(check["reason"], "Betterleaks reported 3 unresolved finding(s)")
+        self.assertEqual(check["reason"], "Betterleaks reported 2 unresolved finding(s)")
         self.assertEqual(result.stderr.count("RuleID: github-pat"), 1)
-        self.assertEqual(result.stderr.count("RuleID: generic-api-key"), 2)
+        self.assertEqual(result.stderr.count("RuleID: generic-api-key"), 1)
         for value in (digest, credential, other):
             self.assertNotIn(value, result.stdout + result.stderr)
 
@@ -1240,40 +1187,115 @@ reason = "synthetic compressed payload"
         def report(*rows: Mapping[str, object]) -> runner.RunResult:
             return replace(child, stdout=json.dumps(rows).encode())
 
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(secrets._report_findings(findings, records, replay), (0, 1))
-            replay.assert_called_once_with(
-                ["checksums.py"], ("--max-archive-depth=0", "--max-decode-depth=0"),
-            )
-            duplicate = secrets._report(report(row, row))
-            self.assertEqual(secrets._report_findings(duplicate, records, replay), (2, 0))
-            match = finding.template
-            assert match is not None
-            end_column = finding.coordinate.end_column
-            attributes = report_object(row["Attributes"])
-            updates: tuple[dict[str, object], ...] = (
-                {"Match": match.replace("'", '"')}, {"EndColumn": end_column + 1},
-                {"StartLine": 2}, {"Secret": "partial redaction"}, {"Fingerprint": "wrong"},
-                {"Tags": ["decoded:base64"]}, {"SymlinkFile": "other.py"}, {"Commit": "synthetic"},
-                {"ComponentSets": []}, {"ArchivePath": "archive.tar"},
-                {"Attributes": dict(attributes, archive="archive.tar")},
-                {"Attributes": dict(attributes, path="other.py")},
-            )
-            for update in updates:
-                with self.subTest(update=update):
-                    invalid = report(dict(row, **update))
-                    replay.return_value = invalid
-                    self.assertEqual(
-                        secrets._report_findings(secrets._report(invalid), records, replay), (1, 0),
-                    )
-            for invalid_replay in (
-                report(row, row), report(dict(row, Entropy=0)),
-                replace(child, returncode=0, stdout=b"[]"),
-                replace(child, execution="budget"), replace(child, output_truncated=True),
-            ):
-                with self.subTest(replay=invalid_replay):
-                    replay.return_value = invalid_replay
-                    self.assertEqual(secrets._report_findings(findings, records, replay), (1, 0))
+        self.assertEqual(secrets._verified_provenance_rows(findings, records, replay), {0})
+        replay.assert_called_once_with(
+            ["checksums.py"], ("--max-archive-depth=0", "--max-decode-depth=0"),
+        )
+        duplicate = secrets._report(report(row, row))
+        self.assertEqual(secrets._verified_provenance_rows(duplicate, records, replay), set())
+        match = finding.template
+        assert match is not None
+        end_column = finding.coordinate.end_column
+        attributes = report_object(row["Attributes"])
+        updates: tuple[dict[str, object], ...] = (
+            {"Match": match.replace("'", '"')}, {"EndColumn": end_column + 1},
+            {"StartLine": 2}, {"Secret": "partial redaction"}, {"Fingerprint": "wrong"},
+            {"Tags": ["decoded:base64"]}, {"SymlinkFile": "other.py"}, {"Commit": "synthetic"},
+            {"ComponentSets": []}, {"ArchivePath": "archive.tar"},
+            {"Attributes": dict(attributes, archive="archive.tar")},
+            {"Attributes": dict(attributes, path="other.py")},
+        )
+        for update in updates:
+            with self.subTest(update=update):
+                invalid = report(dict(row, **update))
+                replay.return_value = invalid
+                self.assertEqual(
+                    secrets._verified_provenance_rows(secrets._report(invalid), records, replay), set(),
+                )
+        for invalid_replay in (
+            report(row, row), report(dict(row, Entropy=0)),
+            replace(child, returncode=0, stdout=b"[]"),
+            replace(child, execution="budget"), replace(child, output_truncated=True),
+        ):
+            with self.subTest(replay=invalid_replay):
+                replay.return_value = invalid_replay
+                self.assertEqual(secrets._verified_provenance_rows(findings, records, replay), set())
+
+    def _tracked_digest_fixture(self, value: str, *, untracked: bytes = b"") -> Path:
+        binary = self._require_scanner()
+        self.write_config(BASE_CONFIG + DECLARATION + """
+[[rule]]
+pattern = "*.json"
+class = "config"
+reason = "report fixtures"
+
+[[rule]]
+pattern = "*.raw"
+class = "config"
+reason = "payload fixtures"
+""")
+        self.add_file("pack.raw", TRACKED_PAYLOAD)
+        self.add_file("report.json", self._digest_record(value))
+        self.commit_all()
+        if untracked:
+            self.add_file("other.raw", untracked)
+        return binary
+
+    def test_untrusted_run_accepts_the_digest_of_a_tracked_file(self) -> None:
+        for name, spelling in (
+            ("sha256", str.lower), ("sha384", str.lower), ("sha512", str.lower), ("sha256", str.upper),
+        ):
+            with self.subTest(algorithm=name, spelling=spelling.__name__):
+                digest = spelling(hashlib.new(name, TRACKED_PAYLOAD).hexdigest())
+                binary = self._tracked_digest_fixture(digest)
+                result, check = self._run_provenance(binary, None, 0, 0)
+                self.assertEqual(report_object(check["measurement"])["verified_tracked_file_digests"], 1)
+                self.assertNotIn(digest, result.stdout + result.stderr)
+
+    def test_untrusted_run_applies_sha256_provenance(self) -> None:
+        binary, _, digest = self._provenance_fixture()
+        result, _ = self._run_provenance(binary, None, 0, 1)
+        self.assertNotIn(digest, result.stdout + result.stderr)
+
+    def test_untrusted_run_does_not_apply_digest_fields(self) -> None:
+        binary = self._require_scanner()
+        self.write_config(self._digest_field_config())
+        self._add_digest_field_record()
+        self.commit_all()
+        result = self.run_qg("--tools-dir", str(binary.parent.parent), "check", "--json", "--only", "secrets")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        check = self.check_by_id(self.parse_json(result), "secrets")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertNotIn("verified_digest_fields", report_object(check.get("measurement") or {}))
+        self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
+
+    def test_near_digests_stay_findings(self) -> None:
+        tracked = hashlib.sha256(TRACKED_PAYLOAD).hexdigest()
+        untracked = b"synthetic bytes that Git does not track"
+        for case, value in (
+            ("untracked", hashlib.sha256(untracked).hexdigest()),
+            ("contains", tracked + "00"),
+            ("truncated", tracked[:-1]),
+        ):
+            with self.subTest(case=case):
+                binary = self._tracked_digest_fixture(value, untracked=untracked)
+                result = self.run_qg(
+                    "--tools-dir", str(binary.parent.parent), "check", "--json", "--only", "secrets",
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(self.check_by_id(self.parse_json(result), "secrets")["outcome"], "fail")
+                self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
+
+    def test_a_run_without_digest_width_values_hashes_nothing(self) -> None:
+        self._require_scanner()
+        self.add_file("pack.raw", TRACKED_PAYLOAD)
+        self._plant("settings.txt")
+        self.commit_all()
+        with mock.patch.object(secrets, "hashlib", wraps=hashlib) as hashing:
+            result, _, stderr = self._check()
+        self.assertEqual(result.outcome, "fail", stderr)
+        self.assertRegex(stderr, r"(?m)^RuleID:\s+github-pat$")
+        self.assertEqual(hashing.mock_calls, [])
 
     def test_trusted_payload_verifies_exact_json_scalar(self) -> None:
         binary, trusted, digest = self._provenance_fixture()
@@ -1350,11 +1372,10 @@ reason = "synthetic compressed payload"
             offset + len(prefix),
         )
 
-    def test_nonmatching_payload_and_wrong_pointer_leave_findings(self) -> None:
+    def test_nonmatching_payload_and_wrong_pointer_refuse_provenance(self) -> None:
         binary, trusted, digest = self._provenance_fixture()
         self.add_file("report.json", self._digest_record(digest).replace('"pack"', '"other"'))
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
-        self.assertIn("RuleID: generic-api-key", result.stderr)
+        self._run_provenance(binary, trusted, 0, 0)
 
         self.add_file("report.json", self._digest_record(digest))
         self.add_file("pack.raw", b"different payload")
@@ -1410,17 +1431,15 @@ reason = "synthetic compressed payload"
                 checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
             )
         self.assertEqual(result.child.execution, "completed")
-        self.assertEqual((result.verified, result.unresolved), (2, 1))
-        self.assertIn("Line: 7\n", stderr.getvalue())
-        self.assertEqual(parse.call_count, 3)
+        self.assertEqual((result.verified, result.tracked_file_digests, result.unresolved), (2, 1, 0))
+        self.assertEqual(parse.call_count, 4)
 
     def test_duplicate_json_member_cannot_claim_provenance(self) -> None:
         binary, trusted, digest = self._provenance_fixture()
         self.add_file("report.json", self._digest_record(digest).replace(
             '"tokens_sha256"', '"tokens_sha256": "placeholder", "tokens_sha256"',
         ))
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
-        self.assertIn("RuleID: generic-api-key", result.stderr)
+        self._run_provenance(binary, trusted, 0, 0)
 
     def test_untracked_payload_leaves_finding(self) -> None:
         binary, trusted, _ = self._provenance_fixture(tracked_payload=False)
@@ -1435,12 +1454,9 @@ reason = "synthetic compressed payload"
         result, _ = self._run_provenance(binary, trusted, 1, 0)
         self.assertIn("RuleID: generic-api-key", result.stderr)
 
-    def test_candidate_only_declarations_cannot_verify_a_finding(self) -> None:
+    def test_policy_from_ignores_candidate_only_declarations(self) -> None:
         binary, trusted, _ = self._provenance_fixture(declare_in_trusted=False)
-        for policy_source in (None, trusted):
-            with self.subTest(policy_source=policy_source):
-                result, _ = self._run_provenance(binary, policy_source, 1, None)
-                self.assertRegex(result.stderr, r"(?m)^RuleID:\s+generic-api-key$")
+        self._run_provenance(binary, trusted, 1, 0)
 
     def test_gzip_payload_hashes_decoded_bytes_from_tracked_regular_input(self) -> None:
         binary = self._require_scanner()
@@ -1454,7 +1470,7 @@ reason = "synthetic compressed payload"
 
         self.git("add", "--", operand.path)
         self._run_provenance(binary, trusted, 0, 1)
-        self._run_provenance(binary, None, 1, None)
+        self._run_provenance(binary, None, 0, 1)
 
         path.write_bytes(gzip.compress(payload, mtime=1))
         self._run_provenance(binary, trusted, 1, 0)
@@ -1471,15 +1487,14 @@ reason = "synthetic compressed payload"
         operand = _gzip_operand(archive, len(payload))
         self.add_file(operand.path, archive)
         correct_digest = hashlib.sha256(payload).hexdigest()
-        for declaration, digest in (
-            (operand, operand.compressed_sha256),
-            (replace(operand, decoded_size=len(payload) - 1), correct_digest),
-            (replace(operand, decoded_size=len(payload) + 1), correct_digest),
+        for declaration, digest, status in (
+            (operand, operand.compressed_sha256, 0),
+            (replace(operand, decoded_size=len(payload) - 1), correct_digest, 1),
+            (replace(operand, decoded_size=len(payload) + 1), correct_digest, 1),
         ):
             with self.subTest(declaration=declaration, digest=digest):
                 trusted = self._declare_typed_proof(declaration, digest, self._digest_record(digest))
-                result, _ = self._run_provenance(binary, trusted, 1, 0)
-                self.assertIn("RuleID: generic-api-key", result.stderr)
+                self._run_provenance(binary, trusted, status, 0)
 
     def test_gzip_payload_keeps_record_proof_and_scans_both_archives(self) -> None:
         binary = self._require_scanner()
@@ -1581,33 +1596,30 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         revision = self.git("rev-parse", "HEAD").stdout.strip()
         return binary, self.trusted_directory(revision, name=f"trusted-{revision}")
 
-    def test_gzip_proof_requires_trust_and_both_captured_hashes(self) -> None:
+    def test_gzip_proof_requires_both_captured_hashes(self) -> None:
         payload = b"gzip proof synthetic payload\x00"
         digest = hashlib.sha256(payload).hexdigest()
         record = self._digest_record(digest).encode()
         binary, trusted = self._gzip_fixture(record, payload)
         result, _ = self._run_provenance(binary, trusted, 0, 1)
         self.assertNotIn(digest, result.stdout + result.stderr)
-        self._run_provenance(binary, None, 1, None)
+        self._run_provenance(binary, None, 0, 1)
 
         self.add_file("report.json.gz", gzip.compress(record, mtime=1))
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
-        self.assertIn("RuleID: generic-api-key", result.stderr)
+        self._run_provenance(binary, trusted, 0, 0)
 
         self.add_file("report.json.gz", gzip.compress(record, mtime=0))
         self.add_file("pack.raw", b"different payload")
         self._run_provenance(binary, trusted, 1, 0)
 
-    def test_gzip_with_wrong_decoded_pin_or_untracked_archive_keeps_finding(self) -> None:
+    def test_gzip_with_wrong_decoded_pin_or_untracked_archive_refuses_provenance(self) -> None:
         payload = b"gzip proof synthetic payload\x00"
         record = self._digest_record(hashlib.sha256(payload).hexdigest()).encode()
         binary, trusted = self._gzip_fixture(record, payload, tracked=False)
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
-        self.assertIn("RuleID: generic-api-key", result.stderr)
+        self._run_provenance(binary, trusted, 0, 0)
 
         binary, trusted = self._gzip_fixture(record, payload, decoded_pin="0" * 64)
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
-        self.assertIn("RuleID: generic-api-key", result.stderr)
+        self._run_provenance(binary, trusted, 0, 0)
 
     def test_gzip_proof_keeps_same_line_and_nested_findings(self) -> None:
         payload = b"gzip proof synthetic payload\x00"
@@ -1623,20 +1635,19 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         for value in (digest, credential, nested_credential, nested):
             self.assertNotIn(value, result.stdout + result.stderr)
 
-    def test_ambiguous_and_duplicate_json_gzip_coordinates_keep_findings(self) -> None:
+    def test_ambiguous_and_duplicate_json_gzip_coordinates_refuse_provenance(self) -> None:
         payload = b"gzip proof synthetic payload\x00"
         digest = hashlib.sha256(payload).hexdigest()
-        for record in (
-            json.dumps({"pack": [{"tokens_sha256": digest}] * 2}).encode(),
-            self._digest_record(digest).replace(
+        for record, status in (
+            (json.dumps({"pack": [{"tokens_sha256": digest}] * 2}).encode(), 1),
+            (self._digest_record(digest).replace(
                 '"tokens_sha256"', '"tokens_sha256": "placeholder", "tokens_sha256"',
-            ).encode(),
-            self._digest_record(digest, invalid="replace").encode().replace(b"replace", b"\xff"),
+            ).encode(), 0),
+            (self._digest_record(digest, invalid="replace").encode().replace(b"replace", b"\xff"), 0),
         ):
             with self.subTest(record=record):
                 binary, trusted = self._gzip_fixture(record, payload)
-                result, _ = self._run_provenance(binary, trusted, 1, 0)
-                self.assertIn("RuleID: generic-api-key", result.stderr)
+                self._run_provenance(binary, trusted, status, 0)
 
     def test_gzip_reader_rejects_corruption_extra_members_and_size_overruns(self) -> None:
         record = b'{"record": "synthetic"}\n'

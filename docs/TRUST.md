@@ -218,8 +218,13 @@ thresholds, classes, exemptions and pinned tool set, not the candidate's, and
 the protected entry is reported as `blocked`.
 
 The secrets check applies `digest_fields` only when the effective policy comes
-from the trusted directory. When an authorized replacement policy takes effect,
-the check uses its whole-value `sha256_provenance` declarations.
+from the trusted directory, because a `digest_fields` row is a claim the gate
+does not recompute. In every run, trusted or not, the check applies the
+effective policy's `sha256_provenance` declarations and verifies a flagged
+value that equals the SHA-256, SHA-384 or SHA-512 digest of a tracked regular
+file's captured bytes. Both are digests the gate recomputes from bytes it
+read, and a candidate cannot choose bytes whose digest equals a credential.
+See [Public digests](checks/secrets.md#public-digests).
 
 An authorized lock is the effective lock for the whole run. The coverage
 adapter passes that lock's coverage version and payload digest to each coverage

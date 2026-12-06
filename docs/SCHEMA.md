@@ -245,6 +245,11 @@ Each [check document](checks/) states its standard profile rule.
 The `secrets` check targets the private snapshot directory and scans
 root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targets when present.
 The check reports repository-relative paths.
+Its measurement always has `verified_sha256_provenance` and `verified_tracked_file_digests`, the
+counts of findings verified by a declared payload digest and by the digest of a tracked regular
+file. Both proofs are recomputed, so they apply in every run. `verified_digest_fields` and
+`digest_field_locations` appear only when `digest_fields` take effect, which requires a policy
+from the `--policy-from` directory. See [Public digests](checks/secrets.md#public-digests).
 
 Detector rules require enforced coverage when `ALARMS` records reviews for that adapter on at least
 two distinct repositories and none of its reviews is open. Until then, any configured advisory or

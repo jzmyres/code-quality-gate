@@ -22,18 +22,53 @@ This keeps candidate ignore rules from suppressing findings and covers the
 ignore files' contents. The scanner runs offline with credential validation
 disabled. A missing or modified installation makes the check unsupported.
 
-Betterleaks prints redacted findings to stderr with the repository-relative
-path, line, and rule. Gate checks print paths, so a credential in a filename
-is visible.
+The check prints each unresolved finding to stderr with its repository-relative
+path, line, column and rule, never its value. Gate checks print paths, so a
+credential in a filename is visible.
 
-In a trusted policy, use `sha256_provenance` when the public value is the
-SHA-256 digest of a whole payload. The gate recomputes the digest from the
-payload bytes and verifies that the entire reported value matches. Use
-`digest_fields` when a named writer owns a field that holds a public digest.
-The gate verifies the field location and the whole digest's format.
-Only `digest_fields` declarations from the trusted directory take effect.
-Whole-value `sha256_provenance` declarations also take effect from an
-authorized replacement policy.
+## Public digests
+
+A value that is provably public does not fail the check, in any run. A value
+that is only claimed to be public does not pass on the candidate's own word.
+A proof is a digest the gate recomputes from bytes it read. Nobody can choose
+bytes whose SHA-256, SHA-384 or SHA-512 digest equals a given credential, so a
+recomputed match needs no trust. A `digest_fields` row is a claim, because the
+gate recomputes nothing for it.
+
+Two proofs apply in every run, with or without `--policy-from`:
+
+* A tracked file's digest. A flagged value is verified, with no declaration,
+  when its whole value equals the SHA-256, SHA-384 or SHA-512 hexadecimal
+  digest, in either letter case, of the captured bytes of a Git-tracked regular
+  file. A value that contains a digest, is part of one, has another width, or
+  matches the digest of an untracked, ignored or non-regular file remains a
+  finding. The gate locates the value on the reported line in the same way as
+  for `digest_fields` and replays the pinned scanner on that file with
+  secondary decoding disabled, so a value found only in decoded content
+  remains a finding. Hashing runs only when an unverified finding's value is
+  64, 96 or 128 hexadecimal characters long. It then hashes the tracked
+  regular files with only the algorithms of the widths that appear, reading
+  each file once per needed algorithm. A run with no such value hashes
+  nothing. Reports count these findings in
+  `measurement.verified_tracked_file_digests`, without values or locations.
+* A declared `sha256_provenance` proof. The gate recomputes the digest from
+  the declared payload's bytes and verifies that the entire reported value
+  matches. It applies from any effective policy, because the candidate cannot
+  choose bytes that match a credential.
+
+`digest_fields` declarations take effect only when the effective policy comes
+from the `--policy-from` directory. Use them when a named writer owns a field
+that holds a public digest neither proof covers. The gate verifies the field
+location and the whole digest's format.
+
+The proof boundary is the captured snapshot and, for a historical payload,
+the candidate's Git history. A digest of bytes outside them, such as a
+download or a file that is not tracked, needs a trusted `digest_fields`
+declaration or remains a finding. The tracked-file rule fails safe in two
+further cases. A value stays a finding when the file that holds it is larger
+than 16 MiB, because the gate does not read that file. It also stays a finding
+when its line holds another candidate of the same shape, because the gate
+cannot tell which one the scanner reported.
 
 ```toml
 [[checks.secrets.digest_fields]]
@@ -54,7 +89,7 @@ the published vocabulary prover, run
 ## SHA-256 provenance policy
 
 A publisher can declare public content identities by record and field in a
-trusted policy. The declaration makes the writer responsible for that field.
+policy. The declaration makes the writer responsible for that field.
 `digest_fields` declarations take effect only when the effective policy
 comes from the `--policy-from` directory.
 
@@ -102,9 +137,8 @@ payload_sha256 = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18
 ```
 
 Choose the payload and independently verify its digest before adding the
-declaration to the policy used by `--policy-from`. Whole-value
-`sha256_provenance` declarations also take effect from an authorized
-replacement policy. Use exact repository-relative paths to separate regular
+declaration. Whole-value `sha256_provenance` declarations take effect from
+any effective policy. Use exact repository-relative paths to separate regular
 files. With a string `payload`, the gate hashes the captured working-tree bytes
 of a Git-tracked file.
 
@@ -185,7 +219,6 @@ The standard scan retains its usual archive and decoding settings. Other
 findings, including adjacent credentials and findings in secondary decoded
 content, retain their normal enforcement.
 
-A check without `--policy-from` scans without applying these declarations.
 Missing payloads, changed bytes, duplicate JSON member names, and findings
 whose location cannot be verified leave the scanner finding in place. A
 failed, incomplete, or invalid replay leaves the original finding in
