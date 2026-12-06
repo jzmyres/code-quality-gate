@@ -99,7 +99,6 @@ class MapModule(TypedDict):
 
     name: str
     ownership: _Record
-    layer_debt: _Record
     size: _Record
     interface: _Record
     fan_in: _Record

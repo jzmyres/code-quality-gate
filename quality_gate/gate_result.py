@@ -2308,28 +2308,15 @@ def _map_layer_checks(layer: JsonObject) -> list[str]:
     return _map_list(layer["checks"], str, "layers.checks")
 
 
-def _finding_layers(layers: list[JsonObject]) -> dict[str, str]:
-    return {check: _map_text(layer, NAME_FIELD) for layer in layers for check in _map_layer_checks(layer)}
-
-
-def _count_layer_debt(debt: dict[str | None, Counter[str]], owner: str | None, layer: str | None) -> None:
-    if owner is not None and layer is not None:
-        debt[owner][layer] += 1
-
-
 def _module_findings(
-    owners: dict[str, str], findings: dict[str, list[_MapFinding]], layers: list[JsonObject],
-) -> tuple[dict[str | None, list[_MapFinding]], dict[str | None, Counter[str]]]:
-    by_check = _finding_layers(layers)
+    owners: dict[str, str], findings: dict[str, list[_MapFinding]],
+) -> dict[str | None, list[_MapFinding]]:
     by_module: dict[str | None, list[_MapFinding]] = defaultdict(list)
-    debt: dict[str | None, Counter[str]] = defaultdict(Counter)
-    for check, rows in findings.items():
-        layer = by_check.get(check)
+    for rows in findings.values():
         for row in rows:
             for owner in {owners.get(location["path"]) for location in row["locations"]}:
                 by_module[owner].append(row)
-                _count_layer_debt(debt, owner, layer)
-    return by_module, debt
+    return by_module
 
 
 def _module_files(
@@ -2387,7 +2374,7 @@ def _map_modules(
     edges: ModuleGraphEdges,
     definitions: Mapping[str | None, _Record],
 ) -> list[MapModule]:
-    by_module, debt = _module_findings(source.owners, findings, source.layers)
+    by_module = _module_findings(source.owners, findings)
     incoming = _incoming_modules(edges, source.owners) if isinstance(edges, list) else {}
     by_name = _module_files(files, source)
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
@@ -2396,7 +2383,6 @@ def _map_modules(
         {
             "name": name if name is not None else "unassigned",
             "ownership": source.ownership.copy(),
-            "layer_debt": {"status": "measured", "counts": dict(debt[name])},
             "size": _module_size(by_name[name]),
             _MODULE_INTERFACE_FIELD: interfaces.get(name or "", missing_interface).copy(),
             "fan_in": _module_fan_in(name, edges, incoming, definitions, survey=source.survey),

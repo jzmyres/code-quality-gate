@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import report_array
+from support import fixture_mapping, report_array, report_rows
 from support import GATE
 
 from quality_gate.adapter_core import Measurement, Reporting
@@ -117,21 +117,30 @@ class RepoMapProjectionTests(unittest.TestCase):
         ])
         self.assertEqual(snapshot["not_measured"], omissions)
 
-    def test_projection_preserves_error_result_without_completed_checks(self) -> None:
+    def _error_snapshot(self) -> dict[str, object]:
         document = {
             **gate_result.error_document(None, "fixture failed"),
             **files.CheckScope("targeted", "main").report(),
         }
-        snapshot = gate_result.project_repository_map(
+        return fixture_mapping(gate_result.project_repository_map(
             _result_file(self, document).read_text(encoding="utf-8"),
             checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
-        )
+        ), "error snapshot")
+
+    def test_projection_preserves_error_result_without_completed_checks(self) -> None:
+        snapshot = self._error_snapshot()
         self.assertEqual(snapshot["decision"], "error")
         self.assertEqual(snapshot["state"], "error")
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["base"], "main")
         self.assertEqual(snapshot["checks"], [])
-        self.assertEqual(snapshot["modules"][0]["files"], [])
+        self.assertEqual(report_rows(snapshot, "modules")[0]["files"], [])
+
+    def test_modules_carry_no_layer_debt_key(self) -> None:
+        modules = report_rows(self._error_snapshot(), "modules")
+        self.assertTrue(modules)
+        for module in modules:
+            self.assertNotIn("layer_debt", module)
 
     def test_projection_requires_state(self) -> None:
         document: dict[str, object] = {**gate_result.error_document(None, "fixture failed"), "scope": "full"}

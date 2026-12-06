@@ -934,10 +934,9 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(report_value(source, "findings", "tree"), {"status": "measured", "items": []})
         module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
         self.assertEqual(module["ownership"], {"status": "derived", "rule": "top-level folder"})
-        self.assertEqual(module["layer_debt"], {"status": "measured", "counts": {"detail": 3}})
         self.assertEqual(module["public_definitions"], {"status": "measured", "count": 3})
 
-    def test_modules_group_owned_files_and_count_layer_debt(self) -> None:
+    def test_modules_group_owned_files(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
         self.add_file("pkg/loader.py", "def load(flag):\n    if flag:\n        return 1\n    return 0\n")
         self.commit_all()
@@ -953,11 +952,6 @@ class RepoMapTests(FixtureCase):
         })
         self.assertEqual({node["name"]: node["ownership"] for node in modules},
                          dict.fromkeys(("application", "library", "unassigned"), {"status": "measured"}))
-        self.assertEqual({node["name"]: node["layer_debt"] for node in modules}, {
-            "application": {"status": "measured", "counts": {"detail": 2}},
-            "library": {"status": "measured", "counts": {"architecture": 1, "detail": 2}},
-            "unassigned": {"status": "measured", "counts": {}},
-        })
 
     def test_targeted_run_keeps_scope_and_lists_omissions(self) -> None:
         head = self.git("rev-parse", "HEAD").stdout.strip()
@@ -1387,7 +1381,6 @@ reason = "Test data"
                          ["pkg/a:literal.py", "pkg/loader.py"])
         self.assertEqual([row["path"] for row in report_rows(modules["tests"], "files")],
                          ["tests/test_sample.py"])
-        self.assertEqual(modules["pkg"]["layer_debt"], {"status": "measured", "counts": {"detail": 3}})
         self.assertEqual(modules["pkg"]["public_definitions"], {"status": "measured", "count": 3})
 
     def test_failed_measurement_remains_unknown(self) -> None:
