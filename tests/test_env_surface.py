@@ -16,6 +16,7 @@ from support import (
     GATE,
     FixtureCase,
     baseline_text,
+    only_finding,
     output,
     report_text,
     report_value,
@@ -83,9 +84,8 @@ reason = "selected shell fixture"
     def test_violation_without_a_baseline_is_a_finding(self) -> None:
         self.configure()
         self.add_file("a.py", 'import os\nos.getenv("OTHER")\n')
-        findings = report_rows(self.inventory(1), "findings")
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(findings[0]["locations"], [{"path": "a.py", "start_line": 2, "end_line": 2}])
+        finding = only_finding(self.inventory(1))
+        self.assertEqual(finding["locations"], [{"path": "a.py", "start_line": 2, "end_line": 2}])
 
     def assert_rows(self, path: str, source: str, expected: list[tuple[int, str | None, str]]) -> None:
         self.add_file(path, source)

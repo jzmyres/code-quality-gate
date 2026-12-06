@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_text
+from support import BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_rows, report_text
 
 from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax
 from quality_gate import files as inventory
@@ -64,9 +64,7 @@ enforcement = "enforced"
         result, report = self.run_json("--only", "comments")
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(report, "comments")
-        findings = report_rows(check, "findings")
-        self.assertEqual(len(findings), 1)
-        finding, = findings
+        finding = only_finding(check)
         self.assertEqual(finding["locations"], [{"path": "sample.py", "start_line": 2, "end_line": 2}])
         self.assertTrue(report_text(finding, "subject").startswith("sample.py:comment/"))
         self.assertEqual((finding["value"], finding["threshold"], finding["blocking"]), (1, 0, True))
