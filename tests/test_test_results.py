@@ -1,16 +1,17 @@
 """Exercise the common suite judge with translated records."""
 import contextlib
 import io
+import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from support import GATE
+from support import GATE, fixture_context
 
-from quality_gate import adapters, elisp_tests, runner, test_results
+from quality_gate import adapters, elisp_tests, resources, runner, test_results
 from quality_gate.files import MeasurementUnavailableError
-from quality_gate.gate_result import CheckResult
+from quality_gate.gate_result import CheckResult, check_result
 from quality_gate.policy import CheckDef
 from quality_gate.runner import RunResult
 from quality_gate.ratchet import FindingResult
@@ -141,3 +142,53 @@ class SuiteResultsTests(unittest.TestCase):
                 assert isinstance(verdict, CheckResult)
                 self.assertEqual(verdict.outcome, expected[0])
                 self.assertIn(expected[1], verdict.reason or "")
+
+    def printed(self, result: CheckResult) -> tuple[str, str]:
+        check = adapters.load_config(GATE).checks["tests"]
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as evidence:
+            context = fixture_context(root=Path(evidence), check=check, prefix="check: tests")
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                test_results.report_resources(context, result, resources.Sampler())
+        return stdout.getvalue(), stderr.getvalue()
+
+    def test_failed_suite_without_failing_test_prints_its_output_tail(self) -> None:
+        check = adapters.load_config(GATE).checks["tests"]
+        for outcome in ("fail", "unsupported"):
+            with self.subTest(outcome=outcome):
+                result = check_result(
+                    check, time.monotonic(), outcome, reason="command exited 1",
+                    diagnostics=runner.Diagnostics(output_tail="boom: Wrong type argument", output_bytes=40),
+                )
+                _, stderr = self.printed(result)
+                self.assertIn("check: tests: output tail (last 25 of 40 bytes):\n", stderr)
+                self.assertIn("check: tests: | boom: Wrong type argument\n", stderr)
+
+    def test_empty_output_tail_is_reported_as_empty(self) -> None:
+        check = adapters.load_config(GATE).checks["tests"]
+        result = check_result(
+            check, time.monotonic(), "fail", reason="command exited 1",
+            diagnostics=runner.Diagnostics(output_tail="", output_bytes=0),
+        )
+        _, stderr = self.printed(result)
+        self.assertIn("check: tests: output tail: empty\n", stderr)
+        self.assertNotIn("output tail (last", stderr)
+
+    def test_failing_test_with_its_condition_prints_no_tail(self) -> None:
+        failing = TestRecord(
+            "failing", Outcome.FAILED, 0.1, "assertion failed: 1 != 2", "ert-test-failed", 0, expected=False,
+        )
+        _, stderr = self.printed(self.judge([failing]))
+        self.assertIn("check: tests: failed (", stderr)
+        self.assertNotIn("output tail", stderr)
+
+    def test_passing_suite_prints_only_its_summary_lines(self) -> None:
+        passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
+        stdout, stderr = self.printed(self.judge([passed]))
+        lines = stdout.splitlines()
+        self.assertEqual(len(lines), 3, stdout)
+        self.assertTrue(lines[0].startswith("check: tests: passed ("), stdout)
+        self.assertTrue(lines[1].startswith("check: tests: slowest tests: "), stdout)
+        self.assertTrue(lines[2].startswith("check: tests: highest-memory tests: "), stdout)
+        self.assertEqual(stderr, "")

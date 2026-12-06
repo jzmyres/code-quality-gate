@@ -361,6 +361,30 @@ def _suite_summary_text(result: CheckResult) -> str:
     return f"{tests}{version}, {result.duration_seconds:.2f}s"
 
 
+def _names_failing_test(result: CheckResult) -> bool:
+    return any(
+        isinstance(finding, FindingResult) and bool((finding.measurement or {}).get("failure"))
+        for finding in result.findings
+    )
+
+
+def _print_output_tail(prefix: str, result: CheckResult) -> None:
+    if result.outcome == "pass" or _names_failing_test(result):
+        return
+    diagnostics = result.diagnostics
+    tail = diagnostics.output_tail.rstrip()
+    if not tail:
+        print(f"{prefix}: output tail: empty", file=sys.stderr, flush=True)
+        return
+    shown = len(tail.encode("utf-8"))
+    print(
+        f"{prefix}: output tail (last {shown} of {diagnostics.output_bytes} bytes):",
+        file=sys.stderr, flush=True,
+    )
+    for line in tail.splitlines():
+        print(f"{prefix}: | {line}", file=sys.stderr, flush=True)
+
+
 def _print_resources(prefix: str, result: CheckResult, summary: TestResourceReport) -> None:
     stream = sys.stdout if result.outcome == "pass" else sys.stderr
     outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
@@ -374,6 +398,7 @@ def _print_resources(prefix: str, result: CheckResult, summary: TestResourceRepo
     )
     for row in (slowest, largest):
         print(f"{prefix}: {row}", file=stream, flush=True)
+    _print_output_tail(prefix, result)
 
 
 def _run_resources(rows: list[TestResultRow], sampler: Sampler, *, sharded: bool) -> MemorySummary:

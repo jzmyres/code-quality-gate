@@ -41,6 +41,7 @@ from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult
+from quality_gate.runner import TAIL_LIMIT
 
 __all__ = ()
 
@@ -307,6 +308,14 @@ class ElispTests(FixtureCase):
         _result, check = self.assert_outcome("fail", "case-broken", "fixture shard failure")
         self.assertEqual([finding["subject"] for finding in report_rows(check, "findings")], ["case-broken"])
         self.assertEqual(len({pid for _, pid, _ in self.shard_runs()}), 2)
+
+    def test_a_sharded_child_that_dies_prints_its_output_tail(self) -> None:
+        self.use_workers(2)
+        self.add_shard_suite(
+            ["case-passing", "case-died"],
+            bodies={"case-died": '(progn (message "fixture child died") (kill-emacs 1))'},
+        )
+        self.assert_outcome("fail", "child 1: result.json", "fixture child died")
 
     def test_worker_count_is_capped_at_the_selection_size(self) -> None:
         self.use_workers(4)
@@ -746,7 +755,8 @@ enforcement = "enforced"
                 reason = report_text(check, "reason")
                 self.assertIn("expected Emacs version 30.1 from preflight", reason)
                 assert_report_version_mismatch(self, reason, version)
-                self.assertLess(len(result.stderr), 4096)
+                self.assertLess(len(result.stderr), 2 * TAIL_LIMIT)
+                self.assertNotIn("9" * (TAIL_LIMIT + 1), result.stderr)
                 self.assertNotIn("tool", check)
 
     def test_report_matching_preflight_is_accepted(self) -> None:
