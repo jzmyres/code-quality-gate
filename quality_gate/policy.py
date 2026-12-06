@@ -333,6 +333,31 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def declaration_evidence(self) -> str | None:
+        """Identify evidence this adapter supplies to checks declared after it."""
+        ...
+
+    @property
+    def declared_after(self) -> str | None:
+        """Identify evidence whose providers must all be declared before this adapter."""
+        ...
+
+    @property
+    def declaration_order_reason(self) -> str:
+        """Explain why the evidence providers must be declared earlier."""
+        ...
+
+    @property
+    def required_policy_table(self) -> str | None:
+        """Name the top-level table required when this adapter is configured."""
+        ...
+
+    @property
+    def enforces_module_contracts(self) -> bool:
+        """Indicate whether this adapter can enforce the declared module contracts."""
+        ...
+
+    @property
     def requires_tests(self) -> bool:
         """Indicate whether the prerequisite must provide executed suite evidence."""
         ...
@@ -1253,23 +1278,24 @@ def _complete_check(
     )
 
 
-def _validate_crap_before_verification(
-    checks: dict[str, CheckDef], path: Path
-) -> None:
-    verifications: list[str] = []
+def _validate_declaration_order(checks: dict[str, CheckDef], path: Path) -> None:
+    latest_consumers: dict[str, CheckDef] = {}
     for check in checks.values():
-        if check.adapter == AdapterName.VERIFICATION:
-            verifications.append(check.id)
-        elif check.adapter == AdapterName.PYTHON_CRAP and verifications:
+        descriptor = check.descriptor
+        assert descriptor is not None
+        evidence = descriptor.declaration_evidence
+        if evidence is not None and (consumer := latest_consumers.get(evidence)) is not None:
+            assert consumer.descriptor is not None
             raise config_error(
                 path,
                 f"checks.{check.id}",
-                "every python_crap check before every verification check, "
-                "because verification counts the exclusions of every CRAP "
-                "check, so it must come after them",
-                f"python_crap check {check.id!r} declared after verification "
-                f"check {verifications[-1]!r}",
+                f"every {check.adapter} check before every {consumer.adapter} check, "
+                f"because {consumer.descriptor.declaration_order_reason}",
+                f"{check.adapter} check {check.id!r} declared after {consumer.adapter} "
+                f"check {consumer.id!r}",
             )
+        if descriptor.declared_after is not None:
+            latest_consumers[descriptor.declared_after] = check
 
 
 def _reject_builtin_check(name: str, path: Path) -> None:
@@ -1294,12 +1320,14 @@ def _layer_fields(raw: RawTable) -> RawTable:
     return {key: raw[key] for key in ("layer", "baseline") if key in raw}
 
 
-def _configured_checks(document: RawTable, path: Path, *, historical: bool) -> RawTable:
+def _configured_checks(
+    document: RawTable, path: Path, *, adapters: Mapping[str, PolicyAdapter], historical: bool,
+) -> RawTable:
     raw_checks = optional_table(document, CHECKS_KEY, path, CHECKS_KEY) or {}
     for name in raw_checks:
         _reject_builtin_check(name, path)
     if MODULES_KEY in document and not historical:
-        _require_module_graph(path, raw_checks)
+        _require_module_contract_check(path, raw_checks, adapters)
     return raw_checks
 
 
@@ -1327,7 +1355,7 @@ def _parse_checks(
         checks = {}
         for name, (check, table) in definitions.items():
             checks[name] = _complete_check(check, _adapter_spec(check, table, locations), checks, path)
-    _validate_crap_before_verification(checks, path)
+    _validate_declaration_order(checks, path)
     _validate_baselines(checks, path, validate_headers=validation.validate_headers)
     return checks
 
@@ -1686,11 +1714,11 @@ def survey_history(path: Path) -> HistorySpec | None:
 
 
 def _parse_names(
-    document: dict[str, object], path: Path, checks: dict[str, CheckDef],
+    document: dict[str, object], path: Path, required_tables: set[str],
 ) -> NamesPolicy | None:
     table = optional_table(document, NAMES_KEY, path, NAMES_KEY)
     if table is None:
-        if any(check.adapter == AdapterName.NAMES for check in checks.values()):
+        if NAMES_KEY in required_tables:
             raise config_error(path, NAMES_KEY, "a table for the names check", "missing")
         return None
     check_keys(table, ("banned", "min_length"), path, NAMES_KEY)
@@ -1710,24 +1738,26 @@ def _qualified_error_root(table: dict[str, object], path: Path) -> str:
 
 
 def _parse_error_root(
-    document: dict[str, object], path: Path, checks: dict[str, CheckDef],
+    document: dict[str, object], path: Path, required_tables: set[str],
 ) -> str | None:
     table = optional_table(document, API_SHAPE_KEY, path, API_SHAPE_KEY)
     if table is not None:
         return _qualified_error_root(table, path)
-    if any(check.adapter == AdapterName.API_SHAPE for check in checks.values()):
+    if API_SHAPE_KEY in required_tables:
         raise config_error(path, "api_shape.error_root", "a fully qualified Python class name", "missing")
     return None
 
 
-def _require_module_graph(path: Path, checks: RawTable) -> None:
-    check = checks.get("module-graph")
-    if check is None:
+def _require_module_contract_check(
+    path: Path, checks: RawTable, adapters: Mapping[str, PolicyAdapter],
+) -> None:
+    raw_check = checks.get("module-graph")
+    if raw_check is None:
         raise config_error(path, "[modules]", "[checks.module-graph]", "missing")
-    if not isinstance(check, dict):
-        raise config_error(path, "checks.module-graph", "a table", describe(check))
+    check = read_scalar(path, "checks.module-graph", raw_check, POLICY_TABLE)
     adapter = check.get(ADAPTER_FIELD)
-    if adapter != AdapterName.MODULE_GRAPH:
+    descriptor = adapters.get(adapter) if isinstance(adapter, str) else None
+    if descriptor is None or not descriptor.enforces_module_contracts:
         raise config_error(path, "checks.module-graph.adapter", "module_graph", describe(adapter))
     enforcement = check.get(ENFORCEMENT_FIELD)
     if enforcement != "enforced":
@@ -1761,7 +1791,7 @@ def config_from_data(
     modules_declared = MODULES_KEY in document
     modules = parse_modules(document, path) if modules_declared else {}
     checks = _parse_checks(
-        _configured_checks(document, path, historical=validation.historical),
+        _configured_checks(document, path, adapters=adapters, historical=validation.historical),
         root,
         path,
         adapters=adapters,
@@ -1771,6 +1801,11 @@ def config_from_data(
     not_applicable = _parse_not_applicable(document, classes, path)
     protect_paths = _parse_protect(document, path)
     module_dirs = _parse_module_dirs(document, path)
+    required_tables = {
+        descriptor.required_policy_table
+        for check in checks.values()
+        if (descriptor := check.descriptor) is not None and descriptor.required_policy_table is not None
+    }
 
     return Config(
         path=path,
@@ -1786,8 +1821,8 @@ def config_from_data(
         forbidden_paths=forbidden_paths,
         checks=checks,
         history=_parse_history(document, path, layer_order=validation.layer_order),
-        names=_parse_names(document, path, checks),
-        error_root=_parse_error_root(document, path, checks),
+        names=_parse_names(document, path, required_tables),
+        error_root=_parse_error_root(document, path, required_tables),
         required_tiers=required_tiers,
         not_applicable=not_applicable,
         protect_paths=protect_paths,

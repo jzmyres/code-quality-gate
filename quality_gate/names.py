@@ -177,4 +177,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "names", required=True, coverage_priority=12),
     layer=policy.INTERFACE_LAYER,
+    required_policy_table=policy.NAMES_KEY,
 )

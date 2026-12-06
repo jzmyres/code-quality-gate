@@ -414,4 +414,8 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, language="python"),
     layer=policy.DETAIL_LAYER,
     subject_path_rule=SubjectPathRule.EXCLUSIONS_FILE,
+    declared_after="excluded_lines",
+    declaration_order_reason=(
+        "verification counts the exclusions of every CRAP check, so it must come after them"
+    ),
 )

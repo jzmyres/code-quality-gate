@@ -175,4 +175,5 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "api_shape", required=True, coverage_priority=1),
     layer=policy.INTERFACE_LAYER,
     full_measurement_reason="interface dependencies require the full source corpus",
+    required_policy_table=policy.API_SHAPE_KEY,
 )

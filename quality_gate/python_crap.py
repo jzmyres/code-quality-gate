@@ -1210,4 +1210,5 @@ ADAPTER = AdapterDescriptor(
     reports_function_measurements=True,
     coverage_scored_functions=True,
     provides_suite_coverage=True,
+    declaration_evidence="excluded_lines",
 )

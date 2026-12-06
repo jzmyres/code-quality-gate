@@ -132,6 +132,11 @@ class AdapterDescriptor:
     depends_on_prior_suite_coverage: bool = True
     provides_suite_coverage: bool = False
     can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
+    declaration_evidence: str | None = None
+    declared_after: str | None = None
+    declaration_order_reason: str = ""
+    required_policy_table: str | None = None
+    enforces_module_contracts: bool = False
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

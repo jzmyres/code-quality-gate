@@ -33,6 +33,7 @@ GENERIC_MODULES = (
     "quality_gate/gate_result.py",
     "quality_gate/adapter_core.py",
     "quality_gate/adapters.py",
+    "quality_gate/policy.py",
 )
 CHECKS = r"""
 [checks.tree]
