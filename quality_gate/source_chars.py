@@ -152,19 +152,11 @@ def _rejected_findings(
     ]
 
 
-class _CharacterLocation(TypedDict):
-    path: str
-    line: int
-    column: int
-    codepoint: str
-
-
 class _CharacterMeasurement(TypedDict):
     path: str
     line: int
     column: int
     codepoint: str
-    occurrences: list[_CharacterLocation]
 
 
 class _DecodeMeasurement(TypedDict):
@@ -174,23 +166,34 @@ class _DecodeMeasurement(TypedDict):
     column: int
 
 
+def _line_ranges(
+    relative: str, positions: list[tuple[int, int]]
+) -> tuple[Location, ...]:
+    ranges: list[Location] = []
+    start = end = positions[0][0]
+    for line, _column in positions[1:]:
+        if line <= end + 1:
+            end = line
+        else:
+            ranges.append(Location(relative, start, end))
+            start = end = line
+    ranges.append(Location(relative, start, end))
+    return tuple(ranges)
+
+
 def _finding(
     relative: str, code: int, positions: list[tuple[int, int]]
 ) -> Finding:
     label = _label(code)
-    occurrences = [
-        _CharacterLocation(path=relative, line=line, column=column, codepoint=label)
-        for line, column in positions
-    ]
     first_line, first_column = positions[0]
     return Finding(
         _subject(relative, label),
-        len(occurrences),
+        len(positions),
         f"{relative}:{first_line}:{first_column}",
-        measurement=dict(_CharacterMeasurement(**occurrences[0], occurrences=occurrences)),
-        locations=tuple(
-            Location(relative, line, line) for line, _column in positions
-        ),
+        measurement=dict(_CharacterMeasurement(
+            path=relative, line=first_line, column=first_column, codepoint=label,
+        )),
+        locations=_line_ranges(relative, positions),
     )
 
 

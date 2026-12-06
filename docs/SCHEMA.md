@@ -1175,6 +1175,13 @@ contains a point range for each matching line. `measurement` contains `path`, th
 first one-based `line`, and the offending `literal`. With `--diff-base`, only
 added lines count, including every line of a new file.
 
+A `source_chars` character finding has a `subject` of `PATH:U+XXXX` and a
+`value` that counts every occurrence of the code point in that file. `location`
+gives the first occurrence as `PATH:LINE:COLUMN`, and `measurement` contains
+its `path`, `line`, `column`, and `codepoint`. `locations` contains one inclusive
+range per run of consecutive lines containing the code point. The metric version
+is `source-chars/1`.
+
 A `speculative_generality` check reports one row per violation in
 `measurement.findings`. Each row gives the repository-relative `path`,
 one-based `line`, `definition` name, `kind`, and `subject` when present.
