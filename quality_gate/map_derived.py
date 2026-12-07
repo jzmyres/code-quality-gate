@@ -101,6 +101,7 @@ class MapModule(TypedDict):
     """A projected module and the files assigned to it."""
 
     name: str
+    assigned: bool
     ownership: _Record
     size: _Record
     interface: _Record

@@ -2382,16 +2382,17 @@ def _map_modules(
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
     interfaces, missing_interface = _map_module_interfaces(source)
     return [
-        {
-            "name": name if name is not None else "unassigned",
-            "ownership": source.ownership.copy(),
-            "size": _module_size(by_name[name]),
-            _MODULE_INTERFACE_FIELD: interfaces.get(name or "", missing_interface).copy(),
-            "fan_in": _module_fan_in(name, edges, incoming, definitions, survey=source.survey),
-            "public_definitions": definitions.get(name, _public_definitions(())),
-            "finding_counts": finding_counts(by_module[name]),
-            "files": by_name[name],
-        }
+        MapModule(
+            name=name if name is not None else "unassigned",
+            assigned=name is not None,
+            ownership=source.ownership.copy(),
+            size=_module_size(by_name[name]),
+            interface=interfaces.get(name or "", missing_interface).copy(),
+            fan_in=_module_fan_in(name, edges, incoming, definitions, survey=source.survey),
+            public_definitions=definitions.get(name, _public_definitions(())),
+            finding_counts=finding_counts(by_module[name]),
+            files=by_name[name],
+        )
         for name in names
     ]
 

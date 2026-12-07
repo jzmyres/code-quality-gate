@@ -694,10 +694,9 @@ def _module_boards(snapshot: _Data) -> list[tuple[_Data, _Board]]:
     return [(module, _board(module, layers)) for module in snapshot.get(_MODULES).items()]
 
 
-def _ranked_modules(snapshot: _Data) -> list[tuple[_Data, _Board]]:
-    return sorted(
-        _module_boards(snapshot), key=lambda pair: _rank_key(pair[0].get("name").text(), pair[1]),
-    )
+def _ranked_modules(boards: list[tuple[_Data, _Board]]) -> list[tuple[_Data, _Board]]:
+    assigned = (pair for pair in boards if pair[0].get("assigned").flag() is not False)
+    return sorted(assigned, key=lambda pair: _rank_key(pair[0].get("name").text(), pair[1]))
 
 
 def _board_cell(
@@ -756,17 +755,21 @@ def _board_columns(cells: JsonObject) -> tuple[_Column, ...]:
     )
 
 
-def _module(view: _View, module: _Data, board: _Board, snapshot: _Data) -> None:
+def _module(view: _View, module: _Data, board: _Board | None, snapshot: _Data) -> None:
     name = module.get("name").text()
-    files, _ = _module_size(module)
-    title = _plain(name)
-    count = f"({_count(files, 'file')})"
-    metrics = _cells(module)
-    board_cells = _board_cells(module, board)
-    body = view.row(
-        ("name", title), ("count", count), *_board_columns(board_cells), *_metric_columns(metrics),
-        label=f"{title}  {count}", node={"module": name}, cells={**metrics, **board_cells},
-    )
+    files, lines = _module_size(module)
+    if board is None:
+        title = f"Not in a module ({_count(files, 'file')}, {_count(lines, 'line')})"
+        body = view.row(("name", title), label=title, node={"module": name})
+    else:
+        title = _plain(name)
+        count = f"({_count(files, 'file')})"
+        metrics = _cells(module)
+        board_cells = _board_cells(module, board)
+        body = view.row(
+            ("name", title), ("count", count), *_board_columns(board_cells), *_metric_columns(metrics),
+            label=f"{title}  {count}", node={"module": name}, cells={**metrics, **board_cells},
+        )
     for label, key in (("Uses", "uses"), ("Used by", "used_by")):
         text = _LinkText(("name", label))
         _relations(text, module.get(key), "module")
@@ -774,7 +777,7 @@ def _module(view: _View, module: _Data, board: _Board, snapshot: _Data) -> None:
     _tree(body, module.get("tree"), snapshot, _index(module.get("files"), "path"))
     _node_findings(body, module.get(_FINDINGS))
     _node_evidence(body, module, (
-        "name", "files", "tree", "finding_counts", _FINDINGS, "metrics", "uses", "used_by",
+        "name", "assigned", "files", "tree", "finding_counts", _FINDINGS, "metrics", "uses", "used_by",
     ))
 
 
@@ -969,35 +972,36 @@ def _groups(view: _View, snapshot: _Data) -> None:
         _group(view, group, snapshot, reports, active)
 
 
+def _status_line(view: _View, label: str, *groups: str) -> None:
+    view.line(("name", label), *(("value", group) for group in groups))
+
+
 def _status_repository(view: _View, snapshot: _Data) -> None:
     if snapshot.get(_SURVEY).flag():
         decision = "survey (no project policy)"
     else:
-        decision = f"{snapshot.get(_DECISION).text()}  ·  tree {snapshot.get(_STATE).text()}"
+        decision = snapshot.get(_DECISION).text()
     dirty = snapshot.get(_DIRTY).flag()
     cleanliness = _MISSING if dirty is None else ("dirty" if dirty else "clean")
     revision = snapshot.get(_REVISION).string()
     revision_text = _MISSING if revision is None else revision[:12]
     scope = snapshot.get(_SCOPE).text()
     repository = snapshot.get(_REPOSITORY).text()
-    view.line(("status", f"{repository}  ·  {decision}  ·  {scope} scope  ·  {cleanliness}  ·  "
-                         f"{revision_text}"))
+    _status_line(view, "Repository", repository, decision, f"tree {snapshot.get(_STATE).text()}",
+                 f"{scope} scope", cleanliness, revision_text)
 
 
 def _layer_check_texts(states: _Data, members: dict[str, list[str]]) -> list[str]:
     texts = []
-    for name, checks in members.items():
+    for name in LAYER_ORDER:
+        checks = members.get(name)
         if not checks:
-            texts.append(f"{name} {_NO_CHECK}")
+            texts.append(f"{name} {_MISSING if checks is None else _NO_CHECK}")
             continue
         outcomes = [states.get(check).get(_STATE).string() for check in checks]
         passed = _MISSING if None in outcomes else f"{outcomes.count(_PASS)}/{len(checks)}"
         texts.append(f"{name} {passed}")
     return texts
-
-
-def _checks_text(snapshot: _Data, members: dict[str, list[str]]) -> str:
-    return " · ".join(_layer_check_texts(snapshot.get(_CHECK_STATES), members)) or _MISSING
 
 
 def _total(values: list[int | None]) -> int | None:
@@ -1017,29 +1021,34 @@ def _known_total(values: list[int | None]) -> int | None:
     return sum(known) if known else None
 
 
+def _debt_count(value: int | None) -> str:
+    return "–" if value is None else str(value)
+
+
 def _headroom_texts(boards: list[_Board]) -> list[str]:
     return [
-        f"headroom at {_number(_total([board.at for board in boards]))}",
-        f"near {_number(_total([board.near for board in boards]))}",
-        f"untested {_number(_known_total([board.untested for board in boards]))}",
+        f"at {_debt_count(_total([board.at for board in boards]))}",
+        f"near {_debt_count(_total([board.near for board in boards]))}",
+        f"untested {_debt_count(_known_total([board.untested for board in boards]))}",
     ]
 
 
-def _debt_text(snapshot: _Data, members: dict[str, list[str]]) -> str:
+def _debt_texts(snapshot: _Data, members: dict[str, list[str]]) -> list[str]:
     totals = snapshot.get(_FINDING_TOTALS)
     layers = [
-        _layer_problem_text(name, _layer_debt(totals, members.get(name)), unchecked=members.get(name) == [])
+        f"{name[0].upper()} {_debt_count(_layer_debt(totals, members.get(name)))}"
         for name in LAYER_ORDER
     ]
     boards = [board for _, board in _module_boards(snapshot)]
-    return " · ".join([*layers, *_headroom_texts(boards), "pass = no measured violation"])
+    return [*layers, *_headroom_texts(boards)]
 
 
 def _status(view: _View, snapshot: _Data) -> None:
     _status_repository(view, snapshot)
     members = _layer_checks(snapshot)
-    view.line(("name", "Checks"), ("detail", _checks_text(snapshot, members)))
-    view.line(("name", "Debt"), ("detail", _debt_text(snapshot, members)))
+    _status_line(view, "Checks", *_layer_check_texts(snapshot.get(_CHECK_STATES), members))
+    _status_line(view, "Debt", *_debt_texts(snapshot, members))
+    _status_line(view, "Pass", "a pass means no measured violation")
 
 
 def _checks(view: _View, snapshot: _Data) -> None:
@@ -1144,7 +1153,7 @@ def _public_names(view: _View, module: _Data) -> None:
 
 def _design(view: _View, snapshot: _Data) -> None:
     _structure(view, snapshot)
-    for module, _ in _ranked_modules(snapshot):
+    for module, _ in _ranked_modules(_module_boards(snapshot)):
         _public_names(view, module)
 
 
@@ -1224,8 +1233,12 @@ def _records(view: _View, snapshot: _Data) -> None:
 def _modules(view: _View, snapshot: _Data) -> None:
     if snapshot.get(_MODULES).value is None:
         view.line(("status", _MISSING))
-    for module, board in _ranked_modules(snapshot):
+    boards = _module_boards(snapshot)
+    for module, board in _ranked_modules(boards):
         _module(view, module, board, snapshot)
+    for module, _ in boards:
+        if module.get("assigned").flag() is False:
+            _module(view, module, None, snapshot)
 
 
 _SECTIONS = (
