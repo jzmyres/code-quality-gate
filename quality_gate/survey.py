@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import checks, gate_result, policy
-from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_count, survey_graph_check
+from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_names, survey_graph_check
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX,
     CheckScope,
@@ -180,7 +180,7 @@ def command_survey(root: Path, map_path: str) -> int:
         config, classes = _survey_inventory(root)
         document = _survey_document(root, config, classes)
         definitions = {
-            path: public_definition_count(root, path, classes[path]) for path in sorted(classes.code_paths)
+            path: public_definition_names(root, path, classes[path]) for path in sorted(classes.code_paths)
         }
         projection = gate_result.project_repository_map(
             json.dumps(document, allow_nan=False), checks.DECISION_MESSAGES,

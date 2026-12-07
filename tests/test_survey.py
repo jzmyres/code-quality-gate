@@ -85,7 +85,8 @@ class SurveyTests(FixtureCase):
         first = report_object(modules["a"])
         self.assertEqual(first["size"], {"status": "measured", "files": 1, "text_files": 1, "lines": 4})
         self.assertEqual(first["fan_in"], {"status": "measured", "modules": ["b"]})
-        self.assertEqual(first["public_definitions"], {"status": "measured", "count": 1})
+        self.assertEqual(first["public_definitions"],
+                         {"status": "measured", "names": ["public_one"], "count": 1})
         edges = {(row["from"], row["to"]) for row in report_rows(snapshot, "module_graph_edges")}
         self.assertEqual(edges, {("a/one.py", "b/two.py"), ("b/two.py", "a/one.py")})
         self.assertIn("module-graph", report_array(snapshot, "failed_checks"))
@@ -140,8 +141,20 @@ class SurveyTests(FixtureCase):
             self.assertIn("docs", modules)
             docs = modules["docs"]
             self.assertEqual(report_object(docs, "size")["files"], 1)
-            self.assertEqual(docs["public_definitions"], {"status": "measured", "count": 0})
+            self.assertEqual(docs["public_definitions"], {"status": "measured", "names": [], "count": 0})
             self.assertEqual(docs["fan_in"], {"status": "measured", "modules": []})
+
+    def test_survey_names_the_public_python_definitions_of_a_module(self) -> None:
+        """List each public Python definition by name and leave private ones out."""
+        self.config_path.unlink()
+        (self.repo / "a.py").unlink()
+        self.add_file("a/one.py", "def f():\n    return 1\n\n\ndef _g():\n    return 2\n")
+        self.commit_all()
+
+        snapshot = self.survey_snapshot()
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        self.assertEqual(modules["a"]["public_definitions"],
+                         {"status": "measured", "names": ["f"], "count": 1})
 
     def test_survey_ignores_checkout_policy_and_untracked_sources(self) -> None:
         """Count public Python definitions and exclude untracked files."""
@@ -161,7 +174,7 @@ class SurveyTests(FixtureCase):
         self.assertEqual(inventory["quality-gate.toml"]["kind"], "unmeasured")
         self.assertNotIn("untracked.py", inventory)
         self.assertEqual(self.git("status", "--porcelain").stdout, "?? survey.json\n?? untracked.py\n")
-        self.assertEqual(adapters.public_definition_count(self.repo, "odd[dir]/module.PY", "python"), 1)
+        self.assertEqual(adapters.public_definition_names(self.repo, "odd[dir]/module.PY", "python"), ["run"])
 
     def test_survey_with_no_code_writes_an_empty_graph(self) -> None:
         """Select no code classes when the index contains only non-source files."""
@@ -222,8 +235,8 @@ class SurveyTests(FixtureCase):
         self.assertEqual(config.modules, {})
         self.assertIs(config.modules_declared, expr2=False)
 
-    def test_public_definition_counts_use_the_map_source(self) -> None:
-        """Aggregate recorded function scores for check maps and survey counts for survey maps."""
+    def test_public_definition_names_use_the_map_source(self) -> None:
+        """Name recorded public functions for check maps and survey names for survey maps."""
         nodes: dict[str, MapFile] = {}
         functions: dict[str | None, list[tuple[str, gate_result._Record]]] = {"a": []}
         owners = {"a.py": "a"}
@@ -242,9 +255,16 @@ class SurveyTests(FixtureCase):
         self.assertIn("a.py", nodes)
         self.assertEqual(
             gate_result._map_public_definitions(owners, functions, None),
-            {"a": {"status": "measured", "count": 1}},
+            {"a": {"status": "measured", "names": ["public"], "count": 1}},
         )
         self.assertEqual(
-            gate_result._map_public_definitions(owners, functions, {"a.py": 2}),
-            {"a": {"status": "measured", "count": 2}},
+            gate_result._map_public_definitions(owners, functions, {"a.py": ["one", "two"]}),
+            {"a": {"status": "measured", "names": ["one", "two"], "count": 2}},
         )
+
+    def test_public_definition_names_are_unknown_without_a_rule_or_a_parsable_source(self) -> None:
+        """Report no names for a language without a public-name rule or an unparsable Python source."""
+        self.add_file("a/broken.py", "def f(:\n")
+
+        self.assertIsNone(adapters.public_definition_names(self.repo, "a/broken.py", "bash"))
+        self.assertIsNone(adapters.public_definition_names(self.repo, "a/broken.py", "python"))

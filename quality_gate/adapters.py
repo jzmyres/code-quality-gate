@@ -336,21 +336,21 @@ _PUBLIC_DEFINITION_READERS: dict[str, tuple[Callable[[Path, str], list[str]], Ca
 }
 
 
-def public_definition_count(root: Path, path: str, language: str) -> int | None:
-    """Count callable definitions using the same public-name rules as the coverage reports."""
+def public_definition_names(root: Path, path: str, language: str) -> list[str] | None:
+    """Name callable definitions within their file by the public-name rules of the coverage reports."""
     reader = _PUBLIC_DEFINITION_READERS.get(language)
     if reader is None:
         return None
     definitions, private = reader
     try:
-        names = definitions(root, path)
+        identities = definitions(root, path)
     except GateError:
         return None
     prefix = f"{path}:"
-    return sum(
-        not any(map(private, identity.removeprefix(prefix).split(".")))
-        for identity in names
-    )
+    return [
+        identity.removeprefix(prefix) for identity in identities
+        if not any(map(private, identity.removeprefix(prefix).split(".")))
+    ]
 
 
 def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.CheckDef:

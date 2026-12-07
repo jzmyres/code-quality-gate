@@ -129,6 +129,20 @@ def _walk_rows(rows: list[dict[str, object]]) -> Iterator[dict[str, object]]:
             yield from _walk_rows(report_rows(row, "children"))
 
 
+def function_check(check_id: str, subjects: list[tuple[str, bool]]) -> dict[str, object]:
+    """Describe a Python CRAP check of pkg/a:literal.py with each subject's public flag."""
+    path = "pkg/a:literal.py"
+    return {
+        "id": check_id, "adapter": "python_crap", "execution": "completed", "outcome": "pass",
+        "satisfied": True, "reason": None, "findings": [],
+        "measurement": {"function_measurements": [
+            {"path": path, "subject": f"{path}:{name}", "start_line": line, "end_line": line,
+             "value": 1, "public": public, "measurement": {"cc": 1, "coverage": 1}}
+            for line, (name, public) in enumerate(subjects, start=1)
+        ]},
+    }
+
+
 class RepoMapTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
@@ -934,7 +948,8 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(report_value(source, "findings", "tree"), {"status": "measured", "items": []})
         module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
         self.assertEqual(module["ownership"], {"status": "derived", "rule": "top-level folder"})
-        self.assertEqual(module["public_definitions"], {"status": "measured", "count": 1})
+        self.assertEqual(module["public_definitions"],
+                         {"status": "measured", "names": ["choose"], "count": 1})
 
     def test_modules_group_owned_files(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
@@ -1256,9 +1271,9 @@ allowed_dependencies = []
         fixtures = (
             ("application", "pkg/a:literal.py", "python_crap",
              (("run", True), ("_helper", False), ("Api.call", True), ("_Hidden.call", False)),
-             {"status": "measured", "count": 2}),
+             {"status": "measured", "names": ["Api.call", "run"], "count": 2}),
             ("library", "pkg/my-mod.el", "elisp_crap", (("my-mod-open", True), ("my-mod--parse", False)),
-             {"status": "measured", "count": 1}),
+             {"status": "measured", "names": ["my-mod-open"], "count": 1}),
             ("scripts", "bin/run.sh", "shell_crap", (("run", None),),
              {"status": "not measured", "reason": "no public-name rule for legacy-scores, shell_crap"}),
         )
@@ -1283,10 +1298,56 @@ allowed_dependencies = []
         for module, _, adapter, _, expected in fixtures:
             with self.subTest(adapter=adapter):
                 self.assertEqual(modules[module].get("public_definitions"), expected)
-        self.assertEqual(modules["unassigned"].get("public_definitions"), {"status": "measured", "count": 0})
+        self.assertEqual(modules["unassigned"].get("public_definitions"),
+                         {"status": "measured", "names": [], "count": 0})
         modules["unassigned"].pop("public_definitions")
         with self.assertRaisesRegex(ValueError, "module public_definitions"):
             gate_result.write_repository_map(str(self.base / "invalid-map.json"), snapshot)
+
+    def application_snapshot(self, *checks: dict[str, object]) -> dict[str, object]:
+        """Map the application module from the given function checks."""
+        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.commit_all()
+        document, _ = self.snapshot("--only", "module-graph")
+        owners = report_object(self.check_by_id(document, "module-graph"), "measurement", "owners")
+        owners["pkg/a:literal.py"] = "application"
+        report_array(document, "checks").extend(checks)
+        self.add_guidance(document)
+        return self._map_document(document)
+
+    def test_module_public_definitions_name_each_public_function(self) -> None:
+        snapshot = self.application_snapshot(
+            function_check("python-crap", [("a", True), ("b", True), ("c", False)]),
+        )
+        module, = (row for row in report_rows(snapshot, "modules") if row["name"] == "application")
+        self.assertEqual(module["public_definitions"],
+                         {"status": "measured", "names": ["a", "b"], "count": 2})
+
+    def test_function_measured_by_two_checks_is_named_once(self) -> None:
+        snapshot = self.application_snapshot(
+            function_check("python-crap", [("run", True)]),
+            function_check("python-crap-again", [("run", True)]),
+        )
+        module, = (row for row in report_rows(snapshot, "modules") if row["name"] == "application")
+        self.assertEqual(module["public_definitions"],
+                         {"status": "measured", "names": ["run"], "count": 1})
+
+    def test_module_public_definitions_refuse_names_that_disagree_with_count(self) -> None:
+        snapshot = self.application_snapshot(
+            function_check("python-crap", [("run", True)]),
+        )
+        module, = (row for row in report_rows(snapshot, "modules") if row["name"] == "application")
+        destination = self.base / "invalid-map.json"
+        for malformed, invalid in (
+            ({"status": "measured", "names": ["run"], "count": 2}, "module public_definitions count"),
+            ({"status": "measured", "names": ["run", "run"], "count": 2}, "module public_definitions names"),
+            ({"status": "measured", "names": ["run", "a"], "count": 2}, "module public_definitions names"),
+            ({"status": "measured", "count": 1}, "module public_definitions fields"),
+        ):
+            with self.subTest(malformed=malformed):
+                module["public_definitions"] = malformed
+                with self.assertRaisesRegex(ValueError, invalid):
+                    gate_result.write_repository_map(str(destination), snapshot)
 
     def test_inventory_only_files_record_their_kind_in_the_result_and_map(self) -> None:
         self.write_config(MAP_CONFIG + '''
@@ -1381,7 +1442,8 @@ reason = "Test data"
                          ["pkg/a:literal.py", "pkg/loader.py"])
         self.assertEqual([row["path"] for row in report_rows(modules["tests"], "files")],
                          ["tests/test_sample.py"])
-        self.assertEqual(modules["pkg"]["public_definitions"], {"status": "measured", "count": 1})
+        self.assertEqual(modules["pkg"]["public_definitions"],
+                         {"status": "measured", "names": ["choose"], "count": 1})
 
     def test_failed_measurement_remains_unknown(self) -> None:
         self.add_file("tests/test_sample.py", "raise RuntimeError('coverage failed')\n")

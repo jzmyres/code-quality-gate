@@ -2386,7 +2386,7 @@ def _map_modules(
             "size": _module_size(by_name[name]),
             _MODULE_INTERFACE_FIELD: interfaces.get(name or "", missing_interface).copy(),
             "fan_in": _module_fan_in(name, edges, incoming, definitions, survey=source.survey),
-            "public_definitions": definitions.get(name, {"status": "measured", "count": 0}),
+            "public_definitions": definitions.get(name, _public_definitions(())),
             "finding_counts": finding_counts(by_module[name]),
             "files": by_name[name],
         }
@@ -2418,7 +2418,18 @@ def _module_public_definitions(rows: list[tuple[str, _Record]]) -> _Record:
     missing = sorted({check for check, row in rows if "public" not in row})
     if missing:
         return _map_missing(f"no public-name rule for {', '.join(missing)}")
-    return {"status": "measured", "count": sum(row.get("public") is True for _, row in rows)}
+    return _public_definitions(_function_name(row) for _, row in rows if row.get("public") is True)
+
+
+def _function_name(row: _Record) -> str:
+    """Name a function row's definition within its file, which is its subject without the path prefix."""
+    path = _map_text(row, PATH_FIELD)
+    return _map_text(row, SUBJECT_FIELD).removeprefix(f"{path}:")
+
+
+def _public_definitions(names: Iterable[str]) -> _Record:
+    ordered = sorted(set(names))
+    return {"status": "measured", "names": ordered, "count": len(ordered)}
 
 
 def _inventory_lines(row: JsonObject, path: str, kind: str) -> int | None:
@@ -2450,7 +2461,7 @@ def _attach_inventory(
 
 def _map_tree(
     source: _MapInput, findings: dict[str, list[_MapFinding]], edges: ModuleGraphEdges,
-    survey_definitions: Mapping[str, int | None] | None,
+    survey_definitions: Mapping[str, list[str] | None] | None,
 ) -> list[MapModule]:
     files: dict[str, MapFile] = {}
     function_rows: dict[str | None, list[tuple[str, _Record]]] = defaultdict(list)
@@ -2486,7 +2497,7 @@ def _attach_function_measurements(
 
 def _map_public_definitions(
     owners: Mapping[str, str], function_rows: Mapping[str | None, list[tuple[str, _Record]]],
-    survey_definitions: Mapping[str, int | None] | None,
+    survey_definitions: Mapping[str, list[str] | None] | None,
 ) -> dict[str | None, _Record]:
     if survey_definitions is None:
         return {name: _module_public_definitions(rows) for name, rows in function_rows.items()}
@@ -2494,16 +2505,21 @@ def _map_public_definitions(
 
 
 def _survey_public_definitions(
-    owners: Mapping[str, str], observations: Mapping[str, int | None],
+    owners: Mapping[str, str], observations: Mapping[str, list[str] | None],
 ) -> dict[str | None, _Record]:
-    by_module: dict[str | None, list[int | None]] = defaultdict(list)
-    for path, count in observations.items():
-        by_module[owners.get(path)].append(count)
-    return {
-        name: _map_missing("public definitions unavailable for some sources") if None in counts
-        else {"status": "measured", "count": sum(count for count in counts if count is not None)}
-        for name, counts in by_module.items()
-    }
+    by_module: dict[str | None, list[list[str] | None]] = defaultdict(list)
+    for path, names in observations.items():
+        by_module[owners.get(path)].append(names)
+    return {name: _survey_module_definitions(sources) for name, sources in by_module.items()}
+
+
+def _survey_module_definitions(sources: list[list[str] | None]) -> _Record:
+    names: list[str] = []
+    for source in sources:
+        if source is None:
+            return _map_missing("public definitions unavailable for some sources")
+        names.extend(source)
+    return _public_definitions(names)
 
 
 def _map_baselines(check: _MapCheck) -> list[_Record]:
@@ -2579,7 +2595,7 @@ def _map_ownership(
 
 def _read_map_input(
     document: JsonObject, adapters: Mapping[str, PolicyAdapter],
-    survey_definitions: Mapping[str, int | None] | None,
+    survey_definitions: Mapping[str, list[str] | None] | None,
 ) -> _MapInput:
     active = document.get("active_layer")
     if active is not None and not isinstance(active, str):
@@ -2845,7 +2861,7 @@ class _RepositoryMapError(UsageError, ValueError):
 
 
 def _project_map(
-    parsed: _MapInput, survey_definitions: Mapping[str, int | None] | None,
+    parsed: _MapInput, survey_definitions: Mapping[str, list[str] | None] | None,
 ) -> _Record:
     checks, layers, history = parsed.checks, parsed.layers, parsed.history
     findings = {check["id"]: _map_findings(check) for check in checks}
@@ -2891,7 +2907,7 @@ def _map_class_overlay(source: _MapInput) -> _Record:
 
 def project_repository_map(
     result: str, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
-    survey_definitions: Mapping[str, int | None] | None = None,
+    survey_definitions: Mapping[str, list[str] | None] | None = None,
 ) -> _Record:
     """Validate a run document and project its recorded evidence."""
     try:
@@ -2941,10 +2957,12 @@ def _validate_public_definitions(public_definitions: JsonObject) -> None:
                  field="module public_definitions fields")
         _map_text(public_definitions, REASON_FIELD)
         return
-    _require(condition=public_definitions.keys() == {"status", "count"},
+    _require(condition=public_definitions.keys() == {"status", "names", "count"},
              field="module public_definitions fields")
     _require(condition=public_definitions["status"] == "measured", field="module public_definitions status")
-    _require(condition=_map_integer(public_definitions, "count") >= 0,
+    names = _map_list(public_definitions["names"], str, "module public_definitions names")
+    _require(condition=names == sorted(set(names)), field="module public_definitions names")
+    _require(condition=_map_integer(public_definitions, "count") == len(names),
              field="module public_definitions count")
 
 
