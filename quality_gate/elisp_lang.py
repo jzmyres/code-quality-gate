@@ -973,7 +973,7 @@ def _elisp_variant_file(
 
 
 def measure_variant_shapes(
-    root: Path, paths: list[str], *, fixed: Mapping[str, frozenset[str]],
+    root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
     """Read vocabularies and external literal uses with batch Emacs."""
     mark_step("Emacs Lisp variant shapes")

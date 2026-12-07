@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from operator import itemgetter
 from pathlib import Path, PurePosixPath
-from typing import Final, NamedTuple, NotRequired, TypedDict, TypeGuard
+from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import languages, policy, ratchet, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
@@ -98,15 +98,6 @@ class _GraphSpec:
     classes: tuple[str, ...]
     suites: tuple[str, ...]
     programs: tuple[str, ...] = ()
-
-
-class ImportBinding(NamedTuple):
-    """Relate a Python name to its resolved module and optional member."""
-
-    source: str
-    target: str
-    local: tuple[str, ...]
-    member: tuple[str, ...]
 
 
 class _FileRow(TypedDict):

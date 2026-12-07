@@ -7,7 +7,7 @@ from functools import partial
 from support import FixtureCase
 
 from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface, speculative_generality
-from quality_gate import variant_dispatch
+from quality_gate import adapters
 from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource
@@ -83,7 +83,7 @@ class BindingReaderTests(FixtureCase):
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
             "variant dispatch": partial(
                 elisp_lang.measure_variant_shapes, self.repo, files,
-                fixed=variant_dispatch.FIXED_POSITIONS[LISP],
+                adapters.LANGUAGE_DRIVERS[LISP].fixed_positions or {},
             ),
             "shape": partial(elisp_lang.measure_shape_facts, ShapeSources(self.repo, {path: None})),
             "API shape": partial(elisp_lang.measure_api_shape, api),

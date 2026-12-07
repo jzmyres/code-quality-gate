@@ -13,8 +13,8 @@ from .json_input import field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
 from .python_crap import TYPING_MODULES
-from .python_lang import DIAGNOSTIC_CODE_FIELD
 from .runner import COMPLETED, EXECUTION_ERROR, RunLimits, RunResult, mark_step, run
+from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import installed_tool
 from .type_check import TypesSpec
 

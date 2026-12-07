@@ -101,7 +101,7 @@ class LanguageRegistryTests(unittest.TestCase):
         shell = replace(self.drivers[languages.BASH], variant_shapes=None)
         with mock.patch.dict(self.drivers, {languages.BASH: shell}):
             with self.assertRaisesRegex(MeasurementUnavailableError, "bash: variant shapes not measured"):
-                variant_dispatch._variant_driver(self.drivers, languages.BASH)
+                variant_dispatch._variant_language(self.drivers, languages.BASH)
 
     def test_crap_refuses_an_unavailable_measurement(self) -> None:
         shell = replace(self.drivers["bash"], crap=None)
@@ -181,13 +181,17 @@ class LanguageRegistryTests(unittest.TestCase):
             with self.subTest(language=language):
                 self.assertIs(language_measurement(self.drivers, "comments", language), comment_driver)
                 self.assertIs(module_graph.edge_driver(self.drivers)(language), implementation.measure_edges)
-                variants = variant_dispatch._variant_driver(self.drivers, language)
-                self.assertIsInstance(variants, partial)
-                assert isinstance(variants, partial)
-                self.assertIs(variants.keywords["fixed"], variant_dispatch.FIXED_POSITIONS[language])
-                if language == languages.BASH:
+                variants, record = variant_dispatch._variant_language(self.drivers, language)
+                self.assertIs(record, self.drivers[language])
+                self.assertTrue(record.fixed_positions)
+                if isinstance(variants, partial):
                     self.assertIs(variants.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
-                self.assertIs(variants.func, implementation.measure_variant_shapes)
+                    variants = variants.func
+                self.assertIs(variants, implementation.measure_variant_shapes)
+                scope = languages.TableScope.REPOSITORY
+                if language == languages.BASH:
+                    scope = languages.TableScope.SOURCED
+                self.assertIs(record.table_scope, scope)
                 facts = shape._shape_driver(self.drivers)(language)
                 if isinstance(facts, partial):
                     self.assertIs(facts.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)

@@ -16,7 +16,7 @@ dispatching on it, a function and a table, or two tables, so every vocabulary li
 table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/3`
 and its evidence is `static`. Tree scope can use a reasoned baseline to ratchet existing findings.
 
-The language registry selects the reader for each source. An owner is a named function or a
+The inventory classifies each source's language, and that language's driver record selects its reader. An owner is a named function or a
 module-level table. Shell dispatch at file scope has a single synthetic owner named `<module>`.
 An owner's vocabulary is the union of the literal sets found by its reader.
 
@@ -68,10 +68,12 @@ patterns, parameter and `defcustom` defaults, `.get` defaults, dict and alist ke
 arguments. Bash parameter expansion defaults and associative array keys count too. Across files,
 the using module must reach the table's module through dependencies resolved by `module_graph`.
 These are Python imports, Emacs Lisp `require` forms, and Bash `source` or `.` commands. A literal
-passed directly to a function whose own body reads the owning table by name is exempt. Test files,
+passed directly to a function whose own body reads the owning table by name is exempt. A called
+name resolves through the import bindings an edge reader supplies with its edges (Python's does);
+in a file without bindings it resolves locally, then among the files it reaches. Test files,
 docstrings, and occurrences inside a larger string or f-string are excluded.
 
-The check's fixed-position table exempts the following literals. Comparisons and match patterns
+Each language's driver record declares its `fixed_positions`; the shipped records exempt the following literals. Comparisons and match patterns
 inside computed arguments still count, as do arguments in ordinary calls.
 
 | Position | Emacs Lisp | Python | Bash |
@@ -91,9 +93,10 @@ The finding uses this format.
 same table in one file share a subject and the bound counts occurrences. The message locates
 the first use in the group and `locations` lists all affected lines.
 
-If multiple Python or Emacs Lisp tables declare the same literal, the first declaration in path
-and line order is its owner. Bash prefers a same-file table, then the first reachable Bash table
-in that order.
+Each language's driver record names its `table_scope`. A use in a `repository` language (Python
+and Emacs Lisp) is owned by the first `repository` declaration of the literal in path and line
+order. A use in a `sourced` language (Bash) prefers a same-file `sourced` table, then the first
+reachable one in that order.
 
 `scope = "tree"` (the default) reports every finding. `scope = "changed"` reports a finding only when
 the diff from `base` adds or changes one of its owners or, for `vocabulary-literal`, its use line.
@@ -163,5 +166,4 @@ expressions in those positions for independent vocabulary uses. Its measurement 
 For a tree baseline, the subject binds the use path, finding code, literal, and table path
 and name. Its value counts matching occurrences and its message names the first one. In
 changed scope, the adapter reports a use when its line or the owning declaration is touched.
-For shared spellings among Python and Emacs Lisp declarations, ownership follows path and line
-order. Bash prefers a same-file declaration and uses the same order for reachable Bash tables.
+Ownership of a shared spelling follows the using language's `table_scope`, as described above.

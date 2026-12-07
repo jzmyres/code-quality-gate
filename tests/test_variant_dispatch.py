@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import unittest
+from dataclasses import replace
 from functools import partial
 from unittest import mock
 
@@ -11,6 +12,7 @@ from support import (
     BASE_CONFIG,
     FixtureCase,
     _add_check_to_class,
+    _FixtureSources,
     baseline_text,
     fixture_check,
     fixture_context,
@@ -22,17 +24,17 @@ from support import (
 )
 from support_json import report_object, report_rows
 
-from quality_gate import adapters, elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
+from quality_gate import adapters, elisp_lang, languages, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase
 from quality_gate.gate_result import CheckResult
+from quality_gate.graph_evidence import Edge, GraphSource, ImportBinding
 from quality_gate.json_input import JsonObject
 from quality_gate.languages import shape_suites as _shape_suites
-from quality_gate.module_graph import ImportBinding
 from quality_gate.runner import RunResult
 from quality_gate.shape import Diff
 from quality_gate.shell_syntax import GRAPH_SHELL_PARSER
-from quality_gate.variant_dispatch import _variant_driver
+from quality_gate.variant_dispatch import _variant_language
 
 __all__ = ()
 
@@ -839,8 +841,64 @@ class FixedPythonPositionsTests(VariantCase):
         self.assert_vocabulary_literals("use.py", [2, 3], "TABLE", owner_path="owner.py")
 
 
+class DriverLanguageTests(VariantCase):
+    """Take a language's vocabulary rules from its driver record alone."""
+
+    def run_language(self, record: languages.Language, files: dict[str, str]) -> list[JsonObject]:
+        for relative, content in files.items():
+            self.add_file(relative, content)
+        config = load_config(self.repo)
+        paths = sorted(files)
+        context = replace(
+            fixture_context(
+                root=self.repo, config=config, check=config.checks[VARIANT_CHECK],
+                sources=_FixtureSources(files=paths),
+            ),
+            language_drivers={**adapters.language_drivers(), "lua": record},
+        )
+        with mock.patch("quality_gate.variant_dispatch.select_files", return_value=(paths, [])):
+            result = variant_dispatch._run_variant_dispatch(context)
+        return report_rows(result.to_json(), "findings")
+
+    def test_a_language_declares_its_fixed_positions_through_its_driver(self) -> None:
+        record = replace(
+            adapters.language_drivers()[languages.PYTHON], module_edges=None,
+            fixed_positions={"message": frozenset({"report"})},
+        )
+        source = TABLE_DICT_ONE + 'report("alpha")\nprint("alpha")\n'
+        findings = self.run_language(record, {"use.lua": source})
+        self.assertEqual([report_text(row, "location") for row in findings], ["use.lua:3"])
+        undeclared = self.run_language(replace(record, fixed_positions=None), {"use.lua": source})
+        self.assertEqual([report_text(row, "location") for row in undeclared], ["use.lua:2", "use.lua:3"])
+
+    def test_a_file_without_bindings_resolves_the_whole_qualified_name(self) -> None:
+        reader = 'def lookup(kind):\n    return TABLE[kind]\n'
+        self.add_file("use.py", TABLE_DICT_ONE + reader + 'lookup("alpha")\nlookup.other("alpha")\n')
+        self.assert_vocabulary_literals("use.py", [5], "TABLE")
+
+    def test_a_sourced_scope_language_resolves_tables_through_its_closure(self) -> None:
+        def sourced(_graph: GraphSource, sources: list[str], _prepared: object) -> list[Edge]:
+            return [Edge("use.lua", "near.lua", 1, kind="source")] if "use.lua" in sources else []
+
+        files = {
+            "far.lua": 'FAR = {"alpha": 1, "beta": 2}\n',
+            "near.lua": 'NEAR = {"alpha": 1, "gamma": 2}\n',
+            "use.lua": 'send("alpha")\n',
+        }
+        record = replace(
+            adapters.language_drivers()[languages.PYTHON], module_edges=sourced,
+            table_scope=languages.TableScope.SOURCED,
+        )
+        findings = self.run_language(record, files)
+        owners = [report_text(row, "measurement", "owner", "path") for row in findings]
+        self.assertEqual([report_text(row, "location") for row in findings], ["use.lua:1"])
+        self.assertEqual(owners, ["near.lua"])
+        repository = replace(record, table_scope=languages.TableScope.REPOSITORY)
+        self.assertEqual(self.run_language(repository, files), [])
+
+
 class VocabularyReferenceTests(unittest.TestCase):
-    def test_python_targets_follow_import_aliases_and_stop_at_a_cycle(self) -> None:
+    def test_binding_targets_follow_import_aliases_and_stop_at_a_cycle(self) -> None:
         bindings = [
             ImportBinding("use.py", "api.py", ("options",), ()),
             ImportBinding("api.py", "owner.py", ("choose",), ("lookup",)),
@@ -850,9 +908,9 @@ class VocabularyReferenceTests(unittest.TestCase):
         references = variant_dispatch._VocabularyReferences([], bindings, {})
         definition = ("owner.py", "lookup")
         self.assertEqual(
-            references._python_targets("use.py", ("options", "choose"), {definition}), {definition},
+            references._binding_targets("use.py", ("options", "choose"), {definition}), {definition},
         )
-        self.assertEqual(references._python_targets("use.py", ("options", "loop"), {definition}), set())
+        self.assertEqual(references._binding_targets("use.py", ("options", "loop"), {definition}), set())
 
 
 class LispDispatchTests(VariantCase):
@@ -1721,7 +1779,7 @@ class ReaderHelperTests(VariantCase):
             return_value=(["pkg/app.py"], []),
         ):
             candidates, count, base = variant_dispatch._measure(
-                context, partial(_variant_driver, adapters.language_drivers()),
+                context, partial(_variant_language, adapters.language_drivers()),
                 _shape_suites, variant_dispatch._variant_edges,
             )
         self.assertEqual((candidates, count, base), ([], 1, None))

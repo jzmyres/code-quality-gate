@@ -39,7 +39,7 @@ from .adapter_core import AdapterContext
 from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import PYTHON_SUFFIX, read_utf8
-from .graph_evidence import ReaderDiagnostic, UnresolvedDiagnostic
+from .graph_evidence import ImportBinding, ReaderDiagnostic, UnresolvedDiagnostic
 from .json_input import JsonObject, load_json
 from .languages import (
     KIND_FUNCTION,
@@ -67,7 +67,6 @@ from .module_graph import (
     Edge,
     ElispGraphRows,
     GraphSource,
-    ImportBinding,
     PythonImports,
     UnresolvedReference,
     callee_parts,
@@ -86,10 +85,8 @@ from .python_crap import (
 )
 from .python_syntax import assignment_names
 from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import tool_binary
-
-
-DIAGNOSTIC_CODE_FIELD = "code"
 
 
 NOQA = re.compile(r"#\s*noqa\b", re.IGNORECASE)
@@ -729,7 +726,7 @@ class _PythonGraphInputs:
     literal_paths: dict[str, str]
     shadow_modules: dict[str, str]
     outside: list[UnresolvedDiagnostic]
-    bindings: list[ImportBinding] | None
+    bindings: list[ImportBinding]
 
 
 def _path_loads(
@@ -1082,15 +1079,14 @@ class _PythonReexports:
         return target, tuple(via)
 
     def edges(
-        self, source: str, node: ast.Import | ast.ImportFrom, bindings: list[ImportBinding] | None,
+        self, source: str, node: ast.Import | ast.ImportFrom, bindings: list[ImportBinding],
     ) -> Iterator[Edge]:
         """Keep lexical bindings and report the resolved destination of each measured import."""
         for origin, local, member in _static_import_bindings(self.discovery, source, node, self.paths):
             if origin not in self.paths:
                 continue
             target = self.paths[origin]
-            if bindings is not None:
-                bindings.append(ImportBinding(source, target, local, member))
+            bindings.append(ImportBinding(source, target, local, member))
             via: tuple[str, ...] = ()
             match node:
                 case ast.ImportFrom(module=str()) if member:
@@ -1333,7 +1329,6 @@ def _python_edges(
 
 def measure_edges(
     graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None,
-    *, bindings: list[ImportBinding] | None = None,
 ) -> Iterator[Edge]:
     """Resolve Python module references and retain diagnostics when a target remains unknown."""
     imports = PythonImports.from_repository(graph.root, graph.evidence.python_import_roots)
@@ -1345,7 +1340,7 @@ def measure_edges(
             literal_paths=graph.paths,
             shadow_modules=_measured_loader_shadows(graph.modules),
             outside=graph.evidence.unresolved,
-            bindings=bindings,
+            bindings=graph.evidence.bindings,
         ),
     )
 
@@ -2879,7 +2874,7 @@ def _python_table_readers(path: str, tree: ast.Module) -> Iterator[TableReader]:
 
 
 def measure_variant_shapes(
-    root: Path, paths: list[str], *, fixed: Mapping[str, frozenset[str]],
+    root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
     sources = ((path, _read_source(root, path)) for path in paths)

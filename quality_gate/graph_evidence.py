@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from operator import itemgetter
 from pathlib import Path
-from typing import Final, NotRequired, TypedDict
+from typing import Final, NamedTuple, NotRequired, TypedDict
 
 from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, GateError, RawTable
 
@@ -110,6 +110,15 @@ class FunctionEvidence:
     definitions: list[FunctionSite] = field(default_factory=list)
 
 
+class ImportBinding(NamedTuple):
+    """Relate a source name to its resolved module and optional member."""
+
+    source: str
+    target: str
+    local: tuple[str, ...]
+    member: tuple[str, ...]
+
+
 @dataclass
 class DependencyEvidence:
     """Accumulate providers and unresolved references while dependency extraction is in progress."""
@@ -118,6 +127,7 @@ class DependencyEvidence:
     providers: list[Provider] = field(default_factory=list)
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
+    bindings: list[ImportBinding] = field(default_factory=list)
 
     def diagnostics(self) -> list[LocatedDiagnostic]:
         """Render unresolved dependencies and reader refusals as human-readable messages."""

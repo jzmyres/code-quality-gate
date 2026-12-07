@@ -95,7 +95,6 @@ SOURCE_LANGUAGE_BY_SUFFIX = {
 INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), "bash",
 ) | {"python": "python", "emacs": "lisp"}
-_PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
 BUILTIN_RESULT_KINDS = STANDALONE_BUILTINS
 _SHEBANG_ENV = "env"
@@ -755,22 +754,6 @@ def bounded_shebang(content: bytes) -> str:
     return content[:SHEBANG_LIMIT].decode("utf-8", "replace").split("\n", 1)[0]
 
 
-def _python_shebang(first_line: str, path: Path | str) -> bool:
-    interpreter = _shebang_interpreter(first_line, path)
-    return interpreter is not None and _PYTHON_INTERPRETER.fullmatch(interpreter) is not None
-
-
-def is_python_program(root: Path, relative: str) -> bool:
-    """Classify a path by suffix or an eligible Python interpreter directive."""
-    if relative.endswith(PYTHON_SUFFIX):
-        return True
-    path = root / relative
-    try:
-        return stat.S_ISREG(path.lstat().st_mode) and _python_shebang(_shebang_line(path), path)
-    except OSError as error:
-        raise GateError(f"cannot read shebang of {relative}: {error}") from error
-
-
 def parent_fd(root: Path, relative: str) -> int:
     """Open a path's parent relative to the checkout without following directory symlinks."""
     descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -998,9 +981,9 @@ class MeasurementUnavailableError(UnsupportedError):
     """The selected language has no driver for a requested measurement."""
 
 
-def partition_languages(sources: Mapping[str, str | None]) -> dict[str | None, list[str]]:
+def partition_languages[Language: str | None](sources: Mapping[str, Language]) -> dict[Language, list[str]]:
     """Group source paths by their detected language while retaining unclassified inputs."""
-    groups: dict[str | None, list[str]] = {}
+    groups: dict[Language, list[str]] = {}
     for path, language in sources.items():
         groups.setdefault(language, []).append(path)
     return groups

@@ -22,15 +22,13 @@ from functools import partial
 from pathlib import Path
 from typing import Final
 
-from . import languages, module_graph, policy, python_lang, static_findings
+from . import languages, module_graph, policy, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .files import (
     DiffBase,
     diff_base,
-    is_python_program,
     partition_languages,
     select_files,
-    source_languages,
 )
 from .gate_result import (
     OWNERS_FIELD,
@@ -46,15 +44,14 @@ from .gate_result import (
     load_check_baseline,
     ratchet_result,
 )
-from .graph_evidence import Edge
+from .graph_evidence import Edge, ImportBinding
 from .languages import (
-    BASH,
     KIND_TABLE,
-    LISP,
-    PYTHON,
     LiteralUse,
     TableReader,
+    TableScope,
     Trial,
+    VariantDriver,
     VariantShapes,
     is_native_test_path,
 )
@@ -62,7 +59,7 @@ from .languages import (
     Owner as Owner,
 )
 from .languages import shape_suites as _shape_suites
-from .module_graph import ImportBinding, edge_driver, read_graph
+from .module_graph import edge_driver, read_graph
 from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, baseline_path, optional_string
 from .ratchet import Domain, Finding, FindingResult, Location
 from .runner import mark_step
@@ -89,35 +86,6 @@ _VOCABULARY_LITERAL = "vocabulary-literal"
 OWNER_FIELD: Final = "owner"
 LITERALS_FIELD: Final = "literals"
 
-FIXED_POSITIONS = {
-    LISP: {
-        "arg0": frozenset({
-            "require", "featurep", "provide", "executable-find", "call-process", "process-file",
-        }),
-        "arg1": frozenset({"declare-function"}),
-        "arg2": frozenset({"start-process", "start-file-process", "call-process-region"}),
-        "data": frozenset({"message", "error", "user-error", "format", "warn"}),
-        "signal-data": frozenset({"signal"}),
-        "keywords": frozenset({"make-process", "make-network-process", "start-process"}),
-        "argv": frozenset({"make-process"}),
-        "columns": frozenset({"tabulated-list-format"}),
-        "sort-key": frozenset({"tabulated-list-sort-key"}),
-    },
-    PYTHON: {
-        "message": frozenset({"print", "builtins.print"}),
-        "logging": frozenset({
-            "debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log",
-        }),
-        "logger": frozenset({"logging.getLogger", "logging.Logger", "logging.LoggerAdapter"}),
-    },
-    BASH: {
-        "source-file": frozenset({"source", "."}),
-        "message": frozenset({"echo", "printf", "logger"}),
-        "command": frozenset({"command", "exec"}),
-    },
-}
-
-
 @dataclass(frozen=True)
 class _VariantSpec:
     scope: str
@@ -132,8 +100,7 @@ class _Candidate:
     owners: tuple[Owner, ...]
 
 
-_ShapeDriver = Callable[[Path, list[str]], VariantShapes]
-_ShapeDrivers = Callable[[str | None], _ShapeDriver | None]
+_VariantLanguages = Callable[[str], tuple[VariantDriver, languages.Language]]
 _TestSuites = Callable[[AdapterContext, str], frozenset[str]]
 _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBinding]]]
 
@@ -267,7 +234,7 @@ def _literal_candidate(use: LiteralUse, owner: Owner) -> _Candidate:
     return _Candidate(Finding(
         message, 1, str(location),
         {
-            python_lang.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
+            static_findings.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
             "literal": use.literal,
             OWNER_FIELD: {PATH_FIELD: owner.path, LINE_FIELD: owner.start_line, NAME_FIELD: owner.name},
             "message": message,
@@ -277,18 +244,18 @@ def _literal_candidate(use: LiteralUse, owner: Owner) -> _Candidate:
     ), (owner,))
 
 
-type _TableIndex = dict[tuple[bool, str], list[Owner]]
+type _TableIndex = dict[tuple[TableScope, str], list[Owner]]
+type _Production = dict[str, TableScope]
 
 
-def _table_index(owners: list[Owner], production: dict[str, str]) -> tuple[_TableIndex, set[_Definition]]:
+def _table_index(owners: list[Owner], production: _Production) -> tuple[_TableIndex, set[_Definition]]:
     index: _TableIndex = defaultdict(list)
     tables: set[_Definition] = set()
     for owner in owners:
         if owner.kind == KIND_TABLE and owner.path in production:
-            shell = production[owner.path] == BASH
             tables.add((owner.path, owner.name))
             for literal in owner.literals:
-                index[shell, literal].append(owner)
+                index[production[owner.path], literal].append(owner)
     return index, tables
 
 
@@ -297,7 +264,7 @@ type _Name = tuple[str, ...]
 
 
 class _VocabularyReferences:
-    def __init__(self, edges: list[Edge], bindings: list[ImportBinding], production: dict[str, str]) -> None:
+    def __init__(self, edges: list[Edge], bindings: list[ImportBinding], production: _Production) -> None:
         self.production = production
         self.outgoing: dict[str, set[str]] = defaultdict(set)
         self.bindings: dict[str, list[ImportBinding]] = defaultdict(list)
@@ -319,7 +286,7 @@ class _VocabularyReferences:
             self.reachable[path] = reached
         return self.reachable[path]
 
-    def _python_targets(
+    def _binding_targets(
         self, path: str, parts: _Name, definitions: AbstractSet[_Definition],
     ) -> set[_Definition]:
         pending = [(path, parts)]
@@ -340,22 +307,23 @@ class _VocabularyReferences:
 
     def target(self, path: str, parts: _Name, definitions: AbstractSet[_Definition]) -> _Definition | None:
         """Resolve an unambiguous callable or table name in the given namespace."""
-        if self.production.get(path) == PYTHON:
-            targets = self._python_targets(path, parts, definitions)
+        if self.bindings.get(path):
+            targets = self._binding_targets(path, parts, definitions)
         else:
-            local = (path, parts[0])
+            name = ".".join(parts)
+            local = (path, name)
             if local in definitions:
                 return local
-            targets = {(source, parts[0]) for source in self.from_path(path)} & definitions
+            targets = {(source, name) for source in self.from_path(path)} & definitions
         return next(iter(targets)) if len(targets) == 1 else None
 
 
 def _owning_table(use: LiteralUse, index: _TableIndex, references: _VocabularyReferences) -> Owner | None:
-    language = references.production.get(use.path)
-    if language is None:
+    scope = references.production.get(use.path)
+    if scope is None:
         return None
-    owners = index.get((language == BASH, use.literal), [])
-    if language != BASH:
+    owners = index.get((scope, use.literal), [])
+    if scope == TableScope.REPOSITORY:
         return next(iter(owners), None)
     reachable = references.from_path(use.path)
     return min((owner for owner in owners if owner.path in reachable),
@@ -376,7 +344,7 @@ def _through_table(
 
 
 def _literal_candidates(
-    shapes: VariantShapes, production: dict[str, str], dependencies: tuple[list[Edge], list[ImportBinding]],
+    shapes: VariantShapes, production: _Production, dependencies: tuple[list[Edge], list[ImportBinding]],
 ) -> list[_Candidate]:
     index, tables = _table_index(shapes.owners, production)
     edges, bindings = dependencies
@@ -418,46 +386,33 @@ def _candidate_spans(candidate: _Candidate) -> tuple[Owner | Location, ...]:
     return (*candidate.owners, *(candidate.finding.locations or ()))
 
 
-def _selected_languages(context: AdapterContext, paths: list[str]) -> dict[str, str | None]:
-    """Keep Python suffix and shebang selection independent of inventory settings."""
-    classified = source_languages(context.root, paths, context.config, context.classes)
-    for path, language in classified.items():
-        if is_python_program(context.root, path):
-            classified[path] = PYTHON
-        elif language == PYTHON:
-            classified[path] = None
-    return classified
-
-
 def _production_paths(paths: list[str], suites: frozenset[str]) -> Iterator[str]:
     return (path for path in paths if not is_native_test_path(path, suites))
 
 
 def _read_shapes(
-    context: AdapterContext, selected: list[str], driver_for: _ShapeDrivers, suites_for: _TestSuites,
-) -> tuple[VariantShapes, dict[str, str]]:
+    context: AdapterContext, selected: list[str], language_for: _VariantLanguages, suites_for: _TestSuites,
+) -> tuple[VariantShapes, _Production]:
     owners: list[Owner] = []
     trials: list[Trial] = []
     uses: list[LiteralUse] = []
     readers: list[TableReader] = []
-    production: dict[str, str] = {}
-    for language, paths in partition_languages(_selected_languages(context, selected)).items():
-        driver = driver_for(language)
-        if driver is None or language is None:
-            continue
-        shapes = driver(context.root, paths)
+    production: _Production = {}
+    for language, paths in partition_languages(languages.registered_languages(context, selected)).items():
+        read, record = language_for(language)
+        shapes = read(context.root, paths, defaultdict(frozenset, record.fixed_positions or {}))
         owners.extend(shapes.owners)
         trials.extend(shapes.trials)
         uses.extend(shapes.uses)
         readers.extend(shapes.readers)
         suites = suites_for(context, language)
-        production.update(dict.fromkeys(_production_paths(paths, suites), language))
+        production.update(dict.fromkeys(_production_paths(paths, suites), record.table_scope))
     owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers)), production
 
 
 def _measure(
-    context: AdapterContext, driver_for: _ShapeDrivers, suites_for: _TestSuites,
+    context: AdapterContext, language_for: _VariantLanguages, suites_for: _TestSuites,
     edges_for: _DependencyEdges,
 ) -> tuple[list[_Candidate], int, DiffBase | None]:
     spec = context.check.spec
@@ -472,7 +427,7 @@ def _measure(
     selected, _names = select_files(
         context.config, context.check, context.files, context.classes
     )
-    shapes, production = _read_shapes(context, selected, driver_for, suites_for)
+    shapes, production = _read_shapes(context, selected, language_for, suites_for)
     candidates = _candidate_findings(shapes.owners, shapes.trials)
     if shapes.uses and any(owner.kind == KIND_TABLE for owner in shapes.owners):
         candidates.extend(_literal_candidates(shapes, production, edges_for(context)))
@@ -573,40 +528,33 @@ def _run_variant_dispatch(
     check = context.check
     start = time.monotonic()
     try:
-        driver_for = partial(_variant_driver, context.language_drivers)
-        measured = _measure(context, driver_for, _shape_suites, _variant_edges)
+        language_for = partial(_variant_language, context.language_drivers)
+        measured = _measure(context, language_for, _shape_suites, _variant_edges)
     except (GateError, ValueError, RecursionError) as error:
         return configuration_error(check, start, context.prefix, error)
     mark_step("variant-dispatch rules")
     return _finish(context, check, start, measured)
 
 
-def _variant_driver(
-    registry: LanguageRegistry, language: str | None,
-) -> Callable[[Path, list[str]], languages.VariantShapes] | None:
-    if language not in registry:
-        return None
-    return languages.driver(languages.language_records(registry), "variant_shapes", language,
-                            lambda driver: driver.variant_shapes)
+def _variant_language(
+    registry: LanguageRegistry, language: str,
+) -> tuple[VariantDriver, languages.Language]:
+    return languages.driver(
+        languages.language_records(registry), "variant_shapes", language,
+        lambda record: None if record.variant_shapes is None else (record.variant_shapes, record),
+    )
 
 
 def _variant_edges(
     context: AdapterContext,
-) -> tuple[list[module_graph.Edge], list[module_graph.ImportBinding]]:
+) -> tuple[list[Edge], list[ImportBinding]]:
     sources = languages.registered_languages(context, context.files)
-    bindings: list[module_graph.ImportBinding] = []
-    python_edges = partial(python_lang.measure_edges, bindings=bindings)
-
-    native_edges = edge_driver(context.language_drivers)
-
-    def driver_for(language: str | None) -> module_graph.EdgeDriver:
-        return python_edges if language == languages.PYTHON else native_edges(language)
-
     extraction = read_graph(context, sources, module_graph.GraphExecution(
-        evidence_dir=context.evidence_dir, budget=policy.RATCHET_BUDGET_SECONDS, driver_for=driver_for,
+        evidence_dir=context.evidence_dir, budget=policy.RATCHET_BUDGET_SECONDS,
+        driver_for=edge_driver(context.language_drivers),
     ))
     kinds = {"import", "require", "deferred-require", "source"}
-    return [edge for edge in extraction.edges if edge.kind in kinds], bindings
+    return [edge for edge in extraction.edges if edge.kind in kinds], extraction.evidence.bindings
 
 
 ADAPTER = AdapterDescriptor(

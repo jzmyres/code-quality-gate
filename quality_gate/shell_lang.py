@@ -1258,7 +1258,7 @@ def _shell_table_readers(tree: JsonObject, fields: _ShellFields) -> Iterator[Tab
 
 
 def measure_variant_shapes(
-    root: Path, paths: list[str], *, parse_shell: ShellParser, fixed: Mapping[str, frozenset[str]],
+    root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]], *, parse_shell: ShellParser,
 ) -> VariantShapes:
     """Read shell dispatch vocabularies and literal uses through the configured parser."""
     owners: list[Owner] = []

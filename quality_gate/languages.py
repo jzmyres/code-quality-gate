@@ -74,6 +74,13 @@ class Surface:
     literal: str
 
 
+class TableScope(StrEnum):
+    """Name where a literal use may find the declared table that owns it."""
+
+    REPOSITORY = "repository"
+    SOURCED = "sourced"
+
+
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 type Suppressions = tuple[list[int], list[tuple[int, str]]]
 type SuppressionsReader = Callable[[str, str], Suppressions]
@@ -109,7 +116,9 @@ class Language:
     definitions: SourceDriver | None = None
     outgoing_edges: SourceDriver | None = None
     environment_reads: SourceDriver | None = None
-    variant_shapes: Callable[[Path, list[str]], VariantShapes] | None = None
+    variant_shapes: VariantDriver | None = None
+    fixed_positions: FixedPositions | None = None
+    table_scope: TableScope = TableScope.REPOSITORY
     shape_facts: ShapeDriver | None = None
     mutants: MutantDriver | None = None
     lint: DiagnosticDriver[LintSpec] | None = None
@@ -206,6 +215,10 @@ class VariantShapes:
     trials: tuple[Trial, ...] = ()
     uses: tuple[LiteralUse, ...] = ()
     readers: tuple[TableReader, ...] = ()
+
+
+type FixedPositions = Mapping[str, frozenset[str]]
+type VariantDriver = Callable[[Path, list[str], FixedPositions], VariantShapes]
 
 
 def has_letter(value: str) -> bool:

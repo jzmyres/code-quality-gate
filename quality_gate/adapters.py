@@ -262,9 +262,20 @@ LANGUAGE_DRIVERS = MappingProxyType({
         definitions=_elisp_definitions,
         outgoing_edges=_elisp_outgoing_edges,
         environment_reads=_elisp_environment_reads,
-        variant_shapes=partial(
-            elisp_lang.measure_variant_shapes, fixed=variant_dispatch.FIXED_POSITIONS[languages.LISP],
-        ),
+        variant_shapes=elisp_lang.measure_variant_shapes,
+        fixed_positions={
+            "arg0": frozenset({
+                "require", "featurep", "provide", "executable-find", "call-process", "process-file",
+            }),
+            "arg1": frozenset({"declare-function"}),
+            "arg2": frozenset({"start-process", "start-file-process", "call-process-region"}),
+            "data": frozenset({"message", "error", "user-error", "format", "warn"}),
+            "signal-data": frozenset({"signal"}),
+            "keywords": frozenset({"make-process", "make-network-process", "start-process"}),
+            "argv": frozenset({"make-process"}),
+            "columns": frozenset({"tabulated-list-format"}),
+            "sort-key": frozenset({"tabulated-list-sort-key"}),
+        },
         lint=elisp_lint.measure,
         suite=test_results.SuiteDriver(
             keys=("suite", "load_path", "budget_seconds"),
@@ -307,10 +318,13 @@ LANGUAGE_DRIVERS = MappingProxyType({
         env_surface=shell_lang.measure_env_surface,
         outgoing_edges=_shell_outgoing_edges,
         environment_reads=_shell_environment_reads,
-        variant_shapes=partial(
-            shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER,
-            fixed=variant_dispatch.FIXED_POSITIONS[languages.BASH],
-        ),
+        variant_shapes=partial(shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER),
+        fixed_positions={
+            "source-file": frozenset({"source", "."}),
+            "message": frozenset({"echo", "printf", "logger"}),
+            "command": frozenset({"command", "exec"}),
+        },
+        table_scope=languages.TableScope.SOURCED,
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
         suppressions=None,
@@ -326,9 +340,14 @@ LANGUAGE_DRIVERS = MappingProxyType({
         definitions=_python_definitions,
         outgoing_edges=_python_outgoing_edges,
         environment_reads=_python_environment_reads,
-        variant_shapes=partial(
-            python_lang.measure_variant_shapes, fixed=variant_dispatch.FIXED_POSITIONS[languages.PYTHON],
-        ),
+        variant_shapes=python_lang.measure_variant_shapes,
+        fixed_positions={
+            "message": frozenset({"print", "builtins.print"}),
+            "logging": frozenset({
+                "debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log",
+            }),
+            "logger": frozenset({"logging.getLogger", "logging.Logger", "logging.LoggerAdapter"}),
+        },
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=test_results.SuiteDriver(
             keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage", "test_classes"),

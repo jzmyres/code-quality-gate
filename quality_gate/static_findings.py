@@ -22,6 +22,9 @@ from .policy import BaselineEntry, GateError
 from .ratchet import Finding, Location
 
 
+DIAGNOSTIC_CODE_FIELD = "code"
+
+
 type FindingIdentity = str | int | float | None | Sequence[FindingIdentity] | ReportFields
 
 
