@@ -18,7 +18,6 @@ from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, TARGET_FIELD, CheckResult
 from .runner import remaining_budget
-from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -79,7 +78,7 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
     )
     start, _, languages = source_selection(context)
     source = Source(
-        context.root, parse_shell, remaining_budget, 30, context.config.python_import_roots,
+        context.root, remaining_budget, 30, context.config.python_import_roots,
     )
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}

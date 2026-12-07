@@ -93,8 +93,6 @@ from .policy import (
     string_list,
 )
 from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budget
-from .json_input import JsonObject
-from .shell_syntax import GRAPH_SHELL_PARSER
 
 
 @dataclass(frozen=True)
@@ -381,8 +379,7 @@ class UnresolvedReference:
 
 @dataclass(frozen=True, kw_only=True)
 class _DependencyInputs:
-    """Describe the source languages, parser and Python lookup roots for graph extraction."""
-    parse_shell: Callable[[bytes, str], JsonObject] = GRAPH_SHELL_PARSER
+    """Supply the Python lookup roots for graph extraction."""
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
 
@@ -579,9 +576,7 @@ def _dependencies(
         evidence.reader_refusals = execution.partial.reader_refusals
     resolved_root = root.resolve()
     paths = {str(resolved_root / module): module for module in modules}
-    graph = GraphSource(
-        root, modules, paths, evidence, selection.parse_shell, execution.evidence_dir, execution.budget
-    )
+    graph = GraphSource(root, modules, paths, evidence, execution.evidence_dir, execution.budget)
     edges = _measure_edges(graph, partition_languages(sources), execution.driver_for)
     return Extraction(modules, edges, evidence)
 

@@ -26,9 +26,7 @@ from .files import TOML as TOML
 from .files import YAML as YAML
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
-from .json_input import JsonObject
 from .runner import remaining_budget
-from .shell_syntax import ShellFields, parse_shell
 
 
 @dataclass(frozen=True)
@@ -113,14 +111,10 @@ def elisp_exempt_lines(
     }
 
 
-type ShellCommentParser = Callable[[bytes, str, ShellFields], JsonObject]
-
-
 @dataclass(frozen=True)
 class CommentSource:
     """Give language readers their repository root, subprocess settings and remaining budget."""
     root: Path
-    parse_shell: ShellCommentParser
     remaining_budget: Callable[[float], float]
     budget: int
 
@@ -480,7 +474,7 @@ def _run_comments(context: AdapterContext) -> CheckResult:
     )
     start, selected, languages = source_selection(context)
     findings, errors = _measure(
-        CommentSource(context.root, parse_shell, remaining_budget, 30),
+        CommentSource(context.root, remaining_budget, 30),
         selected, languages, driver_for=driver_for,
     )
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}

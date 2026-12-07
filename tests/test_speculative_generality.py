@@ -440,7 +440,7 @@ class PythonGeneralityIndexTests(unittest.TestCase):
     def setUp(self) -> None:
         self.path = "sample.py"
         self.index = python_lang._GeneralityPython(
-            generality.Source(GATE, mock.Mock(), lambda budget: budget, 30, (), generality.Policy())
+            generality.Source(GATE, lambda budget: budget, 30, (), generality.Policy())
         )
         self.tree = ast.parse("""
 from typing import Protocol
@@ -572,7 +572,7 @@ def outer():
 class ElispGeneralityReaderTests(unittest.TestCase):
     def test_reader_errors_name_every_requested_file(self) -> None:
         source = generality.Source(
-            GATE, mock.Mock(), lambda budget: budget, 30, (),
+            GATE, lambda budget: budget, 30, (),
             generality.Policy(settings_files=("settings",)),
         )
         paths = ["sample.el"]

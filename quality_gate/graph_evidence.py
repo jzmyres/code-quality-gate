@@ -7,7 +7,6 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Final, NotRequired, TypedDict
 
-from .json_input import JsonObject
 from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, GateError, RawTable
 
 
@@ -168,7 +167,6 @@ class GraphSource:
     modules: list[str]
     paths: dict[str, str]
     evidence: DependencyEvidence
-    parse_shell: Callable[[bytes, str], JsonObject] | None
     evidence_dir: Path | None
     budget: int
 

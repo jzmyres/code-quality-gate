@@ -25,7 +25,6 @@ from .policy import (
     validate_exact_path,
 )
 from .runner import remaining_budget
-from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -203,7 +202,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, Policy)
     languages = source_languages(context.root, selected, context.config, context.classes)
     source = Source(
-        context.root, parse_shell, remaining_budget, 30, context.config.python_import_roots, spec,
+        context.root, remaining_budget, 30, context.config.python_import_roots, spec,
     )
     result = _measure(source, languages, driver_for=driver_for)
     return static_findings.source_occurrences(

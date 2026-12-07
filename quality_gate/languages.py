@@ -141,7 +141,7 @@ class EnvironmentFinding:
 
 
 type EnvironmentDriver = Callable[
-    [Path, list[str], comments.ShellCommentParser], tuple[list[EnvironmentFinding], list[str]],
+    [Path, list[str]], tuple[list[EnvironmentFinding], list[str]],
 ]
 
 

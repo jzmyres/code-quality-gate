@@ -13,7 +13,7 @@ from pathlib import Path
 from types import NoneType
 
 from . import comments, compat_shims, crap, speculative_generality
-from . import swallowed_errors
+from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
 from .graph_evidence import FunctionEvidence, FunctionSite
@@ -53,11 +53,9 @@ def _shell_comment_nodes[Value](tree: dict[str, Value]) -> Iterator[dict[str, Va
             pending.extend(reversed(node.values()))
 
 
-def _shell_findings(
-    source: Path, path: str, parse_shell: comments.ShellCommentParser,
-) -> list[Finding]:
+def _shell_findings(source: Path, path: str) -> list[Finding]:
     content = source.read_bytes()
-    tree = parse_shell(content, path, _shell_comment_fields)
+    tree = shell_syntax.parse_shell(content, path, _shell_comment_fields)
     findings = []
     for node in _shell_comment_nodes(tree):
         fields = _ShellFields(path, content)
@@ -69,7 +67,7 @@ def _shell_findings(
 
 
 def _read_comments(context: comments.CommentSource, source: Path, path: str) -> list[Finding]:
-    findings = _shell_findings(source, path, context.parse_shell)
+    findings = _shell_findings(source, path)
     if context.remaining_budget(float("inf")) <= 0:
         raise ValueError("shfmt deadline exceeded")
     return findings
@@ -752,16 +750,14 @@ def _shell_environment(fields: _ShellFields, tree: JsonObject) -> _ShellEnvironm
     return environment
 
 
-def measure_env_surface(
-    root: Path, files: list[str], parse_shell: comments.ShellCommentParser,
-) -> tuple[list[EnvironmentFinding], list[str]]:
+def measure_env_surface(root: Path, files: list[str]) -> tuple[list[EnvironmentFinding], list[str]]:
     """Extract static and computed environment accesses from parsed shell source."""
     findings, inferred, errors = [], [], []
     assigned: set[str] = set()
     for path in files:
         try:
             content = (root / path).read_bytes()
-            tree = parse_shell(content, path, lambda _node: {})
+            tree = shell_syntax.parse_shell(content, path, lambda _node: {})
             environment = _shell_environment(_ShellFields(path, content), tree)
         except (OSError, ValueError) as error:
             errors.append(f"cannot read {path}: {str(error).removeprefix(f'{path}: ')}")
@@ -812,7 +808,7 @@ def _shell_graph_call(
 
 def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
     """Resolve shell file dependencies or return the evidence that prevented a static target."""
-    scripts = read_shell(graph.root, sources, graph.parse_shell)
+    scripts = read_shell(graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER)
     functions = graph.evidence.functions.setdefault(BASH, FunctionEvidence())
     for source, line, call in shell_dependencies(scripts, functions=functions):
         path = call.path
@@ -865,7 +861,7 @@ def _read_swallowed(
     context: comments.CommentSource, source: Path, path: str,
 ) -> list[swallowed_errors.Finding]:
     content = source.read_bytes()
-    tree = context.parse_shell(content, path, lambda _node: {})
+    tree = shell_syntax.parse_shell(content, path, lambda _node: {})
     rows = list(_shell_swallowed_rows(_ShellFields(path, content), tree))
     if context.remaining_budget(float("inf")) <= 0:
         raise ValueError("shfmt deadline exceeded")
@@ -928,7 +924,7 @@ def _shell_shim_rows(
     context: compat_shims.Source, source: Path, path: str,
 ) -> list[tuple[str, compat_shims.Finding | None, bool]]:
     content = source.read_bytes()
-    tree = context.parse_shell(content, path, lambda _node: {})
+    tree = shell_syntax.parse_shell(content, path, lambda _node: {})
     fields = _ShellFields(path, content)
     rows: list[tuple[str, compat_shims.Finding | None, bool]] = []
     for node, kind in _shell_nodes(tree, fields):

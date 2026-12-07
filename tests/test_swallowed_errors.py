@@ -4,7 +4,7 @@ from unittest import mock
 from support import report_rows, report_text, report_value
 from support import BASE_CONFIG, FixtureCase, baseline_text, output
 
-from quality_gate import comments, elisp_lang, python_lang, shell_lang
+from quality_gate import comments, elisp_lang, python_lang, shell_lang, shell_syntax
 
 __all__ = ()
 
@@ -159,15 +159,18 @@ reason = "The legacy file intentionally ignores errors"
         path = "sample.sh"
         self.add_file(path, "work || true\n")
         parse = mock.Mock(return_value={})
-        context = comments.CommentSource(self.repo, parse, lambda _: 0, 30)
-        with mock.patch.object(shell_lang, "_shell_swallowed_rows", return_value=()):
+        context = comments.CommentSource(self.repo, lambda _: 0, 30)
+        with (
+            mock.patch.object(shell_syntax, "parse_shell", parse),
+            mock.patch.object(shell_lang, "_shell_swallowed_rows", return_value=()),
+        ):
             with self.assertRaisesRegex(ValueError, "shfmt deadline exceeded"):
                 shell_lang._read_swallowed(context, self.repo / path, path)
         self.assertEqual(parse.call_args.args[:2], (b"work || true\n", path))
 
     def test_elisp_reader_preserves_batch_errors(self) -> None:
         paths = ["sample.el", "second.el"]
-        context = comments.CommentSource(self.repo, mock.Mock(), lambda budget: budget, 30)
+        context = comments.CommentSource(self.repo, lambda budget: budget, 30)
         with mock.patch.object(elisp_lang, "_form_batch", return_value=b"[]"):
             findings, errors = elisp_lang.measure_swallowed_errors(context, paths)
         self.assertEqual(findings, [])

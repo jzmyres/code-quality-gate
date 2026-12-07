@@ -66,7 +66,7 @@ class LanguageRegistryTests(unittest.TestCase):
         shell = replace(self.drivers["bash"], comments=None)
         with mock.patch.dict(self.drivers, {"bash": shell}):
             rows, refusals = comments._measure(
-                comments.CommentSource(Path("."), mock.Mock(), runner.remaining_budget, 30),
+                comments.CommentSource(Path("."), runner.remaining_budget, 30),
                 ["sample.sh"], {"sample.sh": "bash"},
                 driver_for=partial(language_measurement, self.drivers, "comments"),
             )

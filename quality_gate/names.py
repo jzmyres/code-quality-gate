@@ -20,7 +20,6 @@ from .files import MeasurementUnavailableError, partition_languages, source_lang
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement_payload, ratchet_error
 from .policy import GateError, NamesPolicy, ParsedSpec, RawTable
 from .runner import remaining_budget
-from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -151,7 +150,7 @@ def _run_names(context: AdapterContext) -> CheckResult:
     )
     return _run(
         context,
-        source=comments.CommentSource(context.root, parse_shell, remaining_budget, 30),
+        source=comments.CommentSource(context.root, remaining_budget, 30),
         driver_for=driver_for,
     )
 

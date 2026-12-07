@@ -75,7 +75,7 @@ from .policy import ParsedSpec as ParsedSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState
 from .runner import COMPLETED, RunLimits, run, temporary_directory
-from .shell_syntax import GRAPH_SHELL_PARSER, parse_shell
+from .shell_syntax import GRAPH_SHELL_PARSER
 
 _adapter_names = adapter_core.adapter_names
 _evaluate = adapter_core.evaluate
@@ -224,7 +224,7 @@ def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, 
 
 
 def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
-    return _environment_occurrences(shell_lang.measure_env_surface(root, [path], parse_shell=parse_shell))
+    return _environment_occurrences(shell_lang.measure_env_surface(root, [path]))
 
 
 def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndexes[python_lang.ShapeFunction]:

@@ -13,7 +13,7 @@ from support import (
     BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object, report_rows, report_text,
 )
 
-from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax
+from quality_gate import adapters, comments, languages, runner, shell_lang
 from quality_gate import files as inventory
 from quality_gate import ratchet
 from quality_gate.adapters import load_config
@@ -108,7 +108,7 @@ enforcement = "enforced"
         self.add_file("sample.el", "(message \"ok\")\n")
         with mock.patch.dict(os.environ, PATH=str(self.base)):
             rows, errors = comments._measure(
-                comments.CommentSource(self.repo, shell_syntax.parse_shell, runner.remaining_budget, 30),
+                comments.CommentSource(self.repo, runner.remaining_budget, 30),
                 ["sample.el"], {"sample.el": "lisp"},
                 driver_for=languages.driver_lookup(
                     adapters.language_drivers(), "comments", lambda record: record.comments,
@@ -657,7 +657,7 @@ reason = "Unmeasured configuration"
 
     def test_config_comment_drivers_report_decode_errors_with_paths(self) -> None:
         source = comments.CommentSource(
-            self.repo, shell_syntax.parse_shell, runner.remaining_budget, 30,
+            self.repo, runner.remaining_budget, 30,
         )
         for path, measure in (("rules.mk", comments.measure_make), ("settings.toml", comments.measure_toml)):
             with self.subTest(path=path):
@@ -680,7 +680,7 @@ reason = "Unmeasured configuration"
             for path in files
         }
         findings, errors = comments._measure(
-            comments.CommentSource(GATE, shell_syntax.parse_shell, runner.remaining_budget, 30),
+            comments.CommentSource(GATE, runner.remaining_budget, 30),
             files,
             classified,
             driver_for=languages.driver_lookup(

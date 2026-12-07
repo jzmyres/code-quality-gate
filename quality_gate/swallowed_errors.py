@@ -18,7 +18,6 @@ from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
 from .runner import remaining_budget
-from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -73,7 +72,7 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
         language_measurement, context.language_drivers, ADAPTER.name,
     )
     start, _, languages = source_selection(context)
-    source = CommentSource(context.root, parse_shell, remaining_budget, 30)
+    source = CommentSource(context.root, remaining_budget, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
     result = static_findings.source_occurrences(

@@ -550,9 +550,8 @@ def local(argv):
         broken_tree = shell_syntax.GRAPH_SHELL_PARSER(content, broken)
         statement = report_rows(broken_tree, "Stmts")[0]
         report_rows(statement, "Cmd", "Args")[0]["Naked"] = "false"
-        rows, errors = shell_lang.measure_env_surface(
-            self.repo, [broken, valid], parse_shell=mock.Mock(side_effect=[broken_tree, valid_tree]),
-        )
+        with mock.patch.object(shell_syntax, "parse_shell", side_effect=[broken_tree, valid_tree]):
+            rows, errors = shell_lang.measure_env_surface(self.repo, [broken, valid])
         self.assertEqual(rows, [EnvironmentFinding("EXPORTED", valid, 1, "write")])
         self.assertEqual(errors, ["cannot read broken.sh: shfmt JSON field Naked must be bool"])
 

@@ -1142,17 +1142,21 @@ sh
         for target in targets:
             self.add_file(target, "")
 
+        graph_parser = shell_syntax.GRAPH_SHELL_PARSER
+
         def parse(content: bytes, filename: str) -> JsonObject:
-            tree = shell_syntax.GRAPH_SHELL_PARSER(content, filename)
+            tree = graph_parser(content, filename)
             if filename == source and edit_tree is not None:
                 edit_tree(tree)
             return tree
 
-        with mock.patch.dict(os.environ, self.default_tool_env()):
+        with (
+            mock.patch.dict(os.environ, self.default_tool_env()),
+            mock.patch.object(shell_syntax, "GRAPH_SHELL_PARSER", side_effect=parse),
+        ):
             return module_graph._dependencies(
                 self.repo,
                 dict.fromkeys((source, *targets), "bash"),
-                selection=module_graph._DependencyInputs(parse_shell=parse),
                 execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
             ).report()
 

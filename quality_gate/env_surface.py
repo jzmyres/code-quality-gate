@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, TypeGuard
@@ -19,15 +19,13 @@ from .adapter_core import (
     adapter_selection,
     language_measurement,
 )
-from .comments import ShellCommentParser
 from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
 from .gate_result import CheckResult
-from .languages import EnvironmentFinding
+from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, config_error, describe, string
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
-from .shell_syntax import parse_shell
 
 KEY_FIELD: Final = "key"
 
@@ -594,16 +592,11 @@ def _measure_environment(
         return [], [str(error).replace("cannot read shebang of ", "cannot read ", 1)]
     shell = [path for path, language in sources.items() if language == "bash"]
     other = [path for path, language in sources.items() if language != "bash"]
-    shell_driver: _EnvironmentDriver = language_measurement(
+    shell_driver: EnvironmentDriver = language_measurement(
         context.language_drivers, ADAPTER.name, "bash",
     )
-    rows = shell_driver(context.root, shell, parse_shell)
+    rows = shell_driver(context.root, shell)
     return measure(context.root, other, shell=rows)
-
-
-type _EnvironmentDriver = Callable[
-    [Path, list[str], ShellCommentParser], tuple[list[EnvironmentFinding], list[str]],
-]
 
 
 ADAPTER = AdapterDescriptor(

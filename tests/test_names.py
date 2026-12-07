@@ -5,7 +5,7 @@ import subprocess
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
 
-from quality_gate import adapters, languages, shell_syntax
+from quality_gate import adapters, languages
 
 __all__ = ()
 
@@ -152,7 +152,7 @@ class NamesTests(FixtureCase):
         path = self.add_file("encoded.py", b"# coding: latin-1\ncaf\xe9 = 1\n")
         broken = self.add_file("broken.py", "def invalid(:\n")
         source = comments.CommentSource(
-            self.repo, shell_syntax.parse_shell, runner.remaining_budget, 30,
+            self.repo, runner.remaining_budget, 30,
         )
 
         expected = [names.Binding("encoded.py", 2, "caf\u00e9")]
@@ -170,7 +170,7 @@ class NamesTests(FixtureCase):
         path = self.add_file("sample.el", "(defun sample-build\n    (values) values)\n")
         broken = self.add_file("broken.el", ")\n")
         source = comments.CommentSource(
-            self.repo, shell_syntax.parse_shell, runner.remaining_budget, 30,
+            self.repo, runner.remaining_budget, 30,
         )
 
         expected = [

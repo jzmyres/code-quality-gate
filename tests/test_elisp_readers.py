@@ -11,11 +11,9 @@ from quality_gate import variant_dispatch
 from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource
-from quality_gate.json_input import JsonObject
 from quality_gate.languages import LISP, NativeFunction, ShapeSources
 from quality_gate.lint import LintSpec
 from quality_gate.runner import read_child
-from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
 
@@ -53,11 +51,11 @@ class BindingReaderTests(FixtureCase):
         self.add_file(path, BINDINGS)
         files = [path]
         source = speculative_generality.Source(
-            self.repo, self.unused_shell_parser, float, 30, (), speculative_generality.Policy(),
+            self.repo, float, 30, (), speculative_generality.Policy(),
         )
-        shims = compat_shims.Source(self.repo, self.unused_shell_parser, float, 30, ())
+        shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()
-        graph = GraphSource(self.repo, files, {path: path}, DependencyEvidence(), None, None, 30)
+        graph = GraphSource(self.repo, files, {path: path}, DependencyEvidence(), None, 30)
 
         error_readers: dict[str, Callable[[], object]] = {
             "comments": lambda: elisp_lang.measure_comments(source, files)[1],
@@ -100,9 +98,3 @@ class BindingReaderTests(FixtureCase):
         command = elisp_crap._command(self.repo, files, report, DEFAULT_RULES)
         read_child(command, cwd=self.repo, budget=30)
         return elisp_crap._read_result(report, files)[1]
-
-    @staticmethod
-    def unused_shell_parser(
-        _source: bytes, _path: str, _validate: ShellFields,
-    ) -> JsonObject:
-        raise AssertionError("an Emacs Lisp reader called the shell parser")
