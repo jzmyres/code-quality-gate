@@ -110,7 +110,7 @@ requires = "lisp-tests"
         with self.assertRaisesRegex(ConfigError, r"checks\.crap\.thresold: unknown key"):
             load_config(self.repo)
 
-    def test_retired_crap_adapters_name_the_required_policy_form(self) -> None:
+    def test_retired_crap_adapters_report_an_unknown_adapter(self) -> None:
         from quality_gate.adapters import load_config
         from quality_gate.policy import ConfigError
 
@@ -118,12 +118,14 @@ requires = "lisp-tests"
             with self.subTest(adapter=adapter):
                 old_check = CRAP_CHECK.replace('adapter = "crap"', f'adapter = "{adapter}"')
                 self.write_config(BASE_CONFIG + old_check)
-                with self.assertRaisesRegex(
-                    ConfigError,
-                    r'checks\.crap\.adapter: expected adapter = "crap" with one language sub-table'
-                    r' \(checks\.crap\.python, checks\.crap\.lisp or checks\.crap\.bash\)',
-                ):
+                with self.assertRaises(ConfigError) as error:
                     load_config(self.repo)
+                message = str(error.exception)
+                self.assertNotIn("sub-table", message)
+                self.assertRegex(
+                    message,
+                    rf"checks\.crap\.adapter: expected one of .*\bcrap\b.*, got str {adapter!r}$",
+                )
 
 
 class CrapTests(unittest.TestCase):

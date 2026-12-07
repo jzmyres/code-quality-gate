@@ -93,16 +93,18 @@ requires = "legacy-tests"
                 ):
                     adapters.load_config(self.repo)
 
-    def test_retired_suite_adapters_name_the_required_policy_form(self) -> None:
-        """Refuse the old adapter names with the syntax for configuring a runner."""
+    def test_retired_suite_adapters_report_an_unknown_adapter(self) -> None:
+        """Report retired runner names with the standard unknown-adapter error."""
         config = tests_config()
         for adapter in ("python_tests", "elisp_tests"):
             with self.subTest(adapter=adapter):
                 old_policy = config.replace('adapter = "tests"', f'adapter = "{adapter}"')
                 self.write_config(old_policy.replace("[checks.tests.python]\n", ""))
-                with self.assertRaisesRegex(
-                    policy.ConfigError,
-                    r'checks\.tests\.adapter: expected adapter = "tests" with one runner sub-table'
-                    r' \(checks\.tests\.python or checks\.tests\.lisp\)',
-                ):
+                with self.assertRaises(policy.ConfigError) as error:
                     adapters.load_config(self.repo)
+                message = str(error.exception)
+                self.assertNotIn("sub-table", message)
+                self.assertRegex(
+                    message,
+                    rf"checks\.tests\.adapter: expected one of .*\btests\b.*, got str {adapter!r}$",
+                )

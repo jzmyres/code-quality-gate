@@ -1184,15 +1184,6 @@ def _validate_requires(
         raise ConfigError(f"{path}: {key}: {mismatch}")
 
 
-_RETIRED_ADAPTERS = dict.fromkeys(
-    ("python_tests", "elisp_tests"),
-    'adapter = "tests" with one runner sub-table ({check}.python or {check}.lisp)',
-) | dict.fromkeys(
-    ("python_crap", "elisp_crap", "shell_crap"),
-    'adapter = "crap" with one language sub-table ({check}.python, {check}.lisp or {check}.bash)',
-)
-
-
 def _check_header(
     raw: dict[str, object], path: Path, full_key: str, adapters: Mapping[str, PolicyAdapter],
 ) -> tuple[PolicyAdapter, int, str]:
@@ -1203,7 +1194,7 @@ def _check_header(
         raise config_error(
             path,
             f"{full_key}.adapter",
-            _RETIRED_ADAPTERS.get(adapter, f"one of {names}").format(check=full_key),
+            f"one of {names}",
             describe(adapter),
         )
     tier = integer(
