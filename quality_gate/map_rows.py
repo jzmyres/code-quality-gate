@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from fractions import Fraction
 from itertools import chain
 from typing import Literal, NamedTuple, TypedDict
@@ -701,8 +701,8 @@ def _board(module: _Data, layers: dict[str, list[str]], unmeasured: dict[str, st
             for name in LAYER_ORDER
         ),
         unchecked_layers=frozenset(name for name, checks in layers.items() if not checks),
-        at=_measured_count(_integer_or_none(headroom.get(_AT)), unmeasured.get(_AT)),
-        near=_measured_count(_integer_or_none(headroom.get(_NEAR)), unmeasured.get(_NEAR)),
+        at=_integer_or_none(headroom.get(_AT)),
+        near=_integer_or_none(headroom.get(_NEAR)),
         untested=_measured_count(_integer_or_none(headroom.get(_UNTESTED)), unmeasured.get(_UNTESTED)),
         unmeasured=unmeasured,
     )
@@ -715,10 +715,12 @@ def _rank_number(value: int | None) -> int:
 def _rank_key(name: str, board: _Board) -> tuple[int | Fraction | str, ...]:
     share = Fraction(_rank_number(board.public), max(board.functions, 1))
     reach = _rank_number(board.uses) + _rank_number(board.used_by)
+    at = _measured_count(board.at, board.unmeasured.get(_AT))
+    near = _measured_count(board.near, board.unmeasured.get(_NEAR))
     return (
         *(-_rank_number(count) for count in board.problems), -share, -reach,
-        -_rank_number(board.lines), -_rank_number(board.at), -_rank_number(board.untested),
-        -_rank_number(board.near), name,
+        -_rank_number(board.lines), -_rank_number(at), -_rank_number(board.untested),
+        -_rank_number(near), name,
     )
 
 
@@ -1151,39 +1153,60 @@ def _total(values: list[int | None]) -> int | None:
     return sum(known) if len(known) == len(values) else None
 
 
-def _layer_debt(totals: _Data, checks: list[str] | None, omissions: dict[str, str]) -> int | None:
-    if not checks or _first_omission(omissions, checks) is not None:
-        return None
-    kinds = (_BLOCKING, _BASELINED)
-    return _total([totals.get(check).get(kind).integer() for check in checks for kind in kinds])
+def _layer_debt(totals: _Data, checks: list[str], omissions: dict[str, str]) -> str:
+    counts = [
+        None if check in omissions else _total([totals.get(check).get(kind).integer()
+                                                for kind in (_BLOCKING, _BASELINED)])
+        for check in checks
+    ]
+    return _debt_count(_known_total(counts), counts.count(None))
 
 
-def _known_total(values: list[int | None]) -> int | None:
+def _known_total(values: Iterable[int | None]) -> int | None:
     known = [value for value in values if value is not None]
     return sum(known) if known else None
 
 
-def _debt_count(value: int | None) -> str:
-    return _DASH if value is None else str(value)
+def _debt_count(value: int | None, unmeasured: int) -> str:
+    if value is None:
+        return _DASH
+    if unmeasured:
+        return f"at least {value} ({unmeasured} not measured)"
+    return str(value)
 
 
-def _headroom_texts(boards: list[_Board], omissions: dict[str, str]) -> list[str]:
-    omission = _first_omission(omissions, omissions)
-    at = _measured_count(_total([board.at for board in boards]), omission)
-    near = _measured_count(_total([board.near for board in boards]), omission)
+def _headroom_texts(
+    boards: list[_Board], omissions: Collection[str], *, has_measured_checks: bool = True,
+    untested_files: Sequence[int | None] = (),
+) -> list[str]:
+    at = near = None
+    if has_measured_checks:
+        at = _total([board.at for board in boards])
+        near = _total([board.near for board in boards])
+    untested = _known_total(untested_files or [board.untested for board in boards])
     return [
-        f"{_debt_count(at)} at a limit",
-        f"{_debt_count(near)} near a limit",
-        f"{_debt_count(_known_total([board.untested for board in boards]))} untested functions",
+        f"{_debt_count(at, len(omissions))} at a limit",
+        f"{_debt_count(near, len(omissions))} near a limit",
+        f"{_debt_count(untested, untested_files.count(None))} untested functions",
     ]
 
 
 def _problem_texts(snapshot: _Data, members: dict[str, list[str]], omissions: dict[str, str]) -> list[str]:
     totals = snapshot.get(_FINDING_TOTALS)
     return [
-        f"{name} {_debt_count(_layer_debt(totals, members.get(name), omissions))}"
+        f"{name} {_layer_debt(totals, members.get(name, []), omissions)}"
         for name in LAYER_ORDER
     ]
+
+
+def _status_limits(view: _View, snapshot: _Data, checks: list[str], omissions: dict[str, str]) -> None:
+    boards = _module_boards(snapshot)
+    files = chain.from_iterable(module.get("files").items() for module, _ in boards)
+    untested = [_integer_or_none(file.get("headroom").get(_UNTESTED)) for file in files]
+    _status_line(view, "Limits", *_headroom_texts(
+        [board for _, board in boards], omissions,
+        has_measured_checks=len(checks) > len(omissions), untested_files=untested,
+    ))
 
 
 def _status(view: _View, snapshot: _Data) -> None:
@@ -1200,8 +1223,7 @@ def _status(view: _View, snapshot: _Data) -> None:
         _status_line(view, "Not measured", summary)
     _status_line(view, "Checks by layer", *_layer_check_texts(states, members))
     _status_line(view, "Problems by layer", *_problem_texts(snapshot, members, omissions))
-    boards = [board for _, board in _module_boards(snapshot)]
-    _status_line(view, "Limits", *_headroom_texts(boards, omissions))
+    _status_limits(view, snapshot, checks, omissions)
     _status_line(view, "Meaning", "a pass means no measured violation; it does not prove the design is good")
     glossary = view.row(("name", "How to read this map"))
     for _, label, meaning in _GLOSSARY:

@@ -160,6 +160,49 @@ def located_span(path: str) -> list[dict[str, object]]:
 
 
 class MapRowTests(TestCase):
+    def test_partly_measured_counts_say_at_least(self) -> None:
+        snapshot: JsonObject = {
+            "layers": [{"name": "detail", "checks": ["measured", "skipped"]}],
+            "check_states": {"measured": {"state": "fail"}, "skipped": {"state": "skipped"}},
+            "finding_totals": {"measured": {"blocking": 2, "baselined": 1}},
+            "modules": [{
+                "name": "pkg",
+                "headroom": {"at": 2, "near": 1, "untested": 3},
+                "files": [{"path": "pkg/a.py", "headroom": {"untested": 3}},
+                          {"path": "pkg/b.py", "headroom": {"untested": {"status": "not measured"}}}],
+            }],
+        }
+        status, *_ = build_map_rows(snapshot)
+        columns = [report_strings(row, "columns") for row in report_rows(status, "children")]
+        by_label = {row[0]: row[1:] for row in columns}
+        with self.subTest(row="Problems by layer"):
+            self.assertIn("detail at least 3 (1 not measured)", by_label["Problems by layer"])
+        with self.subTest(row="Limits"):
+            self.assertEqual(by_label["Limits"], [
+                "at least 2 (1 not measured) at a limit",
+                "at least 1 (1 not measured) near a limit",
+                "at least 3 (1 not measured) untested functions",
+            ])
+
+    def test_limits_count_the_same_omissions_as_the_module_board(self) -> None:
+        for check in ("inventory", "hygiene"):
+            with self.subTest(check=check):
+                snapshot: JsonObject = {
+                    "check_states": {"measured": {"state": "pass"}, check: {"state": "skipped"}},
+                    "modules": [{"name": "pkg", "headroom": {"at": 2, "near": 1}}],
+                }
+                status, modules, *_ = build_map_rows(snapshot)
+                board, = report_rows(modules, "children")
+                for column in ("at", "near"):
+                    self.assertIsNone(report_value(board, "cells", column, "value"))
+                    self.assertEqual(report_text(board, "cells", column, "reason"), f"{check}: skipped")
+                status_columns = [report_strings(row, "columns") for row in report_rows(status, "children")]
+                limits = next(columns for columns in status_columns if columns[0] == "Limits")
+                self.assertEqual(limits[1:3], [
+                    "at least 2 (1 not measured) at a limit",
+                    "at least 1 (1 not measured) near a limit",
+                ])
+
     def test_map_status_reads_as_sentences(self) -> None:
         snapshot: JsonObject = {
             "repository": "example", "revision": "123456789abcdef", "dirty": True,
@@ -801,6 +844,9 @@ class RepoMapTests(FixtureCase):
         modules["pkg"]["findings"] = {"crap": blocking("crap", 10)}
         modules["tests"]["headroom"] = {"at": 0, "near": 0, "untested": 0}
         modules["pkg"]["headroom"] = {"at": 10, "near": 0, "untested": 0}
+        for module in modules.values():
+            for file in report_rows(module, "files"):
+                report_object(file, "headroom")["untested"] = 0
         snapshot["layers"] = [
             {"name": name, "checks": checks, "debt": 0}
             for name, checks in (("elimination", []), ("architecture", ["arch"]), ("interface", []),
@@ -896,9 +942,7 @@ def default():
         rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
         self.assertIn("elimination –", report_strings(rows["Problems by layer"], "columns"))
         untested = report_strings(rows["Limits"], "columns")[-1]
-        count, label = untested.split(maxsplit=1)
-        self.assertEqual(label, "untested functions")
-        self.assertGreaterEqual(int(count), 1)
+        self.assertRegex(untested, r"^at least [1-9]\d* \([1-9]\d* not measured\) untested functions$")
 
     def test_map_status_names_the_repository(self) -> None:
         path, snapshot = self.outline_snapshot("--only", "tree")
@@ -922,7 +966,10 @@ run = ["true"]
         rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
         problems = report_strings(rows["Problems by layer"], "columns")
         self.assertEqual(problems[1:], [f"{name} –" for name in LAYER_ORDER])
-        self.assertEqual(report_strings(rows["Limits"], "columns")[1:3], ["– at a limit", "– near a limit"])
+        self.assertEqual(report_strings(rows["Limits"], "columns")[1:3], [
+            "at least 0 (6 not measured) at a limit",
+            "at least 0 (6 not measured) near a limit",
+        ])
         self.assertIn("architecture 0 of 2 passed, 2 not measured",
                       report_strings(rows["Checks by layer"], "columns"))
         self.assertEqual(list(rows), ["Repository", "Result", "Next", "Not measured", "Checks by layer",
