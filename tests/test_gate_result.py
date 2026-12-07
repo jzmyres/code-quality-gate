@@ -377,7 +377,7 @@ class GateVersionTests(unittest.TestCase):
         child = runner.RunResult(("git",), "completed", 128, stderr=b"fatal: broken gate HEAD")
         with mock.patch.object(files, "run", return_value=child):
             with self.assertRaisesRegex(files.GitInspectionError, "fatal: broken gate HEAD"):
-                gate_result.gate_version()
+                gate_result._gate_version()
 
 
 class CheckedGitTests(unittest.TestCase):

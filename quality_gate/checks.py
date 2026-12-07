@@ -1147,13 +1147,8 @@ def _result_document(
     selection: _FinalizeSelection,
     prune: gate_result.PruneReport,
 ) -> gate_result.RunDocument:
-    identity = gate_result.consumer_identity(root)
-    document = gate_result.RunDocument(
-        schema=3,
-        gate_version=gate_result.gate_version(),
-        revision=identity["revision"],
-        dirty=identity["dirty"],
-        policy_sha256=config.policy_sha256,
+    document = gate_result.run_document(root, config.policy_sha256)
+    document.update(gate_result.RunDocument(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
         classes={
@@ -1163,7 +1158,7 @@ def _result_document(
         checks=[result.to_json() for result in evidence.results],
         obligations=[item.to_json() for item in evidence.obligations],
         prune=prune,
-    )
+    ))
     if selection.preflight is not None:
         document[_PREFLIGHT] = selection.preflight
     elif selection.selected is not None:

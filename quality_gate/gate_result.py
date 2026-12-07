@@ -1088,7 +1088,7 @@ def finish_test_result(
     return result
 
 
-def gate_version() -> str:
+def _gate_version() -> str:
     """Report the gate checkout's identity, including an indication of local changes."""
     root = Path(__file__).resolve().parent.parent
     if not os.path.lexists(root / ".git"):
@@ -1101,17 +1101,18 @@ def _consumer_head(root: Path) -> str | None:
     return head.stdout_text.strip() or None
 
 
-class _ConsumerIdentity(TypedDict):
-    """Represent the candidate revision and dirty state included in run reports."""
-    revision: str | None
-    dirty: bool | None
-
-
-def consumer_identity(root: Path) -> _ConsumerIdentity:
-    """Inspect Git to capture the candidate revision and working-tree status."""
+def run_document(root: Path, policy_sha256: str | None) -> RunDocument:
+    """Initialize a check or survey report with one sample of the consumer checkout."""
     revision = _consumer_head(root)
     status = run_git(root, ["status", "--porcelain"], "git status")
-    return {"revision": revision, "dirty": bool(status.stdout_text.strip())}
+    return RunDocument(
+        schema=3,
+        gate_version=_gate_version(),
+        repository=root.name,
+        revision=revision,
+        dirty=bool(status.stdout_text.strip()),
+        policy_sha256=policy_sha256,
+    )
 
 
 def _policy_sha256(path: Path) -> str | None:
@@ -1525,6 +1526,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     """Represent the versioned JSON payload emitted after checks or policy errors."""
     schema: int
     gate_version: str
+    repository: str
     revision: str | None
     dirty: bool | None
     policy_sha256: str | None
@@ -2546,8 +2548,8 @@ def _clone_groups(checks: list[_MapCheck]) -> list[_Record]:
 
 def _map_run_fields(document: JsonObject) -> _Record:
     scope = _map_text(document, "scope")
-    fields = ("revision", "dirty", "policy_sha256", "decision", "state", "base", "resolved_base",
-              "diff_base", "policy_diff_bases", "widening_reasons")
+    fields = ("repository", "revision", "dirty", "policy_sha256", "decision", "state", "base",
+              "resolved_base", "diff_base", "policy_diff_bases", "widening_reasons")
     run: _Record = {
         **{field: document.get(field) for field in fields},
         "result_scope": scope,

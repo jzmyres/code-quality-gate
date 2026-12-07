@@ -10,6 +10,7 @@ from .json_input import JsonObject, JsonValue, array, field, mapping
 from .policy import LAYER_ORDER
 
 _MISSING = "not measured"
+_NO_CHECK = "no check"
 _RANKED_SPAN = re.compile(r"(.+?):([0-9]+)(?:-[0-9]+)?(?:; |\Z)", re.DOTALL)
 
 _ACTIVE_LAYER = "active_layer"
@@ -55,6 +56,7 @@ _PASS = "pass"
 _PLAN = "plan"
 _POLICY_DIFF_BASES = "policy_diff_bases"
 _PUBLIC_DEFINITIONS = "public_definitions"
+_REPOSITORY = "repository"
 _RESOLVED_BASE = "resolved_base"
 _RESULT_SCOPE = "result_scope"
 _REVISION = "revision"
@@ -619,6 +621,7 @@ class _Board(NamedTuple):
     uses: int | None
     used_by: int | None
     problems: tuple[int | None, ...]
+    unchecked_layers: frozenset[str]
     at: int | None
     near: int | None
     untested: int | None
@@ -637,13 +640,13 @@ def _related_count(record: _Data) -> int | None:
     return None if record.unavailable() is not None else len(record.get(_MODULES).items())
 
 
-def _layer_problems(findings: _Data, checks: list[str]) -> int | None:
-    if findings.value is None:
+def _layer_problems(findings: _Data, checks: list[str] | None) -> int | None:
+    if not checks or findings.value is None:
         return None
     return sum(len(_partition(findings.get(check).get("items").items())[0]) for check in checks)
 
 
-def _board(module: _Data, layers: dict[str, list[str]] | None) -> _Board:
+def _board(module: _Data, layers: dict[str, list[str]]) -> _Board:
     headroom = module.get("headroom")
     functions = sum(len(file.get(_FUNCTIONS).items()) for file in module.get("files").items())
     return _Board(
@@ -653,9 +656,10 @@ def _board(module: _Data, layers: dict[str, list[str]] | None) -> _Board:
         uses=_related_count(module.get("uses")),
         used_by=_related_count(module.get("used_by")),
         problems=tuple(
-            None if layers is None else _layer_problems(module.get(_FINDINGS), layers[name])
+            _layer_problems(module.get(_FINDINGS), layers.get(name))
             for name in LAYER_ORDER
         ),
+        unchecked_layers=frozenset(name for name, checks in layers.items() if not checks),
         at=_integer_or_none(headroom.get("at")),
         near=_integer_or_none(headroom.get("near")),
         untested=_integer_or_none(headroom.get("untested")),
@@ -676,11 +680,13 @@ def _rank_key(name: str, board: _Board) -> tuple[int | Fraction | str, ...]:
     )
 
 
-def _layer_checks(snapshot: _Data) -> dict[str, list[str]] | None:
+def _layer_checks(snapshot: _Data) -> dict[str, list[str]]:
     ledger = _index(snapshot.get(_LAYERS), "name")
-    if any(name not in ledger for name in LAYER_ORDER):
-        return None
-    return {name: [check.text() for check in ledger[name].get(_CHECKS).items()] for name in LAYER_ORDER}
+    return {
+        name: [check.text() for check in checks.items()]
+        for name in LAYER_ORDER
+        if name in ledger and (checks := ledger[name].get(_CHECKS)).value is not None
+    }
 
 
 def _module_boards(snapshot: _Data) -> list[tuple[_Data, _Board]]:
@@ -694,21 +700,59 @@ def _ranked_modules(snapshot: _Data) -> list[tuple[_Data, _Board]]:
     )
 
 
-def _board_columns(board: _Board) -> tuple[_Column, ...]:
-    api = _MISSING if board.public is None else f"{board.public}/{board.functions}"
-    layers: list[_Column] = [
-        ("value", f"{name} {_count(count, 'problem')}")
+def _board_cell(
+    text: str, value: int | float | None, source: _Data | None = None, *, reason: str = "no value recorded",
+) -> JsonObject:
+    cell: JsonObject = {"text": text, "value": value}
+    if value is None:
+        recorded = (
+            source.get("reason").string() if source is not None and isinstance(source.value, dict) else None
+        )
+        cell["reason"] = _plain(recorded or reason)
+    return cell
+
+
+def _api_cell(module: _Data, board: _Board) -> JsonObject:
+    public, functions = board.public, board.functions
+    text = _MISSING if public is None else f"{public}/{functions}"
+    value = None if public is None else public / max(functions, 1)
+    cell = _board_cell(f"API {text}", value, module.get(_PUBLIC_DEFINITIONS))
+    return {**cell, "public": public, _FUNCTIONS: functions}
+
+
+def _layer_problem_text(name: str, count: int | None, *, unchecked: bool) -> str:
+    return f"{name} {_NO_CHECK if unchecked else _count(count, 'problem')}"
+
+
+def _layer_cell(name: str, count: int | None, *, unchecked: bool) -> JsonObject:
+    reason = "layer has no checks" if unchecked else "no layer count recorded"
+    return _board_cell(_layer_problem_text(name, count, unchecked=unchecked), count, reason=reason)
+
+
+def _board_cells(module: _Data, board: _Board) -> JsonObject:
+    headroom = module.get("headroom")
+    cells: JsonObject = {
+        _LINES: _board_cell(_count(board.lines, "line"), board.lines, module.get(_SIZE)),
+        "api": _api_cell(module, board),
+        "uses": _board_cell(f"uses {_count(board.uses, 'module')}", board.uses, module.get("uses")),
+        "used_by": _board_cell(
+            f"used by {_count(board.used_by, 'module')}", board.used_by, module.get("used_by"),
+        ),
+    }
+    cells.update({
+        name: _layer_cell(name, count, unchecked=name in board.unchecked_layers)
         for name, count in zip(LAYER_ORDER, board.problems, strict=True)
-    ]
-    return (
-        ("value", _count(board.lines, "line")),
-        ("value", f"API {api}"),
-        ("value", f"uses {_count(board.uses, 'module')}"),
-        ("value", f"used by {_count(board.used_by, 'module')}"),
-        *layers,
-        ("value", f"at {_number(board.at)}"),
-        ("value", f"near {_number(board.near)}"),
-        ("value", f"untested {_number(board.untested)}"),
+    })
+    cells.update({
+        key: _board_cell(f"{key} {_number(value)}", value, headroom.get(key))
+        for key, value in (("at", board.at), ("near", board.near), ("untested", board.untested))
+    })
+    return cells
+
+
+def _board_columns(cells: JsonObject) -> tuple[_Column, ...]:
+    return tuple(
+        ("value", field(mapping(cell, key)["text"], str, key)) for key, cell in cells.items()
     )
 
 
@@ -717,10 +761,11 @@ def _module(view: _View, module: _Data, board: _Board, snapshot: _Data) -> None:
     files, _ = _module_size(module)
     title = _plain(name)
     count = f"({_count(files, 'file')})"
-    cells = _cells(module)
+    metrics = _cells(module)
+    board_cells = _board_cells(module, board)
     body = view.row(
-        ("name", title), ("count", count), *_board_columns(board), *_metric_columns(cells),
-        label=f"{title}  {count}", node={"module": name}, cells=cells,
+        ("name", title), ("count", count), *_board_columns(board_cells), *_metric_columns(metrics),
+        label=f"{title}  {count}", node={"module": name}, cells={**metrics, **board_cells},
     )
     for label, key in (("Uses", "uses"), ("Used by", "used_by")):
         text = _LinkText(("name", label))
@@ -934,7 +979,8 @@ def _status_repository(view: _View, snapshot: _Data) -> None:
     revision = snapshot.get(_REVISION).string()
     revision_text = _MISSING if revision is None else revision[:12]
     scope = snapshot.get(_SCOPE).text()
-    view.line(("status", f"{_MISSING}  ·  {decision}  ·  {scope} scope  ·  {cleanliness}  ·  "
+    repository = snapshot.get(_REPOSITORY).text()
+    view.line(("status", f"{repository}  ·  {decision}  ·  {scope} scope  ·  {cleanliness}  ·  "
                          f"{revision_text}"))
 
 
@@ -942,6 +988,7 @@ def _layer_check_texts(states: _Data, members: dict[str, list[str]]) -> list[str
     texts = []
     for name, checks in members.items():
         if not checks:
+            texts.append(f"{name} {_NO_CHECK}")
             continue
         outcomes = [states.get(check).get(_STATE).string() for check in checks]
         passed = _MISSING if None in outcomes else f"{outcomes.count(_PASS)}/{len(checks)}"
@@ -949,11 +996,8 @@ def _layer_check_texts(states: _Data, members: dict[str, list[str]]) -> list[str
     return texts
 
 
-def _checks_text(snapshot: _Data, members: dict[str, list[str]] | None) -> str:
-    states = snapshot.get(_CHECK_STATES)
-    if members is None or states.value is None:
-        return _MISSING
-    return " · ".join(_layer_check_texts(states, members)) or "no layered checks"
+def _checks_text(snapshot: _Data, members: dict[str, list[str]]) -> str:
+    return " · ".join(_layer_check_texts(snapshot.get(_CHECK_STATES), members)) or _MISSING
 
 
 def _total(values: list[int | None]) -> int | None:
@@ -961,7 +1005,9 @@ def _total(values: list[int | None]) -> int | None:
     return sum(known) if len(known) == len(values) else None
 
 
-def _layer_debt(totals: _Data, checks: list[str]) -> int | None:
+def _layer_debt(totals: _Data, checks: list[str] | None) -> int | None:
+    if not checks:
+        return None
     kinds = (_BLOCKING, _BASELINED)
     return _total([totals.get(check).get(kind).integer() for check in checks for kind in kinds])
 
@@ -979,10 +1025,10 @@ def _headroom_texts(boards: list[_Board]) -> list[str]:
     ]
 
 
-def _debt_text(snapshot: _Data, members: dict[str, list[str]] | None) -> str:
+def _debt_text(snapshot: _Data, members: dict[str, list[str]]) -> str:
     totals = snapshot.get(_FINDING_TOTALS)
     layers = [
-        f"{name} {_count(None if members is None else _layer_debt(totals, members[name]), 'problem')}"
+        _layer_problem_text(name, _layer_debt(totals, members.get(name)), unchecked=members.get(name) == [])
         for name in LAYER_ORDER
     ]
     boards = [board for _, board in _module_boards(snapshot)]

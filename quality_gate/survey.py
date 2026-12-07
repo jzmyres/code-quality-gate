@@ -161,14 +161,12 @@ def _survey_document(root: Path, config: policy.Config, classes: InventoryClasse
     )
     results = [_inventory_result(root, classes), graph]
     decision = gate_result.decision(results, [])
-    identity = gate_result.consumer_identity(root)
-    document = gate_result.RunDocument(
-        schema=3, gate_version=gate_result.gate_version(),
-        revision=identity["revision"], dirty=identity["dirty"], policy_sha256=config.policy_sha256,
+    document = gate_result.run_document(root, config.policy_sha256)
+    document.update(gate_result.RunDocument(
         decision=decision, state=decision, classes={},
         checks=[result.to_json() for result in results], obligations=[],
         guidance=run_guidance(catalog, (result.adapter for result in results)),
-    )
+    ))
     gate_result.add_scope(document, CheckScope("full"))
     document["history"] = measure_history(root, config.history, document["revision"], results)
     return document

@@ -691,6 +691,7 @@ Top-level keys:
 
 * `schema` - `3`, or `4` when a `trust` object is present.
 * `gate_version` - the gate's own revision, or `unknown: ...`.
+* `repository` - the consumer root's directory basename, when the run captures consumer identity.
 * `revision`, `dirty` - the consumer's HEAD (or null) and worktree state.
   CLI error documents can report null for both fields.
 * `policy_sha256` - the effective policy file's SHA-256, or null. With
@@ -1554,6 +1555,7 @@ Survey exits 0 whenever it writes the snapshot.
 | `schema` | The string `repo-map/1`. |
 | `survey` | Boolean. True for `survey --map` and false for `check --map`. |
 | `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
+| `repository` | The consumer root's directory basename from the run document, or null when absent in the result. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
 | `scope` | `full` for full, prune or record runs, and `targeted` for targeted, partial or preflight runs. |
 | `result_scope` | The original scope spelling from the gate. |
@@ -1743,12 +1745,21 @@ Module, folder, file, and function rows have a `label` with the displayed name a
 the start of the joined column text. A module label includes the file count, as
 in `pkg  (2 files)`.
 
-Module, folder, file, and function rows also have `cells`, keyed by `crap`,
-`complexity`, `coverage`, `churn`, `hotspot`, `findings`, and `lines`. Measured
+Module, folder, file, and function rows also have `cells` for metrics, keyed by
+`crap`, `complexity`, `coverage`, `churn`, `hotspot`, `findings`, and `lines`. Measured
 cells have formatted `text` and a numeric `value`. Unavailable cells have a null
 `value`, a short status in `text` (such as `not measured` or `not applicable`),
 and the explanation in `reason`. The row's `value` columns include the metric
 labels and retain the full status and reason for unavailable metrics.
+
+On a module row, `cells` also holds the board values under `lines`, `api`, `uses`,
+`used_by`, `elimination`, `architecture`, `interface`, `shape`, `detail`, `at`,
+`near`, and `untested`. Each board column uses its cell's `text` verbatim. The
+module's `lines` cell represents the board's `size.lines` and the separate `Lines`
+metric column comes from `metrics.lines`. The `api` cell includes `public` and
+`functions` counts. Its `value` divides `public` by `functions` with a minimum
+denominator of 1, or is null when `public` is unavailable. Unmeasured board cells
+have a null `value` and carry a `reason`.
 
 A file may supply `addressed_text` for its heading when opened directly. A group
 may supply a `folded_suffix` for its folded heading. An `inline: true` row indents
@@ -1761,10 +1772,10 @@ includes the recorded history coupling measurements.
 
 | Section | Rows and snapshot fields |
 | --- | --- |
-| 1 Status | Three lines. The repository line starts with `not measured`, because the snapshot records no repository root, then shows the first 12 characters of `revision`, `decision` with `state` as the tree, `scope`, and `dirty` or `clean`. A survey shows `survey (no project policy)` as its decision. |
-| | The Checks line lists each layer of `layers`, in gate order, that has checks: its name and passing checks from `check_states` over its member count. The Debt line lists each layer's `blocking` plus `baselined` count from `finding_totals`, then `headroom` `at`, `near` and `untested` totals over `modules[].headroom`. `at` and `near` sum every module, and are not measured if any module lacks them. `untested` sums the modules that measure it, and is not measured if none does. The line ends with `pass = no measured violation`. A layer count is not measured when `layers` is absent or a member check has no `finding_totals` entry. |
+| 1 Status | Three lines. The repository line starts with `repository`, or `not measured` if absent. Next come `decision` with `state` as the tree, `scope`, `dirty` or `clean`, and the first 12 characters of `revision`. A survey shows `survey (no project policy)` as its decision. |
+| | The Checks line lists layers from `layers` in gate order with their passing checks from `check_states` over their member counts. The Debt line lists each layer's `blocking` plus `baselined` count from `finding_totals`, then `headroom` `at`, `near` and `untested` totals over `modules[].headroom`. Both lines show `no check` for a layer with an empty `checks` list. `at` and `near` sum every module, and are not measured if any module lacks them. `untested` sums the modules that measure it, and is not measured if none does. The line ends with `pass = no measured violation`. A layer count is not measured when its check list is absent or a member check has no `finding_totals` entry. |
 | 2 Modules | One row per module, in board order. Its cells follow the name and file count: `size.lines`; `API` as `public_definitions.count` over the module's function rows, or not measured; `uses` and `used by` as the number of modules in `uses` and `used_by`; one cell per layer of `layers` counting that layer's checks' `blocking` plus `baselined` findings in `findings`; and `at`, `near` and `untested` from `headroom`. The seven metric values from `metrics` follow. Each module's Uses, Used by, tree and findings subtree is unchanged. |
-| | Board order compares, most significant first: the layer counts in gate order, more first; the API share, public over function rows, higher first; uses plus used-by modules, more first; lines, more first; `at`, `untested`, then `near`, more first; then name ascending. A not-measured value ranks as 0 and still prints as `not measured`. |
+| | Board order compares, most significant first: the layer counts in gate order, more first; the API share, public over function rows, higher first; uses plus used-by modules, more first; lines, more first; `at`, `untested`, then `near`, more first; then name ascending. Unmeasured values rank as 0. A layer with an empty `checks` list has a null `value` and displays `no check`. Other unmeasured board values display `not measured`. |
 | | Module bodies show `uses`, `used_by`, the tree, and `findings`. File bodies show `imports`, `imported_by`, `changes_with`, functions, the class's checks from `classes.items` and `check_states`, and `findings`. Function bodies show their `findings`. Node evidence shows saved structural and measurement fields, and Details shows remaining module and file fields. |
 | 3 Design | Rows uses `module_rows.rows` and `isolated`, with each member's `size` and `uses`. A component with multiple members is marked `cycle`. History coupling lists `coupling.pairs`. Clone groups uses `clone_groups`. Then one entry per module in board order, with its name, count and sorted `public_definitions.names` (`none` when empty), or its not-measured status and reason. |
 | 4 Checks | Layer headings and member order come from `check_groups`, including the final Not layered group when present. Folded groups include their check IDs. Check headings use `check_states` and `finding_totals`. Check bodies use `checks`, `baseline_entries`, `check_findings`, and matching `unlocated_findings`. Non-passing checks show Why, Fix, and Do not after the heading, from `guidance.adapters`. Passing checks show that guidance in their bodies. |

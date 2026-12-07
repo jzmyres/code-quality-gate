@@ -10,6 +10,7 @@ from unittest import mock
 
 from quality_gate import checks, gate_result, python_crap
 from quality_gate.adapters import ADAPTERS
+from quality_gate.policy import LAYER_ORDER
 from support import (
     GATE,
     PYTHON_COMMON_RULE_LINES,
@@ -443,7 +444,7 @@ class RepoMapTests(FixtureCase):
         ])
         dirty = "dirty" if snapshot["dirty"] else "clean"
         revision = report_text(snapshot, "revision")[:12]
-        self.assertIn(f"  not measured  ·  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
+        self.assertIn(f"  {self.repo.name}  ·  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
                       f"{snapshot['scope']} scope  ·  {dirty}  ·  {revision}", lines)
         checks_lines = self.outline_lines(path, "--section", "4")
         for group in report_rows(snapshot, "check_groups"):
@@ -636,6 +637,41 @@ class RepoMapTests(FixtureCase):
         self.assertIn("detail 10 problems", board[1])
         self.assertIn("at 10", board[1])
 
+    def test_map_status_names_the_repository(self) -> None:
+        path, snapshot = self.outline_snapshot("--only", "tree")
+        _, repository, *_ = self.outline_lines(path, "--section", "1")
+        self.assertEqual(repository.strip().split("  ·  ", 1)[0], self.repo.name)
+        self.assertEqual(snapshot["repository"], self.repo.name)
+
+    def test_map_layer_without_checks_is_no_check(self) -> None:
+        path, _ = self.layered_outline()
+        _, _, checks_line, debt = self.outline_lines(path, "--section", "1")
+        self.assertTrue(debt.startswith("  Debt  elimination no check · "), debt)
+        self.assertIn("elimination no check", checks_line)
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        module, *_ = report_rows(report_rows(snapshot, "rows")[1], "children")
+        cell = report_object(module, "cells", "elimination")
+        self.assertEqual(cell["text"], "elimination no check")
+        self.assertIsNone(cell["value"])
+        self.assertTrue(report_text(cell, "reason"))
+
+    def test_map_board_values_are_cells(self) -> None:
+        _, snapshot = self.outline_snapshot("--only", "tree")
+        keys = ("lines", "api", "uses", "used_by", *LAYER_ORDER, "at", "near", "untested")
+        modules = report_rows(report_rows(snapshot, "rows")[1], "children")
+        self.assertTrue(modules)
+        for module in modules:
+            cells = report_object(module, "cells")
+            self.assertEqual(set(keys) - cells.keys(), set(), module["label"])
+            board_texts = []
+            for key in keys:
+                cell = report_object(cells, key)
+                board_texts.append(report_text(cell, "text"))
+                self.assertIn("value", cell)
+            self.assertEqual(report_strings(module, "columns")[2:2 + len(keys)], board_texts)
+            self.assertIn("public", report_object(cells, "api"))
+            self.assertIn("functions", report_object(cells, "api"))
+
     def test_map_status_names_repository_and_debt_by_layer(self) -> None:
         path, snapshot = self.layered_outline()
         lines = self.outline_lines(path)
@@ -644,11 +680,12 @@ class RepoMapTests(FixtureCase):
         revision = report_text(snapshot, "revision")[:12]
         dirty = "dirty" if snapshot["dirty"] else "clean"
         self.assertEqual(status, [
-            f"  not measured  ·  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
+            f"  {self.repo.name}  ·  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
             f"{snapshot['scope']} scope  ·  {dirty}  ·  {revision}",
-            "  Checks  architecture 1/1 · detail 0/1",
-            "  Debt  elimination 0 problems · architecture 1 problem · interface 0 problems · "
-            "shape 0 problems · detail 10 problems · headroom at 10 · near 0 · untested 0 · "
+            "  Checks  elimination no check · architecture 1/1 · interface no check · "
+            "shape no check · detail 0/1",
+            "  Debt  elimination no check · architecture 1 problem · interface no check · "
+            "shape no check · detail 10 problems · headroom at 10 · near 0 · untested 0 · "
             "pass = no measured violation",
         ])
         with self.subTest(layers="absent"):
@@ -659,13 +696,13 @@ class RepoMapTests(FixtureCase):
             self.assertEqual(status[1], "  Checks  not measured")
             self.assertTrue(status[2].startswith("  Debt  elimination not measured · "), status[2])
 
-    def test_layer_check_texts_count_passes_and_skip_layers_without_checks(self) -> None:
+    def test_layer_check_texts_count_passes_and_mark_layers_without_checks(self) -> None:
         from quality_gate.map_rows import _Data, _layer_check_texts
         states = _Data({"arch": {"state": "pass"}, "crap": {"state": "fail"}, "lint": {"state": "pass"}},
                        "check_states")
         self.assertEqual(
             _layer_check_texts(states, {"architecture": ["arch", "crap"], "detail": [], "shape": ["lint"]}),
-            ["architecture 1/2", "shape 1/1"],
+            ["architecture 1/2", "detail no check", "shape 1/1"],
         )
 
     def test_layer_check_texts_mark_a_layer_with_an_unmeasured_check_not_measured(self) -> None:
@@ -683,7 +720,7 @@ class RepoMapTests(FixtureCase):
 
         def board(at: int | None, near: int | None, untested: int | None) -> _Board:
             return _Board(lines=None, public=None, functions=0, uses=None, used_by=None, problems=(),
-                          at=at, near=near, untested=untested)
+                          unchecked_layers=frozenset(), at=at, near=near, untested=untested)
 
         self.assertEqual(_headroom_texts([board(1, 2, 3), board(4, 5, None)]),
                          ["headroom at 5", "near 7", "untested 3"])

@@ -922,14 +922,13 @@ enforcement = "enforced"
         self.assertEqual(document["decision"], "accepted")
 
     def test_no_flag_ignores_former_destination_and_takes_one_sample(self) -> None:
-        identity = gate_result.consumer_identity
-        with mock.patch.object(gate_result, "consumer_identity", wraps=identity) as sample:
+        with mock.patch.object(gate_result, "run_document", wraps=gate_result.run_document) as sample:
             result, document = self.run_json()
         self.assertEqual(
             (result.returncode, document["decision"], result.stderr.splitlines()[-1]),
             (0, "accepted", "check: passed (3 checks)"), output(result),
         )
-        sample.assert_called_once_with(self.repo)
+        sample.assert_called_once_with(self.repo, document["policy_sha256"])
 
     def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self) -> None:
         self.commit_all()
