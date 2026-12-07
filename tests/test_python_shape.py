@@ -67,11 +67,17 @@ from support import (
     syntax_node,
 )
 
-from quality_gate import policy, python_lang, shape
+from quality_gate import files, languages, policy, python_lang, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
-from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
-from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes, ShapeSources
+from quality_gate.files import SHEBANG_LIMIT, DiffBase
+from quality_gate.languages import (
+    CallSite,
+    FileIndex,
+    FunctionShape,
+    ShapeIndexes,
+    ShapeSources,
+)
 from quality_gate.python_lang import (
     ShapeFunction,
     _arguments,
@@ -109,7 +115,6 @@ from quality_gate.shape import (
     _shape_inputs,
     _ShapeInput,
     _ShapeSpec,
-    _source_kinds,
     _tree_selection,
     _uncalled_findings,
     _uses,
@@ -1115,8 +1120,10 @@ class UncalledTests(ShapeCase):
             value = f"{qualified}()" if identity in self_calls else "None"
             definition = f"{header}{indent}def {name}():\n{indent}    return {value}\n"
             sources[path] = sources.get(path, "") + definition
+        script = "#!/usr/bin/env python3\n"
+        sources[archive] = script + sources[archive]
         for path, calls in before.items():
-            prefix = "#!/usr/bin/env python3\n" if path == deleted_caller else ""
+            prefix = "" if path.endswith(".py") else script
             spellings = (
                 [name.replace("z", "\uff5a") for name in calls] if path == normalized_caller else calls
             )
@@ -1130,7 +1137,7 @@ class UncalledTests(ShapeCase):
         self.commit_all("remove the legacy caller and an obsolete definition")
 
         locations = {
-            f"{archive}:Archive.archive_note": (archive, 2, 3),
+            f"{archive}:Archive.archive_note": (archive, 3, 4),
             f"{notes}:from_policy": (notes, 1, 2),
             f"{shifted}:shifted": (shifted, 1, 3),
         }
@@ -1138,7 +1145,8 @@ class UncalledTests(ShapeCase):
             if moved:
                 for path, calls in after_move.items():
                     if calls != deletion_only.get(path):
-                        self.add_file(path, "".join(f"{name}()\n" for name in calls))
+                        prefix = "" if path.endswith(".py") else script
+                        self.add_file(path, prefix + "".join(f"{name}()\n" for name in calls))
                 definition = sources[shifted].removeprefix("shifted()\n")
                 definition = definition.replace("def recursive_only", "\n\n\ndef recursive_only")
                 self.add_file(shifted, definition.replace("    return", "\n    return", 1))
@@ -1171,6 +1179,23 @@ class UncalledTests(ShapeCase):
                     if override:
                         base["source"] = "--diff-base"
                     self.assertEqual(report_value(check, "measurement", "base"), base)
+
+    def test_an_orphan_base_blob_without_a_language_is_not_read(self) -> None:
+        tool = "pkg/tool"
+        self.write_config(shape_config(
+            extra=f'\n[[rule]]\npattern = "{tool}"\nclass = "python"\nreason = "suffixless Python"\n',
+        ))
+        self.base_commit({tool: "helper ( {\n", "pkg/legacy.py": "helper()\n"})
+        self.git("rm", "--", "pkg/legacy.py")
+        self.commit({tool: "#!/usr/bin/env python3\ndef helper():\n    return None\n"})
+
+        result, document = self.run_json("--only", "shape")
+
+        check = self.check_by_id(document, "shape")
+        subjects = self.uncalled_subjects(check)
+        self.assertEqual(len(subjects), 1, output(result))
+        self.assertTrue(subjects[0].startswith(f"UNCALLED {tool}:helper "), subjects)
+        self.assertEqual(report_value(check, "measurement", "added"), 1, output(result))
 
     def test_a_dispatch_table_with_literal_names_is_accepted(self) -> None:
         self.base_commit({"pkg/app.py": DISPATCH_BASE})
@@ -2213,7 +2238,7 @@ class HelperInputTests(ShapeCase):
         )
         self.assertEqual([function.name for function in added], ["second"])
 
-    def test_scan_files_reads_selected_and_recognized_python(self) -> None:
+    def test_scan_files_reads_only_files_the_inventory_names(self) -> None:
         self.add_file("pkg/app.py", "VALUE = 0\n")
         self.add_file(
             "pkg/helper", "#!/usr/bin/env python3\nprint(render_json())\n"
@@ -2227,9 +2252,8 @@ class HelperInputTests(ShapeCase):
                 inventory_files=["pkg/app.py", "pkg/helper", "pkg/shell", "pkg/command"], classes={}
             ),
         )
-        kinds = _source_kinds(context, {"pkg/app.py", "pkg/command"})
-        self.assertEqual(kinds, dict.fromkeys(("pkg/app.py", "pkg/helper", "pkg/command"), "python")
-                         | {"pkg/shell": "bash"})
+        kinds = languages.registered_languages(context, context.inventory_files)
+        self.assertEqual(kinds, dict.fromkeys(("pkg/app.py", "pkg/helper"), "python") | {"pkg/shell": "bash"})
 
     def shape_context(self, paths: list[str]) -> AdapterContext:
         config = load_config(self.repo)
@@ -2335,10 +2359,13 @@ class HelperInputTests(ShapeCase):
                 )
 
     def test_orphan_base_blob_classification_uses_the_bounded_shebang(self) -> None:
+        self.write_config(shape_config())
+        config = load_config(self.repo)
         prefix = b"#!/usr/bin/env "
-        self.assertTrue(is_python_blob("pkg/legacy", prefix + b"python3\n"))
-        self.assertFalse(is_python_blob("pkg/legacy", prefix + b" " * SHEBANG_LIMIT + b"python3\n"))
-        self.assertTrue(is_python_blob("pkg/legacy.py", b""))
+        self.assertEqual(files.blob_language("pkg/legacy", prefix + b"python3\n", config), "python")
+        padded = prefix + b" " * SHEBANG_LIMIT + b"python3\n"
+        self.assertIsNone(files.blob_language("pkg/legacy", padded, config))
+        self.assertEqual(files.blob_language("pkg/legacy.py", b"", config), "python")
 
     def test_orphan_base_index_classifies_regular_blobs(self) -> None:
         self.write_config(shape_config(extra=(
@@ -2353,10 +2380,11 @@ class HelperInputTests(ShapeCase):
         })
         sources = shape.BaseSources(self.repo, "HEAD")
         paths = {"pkg/policy", "pkg/legacy", "pkg/shell", "pkg/link.py", "pkg/missing.py"}
-        groups = shape._base_inputs(sources, paths, self.shape_context([]), {"python"}, {})
+        groups = shape._base_inputs(sources, paths, load_config(self.repo))
         indexes = python_lang.measure_shape_facts(ShapeSources(self.repo, groups["python"]))
         self.assertEqual({path: [site.name for site in index.calls] for path, index in indexes.items()},
-                         {"pkg/policy": ["policy_call"], "pkg/legacy": ["legacy_call"]})
+                         {"pkg/legacy": ["legacy_call"]})
+        self.assertEqual(set(groups), {"python", "bash"})
         self.assertEqual(set(groups["bash"]), {"pkg/shell"})
 
 

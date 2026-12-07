@@ -516,6 +516,19 @@ class InventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
 
+    def test_a_blob_is_classified_like_its_file_without_shebang_patterns(self) -> None:
+        self.write_config(
+            BASE_CONFIG.replace(
+                'shebangs = ["sh", "bash", "python*"]', "shebangs = []"
+            )
+        )
+        config = load_config(self.repo)
+        content = "#!/usr/bin/env --debug python3\nprint(1)\n"
+        self.add_file("example.py", content)
+        disk = files.source_language(self.repo / "example.py", "example.py", config).language
+        blob = files.blob_language("example.py", content.encode(), config)
+        self.assertEqual((disk, blob), ("python", "python"))
+
     def test_rule_matching_no_file_fails(self) -> None:
         self.write_config(
             BASE_CONFIG
@@ -584,20 +597,20 @@ class InventoryTests(FixtureCase):
         self,
     ) -> None:
         self.assertEqual(
-            files.shebang_interpreter("#!/usr/bin/env -S python3 -u"),
+            files._shebang_interpreter("#!/usr/bin/env -S python3 -u"),
             "python3",
         )
         self.assertEqual(
-            files.shebang_interpreter("#!/usr/bin/env -u VAR python3"),
+            files._shebang_interpreter("#!/usr/bin/env -u VAR python3"),
             "python3",
         )
         self.assertEqual(
-            files.shebang_interpreter("#!/usr/bin/env VAR=1 bash"),
+            files._shebang_interpreter("#!/usr/bin/env VAR=1 bash"),
             "bash",
         )
-        self.assertEqual(files.shebang_interpreter("#!/bin/sh -e"), "sh")
-        self.assertIsNone(files.shebang_interpreter("#!/usr/bin/env -i"))
-        self.assertIsNone(files.shebang_interpreter("not a shebang"))
+        self.assertEqual(files._shebang_interpreter("#!/bin/sh -e"), "sh")
+        self.assertIsNone(files._shebang_interpreter("#!/usr/bin/env -i"))
+        self.assertIsNone(files._shebang_interpreter("not a shebang"))
 
     def test_env_interpreter_scan_returns_the_first_command(self) -> None:
         self.assertEqual(

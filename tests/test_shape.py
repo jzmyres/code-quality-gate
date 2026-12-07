@@ -22,6 +22,7 @@ from support import (
 from quality_gate import adapters, elisp_crap, elisp_lang, languages, runner, shape
 from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes
 from quality_gate.policy import ClassDef
+from quality_gate.ratchet import FindingResult
 
 __all__ = ()
 
@@ -203,6 +204,17 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
 """
 
 
+def word_functions(sources: languages.ShapeSources) -> dict[str, FileIndex[FunctionShape]]:
+    """A test-only shape reader: each word in a file defines one function."""
+    indexes: dict[str, FileIndex[FunctionShape]] = {}
+    for path, content in sources.contents.items():
+        text = (content if content is not None else (sources.root / path).read_bytes()).decode()
+        source = "def {}():\n    return 1\n"
+        functions = tuple(shape_function(source.format(word), path=path) for word in text.split())
+        indexes[path] = FileIndex(functions, (), frozenset())
+    return indexes
+
+
 class SharedShapeTests(FixtureCase):
     def test_test_only_definitions_filter_by_subject_and_outside_uses(self) -> None:
         source = "sample.py"
@@ -245,6 +257,54 @@ class SharedShapeTests(FixtureCase):
         self.assertEqual(set(indexes), {"sample.py", "consumer.py"})
         self.assertEqual([function.name for function in indexes["sample.py"].functions], ["helper"])
         self.assertIn(("consumer.py", "helper"), {(site.path, site.name) for site in indexes.references})
+
+    def test_shape_reads_a_language_registered_only_by_its_driver(self) -> None:
+        path = "src/sample.lua"
+        self.configure_shape("lua")
+        self.commit_all("fixture base")
+        self.add_file(path, "tick\n")
+        config = adapters.load_config(self.repo)
+        context = replace(
+            fixture_context(
+                root=self.repo,
+                check=config.checks["shape"],
+                config=config,
+                sources=_FixtureSources(files=[path], inventory_files=[path], classes={path: "native"}),
+            ),
+            language_drivers={
+                **adapters.language_drivers(),
+                "lua": languages.Language(None, None, None, None, None, shape_facts=word_functions),
+            },
+        )
+
+        result = shape._run_shape(context)
+
+        self.assertEqual(report_field(result.measurement, int, "functions"), 1, result.measurement)
+        subjects = [finding.subject for finding in result.findings if isinstance(finding, FindingResult)]
+        self.assertEqual([subject.split(" ", 2)[:2] for subject in subjects], [["UNCALLED", f"{path}:tick"]])
+        self.assertEqual(len(result.findings), 1)
+
+    def test_a_file_without_a_language_is_not_read_as_python(self) -> None:
+        path = "src/tool"
+        code = self.read_file("quality-gate.toml")
+        python_shape = code.replace('checks = ["smoke"]', 'checks = ["smoke", "shape"]', 1)
+        self.write_config(python_shape + shape_checks("shape") + f"""
+[[rule]]
+pattern = "{path}"
+class = "python"
+reason = "Suffixless source"
+""")
+        self.commit_all("fixture base")
+        self.add_file(path, "def helper():\n    return 1\n")
+
+        result, document = self.run_json("--only", "shape", env=self.default_tool_env())
+
+        check = self.check_by_id(document, "shape")
+        self.assertEqual(report_field(check, int, "measurement", "functions"), 0, output(result))
+        self.assertEqual(report_rows(check, "findings"), [], output(result))
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": None, "driver": "shape_facts", "paths": [path]},
+        ], output(result))
 
     def test_diff_lines_handles_unquoted_path_with_spaces(self) -> None:
         path = "src/local settings.py"

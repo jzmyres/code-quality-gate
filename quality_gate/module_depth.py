@@ -102,7 +102,7 @@ def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
 
 def _dependency_reach(context: AdapterContext, owners: Mapping[str, str]) -> dict[str, set[str]]:
     """Map each owned file to the other modules' files it reaches through a resolved dependency edge."""
-    sources = module_graph.graph_languages(context, sorted(owners))
+    sources = languages.registered_languages(context, sorted(owners))
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
     ))

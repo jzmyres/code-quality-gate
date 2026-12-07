@@ -31,7 +31,7 @@ class ShebangParserTests(unittest.TestCase):
         ):
             with self.subTest(arguments=arguments):
                 self.assertEqual(
-                    files.shebang_interpreter(f"#!/usr/bin/env {arguments}"),
+                    files._shebang_interpreter(f"#!/usr/bin/env {arguments}"),
                     "bash",
                 )
 
@@ -44,7 +44,7 @@ class ShebangParserTests(unittest.TestCase):
         ):
             with self.subTest(arguments=arguments):
                 self.assertEqual(
-                    files.shebang_interpreter(f"#!/usr/bin/env {arguments}"),
+                    files._shebang_interpreter(f"#!/usr/bin/env {arguments}"),
                     "bash",
                 )
 
@@ -53,10 +53,10 @@ class ShebangParserTests(unittest.TestCase):
         self.assertEqual(files._env_interpreter(["--split-string", "-C 'some dir' bash"]), "bash")
 
     def test_env_option_terminator_allows_a_command_starting_with_dash(self) -> None:
-        self.assertEqual(files.shebang_interpreter("#!/usr/bin/env -- -bash"), "-bash")
+        self.assertEqual(files._shebang_interpreter("#!/usr/bin/env -- -bash"), "-bash")
 
     def test_env_returns_no_interpreter_when_an_option_has_no_argument(self) -> None:
-        self.assertIsNone(files.shebang_interpreter("#!/usr/bin/env -u"))
+        self.assertIsNone(files._shebang_interpreter("#!/usr/bin/env -u"))
 
 
 class ShebangInventoryTests(FixtureCase):

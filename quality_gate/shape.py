@@ -16,7 +16,7 @@ import itertools
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Protocol
@@ -25,22 +25,16 @@ from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .files import (
     GitInspectionError,
-    INTERPRETER_LANGUAGE,
-    SOURCE_LANGUAGE_BY_SUFFIX,
     DiffBase,
     MeasurementUnavailableError,
-    bounded_shebang,
+    blob_language,
     compare_hidden_paths,
     diff_base,
     git,
-    is_python_blob,
-    is_python_program,
     live_diff_paths,
     matching_rules,
     partition_languages,
     select_files,
-    shebang_interpreter,
-    source_languages,
     split_nul,
     untracked_files,
 )
@@ -54,9 +48,6 @@ from .gate_result import (
     not_measured,
 )
 from .languages import (
-    BASH,
-    LISP,
-    PYTHON,
     CallSite,
     ElispCrapSpec,
     FileIndex,
@@ -66,7 +57,7 @@ from .languages import (
     ShapeSources,
     shape_test_paths,
 )
-from .languages import driver_lookup
+from .languages import driver_lookup, registered_languages
 from .policy import (
     RULE_FIELD,
     DEFAULT_PYTHON_IMPORT_ROOTS,
@@ -336,33 +327,13 @@ def _base_caller_paths(
     return paths
 
 
-def _blob_language(path: str, content: bytes) -> str | None:
-    if is_python_blob(path, content):
-        return PYTHON
-    interpreter = shebang_interpreter(bounded_shebang(content), path)
-    suffix = Path(path).suffix.lower()
-    return INTERPRETER_LANGUAGE.get(interpreter or "") or SOURCE_LANGUAGE_BY_SUFFIX.get(suffix)
-
-
-def _base_inputs(
-    sources: BaseSources, paths: set[str], context: AdapterContext, classes: set[str],
-    selected: dict[str, str],
-) -> dict[str, dict[str, bytes]]:
+def _base_inputs(sources: BaseSources, paths: set[str], config: Config) -> dict[str, dict[str, bytes]]:
     groups: dict[str, dict[str, bytes]] = {}
     for path in sorted(paths & sources.regular_paths):
         content = sources.blob(path)
-        language = _blob_language(path, content) or selected.get(path)
-        if language is None:
-            if not _selected_base_file(path, context, classes):
-                continue
-            language = PYTHON
-        groups.setdefault(language, {})[path] = content
+        if (language := blob_language(path, content, config)) is not None:
+            groups.setdefault(language, {})[path] = content
     return groups
-
-
-def _selected_base_file(path: str, context: AdapterContext, classes: set[str]) -> bool:
-    hits = matching_rules(path, context.config.rules)
-    return len(hits) == 1 and hits[0][1].class_name in classes
 
 
 def index_definitions(
@@ -564,17 +535,6 @@ class _ShapeReader:
         return ShapeIndexes(files, references)
 
 
-def _source_kinds(context: AdapterContext, selected: set[str]) -> dict[str, str]:
-    known = source_languages(context.root, context.inventory_files, context.config, context.classes)
-    kinds = {}
-    for path, language in known.items():
-        if language is not None:
-            kinds[path] = language
-        elif path in selected or is_python_program(context.root, path):
-            kinds[path] = PYTHON
-    return kinds
-
-
 @dataclass(frozen=True, kw_only=True)
 class _ShapeCorpus:
     production: list[str]
@@ -582,6 +542,7 @@ class _ShapeCorpus:
     current: ShapeIndexes[FunctionShape]
     historical: ShapeIndexes[FunctionShape]
     sources: _ShapeReader
+    language: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -600,6 +561,7 @@ class _ShapeTrees:
 class _ShapeBaseline:
     diff: Diff
     base: BaseSources
+    config: Config
 
 
 def _shape_input(
@@ -611,7 +573,6 @@ def _shape_input(
 ) -> _ShapeInput:
     """Build the current and historical indexes shared by the rules."""
     diff = baseline.diff
-    sources = corpus.sources
     scoped = scoped_paths([path for path in corpus.production if path in corpus.inputs], spec, diff)
     previous = corpus.historical
     prior = _prior_uses(previous, spec)
@@ -622,9 +583,8 @@ def _shape_input(
     names = {function.final_name for function in candidates} | prior.keys()
     current = _uses(indexes, names)
     orphans = _shape_orphans(
-                  baseline.base,
-                  sources,
-                  corpus.production,
+                  baseline,
+                  corpus,
                   reference_evidence=_ShapeReferences(prior=prior, current=current),
                   indexes_by_tree=_ShapeTrees(indexes=indexes, previous=previous))
     return _ShapeInput(functions, _base_complexities(base_functions), added, candidates,
@@ -644,9 +604,8 @@ def _prior_uses(
 
 
 def _shape_orphans(
-    base: BaseSources,
-    sources: _ShapeReader,
-    production: list[str],
+    baseline: _ShapeBaseline,
+    corpus: _ShapeCorpus,
     *,
     reference_evidence: _ShapeReferences,
     indexes_by_tree: _ShapeTrees,
@@ -655,14 +614,16 @@ def _shape_orphans(
     previous = indexes_by_tree.previous
     if not prior:
         return ()
-    historical_paths = indexes_by_tree.indexes.keys() & production & (base.regular_paths | previous.keys())
+    base = baseline.base
+    readable = base.regular_paths | previous.keys()
+    historical_paths = indexes_by_tree.indexes.keys() & corpus.production & readable
     candidates = {}
     for path in sorted(historical_paths):
         index = indexes_by_tree.indexes[path]
         if not index.is_test and (matches := _orphan_candidates(index, reference_evidence)):
             candidates[path] = matches
-    missing = {path: base.blob(path) for path in sorted(candidates.keys() - previous.keys())}
-    previous.update(sources.read(base.root, missing))
+    unread = _base_inputs(base, candidates.keys() - previous.keys(), baseline.config)
+    previous.update(corpus.sources.read(base.root, unread.get(corpus.language, {})))
     return _orphaned_functions(candidates, previous, prior)
 
 
@@ -738,11 +699,11 @@ def _with_string_references(
     return ShapeIndexes(indexes, indexes.references + tuple(_string_references(targets, files)))
 
 
-def _current_paths(kinds: Mapping[str, str]) -> dict[str, list[str]]:
+def _current_paths(kinds: Mapping[str, str], readable: Container[str | None]) -> dict[str, list[str]]:
     return {
         language: paths
         for language, paths in partition_languages(kinds).items()
-        if language is not None and language in (PYTHON, LISP, BASH)
+        if language is not None and language in readable
     }
 
 
@@ -752,30 +713,35 @@ def current_shape_indexes(
     """Read the selected languages across the current source and test corpus."""
     selected_paths, _ = select_files(context.config, context.check, context.files, context.classes)
     selected = set(selected_paths)
-    kinds = _source_kinds(context, selected)
-    paths = _current_paths(kinds)
+    kinds = registered_languages(context, context.inventory_files)
     if not selected.intersection(kinds):
         return
-    readers = _shape_readers(context, paths, _shape_driver(context.language_drivers))
-    current = _read_current_shape(context.root, readers, paths)
+    readers = _shape_readers(context, _shape_drivers(kinds.values(), _shape_driver(context.language_drivers)))
+    current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     for _language, indexes in sorted(current.items()):
         if subjects := selected.intersection(indexes):
             yield subjects, _with_string_references(indexes, current)
 
 
-def _shape_readers(
-    context: AdapterContext, languages: Iterable[str], driver_for: Callable[[str], ShapeDriver],
-    settings: ElispCrapSpec | None = None,
-) -> dict[str, _ShapeReader]:
-    suites = shape_test_paths(context)
-    readers = {}
-    for language in sorted(languages):
+def _shape_drivers(
+    languages: Iterable[str], driver_for: Callable[[str], ShapeDriver],
+) -> dict[str, ShapeDriver]:
+    """The shape reader of each named language whose driver has one."""
+    drivers = {}
+    for language in sorted(set(languages)):
         try:
-            driver = driver_for(language)
+            drivers[language] = driver_for(language)
         except MeasurementUnavailableError:
             continue
-        readers[language] = _ShapeReader(driver, settings, suites, context.config.python_import_roots)
-    return readers
+    return drivers
+
+
+def _shape_readers(
+    context: AdapterContext, drivers: Mapping[str, ShapeDriver], settings: ElispCrapSpec | None = None,
+) -> dict[str, _ShapeReader]:
+    suites = shape_test_paths(context)
+    roots = context.config.python_import_roots
+    return {language: _ShapeReader(driver, settings, suites, roots) for language, driver in drivers.items()}
 
 
 def _read_shape_revision(
@@ -815,24 +781,21 @@ def _shape_inputs(
     driver_for: Callable[[str], ShapeDriver],
 ) -> list[_ShapeInput]:
     diff = diff_lines(context.root, base.commit)
-    selected, classes = select_files(context.config, context.check, context.inventory_files, context.classes)
-    kinds = _source_kinds(context, set(selected))
-    selected_kinds = {path: kinds[path] for path in selected}
+    selected, _ = select_files(context.config, context.check, context.inventory_files, context.classes)
+    kinds = registered_languages(context, context.inventory_files)
+    selected_kinds = registered_languages(context, selected)
     sources = BaseSources(context.root, base.commit)
     before_paths = _base_caller_paths(sources, spec, selected_kinds, diff)
-    historical = _base_inputs(sources, before_paths, context, set(classes), selected_kinds)
-    selected_paths = _current_paths(selected_kinds)
-    active = selected_paths.keys() or historical.keys() & {PYTHON}
+    historical = _base_inputs(sources, before_paths, context.config)
+    drivers = _shape_drivers({*kinds.values(), *historical}, driver_for)
+    selected_paths = _current_paths(selected_kinds, drivers)
+    active = selected_paths.keys() or historical.keys() & drivers.keys()
     if not active:
         return []
     settings_spec = context.config.checks[spec.crap_check].spec
     settings = settings_spec if isinstance(settings_spec, ElispCrapSpec) else None
-    current_paths = _current_paths(kinds)
-    used_languages = current_paths.keys() | (historical.keys() & {PYTHON, LISP, BASH}) | active
-    readers = _shape_readers(
-        _include_historical_paths(context, historical), used_languages, driver_for, settings,
-    )
-    current = _read_current_shape(context.root, readers, current_paths)
+    readers = _shape_readers(_include_historical_paths(context, historical), drivers, settings)
+    current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     previous = _read_shape_revision(context.root, readers, historical)
     return [
         _shape_input(
@@ -845,10 +808,11 @@ def _shape_inputs(
                     previous[language], previous, fallback=current[language],
                 ),
                 sources=readers[language],
+                language=language,
             ),
-            baseline=_ShapeBaseline(diff=diff, base=sources),
+            baseline=_ShapeBaseline(diff=diff, base=sources, config=context.config),
         )
-        for language in sorted(active & readers.keys())
+        for language in sorted(active)
     ]
 
 

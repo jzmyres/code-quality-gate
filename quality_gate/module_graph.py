@@ -26,9 +26,6 @@ from .files import (
     partition_languages,
     select_files,
 )
-from .files import (
-    source_languages as source_languages,
-)
 from .gate_result import (
     FAIL,
     LINE_FIELD,
@@ -1086,18 +1083,6 @@ def _graph_candidates(context: AdapterContext, spec: _GraphSpec) -> list[str]:
     return selected
 
 
-def graph_languages(context: AdapterContext, candidates: list[str]) -> dict[str, str]:
-    """Classify graph inputs, propagating cached source classification errors."""
-    if context.graph_cache is not None:
-        errors = context.graph_cache.classification_errors
-        blocked = errors.keys() & candidates
-        if blocked:
-            raise errors[min(blocked)]
-    classified = source_languages(context.root, candidates, context.config, context.classes)
-    return {path: kind for path, kind in classified.items()
-            if kind is not None and kind in context.language_drivers}
-
-
 def _require_graph_budget() -> None:
     if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
@@ -1343,7 +1328,7 @@ class _GraphRun:
 
     def _read(self, candidates: list[str]) -> tuple[Extraction, dict[str, str]]:
         self._step("module graph inputs")
-        source_kinds = graph_languages(self.context, candidates)
+        source_kinds = languages.registered_languages(self.context, candidates)
         self._step("module graph dependencies")
         return _extract_graph(self.context, source_kinds, self.partial), source_kinds
 

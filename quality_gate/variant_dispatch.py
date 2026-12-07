@@ -62,7 +62,7 @@ from .languages import (
     Owner as Owner,
 )
 from .languages import shape_suites as _shape_suites
-from .module_graph import ImportBinding, edge_driver, graph_languages, read_graph
+from .module_graph import ImportBinding, edge_driver, read_graph
 from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, baseline_path, optional_string
 from .ratchet import Domain, Finding, FindingResult, Location
 from .runner import mark_step
@@ -593,7 +593,7 @@ def _variant_driver(
 def _variant_edges(
     context: AdapterContext,
 ) -> tuple[list[module_graph.Edge], list[module_graph.ImportBinding]]:
-    sources = graph_languages(context, context.files)
+    sources = languages.registered_languages(context, context.files)
     bindings: list[module_graph.ImportBinding] = []
     python_edges = partial(python_lang.measure_edges, bindings=bindings)
 

@@ -19,7 +19,7 @@ from .adapter_core import (
 from .files import MAKE as MAKE
 from .files import TOML as TOML
 from .files import YAML as YAML
-from .files import select_files
+from .files import select_files, source_languages
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
@@ -463,6 +463,18 @@ def driver_lookup[Driver](
 ) -> Callable[[str | None], Driver]:
     """Bind a check's typed lookup to the supplied language records."""
     return partial(driver, language_records(registry), kind, select=select)
+
+
+def registered_languages(context: AdapterContext, paths: list[str]) -> dict[str, str]:
+    """Keep the paths whose language has a registered driver, propagating cached classification errors."""
+    if context.graph_cache is not None:
+        errors = context.graph_cache.classification_errors
+        blocked = errors.keys() & paths
+        if blocked:
+            raise errors[min(blocked)]
+    classified = source_languages(context.root, paths, context.config, context.classes)
+    return {path: kind for path, kind in classified.items()
+            if kind is not None and kind in context.language_drivers}
 
 
 def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:

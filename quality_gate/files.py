@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import product
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
@@ -688,7 +688,7 @@ class _EnvArguments:
         return self.pending.popleft() if self.pending else None
 
 
-def _consume_env_option(option: str, words: _EnvArguments, path: Path | str) -> None:
+def _consume_env_option(option: str, words: _EnvArguments, path: PurePath | str) -> None:
     if option in ("-u", "-C"):
         words.read_word()
     elif option in ("-S", "--split-string"):
@@ -701,7 +701,7 @@ def _consume_env_option(option: str, words: _EnvArguments, path: Path | str) -> 
         raise GateError(f"{path}: unsupported shebang env option {option!r}")
 
 
-def _env_operands(arguments: str | list[str], path: Path | str) -> Iterator[str]:
+def _env_operands(arguments: str | list[str], path: PurePath | str) -> Iterator[str]:
     words = _EnvArguments(arguments)
     while (word := words.read_word()) is not None:
         if word == "--":
@@ -716,14 +716,14 @@ def _env_operands(arguments: str | list[str], path: Path | str) -> Iterator[str]
             yield word
 
 
-def _env_interpreter(arguments: str | list[str], path: Path | str = "<shebang>") -> str | None:
+def _env_interpreter(arguments: str | list[str], path: PurePath | str = "<shebang>") -> str | None:
     for word in _env_operands(arguments, path):
         if "=" not in word:
             return PurePosixPath(word).name
     return None
 
 
-def shebang_interpreter(first_line: str, path: Path | str = "<shebang>") -> str | None:
+def _shebang_interpreter(first_line: str, path: PurePath | str = "<shebang>") -> str | None:
     """Extract the interpreter executable from a bounded script header."""
     if not first_line.startswith("#!"):
         return None
@@ -756,13 +756,8 @@ def bounded_shebang(content: bytes) -> str:
 
 
 def _python_shebang(first_line: str, path: Path | str) -> bool:
-    interpreter = shebang_interpreter(first_line, path)
+    interpreter = _shebang_interpreter(first_line, path)
     return interpreter is not None and _PYTHON_INTERPRETER.fullmatch(interpreter) is not None
-
-
-def is_python_blob(relative: str, content: bytes) -> bool:
-    """Classify a regular Git blob by the same suffix and shebang as the worktree."""
-    return relative.endswith(PYTHON_SUFFIX) or _python_shebang(bounded_shebang(content), relative)
 
 
 def is_python_program(root: Path, relative: str) -> bool:
@@ -906,8 +901,10 @@ def _matches_patterns(value: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns)
 
 
-def _configured_shebang_language(path: Path, patterns: tuple[str, ...]) -> str | None:
-    name = shebang_interpreter(_shebang_line(path), path) or ""
+def _shebang_language(first_line: str, path: PurePath | str, patterns: tuple[str, ...]) -> str | None:
+    if not patterns:
+        return None
+    name = _shebang_interpreter(first_line, path) or ""
     interpreter = _INTERPRETER_VERSION.sub("", name)
     if _matches_patterns(interpreter, patterns):
         return INTERPRETER_LANGUAGE.get(interpreter)
@@ -919,7 +916,7 @@ def _classify_link(
 ) -> _SourceClassification:
     if not selected:
         return _SourceClassification(None, code=code_by_path, deferred=True)
-    if path.is_file() and _configured_shebang_language(path, patterns) == "python":
+    if path.is_file() and _shebang_language(_shebang_line(path), path, patterns) == "python":
         return _SourceClassification("python", code=code_by_path)
     return _SourceClassification(None, code=code_by_path)
 
@@ -934,24 +931,39 @@ class _SourcePolicy(Protocol):
         ...
 
 
+def _path_source(path: PurePosixPath | Path, relative: str, config: _SourcePolicy) -> _SourceClassification:
+    name = path.name.lower()
+    language = SOURCE_LANGUAGE_BY_NAME.get(name, SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()))
+    return _SourceClassification(language, code=_matches_patterns(relative, config.code_patterns))
+
+
+def _regular_source(
+    first_line: str, path: PurePosixPath | Path, relative: str, config: _SourcePolicy,
+) -> _SourceClassification:
+    language = _shebang_language(first_line, path, config.code_shebangs)
+    if language is None:
+        return _path_source(path, relative, config)
+    return _SourceClassification(language, code=True)
+
+
+def blob_language(relative: str, content: bytes, config: _SourcePolicy) -> str | None:
+    """Classify a regular Git blob by the decision source_language makes for a regular file."""
+    return _regular_source(bounded_shebang(content), PurePosixPath(relative), relative, config).language
+
+
 def source_language(
     path: Path, relative: str, config: _SourcePolicy, *, selected: bool = True,
 ) -> _SourceClassification:
     """Classify a file by its configured interpreter, basename, or suffix."""
-    path_language = SOURCE_LANGUAGE_BY_NAME.get(
-        path.name.lower(), SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()),
-    )
-    code_by_path = _matches_patterns(relative, config.code_patterns)
-    fallback = _SourceClassification(path_language, code=code_by_path)
+    fallback = _path_source(path, relative, config)
     patterns = config.code_shebangs
     if not patterns:
         return fallback
     mode = path.lstat().st_mode
     if stat.S_ISREG(mode):
-        language = _configured_shebang_language(path, patterns)
-        return fallback if language is None else _SourceClassification(language, code=True)
-    if path_language is None and stat.S_ISLNK(mode):
-        return _classify_link(path, patterns, code_by_path=code_by_path, selected=selected)
+        return _regular_source(_shebang_line(path), path, relative, config)
+    if fallback.language is None and stat.S_ISLNK(mode):
+        return _classify_link(path, patterns, code_by_path=fallback.code, selected=selected)
     return fallback
 
 
