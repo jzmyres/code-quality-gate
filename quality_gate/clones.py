@@ -981,7 +981,7 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     profile_rule=ProfileRule(
-        0, required=True, coverage_priority=2, limits=(("min_tokens", 50),),
+        0, required=True, repository_wide=True, coverage_priority=2, limits=(("min_tokens", 50),),
         limit_reasons={
             "min_tokens": (
                 "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
@@ -990,6 +990,7 @@ ADAPTER = AdapterDescriptor(
     ),
     layer=policy.INTERFACE_LAYER,
     reports_clone_groups=True,
+    can_skip_empty_selection=lambda _context: True,
     subject_path_rule=SubjectPathRule.LISTED_FILES,
     full_measurement_reason="the pinned detector requires the complete clone corpus",
 )

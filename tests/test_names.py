@@ -136,9 +136,10 @@ class NamesTests(FixtureCase):
 
         self.assertEqual(check["measurement"], {
             "findings": [],
-            "not_measured": [{"path": "sample.sh", "reason": "bash: names not measured"}],
+            "not_measured": [],
+            "missing_readers": [{"language": "bash", "driver": "names"}],
         })
-        self.assertIn("bash: names not measured", result.stderr)
+        self.assertIn("bash: not measured (no names reader)", result.stderr)
         rule = adapters.ADAPTERS["names"].profile_rule
         self.assertTrue(rule.required)
         self.assertTrue(rule.supports(languages.PYTHON, adapters.language_drivers()))

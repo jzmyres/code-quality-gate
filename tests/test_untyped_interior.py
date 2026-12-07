@@ -1,7 +1,7 @@
 """Exercise the untyped interior check through repository policy and gate results."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows, report_text
+from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_array, report_rows, report_text
 
 __all__ = ()
 
@@ -146,9 +146,11 @@ reason = "Exercise the unsupported reader"
 """)
         self.add_file("demo.el", "(message \"hi\")\n")
         self.add_file("demo.sh", "#!/bin/sh\nexit 0\n")
-        self.assertEqual(report_rows(self.measured(0), "measurement", "not_measured"), [
-            {"path": "demo.el", "reason": "lisp: untyped interior not measured"},
-            {"path": "demo.sh", "reason": "bash: untyped interior not measured"},
+        check = self.measured(0)
+        self.assertEqual(report_array(check, "measurement", "not_measured"), [])
+        self.assertEqual(report_array(check, "measurement", "missing_readers"), [
+            {"language": "bash", "driver": "untyped_interior"},
+            {"language": "lisp", "driver": "untyped_interior"},
         ])
 
     def test_invalid_python_reports_the_file(self) -> None:

@@ -227,10 +227,14 @@ class ArchitectureTests(unittest.TestCase):
 
         suite = adapters.ADAPTERS["tests"]
         self.assertEqual(
-            dataclasses.replace(suite, keys=(), parse=None, suite_coverage_runners={}), suites.ADAPTER,
+            dataclasses.replace(suite, keys=(), parse=None, suite_coverage_runners={}, with_language=None),
+            suites.ADAPTER,
         )
         coverage = adapters.ADAPTERS["crap"]
-        self.assertEqual(dataclasses.replace(coverage, keys=crap.ADAPTER.keys, parse=None), crap.ADAPTER)
+        self.assertEqual(
+            dataclasses.replace(coverage, keys=crap.ADAPTER.keys, parse=None, with_language=None),
+            crap.ADAPTER,
+        )
         bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER}
         occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
         for descriptor in adapters.ADAPTERS.values():
@@ -331,7 +335,7 @@ class PolicyAdapterBoundaryTests(FixtureCase):
             workspace=checks._CheckWorkspace(
                 root=self.repo, config=config, files=list(classes), classes=classes
             ),
-            execution=checks._CheckExecution(prior=prior),
+            execution=checks._CheckExecution(prior=prior or {}),
             destination=checks._CheckDestination(prefix=identifier, evidence_dir=self.repo),
         )
 

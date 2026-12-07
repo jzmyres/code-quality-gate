@@ -59,8 +59,9 @@ class LintTests(FixtureCase):
             ],
             [("a.py", 1, "F401"), ("lint-sample.el", 9, "checkdoc"), ("lint-sample.el", 10, "byte-compile")],
         )
-        self.assertEqual(report_value(check, "measurement", "not_measured"), [
-            {"path": "sample.sh", "reason": "bash: lint not measured"},
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
+            {"language": "bash", "driver": "lint"},
         ])
 
     def test_shipped_ruff_requires_function_annotations(self) -> None:
@@ -173,7 +174,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "lint")
         self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
-        self.assertIn("bash: lint not measured", result.stderr)
+        self.assertIn("bash: not measured (no lint reader)", result.stderr)
 
     def test_baseline_covers_a_diagnostic_after_it_moves(self) -> None:
         from support import report_array, report_rows, report_value

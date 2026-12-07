@@ -15,6 +15,7 @@ import signal
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Buffer, Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -22,7 +23,7 @@ from functools import partial
 from itertools import groupby
 from pathlib import Path, PurePosixPath
 from types import FrameType
-from typing import Final, Literal, TextIO
+from typing import Final, Literal, TextIO, TypedDict
 
 from . import gate_result as gate_result
 from . import runner
@@ -87,6 +88,7 @@ from .policy import (
     Config,
     INVENTORY,
     UsageError,
+    check_language,
     policy_order,
 )
 from .policy import (
@@ -207,17 +209,6 @@ class _CheckDestination:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _CheckExecution:
-    prior: dict[str, CheckResult] | None = None
-    base_override: DiffBaseOverride | None = None
-    graph_cache: GraphCache | None = None
-    changed_only: _ChangedOnly | None = None
-
-
-_DEFAULT_CHECK_EXECUTION = _CheckExecution()
-
-
-@dataclass(frozen=True, kw_only=True)
 class _BuiltinCompletion:
     ok: bool
     duration_seconds: float
@@ -232,13 +223,6 @@ class CheckInventory:
     files: list[str]
     classes: dict[str, str]
     inventory_code: int
-
-
-@dataclass(frozen=True, kw_only=True)
-class _DispatchDependencies:
-    diff: DiffBaseOverride
-    graph_cache: GraphCache
-    changed_only: _ChangedOnly | None = None
 
 
 _GATE_SOURCE: Final = Path(__file__).parent
@@ -300,6 +284,24 @@ class _ChangedOnly:
 
 
 _NO_NARROWING: Final = _ChangedOnly(checks=(), paths=frozenset())
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CheckExecution:
+    prior: dict[str, CheckResult] = field(default_factory=dict)
+    base_override: DiffBaseOverride | None = None
+    graph_cache: GraphCache | None = None
+    changed_only: _ChangedOnly = _NO_NARROWING
+
+
+_DEFAULT_CHECK_EXECUTION = _CheckExecution()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DispatchDependencies:
+    diff: DiffBaseOverride
+    graph_cache: GraphCache
+    changed_only: _ChangedOnly
 
 
 @dataclass(frozen=True)
@@ -494,6 +496,43 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
     return result
 
 
+def _selected_language_counts(context: AdapterContext) -> Counter[str | None]:
+    selected, _ = select_files(context.config, context.check, context.files, context.classes)
+    classes = context.classes
+    if isinstance(classes, InventoryClasses):
+        paths = set(selected) - classes.deferred_links
+        return Counter(classes.languages.get(path) for path in paths)
+    sources = source_languages(context.root, selected, context.config, classes)
+    return Counter(sources.values())
+
+
+class _MissingReader(TypedDict):
+    language: str | None
+    driver: str
+
+
+def _report_missing_readers(context: AdapterContext, descriptor: AdapterDescriptor) -> list[_MissingReader]:
+    rule = descriptor.profile_rule
+    driver = rule.driver
+    if driver is None:
+        return []
+    language = check_language(context.check)
+    counts: Counter[str | None] = (
+        Counter({language: 1}) if language is not None else _selected_language_counts(context)
+    )
+    missing: list[_MissingReader] = []
+    for name in sorted(counts, key=lambda name: (name is None, str(name))):
+        if name is None:
+            label, reason = "unknown language", f"{counts[name]} files"
+        elif not rule.supports(name, context.language_drivers):
+            label, reason = name, f"no {driver} reader"
+        else:
+            continue
+        print(f"{context.prefix}: {label}: not measured ({reason})", file=sys.stderr)
+        missing.append(_MissingReader(language=name, driver=driver))
+    return missing
+
+
 def _adapter_runner(
     check: CheckDef,
     descriptor: AdapterDescriptor,
@@ -503,7 +542,7 @@ def _adapter_runner(
     destination: _CheckDestination,
 ) -> CheckResult:
     effective = replace(check, descriptor=descriptor)
-    narrowing = execution.changed_only or _NO_NARROWING
+    narrowing = execution.changed_only
     files = narrowing.files(check, workspace.files)
     context = AdapterContext(
         workspace.root,
@@ -512,7 +551,7 @@ def _adapter_runner(
         files,
         workspace.classes,
         destination.prefix,
-        execution.prior or {},
+        execution.prior,
         destination.evidence_dir,
         execution.base_override,
         inventory_files=workspace.files,
@@ -522,6 +561,10 @@ def _adapter_runner(
     use_tree_baseline = check.baseline is not None and descriptor.measures == "tree"
     measure = _measure_baseline if use_tree_baseline else _measure_adapter
     result = measure(context, narrowing.descriptor(check.id, descriptor))
+    missing_readers = _report_missing_readers(context, descriptor)
+    if missing_readers:
+        evidence = measurement_payload({"missing_readers": missing_readers})
+        result.measurement = {**(result.measurement or {}), **evidence}
     result.enforcement = check.enforcement
     result.reports_function_measurements = descriptor.reports_function_measurements
     result.coverage_scored_functions = descriptor.coverage_scored_functions
@@ -845,7 +888,7 @@ class _ConfiguredDispatch:
         for check in unit:
             visible = (self.closures[check.id] | {INVENTORY}).intersection(self.completed)
             prior = {identifier: self.completed[identifier] for identifier in visible}
-            (self.dependencies.changed_only or _NO_NARROWING).select(check.id, self.completed)
+            self.dependencies.changed_only.select(check.id, self.completed)
             outcome = _run_selected_check(
                 check,
                 self.directory,
@@ -961,7 +1004,7 @@ def _prepare_dispatch(
     return _ConfiguredDispatch(
         directory, workspace,
         _DispatchDependencies(
-            diff=base_override, graph_cache=graph_cache, changed_only=selection.changed_only,
+            diff=base_override, graph_cache=graph_cache, changed_only=selection.changed_only or _NO_NARROWING,
         ),
         {result.id: result for result in results if result.id == INVENTORY},
         _requirement_closures(workspace.config),

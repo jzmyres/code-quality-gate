@@ -710,13 +710,14 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.add_tests(1)
         self.write_verification_baseline([executed_entry(1)])
 
-        notice = "bash: suppressions not measured (no suppressions reader)"
+        notice = "bash: not measured (no suppressions reader)"
         notice_line = f"check: verification: {notice}"
+        missing = [{"language": "bash", "driver": "suppressions"}]
         with self.subTest(outcome="pass"):
             result, _document, check = self.run_verification()
             self.assertEqual(result.returncode, 0, output(result))
             self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
-            self.assertEqual(report_array(check, "measurement", "not_measured"), [notice])
+            self.assertEqual(report_array(check, "measurement", "missing_readers"), missing)
 
         with self.subTest(outcome="error"):
             self.add_file("pkg/mod.py", "VALUE = (\n")
@@ -724,7 +725,8 @@ class VerificationTests(FindingMixin, FixtureCase):
             self.assertEqual(result.returncode, 1, output(result))
             self.assertEqual(check["outcome"], "error")
             self.assertIn("cannot tokenize pkg/mod.py", report_text(check, "reason"))
-            self.assertNotIn("measurement", check)
+            self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
+            self.assertEqual(report_array(check, "measurement", "missing_readers"), missing)
             self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
 
     def test_measure_exclusions_names_file_when_tokenization_fails(self) -> None:

@@ -144,6 +144,7 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     measures="tree",
-    profile_rule=ProfileRule(0, required=False),
+    profile_rule=ProfileRule(0, required=False, repository_wide=True),
+    can_skip_empty_selection=lambda _context: True,
     layer=policy.DETAIL_LAYER,
 )

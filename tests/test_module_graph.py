@@ -3258,7 +3258,10 @@ reason = "Extensionless executable link"
         tree = self.check_by_id(document, "wide-graph")
         self.assertEqual(tree["outcome"], "error")
         self.assertEqual(tree["reason"], str(error))
-        self.assertNotIn("measurement", tree)
+        self.assertEqual(
+            tree.get("measurement"),
+            {"missing_readers": [{"language": "markdown", "driver": "module_edges"}]},
+        )
 
     def test_measure_tree_preserves_occurrences_in_advisory_cycles(self) -> None:
         forward = module_graph.Edge("left/a.sh", "right/b.py", 1, "source")

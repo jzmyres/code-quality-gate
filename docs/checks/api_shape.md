@@ -13,7 +13,7 @@ Standard profile: required; threshold 0.
     enforcement = "enforced"
 
 `api_shape` is an interface-layer static check with a zero threshold and no baseline. The
-standard profile requires it for Python and Emacs Lisp. Shell reports `bash: api shape not measured`.
+standard profile requires it for Python and Emacs Lisp.
 
 * Production files must use other files' public symbols. Python underscore-prefixed names and Lisp
   `stem--name` symbols are private to the defining file. Tests can reach private symbols in code
@@ -36,12 +36,14 @@ Both collect evidence from production files and report findings in the check's s
 * `api_shape` supplies static evidence in the interface layer at threshold 0 and accepts
   no baseline. Any policy declaring this adapter must also declare a fully qualified Python
   class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
-  The standard profile requires enforced coverage for Python and Emacs Lisp. Shell reports
-  `bash: api shape not measured`.
+  The runner reports `bash: not measured (no api_shape reader)` once when the
+  selection contains shell files.
 * Interface findings use the rules `cross-file-private`, `unused-public`,
   `placeholder-docstring`, and `foreign-exception`. Each measurement finding has `path`,
-  `line`, `name`, `rule` and `message`. `not_measured` rows give the input `path` and
-  `reason`. Production files may only reference public symbols of another source file.
+  `line`, `name`, `rule` and `message`. `measurement.missing_readers` has one row with
+  `language` and `driver: "api_shape"` per reader gap. Files with no detected language
+  share a row with `language: null`. `measurement.not_measured` is empty for this check.
+  Production files may only reference public symbols of another source file.
   Tests may reference private symbols in the code they exercise. Test references do not
   turn an otherwise internal Python function or class into an export. Python exception classes
   must descend from the declared root, with the root itself exempt. A placeholder docstring

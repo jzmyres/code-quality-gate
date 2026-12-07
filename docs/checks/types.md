@@ -16,7 +16,6 @@ in full, and reports each error's path, line, code and message. A launch or outp
 check and names mypy and the input files. The driver reports calls to `typing.cast` with code
 `cast` and calls to `getattr` and `hasattr` with a string-literal attribute name with code
 `dynamic-attribute`. Parse unchecked inputs into typed records where they enter the program.
-Emacs Lisp and shell report `types not measured`.
 
 ## Policy
 
@@ -26,6 +25,7 @@ Emacs Lisp and shell report `types not measured`.
   Its measurement uses the same diagnostic and unmeasured fields as lint, with the
   mypy error code in `rule`. Calls to `typing.cast` use rule `cast`. Calls to `getattr`
   or `hasattr` with a string-literal attribute name use rule `dynamic-attribute`.
-  Bash and Emacs Lisp are reported as `types not measured`.
+  The runner reports `bash: not measured (no types reader)` for Bash and
+  `lisp: not measured (no types reader)` for Emacs Lisp when selected.
   A launch or parse failure names mypy and the input paths. At the next gate pin
   bump, Python consumers must add an enforced `types` check to their Python classes.

@@ -254,7 +254,17 @@ coverage requirement means a check for the adapter must select files of each app
 language with enforcement set to `enforced`.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
 `[checks.ID].classes`.
-Repository-wide requirements without a language condition apply to every consumer.
+Each profile rule declares exactly one scope. A language rule names the evidence driver it
+reads from the language record. A repository-wide rule applies to every consumer.
+For each selected language without the named driver, the runner prints
+`{prefix}: {language}: not measured (no {driver} reader)` once and adds a row with
+`language` and `driver` to `measurement.missing_readers`. If any selected files
+have no detected language, the runner prints `{prefix}: unknown language: not measured (<n> files)`
+once and adds a row with `language: null` and the named `driver`. The `missing_readers`
+field is absent when there are no reader gaps. For checks with a language-specific
+`tests` or `crap` sub-table, the runner uses the language declared by that sub-table.
+File-level `measurement.not_measured` rows use `path` and `reason` for other
+measurement gaps, such as unreadable inputs.
 
 Each [check document](checks/) states its standard profile rule.
 
@@ -1157,12 +1167,9 @@ values for all five measurements.
 
 #### Verification measurement
 
-`measurement.not_measured` lists one message per detected language among the
-selected files that lacks a suppression reader. Each message has the form
-`<language>: suppressions not measured (no suppressions reader)`. The check also
-prints the message as `check: verification: <language>: suppressions not measured (no suppressions reader)`
-for a check with ID `verification`. The report includes these messages when the
-ratchet completes and any detected language lacks suppression evidence.
+When a selected language lacks a suppression reader, the runner records
+its `language` and `driver: "suppressions"` in `measurement.missing_readers` and
+prints `<language>: not measured (no suppressions reader)` with the check prefix.
 
 #### Module contract evidence
 
@@ -1259,14 +1266,14 @@ A `names` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row includes `name`, `rule`, and `message`.
 Rules are `banned`, `min_length`, `file_prefix`, and `private_prefix`.
 Prefix findings identify the expected prefix in `message`.
-`measurement.not_measured` lists the `path` and `reason` for each selected
-file without a driver.
+`measurement.missing_readers` records language reader gaps. `measurement.not_measured`
+is empty for the naming check.
 
 An `untyped_interior` check reports `measurement.findings` sorted by
 repository-relative `path` and one-based `line`, with a `code`, the annotation
 or call `expression`, and a `message` naming the applicable policy keys.
-`measurement.not_measured` lists the `path` and `reason` for each selected file
-without a driver.
+`measurement.missing_readers` records language reader gaps. `measurement.not_measured`
+is empty for the untyped interior check.
 
 A `comments` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row has `path`, `line`, and `text`. The text

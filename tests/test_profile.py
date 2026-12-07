@@ -27,6 +27,14 @@ __all__ = ()
 
 
 class ProfileReasonsTests(unittest.TestCase):
+    def test_profile_rule_requires_driver_or_repository_wide(self) -> None:
+        with self.subTest(scope="neither"):
+            with self.assertRaisesRegex(ValueError, "requires a driver or repository_wide=True"):
+                adapter_core.ProfileRule(required=False)
+        with self.subTest(scope="both"):
+            with self.assertRaisesRegex(ValueError, "cannot have both a driver and repository_wide=True"):
+                adapter_core.ProfileRule(driver="lint", repository_wide=True, required=False)
+
     def test_every_descriptor_declares_its_profile_rule(self) -> None:
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):

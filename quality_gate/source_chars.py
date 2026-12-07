@@ -353,6 +353,7 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     file_local=True,
     measures="tree",
-    profile_rule=ProfileRule(0, required=True, coverage_priority=20),
+    profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=20),
+    can_skip_empty_selection=lambda _context: True,
     layer=policy.DETAIL_LAYER,
 )

@@ -9,7 +9,7 @@ from . import languages
 from .adapter_core import ADAPTERS, ProfileRule, adapter_for, detected_languages
 from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
-from .policy import CheckDef, Config, ConfigError, crap_language, suite_language
+from .policy import CheckDef, Config, ConfigError, check_language
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -116,7 +116,7 @@ def _configured_coverage(config: Config) -> dict[str, dict[str | None, set[str]]
     for check in config.checks.values():
         selections = adapters.setdefault(check.adapter, {})
         if check.enforcement == "enforced":
-            language = suite_language(check) or crap_language(check)
+            language = check_language(check)
             selections.setdefault(language, set()).update(selection_classes(config, check))
     return adapters
 
@@ -153,7 +153,7 @@ def _require_coverage(
             continue
         requirement = f"{config.path}: standard profile requires an enforced {adapter} check"
         selected = coverage.get(adapter, {})
-        if rule.is_language_specific():
+        if not rule.repository_wide:
             _require_language_coverage(
                 requirement,
                 rule,
@@ -180,18 +180,11 @@ def _require_language_coverage(
 ) -> None:
     shared = selected.get(None)
     for language, paths in inventory_sources.groups.items():
-        if rule.supports(language, drivers) and not _selects_language(
-            rule, selected.get(language, shared), inventory_sources.inventory, paths
-        ):
+        if not rule.supports(language, drivers):
+            continue
+        classes = selected.get(language, shared)
+        if classes is None or not any(inventory_sources.inventory.get(path) in classes for path in paths):
             raise ConfigError(f"{requirement} selecting {language} ({len(paths)} files detected)")
-
-
-def _selects_language(
-    rule: ProfileRule, selected: set[str] | None, inventory: InventoryClasses, paths: list[str],
-) -> bool:
-    if selected is None:
-        return False
-    return rule.repository_wide or any(inventory.get(path) in selected for path in paths)
 
 
 def _validate_check_thresholds(config: Config) -> None:

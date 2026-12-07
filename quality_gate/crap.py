@@ -65,18 +65,17 @@ def _parse(
         threshold=threshold,
         baseline=baseline_path(raw, root, path, key),
         requires=requires,
-        descriptor=with_driver(ADAPTER, driver, language=language),
+        descriptor=_with_driver(ADAPTER, driver),
     )
 
 
-def with_driver(
-    descriptor: AdapterDescriptor, driver: languages.CrapDriver, *, language: str,
+def _with_driver(
+    descriptor: AdapterDescriptor, driver: languages.CrapDriver,
 ) -> AdapterDescriptor:
     """Resolve the capabilities used to validate or run a particular CRAP check."""
     version = driver.metric_version
     return replace(
         descriptor,
-        profile_rule=replace(descriptor.profile_rule, language=language),
         requires_suite_coverage=driver.requires_suite_coverage,
         subject_path_rule=driver.subject_path_rule,
         coverage_scored_functions=driver.coverage_scored_functions,
@@ -85,6 +84,12 @@ def with_driver(
         metric_version=version if callable(version) else None,
         can_skip_empty_selection=driver.can_skip_empty_selection,
     )
+
+
+def _with_language(
+    descriptor: AdapterDescriptor, language: str, *, drivers: Mapping[str, languages.CrapDriver],
+) -> AdapterDescriptor:
+    return _with_driver(descriptor, drivers[language])
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -291,4 +296,7 @@ def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     for language, driver in drivers.items():
         if driver.requires_suite_coverage != language:
             raise ValueError(f"{language}: CRAP coverage must use the language named by the driver")
-    return replace(ADAPTER, keys=(*ADAPTER.keys, *drivers), parse=partial(_parse, drivers=drivers))
+    return replace(
+        ADAPTER, keys=(*ADAPTER.keys, *drivers), parse=partial(_parse, drivers=drivers),
+        with_language=partial(_with_language, drivers=drivers),
+    )

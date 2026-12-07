@@ -16,7 +16,6 @@ from .gate_result import (
     RatchetRecord,
     finish_ratchet,
     load_check_baseline,
-    measurement_payload,
     ratchet_error,
     ratchet_result,
 )
@@ -266,7 +265,6 @@ def _verification_ratchet(
     context: AdapterContext,
     findings: list[Finding],
     readers: Mapping[str, SuppressionsReader],
-    notices: list[str],
     start: float,
 ) -> CheckResult:
     check, prefix = context.check, context.prefix
@@ -287,7 +285,6 @@ def _verification_ratchet(
             findings=findings,
             entries=entries,
             domain=domain,
-            measurement=measurement_payload({"not_measured": notices}) if notices else None,
         ),
     )
 
@@ -300,21 +297,6 @@ def _suppression_readers(context: AdapterContext) -> dict[str, SuppressionsReade
     }
 
 
-def _suppression_selection(
-    sources: Mapping[str, str | None], readers: Mapping[str, SuppressionsReader],
-) -> tuple[dict[str, SuppressionsReader], list[str]]:
-    files = {
-        path: reader for path, language in sources.items()
-        if (reader := readers.get(language or "")) is not None
-    }
-    missing = set(sources.values()).difference(readers, {None})
-    notices = [
-        f"{name}: suppressions not measured (no suppressions reader)"
-        for name in sorted(missing, key=str)
-    ]
-    return files, notices
-
-
 def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare test totals and measured source exemptions with their accepted bounds."""
     root, config, check = context.root, context.config, context.check
@@ -325,13 +307,14 @@ def _run_verification(context: AdapterContext) -> CheckResult:
     try:
         languages = source_languages(root, selected, config, context.classes)
         readers = _suppression_readers(context)
-        files, notices = _suppression_selection(languages, readers)
-        for notice in notices:
-            print(f"{context.prefix}: {notice}", file=sys.stderr)
+        files = {
+            path: readers[language] for path, language in languages.items()
+            if language is not None and language in readers
+        }
         findings = _verification_findings(context, files, start)
         if isinstance(findings, CheckResult):
             return findings
-        return _verification_ratchet(context, findings, readers, notices, start)
+        return _verification_ratchet(context, findings, readers, start)
     except GateError as error:
         return ratchet_error(check, start, context.prefix, error)
 

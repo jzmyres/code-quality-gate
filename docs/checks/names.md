@@ -22,8 +22,7 @@ prefix are markers of private intent. For example, `sample-internal-update`
 must use the `sample--` prefix.
 
 The interface-layer check fails on any finding, and has no baseline. Findings
-give the path, line, name, and rule. Selected shell paths report
-`bash: names not measured`. See the [policy schema](#names-policy).
+give the path, line, name, and rule. See the [policy schema](#names-policy).
 
 ## Names policy
 
@@ -59,4 +58,5 @@ private intent. For example, `sample-internal-update` requires `sample--`.
 The batch reader inspects the source without evaluating it.
 
 The first violation fails the check. A reader error also fails and names the
-file. Shell has no driver and reports `bash: names not measured`.
+file. The runner reports `bash: not measured (no names reader)` once when the
+selection contains shell files and records the gap in `measurement.missing_readers`.

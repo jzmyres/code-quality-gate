@@ -86,6 +86,9 @@ in how each one invokes the gate.
 
 Every consuming repository runs the gate's standard profile for the languages detected in its
 inventory. Each [check document](docs/checks) states its standard profile rule.
+Each rule is repository-wide or names a language evidence driver, and the runner records and
+prints `{prefix}: {language}: not measured (no {driver} reader)` once per selected language
+without that driver.
 The gate's own policy uses the standard thresholds.
 
 Policy loading fails if a required adapter lacks its standard coverage or

@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
@@ -21,6 +21,7 @@ from .files import MeasurementUnavailableError, partition_languages, read_regula
 from .gate_result import (
     measurement_payload,
     CheckResult,
+    Measurement,
     RatchetRecord,
     TimedCheck,
     finish_ratchet,
@@ -113,48 +114,35 @@ class _DiagnosticBatch(NamedTuple):
     """Keep the tool diagnostics and the sources the tool could not measure."""
 
     diagnostics: list[Diagnostic]
-    unavailable: dict[str, str]
+    unavailable: set[str]
 
 
 def collect[Spec](
     root: Path, spec: Spec, sources: Mapping[str, str | None],
     driver_for: Callable[[str | None], DiagnosticDriver[Spec]],
 ) -> _DiagnosticBatch:
-    """Group selected sources by language and collect diagnostics or explicit unavailable reasons."""
+    """Collect diagnostics and retain unmeasured paths for baseline resolution."""
     diagnostics: list[Diagnostic] = []
-    unavailable: dict[str, str] = {}
+    unavailable: set[str] = set()
     for language, paths in partition_languages(sources).items():
         try:
             driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable.update(dict.fromkeys(paths, str(error)))
+        except MeasurementUnavailableError:
+            unavailable.update(paths)
         else:
             diagnostics.extend(driver(root, paths, spec))
     return _DiagnosticBatch(sorted(diagnostics), unavailable)
 
 
-class _UnmeasuredDiagnostic(TypedDict):
-    path: str
-    reason: str
-
-
-class _LintMeasurement(TypedDict):
-    diagnostics: list[dict[str, str | int]]
-    not_measured: list[_UnmeasuredDiagnostic]
-
-
-def _report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> _LintMeasurement:
+def _report(prefix: str, diagnostics: list[Diagnostic]) -> Measurement:
     """Print diagnostics and prepare the corresponding structured measurement."""
     for row in diagnostics:
         print(f"{prefix}: {row.path}:{row.line}: {row.rule}: {row.message}", file=sys.stderr)
-    for reason in sorted(set(unavailable.values())):
-        print(f"{prefix}: {reason}", file=sys.stderr)
-    return {
+    report: dict[str, list[dict[str, str | int]]] = {
         "diagnostics": [asdict(row) for row in diagnostics],
-        "not_measured": [
-            _UnmeasuredDiagnostic(path=path, reason=reason) for path, reason in sorted(unavailable.items())
-        ],
+        "not_measured": [],
     }
+    return measurement_payload(report)
 
 
 def finish_diagnostics(
@@ -174,7 +162,7 @@ def finish_diagnostics(
             findings=findings,
             entries=entries,
             domain=domain,
-            measurement=measurement_payload(_report(source.prefix, batch.diagnostics, batch.unavailable)),
+            measurement=_report(source.prefix, batch.diagnostics),
         ),
     )
 

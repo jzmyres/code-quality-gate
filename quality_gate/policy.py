@@ -269,6 +269,11 @@ def crap_language(check: CheckDef) -> str | None:
     return check.descriptor.requires_suite_coverage if check.descriptor is not None else None
 
 
+def check_language(check: CheckDef) -> str | None:
+    """Return the evidence language fixed by a tests or CRAP policy table."""
+    return suite_language(check) or crap_language(check)
+
+
 def check_adapter_label(check: CheckDef) -> str:
     """Include the required coverage language when naming the adapter in a diagnostic."""
     language = crap_language(check)

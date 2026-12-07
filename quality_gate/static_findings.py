@@ -31,13 +31,6 @@ class FindingRule(TypedDict):
     rule: str
 
 
-class UnavailableSource(TypedDict):
-    """Locate a source for which the selected reader could not supply evidence."""
-
-    path: str
-    reason: str
-
-
 @dataclass(frozen=True)
 class Occurrence:
     """Describe one observed instance of a finding and the fields used for stable deduplication."""
@@ -74,7 +67,7 @@ def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:
 
 
 def measured_subjects(
-    entries: Iterable[BaselineEntry], unavailable: Mapping[str, str], separator: str,
+    entries: Iterable[BaselineEntry], unavailable: set[str], separator: str,
 ) -> ratchet.Domain:
     """Limit resolution to baseline subjects whose source was measured."""
     if not unavailable:

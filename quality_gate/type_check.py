@@ -74,7 +74,7 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     runs_suite=False,
     measures="tree",
-    profile_rule=ProfileRule(0, "types", "python", required=True, coverage_priority=25),
+    profile_rule=ProfileRule(0, "types", required=True, coverage_priority=25),
     layer=policy.INTERFACE_LAYER,
     full_measurement_reason="mypy requires the full Python batch and its imports",
 )

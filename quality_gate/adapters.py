@@ -374,16 +374,9 @@ def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:
     descriptor = adapter_for(check.adapter)
     if descriptor is None or descriptor.run is None:
         raise GateError(f"unsupported adapter {check.adapter!r}")
-    if (language := policy.crap_language(check)) is not None:
-        coverage = language_drivers()[language].crap
-        assert coverage is not None
-        return crap.with_driver(descriptor, coverage, language=language)
-    suite = test_results.suite_driver(language_drivers(), policy.suite_language(check))
-    if suite is not None:
-        return replace(
-            descriptor, location_coverage=suite.location_coverage, run_selection=suite.run_selection,
-            full_measurement_reason=suite.full_measurement_reason,
-        )
+    language = policy.check_language(check)
+    if language is not None and descriptor.with_language is not None:
+        return descriptor.with_language(descriptor, language)
     return descriptor
 
 
@@ -475,12 +468,16 @@ for _descriptor in (
     adapter_core.register_adapter(_descriptor)
 
 
-def _selection_can_skip_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> bool:
+def _selection_can_skip_adapter(
+    descriptor: policy.PolicyAdapter | None, context: AdapterContext,
+) -> TypeGuard[AdapterDescriptor]:
+    if not isinstance(descriptor, AdapterDescriptor):
+        return False
     rule = descriptor.profile_rule
-    if rule.repository_wide or rule.driver in ("suite_translation", "suite"):
+    if rule.driver in ("suite_translation", "suite"):
         return False
     predicate = descriptor.can_skip_empty_selection
-    return predicate is None or predicate(context)
+    return not rule.repository_wide if predicate is None else predicate(context)
 
 
 def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | None] | None:
@@ -489,13 +486,15 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     if context.config.checks_module_contracts(check.id):
         return None
     descriptor = check.descriptor
-    if not isinstance(descriptor, AdapterDescriptor) or not _selection_can_skip_adapter(context, descriptor):
+    if not _selection_can_skip_adapter(descriptor, context):
         return None
     selected, names = select_files(context.config, check, context.inventory_files, context.classes)
     if selected or set(names).difference(context.config.classes):
         return None
     rule = descriptor.profile_rule
-    return names, rule.empty_selection_reason(context.inventory_files, context.classes, LANGUAGE_DRIVERS)
+    language = descriptor.requires_suite_coverage
+    drivers = LANGUAGE_DRIVERS if language is None else {language: LANGUAGE_DRIVERS[language]}
+    return names, rule.empty_selection_reason(context.inventory_files, context.classes, drivers)
 
 
 _DEFAULT_POLICY_VALIDATION = policy.PolicyValidation()

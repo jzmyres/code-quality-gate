@@ -2,12 +2,75 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from unittest import mock
 
-from support import report_text
+from support import report_array, report_text
 from support import BASE_CONFIG, FixtureCase, output, report_object, report_strings
+from support_lint import LINT_CONFIG
 
 __all__ = ()
+
+
+class LanguageEvidenceTests(FixtureCase):
+    def test_a_selected_language_without_the_driver_is_reported_not_measured(self) -> None:
+        from support_python_tests import tests_config
+
+        from quality_gate import adapters, checks, languages
+
+        (self.repo / "a.py").unlink()
+        self.write_config(tests_config().replace('["*.py"]', '["*.py", "*.sh", "*.example"]')
+                          .replace('checks = ["tests"]', 'checks = ["tests", "lint", "source-chars"]')
+                          + LINT_CONFIG + """
+[checks.source-chars]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+
+[[rule]]
+pattern = "tests/*.sh"
+class = "test"
+reason = "Shell test inputs"
+
+[[rule]]
+pattern = "tests/*.example"
+class = "test"
+reason = "Test inputs without a detected language"
+""")
+        self.add_file("tests/test_example.py", "import unittest\n\n"
+                      "class Example(unittest.TestCase):\n"
+                      "    def test_example(self):\n"
+                      "        self.assertTrue(True)\n")
+        self.add_file("tests/one.sh", "#!/bin/bash\nexit 0\n")
+        self.add_file("tests/two.sh", "#!/bin/bash\nexit 0\n")
+        self.add_file("tests/one.example", "first input\n")
+        self.add_file("tests/two.example", "second input\n")
+        reader = mock.Mock(return_value=[])
+        drivers = dict(adapters.language_drivers())
+        drivers[languages.PYTHON] = replace(drivers[languages.PYTHON], lint=reader)
+        with mock.patch.object(checks, "language_drivers", return_value=drivers):
+            result, document = self.run_json(
+                "--only", "lint", "tests", "source-chars", env=self.default_tool_env(),
+            )
+
+        notice = "bash: not measured (no lint reader)"
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines.count(f"check: lint: {notice}"), 1, result.stderr)
+        self.assertEqual(result.returncode, 0, output(result))
+        reader.assert_called_once()
+        check = self.check_by_id(document, "lint")
+        self.assertEqual(report_array(check, "measurement", "missing_readers"), [
+            {"language": "bash", "driver": "lint"},
+            {"language": None, "driver": "lint"},
+        ])
+        self.assertEqual(report_array(check, "measurement", "not_measured"), [])
+        self.assertEqual(lines.count("check: lint: unknown language: not measured (2 files)"), 1)
+        self.assertNotIn("lint not measured", result.stderr)
+        self.assertNotIn("not measured (no suite_translation reader)", result.stderr)
+        for check_id in ("tests", "source-chars"):
+            self.assertNotIn(f"check: {check_id}: unknown language: not measured", result.stderr)
+            other = self.check_by_id(document, check_id)
+            self.assertNotIn("missing_readers", report_object(other.get("measurement", {})))
 
 
 class CheckProgressTests(FixtureCase):

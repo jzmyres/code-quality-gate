@@ -83,51 +83,42 @@ def _findings(bindings: list[Binding], policy: NamesPolicy) -> list[_Finding]:
 def _collect(
     source: CommentSource, groups: dict[str | None, list[str]],
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
-) -> tuple[list[Binding], dict[str, str], list[str]]:
+) -> tuple[list[Binding], list[str]]:
     bindings: list[Binding] = []
-    unavailable: dict[str, str] = {}
     errors: list[str] = []
     for language, paths in groups.items():
         try:
             driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable.update(dict.fromkeys(paths, str(error)))
+        except MeasurementUnavailableError:
             continue
         rows, failures = driver(source, paths)
         bindings.extend(rows)
         errors.extend(failure.text for failure in failures)
-    return bindings, unavailable, errors
+    return bindings, errors
 
 
 def _run(
     context: AdapterContext, *, source: CommentSource,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
 ) -> CheckResult:
-    """Compare language binding evidence with naming constraints and report unavailable drivers."""
+    """Compare language binding evidence with naming constraints."""
     _, start, selected, _ = adapter_selection(context)
     policy = context.config.names
     assert policy is not None
     files = source_languages(context.root, selected, context.config, context.classes)
-    bindings, unavailable, errors = _collect(source, partition_languages(files), driver_for)
+    bindings, errors = _collect(source, partition_languages(files), driver_for)
     if errors:
         return ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
-    return _report(context, start, _findings(bindings, policy), unavailable)
+    return _report(context, start, _findings(bindings, policy))
 
 
-def _report(
-    context: AdapterContext, start: float, findings: list[_Finding], unavailable: dict[str, str],
-) -> CheckResult:
+def _report(context: AdapterContext, start: float, findings: list[_Finding]) -> CheckResult:
     for row in findings:
         print(f"{context.prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}",
               file=sys.stderr)
-    for reason in sorted(set(unavailable.values())):
-        print(f"{context.prefix}: {reason}", file=sys.stderr)
     measurement = {
         "findings": [asdict(row) for row in findings],
-        "not_measured": [
-            static_findings.UnavailableSource(path=path, reason=reason)
-            for path, reason in sorted(unavailable.items())
-        ],
+        "not_measured": [],
     }
     occurrences = (
         static_findings.Occurrence(

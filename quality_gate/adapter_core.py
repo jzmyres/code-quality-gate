@@ -45,7 +45,6 @@ class ProfileRule:
     required: bool = field(kw_only=True)
     threshold: int | None = None
     driver: str | None = None
-    language: str | None = None
     repository_wide: bool = field(default=False, kw_only=True)
     detector: bool = field(default=False, kw_only=True)
     limits: tuple[tuple[str, int | float], ...] = ()
@@ -53,14 +52,14 @@ class ProfileRule:
     limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)
     coverage_priority: int = field(default=0, repr=False, kw_only=True)
 
-    def is_language_specific(self) -> bool:
-        """Distinguish requirements that apply to detected languages from whole-repository rules."""
-        return self.driver is not None or self.language is not None
+    def __post_init__(self) -> None:
+        if self.driver is None and not self.repository_wide:
+            raise ValueError("ProfileRule requires a driver or repository_wide=True")
+        if self.driver is not None and self.repository_wide:
+            raise ValueError("ProfileRule cannot have both a driver and repository_wide=True")
 
     def supports(self, language: str, drivers: LanguageRegistry) -> bool:
         """Check whether a language has the driver required by this profile entry."""
-        if self.language is not None and self.language != language:
-            return False
         return self.driver is None or getattr(drivers.get(language), self.driver, None) is not None
 
     def empty_selection_reason(
@@ -69,7 +68,7 @@ class ProfileRule:
         """Explain when an enforced check selected no files despite applicable repository inputs."""
         if not self.required:
             return None
-        if not self.is_language_specific():
+        if self.repository_wide:
             return f"the inventory detects {len(files)} files" if files else None
         if isinstance(classes, InventoryClasses):
             return _covered_language_counts(self, classes, drivers)
@@ -152,6 +151,7 @@ class AdapterDescriptor:
     selects_spec_classes: bool = False
     file_local: bool = False
     metric_version: Callable[[CheckDef], str] | None = None
+    with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
 
     @property
     def needs_suite_evidence(self) -> bool:

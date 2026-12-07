@@ -129,10 +129,9 @@ if __name__ == "__main__":
         self.add_file("fixture.sh", "#!/bin/sh\nexit 0\n")
         self.assertEqual(self._findings(0), set())
         result, document = self.run_json("--only", "api-shape")
-        self.assertIn("bash: api shape not measured", result.stderr)
-        self.assertEqual(
-            report_value(self.check_by_id(document, "api-shape"), "measurement", "not_measured"),
-            [
-                {"path": "fixture.sh", "reason": "bash: api shape not measured"},
-            ],
-        )
+        self.assertIn("bash: not measured (no api_shape reader)", result.stderr)
+        check = self.check_by_id(document, "api-shape")
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
+            {"language": "bash", "driver": "api_shape"},
+        ])

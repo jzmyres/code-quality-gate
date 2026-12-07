@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows
+from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_array, report_rows
 
 __all__ = ()
 
@@ -125,8 +125,9 @@ class SurfaceOwnerTests(FixtureCase):
         finding, = report_rows(check, "findings")
         self.assertEqual(finding["subject"], "command 'shared'")
         self.assertEqual(finding["location"], "first.py:3, first.py:4, second.el:2")
-        self.assertEqual(report_rows(check, "measurement", "not_measured"), [
-            {"path": "example.sh", "reason": "bash: surface owner not measured"},
+        self.assertEqual(report_array(check, "measurement", "not_measured"), [])
+        self.assertEqual(report_array(check, "measurement", "missing_readers"), [
+            {"language": "bash", "driver": "surfaces"},
         ])
 
     def test_python_reads_definition_headers_and_respects_parameter_shadowing(self) -> None:

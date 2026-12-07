@@ -46,6 +46,16 @@ def _run(context: AdapterContext) -> CheckResult:
     return _driver(context).run(context)
 
 
+def _with_language(
+    descriptor: AdapterDescriptor, language: str, *, drivers: Mapping[str, SuiteDriver],
+) -> AdapterDescriptor:
+    driver = drivers[language]
+    return replace(
+        descriptor, location_coverage=driver.location_coverage, run_selection=driver.run_selection,
+        full_measurement_reason=driver.full_measurement_reason,
+    )
+
+
 ADAPTER = AdapterDescriptor(
     NAME,
     (),
@@ -69,6 +79,7 @@ def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     }
     return replace(
         ADAPTER, keys=tuple(drivers), parse=partial(_parse, drivers=drivers),
+        with_language=partial(_with_language, drivers=drivers),
         suite_coverage_runners={
             language: " or ".join(
                 sorted(name for name, driver in drivers.items()

@@ -104,15 +104,15 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 def _measure(
     context: AdapterContext, selected: list[str], spec: _Policy,
     driver_for: Callable[[str | None], Driver],
-) -> tuple[list[Finding], dict[str, str]]:
+) -> tuple[list[Finding], set[str]]:
     sources = source_languages(context.root, selected, context.config, context.classes)
     findings: list[Finding] = []
-    unavailable: dict[str, str] = {}
+    unavailable: set[str] = set()
     for language, paths in partition_languages(sources).items():
         try:
             driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable |= dict.fromkeys(paths, str(error))
+        except MeasurementUnavailableError:
+            unavailable.update(paths)
             continue
         interior = sorted(set(paths) - spec.boundary)
         if interior:
@@ -120,18 +120,9 @@ def _measure(
     return sorted(findings), unavailable
 
 
-def _report_unavailable(prefix: str, unavailable: dict[str, str]) -> list[static_findings.UnavailableSource]:
-    for reason in sorted(set(unavailable.values())):
-        print(f"{prefix}: {reason}", file=sys.stderr)
-    return [
-        static_findings.UnavailableSource(path=path, reason=reason)
-        for path, reason in sorted(unavailable.items())
-    ]
-
-
 def _finish(
     context: AdapterContext, start: float, rows: list[Finding],
-    unavailable: dict[str, str], entries: list[BaselineEntry],
+    unavailable: set[str], entries: list[BaselineEntry],
 ) -> CheckResult:
     occurrences = [row.occurrence(f"checks.{context.check.id}") for row in rows]
     return finish_ratchet(
@@ -142,7 +133,7 @@ def _finish(
             domain=static_findings.measured_subjects(entries, unavailable, ":"),
             measurement=measurement_payload({
                 "findings": [item.detail for item in occurrences],
-                "not_measured": _report_unavailable(context.prefix, unavailable),
+                "not_measured": [],
             }),
         ),
     )

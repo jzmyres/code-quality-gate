@@ -7,7 +7,6 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TypedDict
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
@@ -19,11 +18,12 @@ from .adapter_core import (
 )
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
+    measurement_payload,
     CheckResult,
+    Measurement,
     RatchetRecord,
     finish_ratchet,
     ratchet_error,
-    measurement_payload,
 )
 from .policy import GateError, ParsedSpec, RawTable, zero_ceiling_spec
 
@@ -75,58 +75,38 @@ class ApiFinding:
 type ApiDriver = Callable[[ApiSources], list[ApiFinding]]
 
 
-def _measure_language(
-    sources: ApiSources, language: str | None, driver_for: Callable[[str | None], ApiDriver],
-) -> tuple[list[ApiFinding], dict[str, str]]:
-    try:
-        driver = driver_for(language)
-    except MeasurementUnavailableError as error:
-        return [], dict.fromkeys(sources.selected.intersection(sources.paths), str(error))
-    return driver(sources), {}
-
-
 def _collect(
     context: AdapterContext, selected: list[str], driver_for: Callable[[str | None], ApiDriver],
-) -> tuple[list[ApiFinding], dict[str, str]]:
+) -> list[ApiFinding]:
     config = context.config
     assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, config, context.classes)
     entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
     active = frozenset(selected)
     findings: list[ApiFinding] = []
-    unavailable: dict[str, str] = {}
     for language, paths in partition_languages(files).items():
         if not active.intersection(paths):
+            continue
+        try:
+            driver = driver_for(language)
+        except MeasurementUnavailableError:
             continue
         sources = ApiSources(
             root=context.root, paths=paths, selected=active, entry_files=entry_files,
             import_roots=config.python_import_roots, error_root=config.error_root,
         )
-        rows, reasons = _measure_language(sources, language, driver_for)
-        findings.extend(rows)
-        unavailable.update(reasons)
-    return sorted(set(findings)), unavailable
+        findings.extend(driver(sources))
+    return sorted(set(findings))
 
 
-class _ApiReport(TypedDict):
-    findings: list[dict[str, str | int]]
-    not_measured: list[static_findings.UnavailableSource]
-
-
-def _report(
-    prefix: str, rows: list[ApiFinding], unavailable: dict[str, str],
-) -> _ApiReport:
+def _report(prefix: str, rows: list[ApiFinding]) -> Measurement:
     for row in rows:
         print(f"{prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}", file=sys.stderr)
-    for reason in sorted(set(unavailable.values())):
-        print(f"{prefix}: {reason}", file=sys.stderr)
-    return {
+    report: dict[str, list[dict[str, str | int]]] = {
         "findings": [asdict(row) for row in rows],
-        "not_measured": [
-            static_findings.UnavailableSource(path=path, reason=reason)
-            for path, reason in sorted(unavailable.items())
-        ],
+        "not_measured": [],
     }
+    return measurement_payload(report)
 
 
 def _parse_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
@@ -141,7 +121,7 @@ def _run(context: AdapterContext) -> CheckResult:
     )
     _, start, selected, _ = adapter_selection(context)
     try:
-        rows, unavailable = _collect(context, selected, driver_for)
+        rows = _collect(context, selected, driver_for)
     except (GateError, OSError, SyntaxError, ValueError) as error:
         return ratchet_error(context.check, start, context.prefix, GateError(str(error)))
     occurrences = (
@@ -157,7 +137,7 @@ def _run(context: AdapterContext) -> CheckResult:
             findings=static_findings.aggregate(ADAPTER.name, occurrences),
             entries=[],
             domain=ratchet.Domain.all(),
-            measurement=measurement_payload(_report(context.prefix, rows, unavailable)),
+            measurement=_report(context.prefix, rows),
         ),
     )
 

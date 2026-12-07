@@ -122,8 +122,9 @@ reason = "Mixed measurement fixture"
         result, document = self.run_json("--only", "types", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "types")
-        self.assertEqual(report_value(check, "measurement", "not_measured"), [
-            {"path": "sample.el", "reason": "lisp: types not measured"},
-            {"path": "sample.sh", "reason": "bash: types not measured"},
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
+            {"language": "bash", "driver": "types"},
+            {"language": "lisp", "driver": "types"},
         ])
 

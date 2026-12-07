@@ -1,7 +1,6 @@
 """Require each literal external surface to have one production owner."""
 from __future__ import annotations
 
-import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -56,21 +55,20 @@ def _production_paths(paths: list[str], suites: frozenset[str]) -> list[str]:
 
 def _read_surfaces(
     context: AdapterContext, selected: list[str], driver_for: _DriverLookup, suites_for: _Suites,
-) -> tuple[list[languages.Surface], dict[str, str]]:
+) -> list[languages.Surface]:
     classified = source_languages(context.root, selected, context.config, context.classes)
     rows: list[languages.Surface] = []
-    unmeasured: dict[str, str] = {}
     for language, paths in partition_languages(classified).items():
         production = _production_paths(paths, suites_for(context, language or ""))
         if not production:
             continue
         try:
             reader = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unmeasured.update(dict.fromkeys(production, str(error)))
+        except MeasurementUnavailableError:
+            continue
         else:
             rows.extend(reader(context.root, production))
-    return rows, unmeasured
+    return rows
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -81,19 +79,15 @@ def _run(context: AdapterContext) -> CheckResult:
         driver_for = languages.driver_lookup(
             context.language_drivers, ADAPTER.name, lambda record: record.surfaces,
         )
-        rows, unmeasured = _read_surfaces(context, selected, driver_for, _shape_suites)
+        rows = _read_surfaces(context, selected, driver_for, _shape_suites)
     except (GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
-    unavailable = []
-    for path, reason in sorted(unmeasured.items()):
-        unavailable.append(dict(path=path, reason=reason))
-        print(f"{context.prefix}: {path}: {reason}", file=sys.stderr)
     findings = list(_shared_surfaces(rows))
     return finish_ratchet(
         context.check, context.prefix, start, f"{len(findings)} shared external surfaces measured",
         record=RatchetRecord(
             findings=findings, entries=entries, domain=ratchet.Domain.all(),
-            measurement={"not_measured": unavailable},
+            measurement={"not_measured": []},
         ),
     )
 

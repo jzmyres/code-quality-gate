@@ -23,7 +23,8 @@ the batch byte compiler and Checkdoc with the configured `load_path`. It reads t
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
 errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
 selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
-contains Emacs Lisp files. Shell inputs are reported as `bash: lint not measured`.
+contains Emacs Lisp files. The runner reports `bash: not measured (no lint reader)`
+once when the selection contains shell files.
 
 Lint uses a threshold of zero and supports an optional baseline with metric version `lint/1`.
 With a trusted policy, the gate resolves the baseline from the policy root and validates
@@ -67,8 +68,9 @@ the command help. The self policy uses no lint baseline.
   input paths. A tool that reports zero diagnostics passes. An empty file
   selection fails.
 * Lint's `measurement.diagnostics` lists the `path`, `line`, `rule` and
-  `message` of each diagnostic. `measurement.not_measured` lists inputs
-  without a driver, including shell paths with reason `bash: lint not measured`.
+  `message` of each diagnostic. `measurement.missing_readers` has one row with
+  `language` and `driver: "lint"` per reader gap. Files with no detected language
+  share a row with `language: null`. `measurement.not_measured` is empty for lint.
 * The `elisp_compile` and `elisp_checkdoc` adapters were removed. Policies
   that use them fail to load with the standard unknown-adapter error.
   Check IDs are consumer-chosen. Use an entry with `adapter = "lint"`,

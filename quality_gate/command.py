@@ -523,7 +523,7 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     runs_suite=True,
     measures="tree",
-    profile_rule=ProfileRule(required=False),
+    profile_rule=ProfileRule(required=False, repository_wide=True),
     layer="configured",
     subject_path_rule=SubjectPathRule.NONE,
     full_measurement_reason="command runtime dependencies have no measurement contract",

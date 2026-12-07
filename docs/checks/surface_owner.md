@@ -17,8 +17,7 @@ role and spelling across Python and Emacs Lisp production files.
 When two or more production modules use the same role and literal, the check
 reports one finding naming the role, the literal, and every source `path:line`.
 Put the external operation in one module and call it from the others. Test
-files and strings used only as messages do not count as owners. Shell reports
-`bash: surface owner not measured` because commands are part of shell syntax.
+files and strings used only as messages do not count as owners.
 The check accepts a reasoned baseline for existing findings.
 [Policy and finding format](#external-surface-ownership-policy)
 
@@ -48,9 +47,10 @@ enforcement = "enforced"
 
 The same literal in different roles denotes different surfaces. Test files
 are excluded, including configured Emacs Lisp suites. Literals used only in
-messages do not match any role. Each selected shell file appears in
-`measurement.not_measured` with its `path` and the reason
-`bash: surface owner not measured`. Commands are part of shell syntax.
+messages do not match any role. The runner reports `bash: not measured (no surfaces reader)`
+once when the selection contains shell files. `measurement.missing_readers` has one row
+with `language` and `driver: "surfaces"` per reader gap. Files with no detected language
+share a row with `language: null`. `measurement.not_measured` is empty for this check.
 
 The state-path readers follow simple Python assignments and Emacs Lisp `let`
 and `let*` bindings to the literal used for file I/O.
