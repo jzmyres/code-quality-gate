@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Literal, TypedDict
+from fractions import Fraction
+from typing import Literal, NamedTuple, TypedDict
 
 from .json_input import JsonObject, JsonValue, array, field, mapping
+from .policy import LAYER_ORDER
 
 _MISSING = "not measured"
 _RANKED_SPAN = re.compile(r"(.+?):([0-9]+)(?:-[0-9]+)?(?:; |\Z)", re.DOTALL)
@@ -36,6 +38,7 @@ _FAIL = "fail"
 _FAN_IN = "fan_in"
 _FINDINGS = "findings"
 _FINDING_TOTALS = "finding_totals"
+_FUNCTIONS = "functions"
 _GUIDANCE = "guidance"
 _HOTSPOT = "hotspot"
 _HOTSPOT_FORMULA = "hotspot_formula"
@@ -609,14 +612,114 @@ def _module_size(module: _Data) -> tuple[int | None, int | None]:
     return size.get("files").integer(), size.get(_LINES).integer()
 
 
-def _module(view: _View, module: _Data, snapshot: _Data) -> None:
+class _Board(NamedTuple):
+    lines: int | None
+    public: int | None
+    functions: int
+    uses: int | None
+    used_by: int | None
+    problems: tuple[int | None, ...]
+    at: int | None
+    near: int | None
+    untested: int | None
+
+
+def _integer_or_none(record: _Data) -> int | None:
+    return None if isinstance(record.value, dict) else record.integer()
+
+
+def _public_count(module: _Data) -> int | None:
+    record = module.get(_PUBLIC_DEFINITIONS)
+    return None if record.unavailable() is not None else record.get("count").integer()
+
+
+def _related_count(record: _Data) -> int | None:
+    return None if record.unavailable() is not None else len(record.get(_MODULES).items())
+
+
+def _layer_problems(findings: _Data, checks: list[str]) -> int | None:
+    if findings.value is None:
+        return None
+    return sum(len(_partition(findings.get(check).get("items").items())[0]) for check in checks)
+
+
+def _board(module: _Data, layers: dict[str, list[str]] | None) -> _Board:
+    headroom = module.get("headroom")
+    functions = sum(len(file.get(_FUNCTIONS).items()) for file in module.get("files").items())
+    return _Board(
+        lines=_module_size(module)[1],
+        public=_public_count(module),
+        functions=functions,
+        uses=_related_count(module.get("uses")),
+        used_by=_related_count(module.get("used_by")),
+        problems=tuple(
+            None if layers is None else _layer_problems(module.get(_FINDINGS), layers[name])
+            for name in LAYER_ORDER
+        ),
+        at=_integer_or_none(headroom.get("at")),
+        near=_integer_or_none(headroom.get("near")),
+        untested=_integer_or_none(headroom.get("untested")),
+    )
+
+
+def _rank_number(value: int | None) -> int:
+    return 0 if value is None else value
+
+
+def _rank_key(name: str, board: _Board) -> tuple[int | Fraction | str, ...]:
+    share = Fraction(_rank_number(board.public), max(board.functions, 1))
+    reach = _rank_number(board.uses) + _rank_number(board.used_by)
+    return (
+        *(-_rank_number(count) for count in board.problems), -share, -reach,
+        -_rank_number(board.lines), -_rank_number(board.at), -_rank_number(board.untested),
+        -_rank_number(board.near), name,
+    )
+
+
+def _layer_checks(snapshot: _Data) -> dict[str, list[str]] | None:
+    ledger = _index(snapshot.get(_LAYERS), "name")
+    if any(name not in ledger for name in LAYER_ORDER):
+        return None
+    return {name: [check.text() for check in ledger[name].get(_CHECKS).items()] for name in LAYER_ORDER}
+
+
+def _module_boards(snapshot: _Data) -> list[tuple[_Data, _Board]]:
+    layers = _layer_checks(snapshot)
+    return [(module, _board(module, layers)) for module in snapshot.get(_MODULES).items()]
+
+
+def _ranked_modules(snapshot: _Data) -> list[tuple[_Data, _Board]]:
+    return sorted(
+        _module_boards(snapshot), key=lambda pair: _rank_key(pair[0].get("name").text(), pair[1]),
+    )
+
+
+def _board_columns(board: _Board) -> tuple[_Column, ...]:
+    api = _MISSING if board.public is None else f"{board.public}/{board.functions}"
+    layers: list[_Column] = [
+        ("value", f"{name} {_count(count, 'problem')}")
+        for name, count in zip(LAYER_ORDER, board.problems, strict=True)
+    ]
+    return (
+        ("value", _count(board.lines, "line")),
+        ("value", f"API {api}"),
+        ("value", f"uses {_count(board.uses, 'module')}"),
+        ("value", f"used by {_count(board.used_by, 'module')}"),
+        *layers,
+        ("value", f"at {_number(board.at)}"),
+        ("value", f"near {_number(board.near)}"),
+        ("value", f"untested {_number(board.untested)}"),
+    )
+
+
+def _module(view: _View, module: _Data, board: _Board, snapshot: _Data) -> None:
     name = module.get("name").text()
     files, _ = _module_size(module)
     title = _plain(name)
     count = f"({_count(files, 'file')})"
     cells = _cells(module)
     body = view.row(
-        ("name", title), ("count", count), *_metric_columns(cells),
+        ("name", title), ("count", count), *_board_columns(board), *_metric_columns(cells),
         label=f"{title}  {count}", node={"module": name}, cells=cells,
     )
     for label, key in (("Uses", "uses"), ("Used by", "used_by")):
@@ -821,18 +924,79 @@ def _groups(view: _View, snapshot: _Data) -> None:
         _group(view, group, snapshot, reports, active)
 
 
-def _verdict(view: _View, snapshot: _Data) -> None:
-    survey = snapshot.get(_SURVEY).flag()
-    view.line(("name", "Survey (no project policy)" if survey else "Quality gate run"))
-    decision = "survey"
-    if not survey:
+def _status_repository(view: _View, snapshot: _Data) -> None:
+    if snapshot.get(_SURVEY).flag():
+        decision = "survey (no project policy)"
+    else:
         decision = f"{snapshot.get(_DECISION).text()}  ·  tree {snapshot.get(_STATE).text()}"
     dirty = snapshot.get(_DIRTY).flag()
     cleanliness = _MISSING if dirty is None else ("dirty" if dirty else "clean")
     revision = snapshot.get(_REVISION).string()
     revision_text = _MISSING if revision is None else revision[:12]
     scope = snapshot.get(_SCOPE).text()
-    view.line(("status", f"{decision}  ·  {scope} scope  ·  {cleanliness}  ·  {revision_text}"))
+    view.line(("status", f"{_MISSING}  ·  {decision}  ·  {scope} scope  ·  {cleanliness}  ·  "
+                         f"{revision_text}"))
+
+
+def _layer_check_texts(states: _Data, members: dict[str, list[str]]) -> list[str]:
+    texts = []
+    for name, checks in members.items():
+        if not checks:
+            continue
+        outcomes = [states.get(check).get(_STATE).string() for check in checks]
+        passed = _MISSING if None in outcomes else f"{outcomes.count(_PASS)}/{len(checks)}"
+        texts.append(f"{name} {passed}")
+    return texts
+
+
+def _checks_text(snapshot: _Data, members: dict[str, list[str]] | None) -> str:
+    states = snapshot.get(_CHECK_STATES)
+    if members is None or states.value is None:
+        return _MISSING
+    return " · ".join(_layer_check_texts(states, members)) or "no layered checks"
+
+
+def _total(values: list[int | None]) -> int | None:
+    known = [value for value in values if value is not None]
+    return sum(known) if len(known) == len(values) else None
+
+
+def _layer_debt(totals: _Data, checks: list[str]) -> int | None:
+    kinds = (_BLOCKING, _BASELINED)
+    return _total([totals.get(check).get(kind).integer() for check in checks for kind in kinds])
+
+
+def _known_total(values: list[int | None]) -> int | None:
+    known = [value for value in values if value is not None]
+    return sum(known) if known else None
+
+
+def _headroom_texts(boards: list[_Board]) -> list[str]:
+    return [
+        f"headroom at {_number(_total([board.at for board in boards]))}",
+        f"near {_number(_total([board.near for board in boards]))}",
+        f"untested {_number(_known_total([board.untested for board in boards]))}",
+    ]
+
+
+def _debt_text(snapshot: _Data, members: dict[str, list[str]] | None) -> str:
+    totals = snapshot.get(_FINDING_TOTALS)
+    layers = [
+        f"{name} {_count(None if members is None else _layer_debt(totals, members[name]), 'problem')}"
+        for name in LAYER_ORDER
+    ]
+    boards = [board for _, board in _module_boards(snapshot)]
+    return " · ".join([*layers, *_headroom_texts(boards), "pass = no measured violation"])
+
+
+def _status(view: _View, snapshot: _Data) -> None:
+    _status_repository(view, snapshot)
+    members = _layer_checks(snapshot)
+    view.line(("name", "Checks"), ("detail", _checks_text(snapshot, members)))
+    view.line(("name", "Debt"), ("detail", _debt_text(snapshot, members)))
+
+
+def _checks(view: _View, snapshot: _Data) -> None:
     _groups(view, snapshot)
     _approach(view, snapshot)
 
@@ -921,6 +1085,23 @@ def _structure(view: _View, snapshot: _Data) -> None:
     _evidence(view, "Clone groups", snapshot.get(_CLONE_GROUPS))
 
 
+def _public_names(view: _View, module: _Data) -> None:
+    title = _plain(module.get("name").text())
+    record = module.get(_PUBLIC_DEFINITIONS)
+    if (unavailable := record.unavailable()) is not None:
+        view.line(("name", title), ("detail", unavailable), kind=_status_kind(unavailable.partition(":")[0]))
+        return
+    names = ", ".join(item.text() for item in record.get("names").items()) or "none"
+    count = _count(record.get("count").integer(), "public name")
+    view.line(("name", title), ("count", count), ("detail", names))
+
+
+def _design(view: _View, snapshot: _Data) -> None:
+    _structure(view, snapshot)
+    for module, _ in _ranked_modules(snapshot):
+        _public_names(view, module)
+
+
 def _plan_reason(reason: _Data) -> str:
     count = reason.get("count").integer()
     description = reason.get("reason").text()
@@ -995,23 +1176,23 @@ def _records(view: _View, snapshot: _Data) -> None:
 
 
 def _modules(view: _View, snapshot: _Data) -> None:
-    modules = snapshot.get(_MODULES)
-    if modules.value is None:
+    if snapshot.get(_MODULES).value is None:
         view.line(("status", _MISSING))
-    for module in modules.items():
-        _module(view, module, snapshot)
+    for module, board in _ranked_modules(snapshot):
+        _module(view, module, board, snapshot)
 
 
 _SECTIONS = (
-    ("1 Verdict and next steps", True, _verdict),
-    ("2 Structure", True, _structure),
-    ("3 Modules", True, _modules),
-    ("4 Records", False, _records),
+    ("1 Status", True, _status),
+    ("2 Modules", True, _modules),
+    ("3 Design", True, _design),
+    ("4 Checks", False, _checks),
+    ("5 Records", False, _records),
 )
 
 
 def build_map_rows(snapshot: JsonObject) -> list[JsonValue]:
-    """Build the four row trees and add their shared layout table to the snapshot."""
+    """Build the five row trees and add their shared layout table to the snapshot."""
     rows: list[JsonValue] = []
     layouts: JsonObject = {}
     view = _View(rows, layouts)

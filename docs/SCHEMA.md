@@ -1581,7 +1581,7 @@ Survey exits 0 whenever it writes the snapshot.
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code-class obligations and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
-| `rows` | The four ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
+| `rows` | The five ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
 | `row_layouts` | Layout names mapped to the ordered arrays of column roles used by `rows`. |
 
 Overlay statuses include `measured`, `not measured`, and `not applicable`.
@@ -1702,7 +1702,7 @@ positions are the check reason, absent finding fields, and the status and debt
 of the `Not layered` group. Each layout has at most one `detail`, in the last position.
 Sibling rows of the same type share a layout. Check headings use `status`,
 `name`, `count`, `detail`. Finding headings use `status`, `name`, `detail`. Module
-headings use `name`, `count`, and one `value` per metric in the displayed order.
+headings use `name`, `count`, one `value` per board cell in the order of the 2 Modules table, and one `value` per metric in the displayed order.
 
 | Kind | Use |
 | --- | --- |
@@ -1716,7 +1716,7 @@ headings use `name`, `count`, and one `value` per metric in the displayed order.
 | `error` | A check with an execution error. |
 | `unsupported` | A check that reports an unsupported outcome. |
 | `finding` | A blocking, baselined, or measurement finding. |
-| `graph` | The graph's position in Structure. This row omits `columns` and `layout` and prints no line. |
+| `graph` | The graph's position in Design. This row omits `columns` and `layout` and prints no line. |
 
 Addressable rows have one of these `node` objects.
 
@@ -1756,18 +1756,20 @@ its children without increasing the folding depth. A check with a `preview`
 shows that many initial children when folded in the default view.
 Outline also reads older snapshots that supply row-level `text` in place of `columns`.
 
-The editor keeps its History section locally. The saved Structure section still
+The editor keeps its History section locally. The saved Design section still
 includes the recorded history coupling measurements.
 
 | Section | Rows and snapshot fields |
 | --- | --- |
-| 1 Verdict and next steps | The title uses `survey`. The run line uses `decision`, `state`, `scope`, `dirty`, and the first 12 characters of `revision`. A survey uses its survey label. |
-| | Layer headings and member order come from `check_groups`, including the final Not layered group when present. Folded groups include their check IDs. Check headings use `check_states` and `finding_totals`. Check bodies use `checks`, `baseline_entries`, `check_findings`, and matching `unlocated_findings`. Non-passing checks show Why, Fix, and Do not after the heading, from `guidance.adapters`. Passing checks show that guidance in their bodies. |
-| | Fix first lists the `top_items` from each check in the active plan layer in order. Order, Principles, and Never use `guidance.general`. |
-| 2 Structure | The graph has a `graph` row. Rows uses `module_rows.rows` and `isolated`, with each member's `size` and `uses`. A component with multiple members is marked `cycle`. History coupling lists `coupling.pairs`. Clone groups uses `clone_groups`. |
-| 3 Modules | The module names and file counts come from `modules[].name` and `size.files`. File and folder names come from `tree` and its `children`. Function rows use `functions[].name`. The seven labelled values on each row come from `metrics`. A directly addressed file displays its full `path`. |
+| 1 Status | Three lines. The repository line starts with `not measured`, because the snapshot records no repository root, then shows the first 12 characters of `revision`, `decision` with `state` as the tree, `scope`, and `dirty` or `clean`. A survey shows `survey (no project policy)` as its decision. |
+| | The Checks line lists each layer of `layers`, in gate order, that has checks: its name and passing checks from `check_states` over its member count. The Debt line lists each layer's `blocking` plus `baselined` count from `finding_totals`, then `headroom` `at`, `near` and `untested` totals over `modules[].headroom`. `at` and `near` sum every module, and are not measured if any module lacks them. `untested` sums the modules that measure it, and is not measured if none does. The line ends with `pass = no measured violation`. A layer count is not measured when `layers` is absent or a member check has no `finding_totals` entry. |
+| 2 Modules | One row per module, in board order. Its cells follow the name and file count: `size.lines`; `API` as `public_definitions.count` over the module's function rows, or not measured; `uses` and `used by` as the number of modules in `uses` and `used_by`; one cell per layer of `layers` counting that layer's checks' `blocking` plus `baselined` findings in `findings`; and `at`, `near` and `untested` from `headroom`. The seven metric values from `metrics` follow. Each module's Uses, Used by, tree and findings subtree is unchanged. |
+| | Board order compares, most significant first: the layer counts in gate order, more first; the API share, public over function rows, higher first; uses plus used-by modules, more first; lines, more first; `at`, `untested`, then `near`, more first; then name ascending. A not-measured value ranks as 0 and still prints as `not measured`. |
 | | Module bodies show `uses`, `used_by`, the tree, and `findings`. File bodies show `imports`, `imported_by`, `changes_with`, functions, the class's checks from `classes.items` and `check_states`, and `findings`. Function bodies show their `findings`. Node evidence shows saved structural and measurement fields, and Details shows remaining module and file fields. |
-| 4 Records | In order, Module graph edges uses `module_graph_edges`, Unresolved edges uses `unresolved_edges`, Inventory uses `inventory`, Baseline entries uses `baseline_entries`, Unlocated findings uses `unlocated_findings`, Fix guidance uses `guidance`, and Classes uses `classes`. Run details displays the revision, diff base, per-check `finding_totals`, scope and base fields, active layer, unreported findings, and hotspot formula. Layer ledger uses `layers`. Clean-up plan uses `plan` for its ordered layers, check reasons, top items, worklist, and churn evidence, and `check_groups` for layer debt. |
+| 3 Design | Rows uses `module_rows.rows` and `isolated`, with each member's `size` and `uses`. A component with multiple members is marked `cycle`. History coupling lists `coupling.pairs`. Clone groups uses `clone_groups`. Then one entry per module in board order, with its name, count and sorted `public_definitions.names` (`none` when empty), or its not-measured status and reason. |
+| 4 Checks | Layer headings and member order come from `check_groups`, including the final Not layered group when present. Folded groups include their check IDs. Check headings use `check_states` and `finding_totals`. Check bodies use `checks`, `baseline_entries`, `check_findings`, and matching `unlocated_findings`. Non-passing checks show Why, Fix, and Do not after the heading, from `guidance.adapters`. Passing checks show that guidance in their bodies. |
+| | Fix first lists the `top_items` from each check in the active plan layer in order. Order, Principles, and Never use `guidance.general`. |
+| 5 Records | In order, Module graph edges uses `module_graph_edges`, Unresolved edges uses `unresolved_edges`, Inventory uses `inventory`, Baseline entries uses `baseline_entries`, Unlocated findings uses `unlocated_findings`, Fix guidance uses `guidance`, and Classes uses `classes`. Run details displays the revision, diff base, per-check `finding_totals`, scope and base fields, active layer, unreported findings, and hotspot formula. Layer ledger uses `layers`. Clean-up plan uses `plan` for its ordered layers, check reasons, top items, worklist, and churn evidence, and `check_groups` for layer debt. |
 
 The addressed node opens at level 0. Without a node option the map root is level 0.
 By default, sections 1–3, layer groups whose `clean` is false, Rows, finding

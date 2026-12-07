@@ -71,12 +71,12 @@ def _addressed_row(
 ) -> JsonObject:
     if section is not None:
         return _section(rows, section)
-    modules = _section(rows, 3)
+    modules = _section(rows, 2)
     if module is not None:
         return _module_row(modules, module)
     path = _node_row(list(_descendants(modules)), {"file": file})
     if path is None:
-        raise UsageError(f"outline: unknown file {file!r}; expected a path listed under 3 Modules")
+        raise UsageError(f"outline: unknown file {file!r}; expected a path listed under 2 Modules")
     return path
 
 

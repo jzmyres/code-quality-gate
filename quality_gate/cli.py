@@ -172,7 +172,7 @@ def _build_parser() -> argparse.ArgumentParser:
     outline = commands.add_parser(_OUTLINE_COMMAND, prog="outline", help="read a repository map snapshot")
     outline.add_argument("snapshot", metavar="SNAPSHOT")
     node = outline.add_mutually_exclusive_group()
-    node.add_argument("--section", type=int, choices=range(1, 5), metavar="N")
+    node.add_argument("--section", type=int, choices=range(1, 6), metavar="N")
     node.add_argument("--module", metavar="NAME")
     node.add_argument("--file", metavar="PATH")
     outline.add_argument("--depth", type=int, metavar="N")

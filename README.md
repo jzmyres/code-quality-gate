@@ -948,7 +948,7 @@ NAME=app
 python3 -I qg.py outline repo-map.json --module "$NAME" --depth 2
 ```
 
-Use one of `--section N` (1–4), `--module NAME`, or `--file PATH` to open that node,
+Use one of `--section N` (1–5), `--module NAME`, or `--file PATH` to open that node,
 or omit the node option to print the map from the root.
 Use `--depth N` with an integer of at least 1 to open rows below the addressed node,
 folding rows at depth N, or omit it to use the editor's default folds.

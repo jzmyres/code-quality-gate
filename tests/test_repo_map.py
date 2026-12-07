@@ -207,7 +207,7 @@ class RepoMapTests(FixtureCase):
         collect(sections, 0)
         self.assertEqual(lines, self.outline_lines(path, "--depth", "99"))
         self.assertEqual([row["node"] for row in sections],
-                         [{"section": number} for number in range(1, 5)])
+                         [{"section": number} for number in range(1, 6)])
         for module in report_rows(snapshot, "modules"):
             self.assertIn({"module": module["name"]}, nodes)
             for source in report_rows(module, "files"):
@@ -217,7 +217,7 @@ class RepoMapTests(FixtureCase):
         _, snapshot = self.outline_snapshot("--only", "tree")
         rows = report_rows(snapshot, "rows")
         layouts = report_object(snapshot, "row_layouts")
-        modules = report_rows(rows[2], "children")
+        modules = report_rows(rows[1], "children")
         module = next(row for row in modules if row.get("node") == {"module": "pkg"})
         folder = next(row for row in report_rows(module, "children")
                       if _row_text(row, layouts).startswith("pkg/  CRAP "))
@@ -296,8 +296,8 @@ class RepoMapTests(FixtureCase):
             {"subject": "unlocated", "blocking": True},
         ])
         snapshot = self._map_document(document)
-        verdict, _, modules, _ = report_rows(snapshot, "rows")
-        group = next(row for row in report_rows(verdict, "children")
+        _, modules, _, checks_section, _ = report_rows(snapshot, "rows")
+        group = next(row for row in report_rows(checks_section, "children")
                      if "hygiene" in str(row.get("folded_suffix", "")))
         checks = [row for row in report_rows(group, "children") if "preview" in row]
         self.assertGreater(len(checks), 1)
@@ -357,7 +357,7 @@ class RepoMapTests(FixtureCase):
         self.add_guidance(document)
         snapshot = self._map_document(document)
         layouts = report_object(snapshot, "row_layouts")
-        modules = report_rows(snapshot, "rows")[2]
+        modules = report_rows(snapshot, "rows")[1]
         module = next(row for row in report_rows(modules, "children")
                       if row.get("node") == {"module": "tests"})
         children = report_rows(module, "children")
@@ -390,15 +390,15 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(report_strings(rebuilt[0], "columns"), original)
         path.write_text(json.dumps(snapshot), encoding="utf-8")
         self.assertEqual(self.outline_lines(path)[0], "Edited saved heading")
-        self.assertIn(f"    Diff base  {head}", self.outline_lines(path, "--section", "4", "--depth", "2"))
+        self.assertIn(f"    Diff base  {head}", self.outline_lines(path, "--section", "5", "--depth", "2"))
 
     def test_outline_prints_no_graph_line_and_counts_one_file(self) -> None:
         path, _ = self.outline_snapshot("--only", "tree")
         lines = self.outline_lines(path)
 
-        with self.subTest(section="Structure"):
+        with self.subTest(section="Design"):
             self.assertEqual([line for line in lines if "graphical frame" in line], [])
-            self.assertEqual(lines[lines.index("2 Structure") + 1], "  Rows")
+            self.assertEqual(lines[lines.index("3 Design") + 1], "  Rows")
         with self.subTest(module="tests"):
             row = next(line for line in lines if line.startswith("  tests  ("))
             self.assertIn("(1 file)", row)
@@ -439,12 +439,13 @@ class RepoMapTests(FixtureCase):
             self.assertEqual(command_outline(str(path), None, None, None, None), 0)
         self.assertEqual(stdout.getvalue().splitlines(), lines)
         self.assertEqual([line for line in lines if not line.startswith(" ")], [
-            "1 Verdict and next steps", "2 Structure", "3 Modules", "4 Records",
+            "1 Status", "2 Modules", "3 Design", "4 Checks", "5 Records",
         ])
         dirty = "dirty" if snapshot["dirty"] else "clean"
         revision = report_text(snapshot, "revision")[:12]
-        self.assertIn(f"  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
+        self.assertIn(f"  not measured  ·  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
                       f"{snapshot['scope']} scope  ·  {dirty}  ·  {revision}", lines)
+        checks_lines = self.outline_lines(path, "--section", "4")
         for group in report_rows(snapshot, "check_groups"):
             heading = "Not layered"
             if group["layer"] is not None:
@@ -452,17 +453,18 @@ class RepoMapTests(FixtureCase):
             checks = report_array(group, "checks")
             if group["clean"] and checks:
                 heading += "  ·  " + ", ".join(map(str, checks))
-            self.assertIn(f"  {heading}", lines)
-        failed = next(index for index, line in enumerate(lines) if line.startswith(f"    fail  {check}  "))
+            self.assertIn(f"  {heading}", checks_lines)
+        failed = next(index for index, line in enumerate(checks_lines)
+                      if line.startswith(f"    fail  {check}  "))
         fixes = " · ".join(f"{index}. {fix}" for index, fix in enumerate(report_array(guidance, "fixes"), 1))
         refused = " · ".join(map(str, report_array(guidance, "refused")))
-        self.assertEqual(lines[failed + 1:failed + 4], [
+        self.assertEqual(checks_lines[failed + 1:failed + 4], [
             f"      Why: {guidance['principle']}", f"      Fix: {fixes}", f"      Do not: {refused}",
         ])
-        first = lines.index("    Fix first:")
-        self.assertEqual(lines[first + 1],
+        first = checks_lines.index("    Fix first:")
+        self.assertEqual(checks_lines[first + 1],
                          f"       1  {ranked['check']:16} {ranked['churn_x_value']:8}  {ranked['location']}")
-        structure = self.outline_lines(path, "--section", "2", "--depth", "2")
+        structure = self.outline_lines(path, "--section", "3", "--depth", "2")
         degree = f"{pair['degree']:.1f}%"
         shared = pair["shared_revisions"]
         self.assertIn(f"    {degree:>6}  {shared:4} shared  {pair['left']} ↔ {pair['right']}", structure)
@@ -473,7 +475,7 @@ class RepoMapTests(FixtureCase):
             row, = [line for line in lines if line.startswith(prefix)]
             for label in ("CRAP", "Complexity", "Coverage", "Churn", "Hotspot", "Find", "Lines"):
                 self.assertIn(f"  {label} ", row)
-        self.assertEqual(lines[-1], "4 Records")
+        self.assertEqual(lines[-1], "5 Records")
 
         module_lines = self.outline_lines(path, "--module", report_text(module, "name"))
         self.assertTrue(module_lines[0].startswith(f"{module['name']}  ("))
@@ -498,8 +500,8 @@ class RepoMapTests(FixtureCase):
                 prefix = f"    {check_id}  "
                 self.assertTrue(any(line.startswith(prefix) for line in deep))
                 self.assertFalse(any(line.startswith(prefix) for line in shallow))
-        records = self.outline_lines(path, "--section", "4")
-        self.assertEqual(records[0], "4 Records")
+        records = self.outline_lines(path, "--section", "5")
+        self.assertEqual(records[0], "5 Records")
         self.assertEqual([line.strip().split("  ", 1)[0] for line in records[1:]], [
             "Module graph edges", "Unresolved edges", "Inventory", "Baseline entries", "Unlocated findings",
             "Fix guidance", "Classes", "Run details", "Layer ledger", "Clean-up plan",
@@ -553,8 +555,9 @@ class RepoMapTests(FixtureCase):
         self.assertTrue(any(
             "tree not measured" in line and line.endswith(" ·  not measured") for line in lines
         ))
-        self.assertTrue(any(line.startswith("    not measured  ") for line in lines))
-        self.assertIn("  Order: not measured", lines)
+        checks_lines = self.outline_lines(path, "--section", "4")
+        self.assertTrue(any(line.startswith("    not measured  ") for line in checks_lines))
+        self.assertIn("  Order: not measured", checks_lines)
         for label in ("CRAP", "Complexity", "Coverage", "Churn", "Hotspot", "Find", "Lines"):
             self.assertIn(f"{label} not measured", next(
                 line for line in lines if line.startswith(f"  {module['name']}  (")
@@ -579,7 +582,7 @@ class RepoMapTests(FixtureCase):
             (wrong_schema, (), (str(wrong_schema), report_text(snapshot, "schema"), "repo-map/0")),
             (wrong_type, (), (str(wrong_type), "modules")),
             (path, ("--module", "absent-module"), ("absent-module", *modules)),
-            (path, ("--file", "absent-file"), ("absent-file", "3 Modules")),
+            (path, ("--file", "absent-file"), ("absent-file", "2 Modules")),
             (path, ("--depth", "0"), ("--depth", "0")),
         ]
         for source, options, parts in cases:
@@ -590,6 +593,102 @@ class RepoMapTests(FixtureCase):
                 self.assertTrue(result.stderr.startswith("outline:"), result.stderr)
                 for part in parts:
                     self.assertIn(part, result.stderr)
+
+    def layered_outline(self) -> tuple[Path, dict[str, object]]:
+        path, snapshot = self.outline_snapshot("--only", "tree")
+        span = {"path": "pkg/a:literal.py", "start_line": 1, "end_line": 1}
+
+        def blocking(check: str, count: int) -> dict[str, object]:
+            return {"status": "measured", "items": [
+                {"kind": "blocking", "location": span, "locations": [span],
+                 "finding": {"subject": f"{check} {index}", "value": 6.0, "threshold": 6.0}}
+                for index in range(count)
+            ]}
+
+        modules = {report_text(module, "name"): module for module in report_rows(snapshot, "modules")}
+        modules["tests"]["findings"] = {"arch": blocking("arch", 1)}
+        modules["pkg"]["findings"] = {"crap": blocking("crap", 10)}
+        modules["tests"]["headroom"] = {"at": 0, "near": 0, "untested": 0}
+        modules["pkg"]["headroom"] = {"at": 10, "near": 0, "untested": 0}
+        snapshot["layers"] = [
+            {"name": name, "checks": checks, "debt": 0}
+            for name, checks in (("elimination", []), ("architecture", ["arch"]), ("interface", []),
+                                 ("shape", []), ("detail", ["crap"]))
+        ]
+        snapshot["finding_totals"] = {
+            "arch": {"total": 1, "blocking": 1, "baselined": 0, "measurement": 0},
+            "crap": {"total": 10, "blocking": 10, "baselined": 0, "measurement": 0},
+        }
+        states = report_object(snapshot, "check_states")
+        states["arch"] = {"state": "pass"}
+        states["crap"] = {"state": "fail"}
+        gate_result.write_repository_map(str(path), snapshot)
+        return path, snapshot
+
+    def test_map_ranks_modules_by_layer_before_headroom(self) -> None:
+        path, _ = self.layered_outline()
+        lines = self.outline_lines(path)
+        self.assertEqual([line for line in lines if not line.startswith(" ")],
+                         ["1 Status", "2 Modules", "3 Design", "4 Checks", "5 Records"])
+        board = lines[lines.index("2 Modules") + 1:lines.index("3 Design")]
+        self.assertEqual([line[2:].split("  ", 1)[0] for line in board], ["tests", "pkg", "unassigned"])
+        self.assertIn("architecture 1 problem", board[0])
+        self.assertIn("detail 10 problems", board[1])
+        self.assertIn("at 10", board[1])
+
+    def test_map_status_names_repository_and_debt_by_layer(self) -> None:
+        path, snapshot = self.layered_outline()
+        lines = self.outline_lines(path)
+        self.assertIn("1 Status", lines)
+        status = lines[lines.index("1 Status") + 1:lines.index("2 Modules")]
+        revision = report_text(snapshot, "revision")[:12]
+        dirty = "dirty" if snapshot["dirty"] else "clean"
+        self.assertEqual(status, [
+            f"  not measured  ·  {snapshot['decision']}  ·  tree {snapshot['state']}  ·  "
+            f"{snapshot['scope']} scope  ·  {dirty}  ·  {revision}",
+            "  Checks  architecture 1/1 · detail 0/1",
+            "  Debt  elimination 0 problems · architecture 1 problem · interface 0 problems · "
+            "shape 0 problems · detail 10 problems · headroom at 10 · near 0 · untested 0 · "
+            "pass = no measured violation",
+        ])
+        with self.subTest(layers="absent"):
+            del snapshot["layers"]
+            gate_result.write_repository_map(str(path), snapshot)
+            lines = self.outline_lines(path)
+            status = lines[lines.index("1 Status") + 1:lines.index("2 Modules")]
+            self.assertEqual(status[1], "  Checks  not measured")
+            self.assertTrue(status[2].startswith("  Debt  elimination not measured · "), status[2])
+
+    def test_layer_check_texts_count_passes_and_skip_layers_without_checks(self) -> None:
+        from quality_gate.map_rows import _Data, _layer_check_texts
+        states = _Data({"arch": {"state": "pass"}, "crap": {"state": "fail"}, "lint": {"state": "pass"}},
+                       "check_states")
+        self.assertEqual(
+            _layer_check_texts(states, {"architecture": ["arch", "crap"], "detail": [], "shape": ["lint"]}),
+            ["architecture 1/2", "shape 1/1"],
+        )
+
+    def test_layer_check_texts_mark_a_layer_with_an_unmeasured_check_not_measured(self) -> None:
+        from quality_gate.map_rows import _Data, _layer_check_texts
+        self.assertEqual(_layer_check_texts(_Data({}, "check_states"), {"architecture": ["arch"]}),
+                         ["architecture not measured"])
+        states = _Data({"arch": {"state": "pass"}, "crap": {"reason": "no state recorded"}}, "check_states")
+        self.assertEqual(
+            _layer_check_texts(states, {"architecture": ["arch", "crap"], "shape": ["arch"]}),
+            ["architecture not measured", "shape 1/1"],
+        )
+
+    def test_headroom_texts_total_known_values_and_mark_unmeasured_totals(self) -> None:
+        from quality_gate.map_rows import _Board, _headroom_texts
+
+        def board(at: int | None, near: int | None, untested: int | None) -> _Board:
+            return _Board(lines=None, public=None, functions=0, uses=None, used_by=None, problems=(),
+                          at=at, near=near, untested=untested)
+
+        self.assertEqual(_headroom_texts([board(1, 2, 3), board(4, 5, None)]),
+                         ["headroom at 5", "near 7", "untested 3"])
+        self.assertEqual(_headroom_texts([board(1, None, None)]),
+                         ["headroom at 1", "near not measured", "untested not measured"])
 
     def _map_saved(self, source: Path) -> dict[str, object]:
         destination = self.base / "snapshot.json"
@@ -839,12 +938,12 @@ class RepoMapTests(FixtureCase):
         states = report_object(snapshot, "check_states")
         self.assertEqual(report_object(states, "fails-first").get("judged_from"), head)
         self.assertNotIn("judged_from", report_object(states, "tree"))
-        verdict = report_rows(snapshot, "rows")[0]
-        row = next(row for row in _walk_rows([verdict])
+        checks = report_rows(snapshot, "rows")[3]
+        row = next(row for row in _walk_rows([checks])
                    if "preview" in row and "fails-first" in report_strings(row, "columns"))
         line = _row_text(row, report_object(snapshot, "row_layouts"))
         self.assertTrue(line.endswith(f" — {reason} · judged from {head}"), line)
-        lines = self.outline_lines(self.base / "snapshot.json", "--section", "1", "--depth", "3")
+        lines = self.outline_lines(self.base / "snapshot.json", "--section", "4", "--depth", "3")
         self.assertIn(line, [entry.strip() for entry in lines])
 
         del document["diff_base"]
@@ -1408,6 +1507,22 @@ allowed_dependencies = []
         module, = (row for row in report_rows(snapshot, "modules") if row["name"] == "application")
         self.assertEqual(module["public_definitions"],
                          {"status": "measured", "names": ["a", "b"], "count": 2})
+
+    def test_design_lists_public_names_and_board_api_share(self) -> None:
+        snapshot = self.application_snapshot(
+            function_check("python-crap", [("a", True), ("b", True), ("c", False)]),
+        )
+        path = self.base / "snapshot.json"
+        application = next(row for row in report_rows(snapshot, "modules") if row["name"] == "application")
+        board = self.outline_lines(path, "--section", "2")
+        self.assertTrue(any(line.startswith("  application  ") and "API 2/3" in line for line in board))
+        self.assertIn("  application  2 public names  a, b", self.outline_lines(path, "--section", "3"))
+        application["public_definitions"] = {
+            "status": "not measured", "reason": "no public-name rule for crap",
+        }
+        gate_result.write_repository_map(str(path), snapshot)
+        self.assertIn("  application  not measured: no public-name rule for crap",
+                      self.outline_lines(path, "--section", "3"))
 
     def test_function_measured_by_two_checks_is_named_once(self) -> None:
         snapshot = self.application_snapshot(
