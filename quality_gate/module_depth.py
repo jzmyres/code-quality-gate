@@ -1,21 +1,26 @@
-"""Measure the production size and cross-module callable use of declared modules."""
+"""Measure the production size, cross-module callable use and connected parts of declared modules."""
 from __future__ import annotations
 
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import TypedDict
 
 from . import languages, module_graph, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import InventoryClasses, MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import PASS, CheckResult, check_result, measurement_payload, ratchet_error
+from .gate_result import (
+    FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, ratchet_error,
+)
 
 _SUMMARY = "no limits set; measurement only"
+_SHOWN_FILES = 5
+_SPLIT_FIX = "declare each part as its own module, or connect them through a real dependency"
 
 
 class _ModuleDepth(TypedDict):
@@ -25,25 +30,92 @@ class _ModuleDepth(TypedDict):
     definitions: int | None
     interface: int | None
     depth: float | None
+    parts: int | None
+
+
+@dataclass(frozen=True)
+class _Part:
+    """Hold one connected group of a module's production files and whether another module reaches it."""
+    files: tuple[str, ...]
+    used: bool
+
+    def text(self, number: int) -> str:
+        """Label the part by its number, or as unused, and list its first files with a count of the rest."""
+        shown = ", ".join(self.files[:_SHOWN_FILES])
+        hidden = len(self.files) - _SHOWN_FILES
+        listed = f"{shown} and {hidden} more" if hidden > 0 else shown
+        return f"part {number}: {listed}" if self.used else f"unused: {listed}"
+
+
+@dataclass(frozen=True)
+class _Dependencies:
+    """Split resolved edges into files reached in other modules and symmetric links within a module."""
+    reach: Mapping[str, AbstractSet[str]]
+    links: Mapping[str, AbstractSet[str]]
+    refusals: Mapping[str, str]
+
+    @cached_property
+    def used(self) -> AbstractSet[str]:
+        """Collect the files another module's file reaches."""
+        return {target for targets in self.reach.values() for target in targets}
+
+    def parts(self, paths: list[str]) -> list[_Part]:
+        """Group a module's production files into parts joined by its own dependency edges, used first."""
+        unvisited = set(paths)
+        parts: list[_Part] = []
+        for path in sorted(paths):
+            part: set[str] = set()
+            frontier = [path]
+            while frontier:
+                node = frontier.pop()
+                if node in unvisited:
+                    unvisited.remove(node)
+                    part.add(node)
+                    frontier.extend(self.links.get(node, ()))
+            if part:
+                parts.append(_Part(tuple(sorted(part)), not part.isdisjoint(self.used)))
+        return sorted(parts, key=lambda part: not part.used)
 
 
 @dataclass
 class _ModuleSize:
-    files: int = 0
+    paths: list[str] = field(default_factory=list)
     lines: int = 0
     definitions: int = 0
     interface: int = 0
+    measured: bool = True
 
-    def report(self, name: str, *, measured: bool) -> _ModuleDepth:
-        """Represent modules with unavailable source evidence using null measurements."""
-        if not measured:
+    def report(
+        self, name: str, dependencies: _Dependencies,
+    ) -> tuple[_ModuleDepth, FindingDocument | None]:
+        """Report the module's row and split finding, with nulls where sources or edges are unmeasured."""
+        if not self.measured:
             return _ModuleDepth(
-                module=name, files=None, lines=None, definitions=None, interface=None, depth=None,
-            )
+                module=name, files=None, lines=None, definitions=None, interface=None, depth=None, parts=None,
+            ), None
+        parts = dependencies.parts(self.paths)
         return _ModuleDepth(
-            module=name, files=self.files, lines=self.lines, definitions=self.definitions,
+            module=name, files=len(self.paths), lines=self.lines, definitions=self.definitions,
             interface=self.interface, depth=self.lines / self.interface if self.interface else None,
-        )
+            parts=len(parts),
+        ), _split_finding(name, parts)
+
+
+def _split_finding(name: str, parts: list[_Part]) -> FindingDocument | None:
+    """Name a module whose used files fall into two or more parts with no dependency between them."""
+    if sum(part.used for part in parts) < 2:
+        return None
+    listed = "; ".join(part.text(number) for number, part in enumerate(parts, 1))
+    message = f"module {name} has {len(parts)} parts with no dependency between them: {listed}; {_SPLIT_FIX}"
+    return {SUBJECT_FIELD: name, "message": message, "parts": len(parts)}
+
+
+def _report(
+    names: Iterable[str], sizes: Mapping[str, _ModuleSize], dependencies: _Dependencies,
+) -> tuple[list[_ModuleDepth], list[FindingDocument]]:
+    """Turn each declared module's measured size into its row and collect the split findings."""
+    reports = [sizes[name].report(name, dependencies) for name in names]
+    return [row for row, _ in reports], [finding for _, finding in reports if finding is not None]
 
 
 def _parse_spec(
@@ -78,7 +150,7 @@ def _count_language(
     reached = _reached_definitions(production, references, reach)
     for path, index in production.items():
         size = sizes[owners[path]]
-        size.files += 1
+        size.paths.append(path)
         size.lines += len(sources[path].splitlines())
         size.definitions += len(index.functions)
         size.interface += sum((function.final_name, path) in reached for function in index.functions)
@@ -100,41 +172,94 @@ def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     })
 
 
-def _dependency_reach(context: AdapterContext, owners: Mapping[str, str]) -> dict[str, set[str]]:
-    """Map each owned file to the other modules' files it reaches through a resolved dependency edge."""
+def _refusal(reader: languages.ShapeDriver, request: languages.ShapeSources) -> str | None:
+    try:
+        reader(request)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _read_sources(root: Path, paths: Iterable[str], refusals: dict[str, str]) -> dict[str, bytes]:
+    """Read files without a recorded refusal and record each filesystem error as a refusal."""
+    sources: dict[str, bytes] = {}
+    for path in paths:
+        if path in refusals:
+            continue
+        try:
+            sources[path] = (root / path).read_bytes()
+        except OSError as error:
+            refusals[path] = f"{path}: {error}"
+    return sources
+
+
+def _read_shapes(
+    reader: languages.ShapeDriver, request: languages.ShapeSources, refusals: dict[str, str],
+) -> Mapping[str, languages.FileIndex[languages.FunctionShape]]:
+    """Read shapes, recording files the shape reader refuses alongside their reasons."""
+    try:
+        return reader(request)
+    except ValueError:
+        kept = dict(request.contents)
+        for path, source in request.contents.items():
+            reason = _refusal(reader, replace(request, contents={path: source}))
+            if reason is not None:
+                refusals[path] = f"{path}: {reason}"
+                del kept[path]
+    return reader(replace(request, contents=kept))
+
+
+def _dependencies(context: AdapterContext, owners: Mapping[str, str]) -> _Dependencies:
+    """Read the resolved dependency edges between owned files no reader refused from the module graph."""
     sources = languages.registered_languages(context, sorted(owners))
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
     ))
+    refusals = {
+        row["file"]: f"{row['file']}:{row['line']}: {row['message']}"
+        for row in extraction.evidence.reader_refusals
+    }
     reach: dict[str, set[str]] = defaultdict(set)
+    links: dict[str, set[str]] = defaultdict(set)
     for edge in extraction.edges:
+        if not refusals.keys().isdisjoint((edge.source, edge.target)):
+            continue
         if owners[edge.source] != owners[edge.target]:
             reach[edge.source].add(edge.target)
-    return reach
+        else:
+            links[edge.source].add(edge.target)
+            links[edge.target].add(edge.source)
+    return _Dependencies(reach, links, refusals)
 
 
-def _measure(context: AdapterContext, owners: Mapping[str, str]) -> list[_ModuleDepth]:
+def _measure(
+    context: AdapterContext, owners: Mapping[str, str],
+) -> tuple[list[_ModuleDepth], list[FindingDocument]]:
     sizes: defaultdict[str, _ModuleSize] = defaultdict(_ModuleSize)
-    unavailable: set[str] = set()
     classified = source_languages(context.root, sorted(owners), context.config, context.classes)
     driver_for = languages.driver_lookup(
         context.language_drivers, "shape_facts", lambda record: record.shape_facts,
     )
     edge_driver_for = module_graph.edge_driver(context.language_drivers)
-    reach = _dependency_reach(context, owners)
+    dependencies = _dependencies(context, owners)
+    refusals = dict(dependencies.refusals)
     suites = languages.shape_test_paths(context)
     for language, paths in partition_languages(classified).items():
         try:
             reader = driver_for(language)
             edge_driver_for(language)
         except MeasurementUnavailableError:
-            unavailable.update(owners[path] for path in paths)
+            for path in paths:
+                sizes[owners[path]].measured = False
             continue
         assert language is not None
-        sources = {path: (context.root / path).read_bytes() for path in paths}
+        sources = _read_sources(context.root, paths, refusals)
         request = languages.ShapeSources(context.root, sources, suites=suites)
-        _count_language(reader(request), sources, owners, sizes, reach)
-    return [sizes[name].report(name, measured=name not in unavailable) for name in context.config.modules]
+        _count_language(_read_shapes(reader, request, refusals), sources, owners, sizes, dependencies.reach)
+    for path, reason in sorted(refusals.items()):
+        print(f"{context.prefix}: module {owners[path]} not measured: {reason}", file=sys.stderr)
+        sizes[owners[path]].measured = False
+    return _report(context.config.modules, sizes, dependencies)
 
 
 def _print_rows(rows: list[_ModuleDepth]) -> None:
@@ -158,14 +283,17 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(classes, InventoryClasses)
     owners = _owners(context, classes)
     try:
-        rows = _measure(context, owners)
+        rows, findings = _measure(context, owners)
     except (policy.GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     rows.sort(key=lambda row: (row["interface"] is None, -(row["interface"] or 0), row["module"]))
     _print_rows(rows)
-    print(f"{context.prefix}: {_SUMMARY}", file=sys.stderr)
+    for finding in findings:
+        print(f"{context.prefix}: {finding['message']}", file=sys.stderr)
+    outcome, reason = (FAIL, f"{len(findings)} modules split into parts") if findings else (PASS, _SUMMARY)
+    print(f"{context.prefix}: {reason}", file=sys.stderr)
     return check_result(
-        context.check, start, PASS, reason=_SUMMARY,
+        context.check, start, outcome, findings=findings, reason=reason,
         measurement=measurement_payload({"modules": rows}),
     )
 

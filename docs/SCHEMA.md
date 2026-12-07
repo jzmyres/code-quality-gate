@@ -1158,7 +1158,12 @@ checkout, discovery and replay.
 #### Module depth measurement
 
 The advisory `module_depth` adapter records static evidence with metric version
-`module-depth/1`. Its check result has the reason `no limits set; measurement only`.
+`module-depth/1`. Without a split module its check result has the outcome `pass` and the reason
+`no limits set; measurement only`. Each module whose production files form two or more parts,
+at least two of them used by another module, adds one finding with `subject` (the module name),
+`parts` (the part count) and `message`. The message lists each used part's sorted files, at most
+five followed by `and <n> more`, then the unused parts, and names the fix. With such findings the
+outcome is `fail` and the reason is `<n> modules split into parts`.
 The `measurement.modules` array contains one object per declared module, ordered by
 descending interface width and then module name. Unmeasured modules appear last.
 
@@ -1170,9 +1175,17 @@ descending interface width and then module name. Unmeasured modules appear last.
 | `definitions` | Number of callable definitions in those files. |
 | `interface` | Number of those definitions with at least one call or value reference from production source in another declared module, using the shape check's name matching within each language. |
 | `depth` | `lines / interface`, or null for an interface of zero. |
+| `parts` | Number of connected groups of those files, joined by resolved dependency edges between two files of the module in either direction. |
 
 The runner records languages without a `shape_facts` reader in `measurement.missing_readers`.
-A module with source in an unmeasured language has null values for all five measurements.
+A module with source in an unmeasured language has null values for all six measurements.
+A module has null values for all six measurements and yields no split finding if the graph
+extraction lists one of its files in its reader refusals, the `shape_facts` reader refuses a file,
+or loading a file for that reader raises a filesystem error. Other modules are still measured.
+A file in the graph reader refusals contributes no
+dependency edge in either direction to any module's interface or parts. The check prints
+`module <name> not measured: <file>: <reason>` for each such file, with `<file>:<line>` for a graph
+refusal.
 
 #### Verification measurement
 

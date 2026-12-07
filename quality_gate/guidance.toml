@@ -78,7 +78,7 @@ refused = ["Disabling or suppressing the diagnostic.", "Treating an unavailable 
 
 [adapters.module_depth]
 principle = "Measure how much production code a module exposes to other modules."
-fixes = ["Restore the language reader or its required inputs when measurement is unavailable."]
+fixes = ["Restore the language reader or its required inputs when measurement is unavailable.", "Declare each part of a split module as its own module, or connect the parts through a real dependency."]
 refused = ["Treating unavailable source evidence as a measured interface of zero."]
 
 [adapters.module_graph]

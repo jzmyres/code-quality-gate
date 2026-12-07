@@ -19,13 +19,37 @@ Limitations:
   B's own `_run`, A's `_run` in that file still counts toward A's interface.
 - Only callables count as definitions. Classes and constants are not measured yet.
 
-The report gives the interface width, total callable definitions, physical lines and source
-files for each module. Depth divides production lines by interface width. This measures how
+The report gives the interface width, total callable definitions, physical lines, source
+files and parts for each module. Depth divides production lines by interface width. This measures how
 much implementation a module keeps behind each definition other modules use. A module with
 a measured interface of zero has a depth of `null`.
 
+A module's parts are the connected groups of its production files, joined by any resolved
+dependency edge between two of its own files in either direction. The edges come from the same
+extraction as the interface, so a language without a dependency graph reader reports its
+module's parts as not measured. A part is used when a file of another module has a dependency
+edge to one of its files. A module with two or more parts, at least two of them used, is
+several modules under one name: its parts share no implementation. Such a module yields one
+finding. The finding names the module, the number of parts and the sorted files of each used part,
+showing at most five files per part followed by `and <n> more`. It lists the parts no other module
+uses as `unused`. The fix is to declare each part as its own module, or to connect the parts
+through a real dependency.
+
+When the graph reader or the shape reader refuses a file, or loading it for the shape reader
+raises a filesystem error, that file's evidence is unknown. The module's files, lines,
+definitions, interface, depth and parts are then all reported
+as not measured, and it yields no split finding. The refused file is not read further; every other
+module is still measured. A file the graph reader refuses contributes no dependency edge in either
+direction, so it neither makes another module's file used, nor joins two parts, nor counts toward an
+interface. The check prints `module <name> not measured: <file>: <reason>` for each
+refused file, with the reader's reason and, for a graph refusal, the line after the file. When the
+shape reader refuses a language's files together, each file is read alone to find the ones it
+refuses.
+
 The check runs in the interface layer with advisory enforcement. It reports the widest
-interfaces first. Limits will follow after the measurements have been reviewed.
+interfaces first. A split module makes the check's outcome `fail`, which the advisory
+enforcement reports without failing the gate. Interface limits will follow after the
+measurements have been reviewed.
 
 ```toml
 [checks.module-depth]

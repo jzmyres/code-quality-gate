@@ -1,10 +1,12 @@
-"""Measure the interface and size of modules through the gate command."""
+"""Measure the interface, size and parts of modules through the gate command."""
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows
+from support import BASE_CONFIG, FixtureCase, only_finding, output, report_rows, report_text
 
 from quality_gate import adapters, checks, languages, shell_syntax, tools
 
@@ -14,7 +16,10 @@ __all__ = ()
 class ModuleDepthTests(FixtureCase):
     """Exercise cross-module calls and references with disposable repositories."""
 
-    def _measure(self, files: dict[str, str], modules: str = "") -> dict[str, object]:
+    def _measure(
+        self, files: dict[str, str], modules: str = "", outcome: str = "pass",
+        diagnostics: tuple[str, ...] = (),
+    ) -> dict[str, object]:
         (self.repo / "a.py").unlink(missing_ok=True)
         for path, content in files.items():
             self.add_file(path, content)
@@ -64,9 +69,10 @@ enforcement = "advisory"
         self.git("add", "-A")
         result = self.run_qg("check", "--only", "module-depth", "--json")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("no limits set; measurement only", output(result))
         check = self.check_by_id(self.parse_json(result), "module-depth")
-        self.assertEqual(check["outcome"], "pass")
+        for line in (check["reason"], *diagnostics):
+            self.assertIn(f"module-depth: {line}", output(result))
+        self.assertEqual(check["outcome"], outcome)
         self.assertEqual(check["enforcement"], "advisory")
         return check
 
@@ -77,11 +83,16 @@ enforcement = "advisory"
             "b/user.py": "from a.defs import shared\nshared()\n",
             "b/verify_user.py": "from a.defs import tested\n\ndef test_helper():\n    tested()\n",
         }
-        producer = {"module": "a", "interface": 1, "definitions": 3, "lines": 8, "files": 1, "depth": 8}
+        producer = {
+            "module": "a", "interface": 1, "definitions": 3, "lines": 8, "files": 1, "depth": 8, "parts": 1,
+        }
         check = self._measure(files)
         self.assertEqual(report_rows(check, "measurement", "modules"), [
             producer,
-            {"module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1, "depth": None},
+            {
+                "module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1, "depth": None,
+                "parts": 1,
+            },
         ])
 
         files["b/unread.js"] = "function unread() {}\n"
@@ -119,8 +130,8 @@ allowed_dependencies = ["a"]
         }
         with mock.patch.object(checks, "language_drivers", return_value=registry):
             check = self._measure(files)
-        self.assertEqual([row["interface"] for row in report_rows(check, "measurement", "modules")],
-                         [None, None])
+        rows = report_rows(check, "measurement", "modules")
+        self.assertEqual([(row["interface"], row["parts"]) for row in rows], [(None, None), (None, None)])
 
     def test_every_language_reader_is_measured(self) -> None:
         files = {
@@ -136,8 +147,8 @@ allowed_dependencies = ["a"]
         with mock.patch.object(shell_syntax, "tool_binary", return_value=pinned_shfmt):
             check = self._measure(files)
         self.assertEqual(report_rows(check, "measurement", "modules"), [
-            {"module": "a", "interface": 1, "definitions": 3, "lines": 4, "files": 3, "depth": 4},
-            {"module": "b", "interface": 1, "definitions": 3, "lines": 4, "files": 2, "depth": 4},
+            {"module": "a", "interface": 1, "definitions": 3, "lines": 4, "files": 3, "depth": 4, "parts": 3},
+            {"module": "b", "interface": 1, "definitions": 3, "lines": 4, "files": 2, "depth": 4, "parts": 2},
         ])
 
     def test_module_depth_is_advisory_measurement_only(self) -> None:
@@ -147,12 +158,180 @@ allowed_dependencies = ["a"]
         check = self._measure({
             "a/defs.py": source, "b/user.py": caller, "b/unread.js": "function unread() {}\n",
         })
+        self.assertEqual(check["reason"], "no limits set; measurement only")
         rows = report_rows(check, "measurement", "modules")
         self.assertEqual(rows[0]["interface"], len(names))
         self.assertEqual(rows[1], {
             "module": "b", "interface": None, "definitions": None,
-            "lines": None, "files": None, "depth": None,
+            "lines": None, "files": None, "depth": None, "parts": None,
         })
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
             {"language": "javascript", "driver": "shape_facts", "paths": ["b/unread.js"]},
         ])
+
+    def test_files_with_no_dependency_between_them_are_named_as_separate_parts(self) -> None:
+        files = {
+            "a/one.py": "def one():\n    pass\n",
+            "a/two.py": "def two():\n    pass\n",
+            "b/user.py": "from a.one import one\nfrom a.two import two\none()\ntwo()\n",
+        }
+        check = self._measure(files, outcome="fail")
+        self.assertEqual(check["reason"], "1 modules split into parts")
+        finding = only_finding(check)
+        self.assertEqual(finding["subject"], "a")
+        self.assertEqual(finding["parts"], 2)
+        message = report_text(finding, "message")
+        for expected in (
+            "module a has 2 parts with no dependency between them",
+            "part 1: a/one.py; part 2: a/two.py",
+            "declare each part as its own module, or connect them through a real dependency",
+        ):
+            self.assertIn(expected, message)
+        parts = {row["module"]: row["parts"] for row in report_rows(check, "measurement", "modules")}
+        self.assertEqual(parts, {"a": 2, "b": 1})
+
+        files["a/one.py"] = "from a.two import two\n\ndef one():\n    two()\n"
+        files["a/two.py"] = "from a.one import one\n\ndef two():\n    one()\n"
+        check = self._measure(files)
+        self.assertEqual(report_rows(check, "findings"), [])
+        parts = {row["module"]: row["parts"] for row in report_rows(check, "measurement", "modules")}
+        self.assertEqual(parts, {"a": 1, "b": 1})
+
+    def test_a_refused_file_leaves_its_module_unmeasured(self) -> None:
+        files = {
+            "a/one.py": "from a.two import two\n\ndef one():\n    two()\n",
+            "a/two.py": "def two():\n    pass\n",
+            "a/three.py": "import importlib\nimportlib.import_module(42)\n\ndef three():\n    pass\n",
+            "b/user.py": "from a.one import one\nfrom a.three import three\none()\nthree()\n",
+        }
+        check = self._measure(files, diagnostics=(
+            "module a not measured: a/three.py:2: "
+            "dynamic import not measured: module name must be a string literal",
+        ))
+        self.assertEqual(report_rows(check, "findings"), [])
+        self.assertEqual(report_rows(check, "measurement", "modules"), [
+            {
+                "module": "b", "interface": 0, "definitions": 0, "lines": 4, "files": 1, "depth": None,
+                "parts": 1,
+            },
+            {
+                "module": "a", "interface": None, "definitions": None, "lines": None, "files": None,
+                "depth": None, "parts": None,
+            },
+        ])
+
+        del files["a/three.py"]
+        (self.repo / "a/three.py").unlink()
+        files["a/one.py"] = "def one():\n    pass\n"
+        files["b/user.py"] = (
+            "import importlib\nfrom a.one import one\nfrom a.two import two\n"
+            "importlib.import_module(42)\none()\ntwo()\n"
+        )
+        check = self._measure(files, diagnostics=(
+            "module b not measured: b/user.py:4: "
+            "dynamic import not measured: module name must be a string literal",
+        ))
+        self.assertEqual(report_rows(check, "findings"), [])
+        self.assertEqual(report_rows(check, "measurement", "modules"), [
+            {
+                "module": "a", "interface": 0, "definitions": 2, "lines": 4, "files": 2, "depth": None,
+                "parts": 2,
+            },
+            {
+                "module": "b", "interface": None, "definitions": None, "lines": None, "files": None,
+                "depth": None, "parts": None,
+            },
+        ])
+
+    def test_a_file_no_reader_can_read_leaves_only_its_module_unmeasured(self) -> None:
+        files = {
+            "a/one.py": "def one():\n    pass\n",
+            "a/bad.el": "(provide 'bad)\n(defun broken (\n",
+            "b/user.py": "from a.one import one\none()\n",
+        }
+        check = self._measure(files, diagnostics=("module a not measured: a/bad.el:",))
+        self.assertEqual(report_rows(check, "measurement", "modules"), [
+            {
+                "module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1, "depth": None,
+                "parts": 1,
+            },
+            {
+                "module": "a", "interface": None, "definitions": None, "lines": None, "files": None,
+                "depth": None, "parts": None,
+            },
+        ])
+
+    def test_an_unreadable_file_leaves_only_its_module_unmeasured(self) -> None:
+        unreadable = self.repo / "a/unreadable.py"
+        read_bytes = Path.read_bytes
+
+        def read(path: Path) -> bytes:
+            if path == unreadable:
+                raise OSError("source read failed")
+            return read_bytes(path)
+
+        with mock.patch.object(Path, "read_bytes", read):
+            check = self._measure({
+                "a/unreadable.py": "def missing():\n    pass\n",
+                "b/usable.py": "def usable():\n    pass\n",
+            }, diagnostics=("module a not measured: a/unreadable.py: source read failed",))
+        measured, refused = report_rows(check, "measurement", "modules")
+        self.assertEqual(measured, {
+            "module": "b", "interface": 0, "definitions": 1, "lines": 2, "files": 1,
+            "depth": None, "parts": 1,
+        })
+        self.assertEqual(refused, dict.fromkeys(measured) | {"module": "a"})
+
+    def _python_shape_reader(
+        self, refuses: Callable[[Mapping[str, bytes | None]], bool],
+    ) -> dict[str, languages.Language]:
+        python = adapters.language_drivers()[languages.PYTHON]
+        read = python.shape_facts
+        assert read is not None
+
+        def shape_facts(
+            sources: languages.ShapeSources,
+        ) -> Mapping[str, languages.FileIndex[languages.FunctionShape]]:
+            if refuses(sources.contents):
+                raise ValueError("refused by the test reader")
+            return read(sources)
+
+        return {**adapters.language_drivers(), languages.PYTHON: replace(python, shape_facts=shape_facts)}
+
+    def test_a_file_only_the_shape_reader_refuses_leaves_only_its_module_unmeasured(self) -> None:
+        files = {
+            "a/one.py": "def one():\n    pass\n",
+            "a/odd.py": "def odd():\n    pass\n",
+            "b/user.py": "from a.one import one\none()\n",
+        }
+        registry = self._python_shape_reader(lambda contents: "a/odd.py" in contents)
+        with mock.patch.object(checks, "language_drivers", return_value=registry):
+            check = self._measure(files, diagnostics=(
+                "module a not measured: a/odd.py: refused by the test reader",
+            ))
+        rows = report_rows(check, "measurement", "modules")
+        self.assertEqual({row["module"]: (row["files"], row["interface"]) for row in rows}, {
+            "a": (None, None), "b": (1, 0),
+        })
+
+    def test_a_split_finding_lists_unused_parts_and_shortens_long_parts(self) -> None:
+        chain = [f"a/c{index}.py" for index in range(1, 6)]
+        files = {path: "VALUE = 1\n" for path in chain}
+        files["a/one.py"] = "".join(f"import a.c{index}\n" for index in range(1, 6))
+        files["a/two.py"] = "VALUE = 2\n"
+        files["a/three.py"] = "VALUE = 3\n"
+        files["b/user.py"] = "import a.one\nimport a.two\n"
+        message = report_text(only_finding(self._measure(files, outcome="fail")), "message")
+        self.assertIn(
+            "module a has 3 parts with no dependency between them: "
+            "part 1: a/c1.py, a/c2.py, a/c3.py, a/c4.py, a/c5.py and 1 more; part 2: a/two.py; "
+            "unused: a/three.py;",
+            message,
+        )
+
+        del files["a/two.py"]
+        (self.repo / "a/two.py").unlink()
+        files["b/user.py"] = "import a.one\n"
+        check = self._measure(files)
+        self.assertEqual(report_rows(check, "findings"), [])
+        self.assertEqual(report_rows(check, "measurement", "modules")[0]["parts"], 2)
