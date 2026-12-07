@@ -88,7 +88,6 @@ from .policy import (
     Config,
     INVENTORY,
     UsageError,
-    check_language,
     policy_order,
 )
 from .policy import (
@@ -516,10 +515,8 @@ def _report_missing_readers(context: AdapterContext, descriptor: AdapterDescript
     driver = rule.driver
     if driver is None:
         return []
-    language = check_language(context.check)
-    counts: Counter[str | None] = (
-        Counter({language: 1}) if language is not None else _selected_language_counts(context)
-    )
+    read_languages = descriptor.read_languages or _selected_language_counts
+    counts = read_languages(context)
     missing: list[_MissingReader] = []
     for name in sorted(counts, key=lambda name: (name is None, str(name))):
         if name is None:

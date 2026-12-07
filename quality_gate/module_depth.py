@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,28 +89,41 @@ def _count_language(
         )
 
 
-def _measure(context: AdapterContext, owners: Mapping[str, str]) -> tuple[list[_ModuleDepth], list[str]]:
+def _owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
+    owners, _ = module_graph.resolve_ownership(
+        context.config.modules, context.inventory_files, classes.code_paths,
+    )
+    return owners
+
+
+def _read_languages(context: AdapterContext) -> Counter[str | None]:
+    classes = context.classes
+    assert isinstance(classes, InventoryClasses)
+    return Counter(
+        classes.languages.get(path) for path in _owners(context, classes)
+        if path not in classes.deferred_links
+    )
+
+
+def _measure(context: AdapterContext, owners: Mapping[str, str]) -> list[_ModuleDepth]:
     sizes: defaultdict[str, _ModuleSize] = defaultdict(_ModuleSize)
     unavailable: set[str] = set()
-    notices: list[str] = []
     classified = source_languages(context.root, sorted(owners), context.config, context.classes)
     driver_for = languages.driver_lookup(
-        context.language_drivers, "module_depth", lambda record: record.shape_facts,
+        context.language_drivers, "shape_facts", lambda record: record.shape_facts,
     )
     suites = languages.shape_test_paths(context)
     for language, paths in partition_languages(classified).items():
         try:
             reader = driver_for(language)
-        except MeasurementUnavailableError as error:
+        except MeasurementUnavailableError:
             unavailable.update(owners[path] for path in paths)
-            notices.append(str(error))
             continue
         assert language is not None
         sources = {path: (context.root / path).read_bytes() for path in paths}
         request = languages.ShapeSources(context.root, sources, suites=suites)
         _count_language(reader(request), sources, owners, sizes)
-    rows = [sizes[name].report(name, measured=name not in unavailable) for name in context.config.modules]
-    return rows, sorted(notices)
+    return [sizes[name].report(name, measured=name not in unavailable) for name in context.config.modules]
 
 
 def _print_rows(rows: list[_ModuleDepth]) -> None:
@@ -132,21 +145,17 @@ def _run(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     classes = context.classes
     assert isinstance(classes, InventoryClasses)
-    owners, _ = module_graph.resolve_ownership(
-        context.config.modules, context.inventory_files, classes.code_paths,
-    )
+    owners = _owners(context, classes)
     try:
-        rows, notices = _measure(context, owners)
+        rows = _measure(context, owners)
     except (policy.GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     rows.sort(key=lambda row: (row["interface"] is None, -(row["interface"] or 0), row["module"]))
-    for notice in notices:
-        print(notice, file=sys.stderr)
     _print_rows(rows)
     print(f"{context.prefix}: {_SUMMARY}", file=sys.stderr)
     return check_result(
         context.check, start, PASS, reason=_SUMMARY,
-        measurement=measurement_payload({"modules": rows, "not_measured": notices}),
+        measurement=measurement_payload({"modules": rows}),
     )
 
 
@@ -157,6 +166,8 @@ ADAPTER = AdapterDescriptor(
     _run,
     runs_suite=False,
     measures="tree",
-    profile_rule=ProfileRule(required=False, repository_wide=True),
+    profile_rule=ProfileRule(required=False, driver="shape_facts"),
+    read_languages=_read_languages,
+    can_skip_empty_selection=lambda _context: False,
     layer=policy.INTERFACE_LAYER,
 )

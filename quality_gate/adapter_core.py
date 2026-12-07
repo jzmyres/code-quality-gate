@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -152,6 +153,7 @@ class AdapterDescriptor:
     file_local: bool = False
     metric_version: Callable[[CheckDef], str] | None = None
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
+    read_languages: Callable[[AdapterContext], Counter[str | None]] | None = None
 
     @property
     def needs_suite_evidence(self) -> bool:

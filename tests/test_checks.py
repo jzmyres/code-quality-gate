@@ -13,6 +13,87 @@ __all__ = ()
 
 
 class LanguageEvidenceTests(FixtureCase):
+    def test_module_depth_reports_a_missing_shape_reader_once(self) -> None:
+        self.write_config(BASE_CONFIG.replace('"*.el"]', '"*.el", "*.js"]') + """
+[[rule]]
+pattern = "*.js"
+class = "python"
+reason = "JavaScript source"
+
+[modules.python]
+files = ["a.py"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.javascript]
+files = ["b.js"]
+entry_points = []
+allowed_dependencies = []
+
+[checks.module-graph]
+adapter = "module_graph"
+tier = 1
+enforcement = "enforced"
+classes = ["python"]
+
+[checks.module-depth]
+adapter = "module_depth"
+tier = 1
+enforcement = "advisory"
+""")
+        self.add_file("b.js", "function example() {}\n")
+        result, document = self.run_json("--only", "module-depth")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "module-depth")
+        measurement = report_object(check["measurement"])
+        self.assertEqual(measurement.get("missing_readers", []), [
+            {"language": "javascript", "driver": "shape_facts"},
+        ], result.stderr)
+        notice = "check: module-depth: javascript: not measured (no shape_facts reader)"
+        self.assertEqual(result.stderr.splitlines().count(notice), 1, result.stderr)
+        self.assertNotIn("javascript: module depth not measured", result.stderr)
+
+    def test_fails_first_reads_the_configured_test_runner_language(self) -> None:
+        from collections import Counter
+
+        from support import fixture_context
+        from support_python_tests import tests_config
+
+        from quality_gate import adapters, fails_first
+
+        (self.repo / "a.py").unlink()
+        self.write_config(tests_config().replace('["*.py"]', '["*.py", "*.sh"]')
+                          .replace('checks = ["tests"]', 'checks = ["tests", "fails-first"]') + """
+
+[checks.fails-first]
+adapter = "fails_first"
+tier = 1
+enforcement = "enforced"
+test_classes = ["test"]
+
+[[rule]]
+pattern = "tests/*.sh"
+class = "test"
+reason = "Shell input to the Python tests"
+""")
+        self.add_file("tests/input.sh", "#!/bin/bash\nexit 0\n")
+        self.add_file("tests/test_input.py", "import unittest\n\n"
+                      "class InputTests(unittest.TestCase):\n"
+                      "    def test_shell_input(self):\n"
+                      "        with open('tests/input.sh') as source:\n"
+                      "            self.assertEqual(source.readline().strip(), '#!/bin/bash')\n")
+        result, document = self.run_json("--only", "fails-first")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "fails-first")
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})), result.stderr)
+        config = adapters.load_config(self.repo)
+        read_languages = fails_first.ADAPTER.read_languages
+        assert read_languages is not None
+        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        self.assertEqual(read_languages(context), Counter({"python": 1}))
+
     def test_a_selected_language_without_the_driver_is_reported_not_measured(self) -> None:
         from support_python_tests import tests_config
 

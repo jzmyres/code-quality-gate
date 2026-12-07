@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
@@ -11,6 +13,7 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core, languages, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
+from .files import MeasurementUnavailableError
 from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
 from .policy import (
     BaselineEntry,
@@ -94,8 +97,17 @@ def _with_language(
 
 def _run(context: AdapterContext) -> CheckResult:
     language = policy.crap_language(context.check)
-    driver = languages.driver_lookup(context.language_drivers, "crap", lambda record: record.crap)
-    return driver(language).measure(context)
+    start = time.monotonic()
+    driver_for = languages.driver_lookup(context.language_drivers, "crap", lambda record: record.crap)
+    try:
+        driver = driver_for(language)
+    except MeasurementUnavailableError:
+        return check_result(context.check, start, "unsupported", execution="not_run", satisfied=False)
+    return driver.measure(context)
+
+
+def _read_languages(context: AdapterContext) -> Counter[str | None]:
+    return Counter([policy.crap_language(context.check)])
 
 
 def crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
@@ -281,6 +293,7 @@ ADAPTER = AdapterDescriptor(
         6, "crap", required=True, coverage_priority=6,
         threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
     ),
+    read_languages=_read_languages,
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
     reports_function_measurements=True,

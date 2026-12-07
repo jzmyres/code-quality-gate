@@ -14,9 +14,7 @@ much implementation a module keeps behind each definition other modules use. A m
 a measured interface of zero has a depth of `null`.
 
 The check runs in the interface layer with advisory enforcement. It reports the widest
-interfaces first. A language without a reader is reported as
-`<language>: module depth not measured`. Limits will follow after the measurements have
-been reviewed.
+interfaces first. Limits will follow after the measurements have been reviewed.
 
 ```toml
 [checks.module-depth]

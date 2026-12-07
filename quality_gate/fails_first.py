@@ -34,6 +34,7 @@ from .gate_result import (
 from .languages import suite_drivers
 from .policy import (
     AdapterSpec,
+    CheckDef,
     Config,
     ParsedSpec,
     RawTable,
@@ -662,19 +663,29 @@ def _discover_base(
     return discovery
 
 
+def _test_checks(config: Config, names: tuple[str, ...] | None = None) -> Iterable[CheckDef]:
+    selected = test_check_dependencies(None, config.checks.values()) if names is None else names
+    return (config.checks[name] for name in selected)
+
+
+def _read_languages(context: AdapterContext) -> Counter[str | None]:
+    return Counter(
+        language for check in _test_checks(context.config)
+        if (language := suite_language(check)) is not None
+    )
+
+
 def _configured_suites(
     config: Config, drivers: Mapping[str, SuiteDriver], names: tuple[str, ...] | None = None,
 ) -> tuple[dict[str, _Suite], list[str]]:
     suites, unsupported = {}, []
-    selected = test_check_dependencies(None, config.checks.values()) if names is None else names
-    for name in selected:
-        check = config.checks[name]
+    for check in _test_checks(config, names):
         language = suite_language(check)
         driver = drivers.get(language) if language is not None else None
         if driver is None or language is None:
             unsupported.append(check.id)
         else:
-            suites[name] = _Suite(check.id, language, check.spec, driver)
+            suites[check.id] = _Suite(check.id, language, check.spec, driver)
     return suites, unsupported
 
 
@@ -846,6 +857,7 @@ ADAPTER = AdapterDescriptor(
     runs_suite=True,
     measures="tree",
     profile_rule=ProfileRule(0, "suite", required=True, coverage_priority=9),
+    read_languages=_read_languages,
     location_coverage="partial",
     layer="no_debt",
     change_check=True,

@@ -768,13 +768,14 @@ def _shape_readers(
     settings: ElispCrapSpec | None = None,
 ) -> dict[str, _ShapeReader]:
     suites = shape_test_paths(context)
-    return {
-        language: _ShapeReader(
-            driver_for(language), settings, suites,
-            context.config.python_import_roots,
-        )
-        for language in sorted(languages)
-    }
+    readers = {}
+    for language in sorted(languages):
+        try:
+            driver = driver_for(language)
+        except MeasurementUnavailableError:
+            continue
+        readers[language] = _ShapeReader(driver, settings, suites, context.config.python_import_roots)
+    return readers
 
 
 def _read_shape_revision(
@@ -847,7 +848,7 @@ def _shape_inputs(
             ),
             baseline=_ShapeBaseline(diff=diff, base=sources),
         )
-        for language in sorted(active)
+        for language in sorted(active & readers.keys())
     ]
 
 

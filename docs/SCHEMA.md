@@ -256,13 +256,17 @@ Ordinary check selection comes from `[classes.NAME].checks`. The module graph us
 `[checks.ID].classes`.
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.
-For each selected language without the named driver, the runner prints
+The adapter descriptor determines which languages a check reads. By default, these are
+the languages of its selected files. The `tests` and `crap` adapters use their policy
+sub-table language, `fails_first` uses the runner languages of the tests checks it replays,
+and `module_depth` uses the languages of the files owned by declared modules.
+For each language the check reads that lacks the named driver, the runner prints
 `{prefix}: {language}: not measured (no {driver} reader)` once and adds a row with
-`language` and `driver` to `measurement.missing_readers`. If any selected files
+`language` and `driver` to `measurement.missing_readers`. If any files the check reads
 have no detected language, the runner prints `{prefix}: unknown language: not measured (<n> files)`
-once and adds a row with `language: null` and the named `driver`. The `missing_readers`
-field is absent when there are no reader gaps. For checks with a language-specific
-`tests` or `crap` sub-table, the runner uses the language declared by that sub-table.
+once and adds a row with `language: null` and the named `driver`. The runner is the sole
+reporter of missing language readers, and `measurement.missing_readers` is the only result
+field for these gaps. The field is absent when there are no reader gaps.
 File-level `measurement.not_measured` rows use `path` and `reason` for other
 measurement gaps, such as unreadable inputs.
 
@@ -1161,9 +1165,8 @@ descending interface width and then module name. Unmeasured modules appear last.
 | `interface` | Number of those definitions with at least one call or value reference from production source in another declared module, using the shape check's name matching within each language. |
 | `depth` | `lines / interface`, or null for an interface of zero. |
 
-`measurement.not_measured` lists messages of the form `<language>: module depth not measured`
-for languages without a reader. A module with source in an unmeasured language has null
-values for all five measurements.
+The runner records languages without a `shape_facts` reader in `measurement.missing_readers`.
+A module with source in an unmeasured language has null values for all five measurements.
 
 #### Verification measurement
 

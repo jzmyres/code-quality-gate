@@ -81,19 +81,21 @@ class LanguageRegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(MeasurementUnavailableError, "bash: swallowed errors not measured"):
                 language_measurement(self.drivers, "swallowed_errors", "bash")
 
-    def test_module_graph_refuses_a_registered_language_without_a_driver(self) -> None:
+    def test_module_graph_skips_a_registered_language_without_a_driver(self) -> None:
         shell = replace(self.drivers["bash"], module_edges=None)
-        with mock.patch.dict(self.drivers, {"bash": shell}), TemporaryDirectory() as root:
-            with self.assertRaisesRegex(MeasurementUnavailableError, "bash: module edges not measured"):
-                module_graph._dependencies(
-                    Path(root),
-                    {"sample.sh": "bash"},
-                    execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(self.drivers)))
+        with mock.patch.dict(self.drivers, {"bash": shell}), TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "caller.py").write_text("import target\n", encoding="utf-8")
+            (root / "target.py").write_text("", encoding="utf-8")
+            (root / "sample.sh").write_text("source target.py\n", encoding="utf-8")
             graph = module_graph._dependencies(
-                        Path(root),
-                        {},
-                        execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(self.drivers)))
-        self.assertEqual(graph.modules, [])
+                root,
+                {"caller.py": "python", "target.py": "python", "sample.sh": "bash"},
+                execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(self.drivers)),
+            )
+        self.assertEqual(graph.modules, ["caller.py", "sample.sh", "target.py"])
+        self.assertEqual([(edge.source, edge.target) for edge in graph.edges], [("caller.py", "target.py")])
+        self.assertEqual(graph.evidence.reader_refusals, [])
 
     def test_registered_language_without_variant_shapes_is_unmeasured(self) -> None:
         shell = replace(self.drivers[languages.BASH], variant_shapes=None)
@@ -107,16 +109,19 @@ class LanguageRegistryTests(unittest.TestCase):
               self.assertRaisesRegex(MeasurementUnavailableError, "bash: crap not measured")):
             languages.driver_lookup(self.drivers, "crap", lambda language: language.crap)("bash")
 
-    def test_crap_checks_report_missing_registered_drivers(self) -> None:
+    def test_crap_checks_leave_missing_reader_reporting_to_the_runner(self) -> None:
         from support_crap import crap_descriptor
 
         for language in ("python", "lisp"):
             check = replace(fixture_check("crap", "crap"), descriptor=crap_descriptor(language))
             context = replace(fixture_context(check=check), language_drivers=self.drivers)
             without_crap = replace(self.drivers[language], crap=None)
-            with (mock.patch.dict(self.drivers, {language: without_crap}),
-                  self.assertRaisesRegex(MeasurementUnavailableError, f"{language}: crap not measured")):
-                crap._run(context)
+            with self.subTest(language=language), mock.patch.dict(self.drivers, {language: without_crap}):
+                result = crap._run(context)
+                self.assertEqual(
+                    (result.outcome, result.execution, result.satisfied), ("unsupported", "not_run", False),
+                )
+                self.assertIsNone(result.reason)
 
     def test_shape_descriptor_uses_the_shared_spec_and_rules(self) -> None:
         descriptor = adapters.ADAPTERS["shape"]

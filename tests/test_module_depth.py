@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_strings
+from support import BASE_CONFIG, FixtureCase, output, report_rows
 
 from quality_gate import shell_syntax, tools
 
@@ -17,7 +17,7 @@ class ModuleDepthTests(FixtureCase):
         self.add_file("a.py", "")
         for path, content in files.items():
             self.add_file(path, content)
-        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-depth"]')
+        config = BASE_CONFIG
         if any(path.endswith(".js") for path in files):
             config = config.replace('patterns = ["*.py", "*.sh", "*.el"]',
                                     'patterns = ["*.py", "*.sh", "*.el", "*.js"]')
@@ -88,9 +88,9 @@ enforcement = "advisory"
         producer_row, consumer_row = report_rows(check, "measurement", "modules")
         self.assertEqual(producer_row, producer)
         self.assertIsNone(consumer_row["interface"])
-        self.assertIn(
-            "javascript: module depth not measured", report_strings(check, "measurement", "not_measured"),
-        )
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "javascript", "driver": "shape_facts"},
+        ])
 
     def test_every_language_reader_is_measured(self) -> None:
         files = {
@@ -120,6 +120,6 @@ enforcement = "advisory"
             "module": "b", "interface": None, "definitions": None,
             "lines": None, "files": None, "depth": None,
         })
-        self.assertEqual(report_strings(check, "measurement", "not_measured"), [
-            "javascript: module depth not measured",
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "javascript", "driver": "shape_facts"},
         ])

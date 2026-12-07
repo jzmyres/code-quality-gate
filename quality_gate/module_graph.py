@@ -557,11 +557,9 @@ def _measure_edges(
         try:
             _measure = driver_for(language)
         except MeasurementUnavailableError:
-            if sources:
-                raise
-        else:
-            mark_step("module graph dependencies")
-            edges.extend(_measure(graph, sources, None))
+            continue
+        mark_step("module graph dependencies")
+        edges.extend(_measure(graph, sources, None))
     mark_step("module graph dependencies")
     return edges
 
