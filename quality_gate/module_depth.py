@@ -5,6 +5,7 @@ import sys
 import time
 from collections import defaultdict
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -52,41 +53,35 @@ def _parse_spec(
     return policy.ParsedSpec(None, "module-depth/1", ("static",))
 
 
-def _using_modules(
+def _reached_definitions(
     production: Mapping[str, languages.FileIndex[languages.FunctionShape]],
     references: tuple[languages.CallSite, ...],
-    owners: Mapping[str, str],
-) -> dict[str, set[str]]:
-    """Group production call and value names by the modules that use them."""
-    uses: dict[str, set[str]] = defaultdict(set)
-    for path, index in production.items():
-        for site in (*index.calls, *index.references):
-            uses[site.name].add(owners[path])
-    for site in references:
-        if site.path in production:
-            uses[site.name].add(owners[site.path])
-    return uses
+    reach: Mapping[str, AbstractSet[str]],
+) -> set[tuple[str, str]]:
+    """Pair each production call and value name with the other modules' files its using file depends on."""
+    sites = [
+        *references, *(site for index in production.values() for site in (*index.calls, *index.references)),
+    ]
+    return {
+        (site.name, target) for site in sites if site.path in production
+        for target in reach.get(site.path, ())
+    }
 
 
 def _count_language(
     indexes: Mapping[str, languages.FileIndex[languages.FunctionShape]], sources: Mapping[str, bytes],
-    owners: Mapping[str, str], sizes: Mapping[str, _ModuleSize],
+    owners: Mapping[str, str], sizes: Mapping[str, _ModuleSize], reach: Mapping[str, AbstractSet[str]],
 ) -> None:
-    """Count production source and definitions exposed through another module's use."""
+    """Count production source and definitions another module's file reaches through a dependency."""
     production = {path: index for path, index in indexes.items() if not index.is_test}
     references = indexes.references if isinstance(indexes, languages.ShapeIndexes) else ()
-    uses = _using_modules(production, references, owners)
+    reached = _reached_definitions(production, references, reach)
     for path, index in production.items():
-        name = owners[path]
-        size = sizes[name]
+        size = sizes[owners[path]]
         size.files += 1
         size.lines += len(sources[path].splitlines())
         size.definitions += len(index.functions)
-        own_module = {name}
-        size.interface += sum(
-            bool(uses.get(function.final_name, set()) - own_module)
-            for function in index.functions
-        )
+        size.interface += sum((function.final_name, path) in reached for function in index.functions)
 
 
 def _owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
@@ -105,6 +100,19 @@ def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     })
 
 
+def _dependency_reach(context: AdapterContext, owners: Mapping[str, str]) -> dict[str, set[str]]:
+    """Map each owned file to the other modules' files it reaches through a resolved dependency edge."""
+    sources = module_graph.graph_languages(context, sorted(owners))
+    extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
+        evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
+    ))
+    reach: dict[str, set[str]] = defaultdict(set)
+    for edge in extraction.edges:
+        if owners[edge.source] != owners[edge.target]:
+            reach[edge.source].add(edge.target)
+    return reach
+
+
 def _measure(context: AdapterContext, owners: Mapping[str, str]) -> list[_ModuleDepth]:
     sizes: defaultdict[str, _ModuleSize] = defaultdict(_ModuleSize)
     unavailable: set[str] = set()
@@ -112,17 +120,20 @@ def _measure(context: AdapterContext, owners: Mapping[str, str]) -> list[_Module
     driver_for = languages.driver_lookup(
         context.language_drivers, "shape_facts", lambda record: record.shape_facts,
     )
+    edge_driver_for = module_graph.edge_driver(context.language_drivers)
+    reach = _dependency_reach(context, owners)
     suites = languages.shape_test_paths(context)
     for language, paths in partition_languages(classified).items():
         try:
             reader = driver_for(language)
+            edge_driver_for(language)
         except MeasurementUnavailableError:
             unavailable.update(owners[path] for path in paths)
             continue
         assert language is not None
         sources = {path: (context.root / path).read_bytes() for path in paths}
         request = languages.ShapeSources(context.root, sources, suites=suites)
-        _count_language(reader(request), sources, owners, sizes)
+        _count_language(reader(request), sources, owners, sizes, reach)
     return [sizes[name].report(name, measured=name not in unavailable) for name in context.config.modules]
 
 
