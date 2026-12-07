@@ -1,0 +1,163 @@
+"""Measure the production size and cross-module callable use of declared modules."""
+from __future__ import annotations
+
+import sys
+import time
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypedDict
+
+from . import languages, module_graph, policy
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
+from .files import InventoryClasses, MeasurementUnavailableError, partition_languages, source_languages
+from .gate_result import PASS, CheckResult, check_result, measurement_payload, ratchet_error
+
+_SUMMARY = "no limits set; measurement only"
+
+
+class _ModuleDepth(TypedDict):
+    module: str
+    files: int | None
+    lines: int | None
+    definitions: int | None
+    interface: int | None
+    depth: float | None
+
+
+@dataclass
+class _ModuleSize:
+    files: int = 0
+    lines: int = 0
+    definitions: int = 0
+    interface: int = 0
+
+    def report(self, name: str, *, measured: bool) -> _ModuleDepth:
+        """Represent modules with unavailable source evidence using null measurements."""
+        if not measured:
+            return _ModuleDepth(
+                module=name, files=None, lines=None, definitions=None, interface=None, depth=None,
+            )
+        return _ModuleDepth(
+            module=name, files=self.files, lines=self.lines, definitions=self.definitions,
+            interface=self.interface, depth=self.lines / self.interface if self.interface else None,
+        )
+
+
+def _parse_spec(
+    _raw: policy.RawTable, _root: Path, _path: Path, _key: str,
+) -> policy.ParsedSpec:
+    """Declare static evidence for the measurement-only check."""
+    return policy.ParsedSpec(None, "module-depth/1", ("static",))
+
+
+def _using_modules(
+    production: Mapping[str, languages.FileIndex[languages.FunctionShape]],
+    references: tuple[languages.CallSite, ...],
+    owners: Mapping[str, str],
+) -> dict[str, set[str]]:
+    """Group production call and value names by the modules that use them."""
+    uses: dict[str, set[str]] = defaultdict(set)
+    for path, index in production.items():
+        for site in (*index.calls, *index.references):
+            uses[site.name].add(owners[path])
+    for site in references:
+        if site.path in production:
+            uses[site.name].add(owners[site.path])
+    return uses
+
+
+def _count_language(
+    indexes: Mapping[str, languages.FileIndex[languages.FunctionShape]], sources: Mapping[str, bytes],
+    owners: Mapping[str, str], sizes: Mapping[str, _ModuleSize],
+) -> None:
+    """Count production source and definitions exposed through another module's use."""
+    production = {path: index for path, index in indexes.items() if not index.is_test}
+    references = indexes.references if isinstance(indexes, languages.ShapeIndexes) else ()
+    uses = _using_modules(production, references, owners)
+    for path, index in production.items():
+        name = owners[path]
+        size = sizes[name]
+        size.files += 1
+        size.lines += len(sources[path].splitlines())
+        size.definitions += len(index.functions)
+        own_module = {name}
+        size.interface += sum(
+            bool(uses.get(function.final_name, set()) - own_module)
+            for function in index.functions
+        )
+
+
+def _measure(context: AdapterContext, owners: Mapping[str, str]) -> tuple[list[_ModuleDepth], list[str]]:
+    sizes: defaultdict[str, _ModuleSize] = defaultdict(_ModuleSize)
+    unavailable: set[str] = set()
+    notices: list[str] = []
+    classified = source_languages(context.root, sorted(owners), context.config, context.classes)
+    driver_for = languages.driver_lookup(
+        context.language_drivers, "module_depth", lambda record: record.shape_facts,
+    )
+    for language, paths in partition_languages(classified).items():
+        try:
+            reader = driver_for(language)
+        except MeasurementUnavailableError as error:
+            unavailable.update(owners[path] for path in paths)
+            notices.append(str(error))
+            continue
+        assert language is not None
+        sources = {path: (context.root / path).read_bytes() for path in paths}
+        request = languages.ShapeSources(
+            context.root, sources, suites=languages.shape_suites(context, language),
+        )
+        _count_language(reader(request), sources, owners, sizes)
+    rows = [sizes[name].report(name, measured=name not in unavailable) for name in context.config.modules]
+    return rows, sorted(notices)
+
+
+def _print_rows(rows: list[_ModuleDepth]) -> None:
+    for row in rows:
+        depth = row["depth"]
+        depth_text = "null" if depth is None else f"{depth:g}"
+        interface, definitions, lines, files = (
+            "null" if count is None else str(count)
+            for count in (row["interface"], row["definitions"], row["lines"], row["files"])
+        )
+        print(
+            f"{row['module']}: interface {interface} of {definitions} definitions, "
+            f"{lines} lines in {files} files, depth {depth_text}",
+            file=sys.stderr,
+        )
+
+
+def _run(context: AdapterContext) -> CheckResult:
+    start = time.monotonic()
+    classes = context.classes
+    assert isinstance(classes, InventoryClasses)
+    owners, _ = module_graph.resolve_ownership(
+        context.config.modules, context.inventory_files, classes.code_paths,
+    )
+    try:
+        rows, notices = _measure(context, owners)
+    except (policy.GateError, OSError, ValueError, RecursionError) as error:
+        return ratchet_error(context.check, start, context.prefix, error)
+    rows.sort(key=lambda row: (row["interface"] is None, -(row["interface"] or 0), row["module"]))
+    for notice in notices:
+        print(notice, file=sys.stderr)
+    _print_rows(rows)
+    print(f"{context.prefix}: {_SUMMARY}", file=sys.stderr)
+    return check_result(
+        context.check, start, PASS, reason=_SUMMARY,
+        measurement=measurement_payload({"modules": rows, "not_measured": notices}),
+    )
+
+
+ADAPTER = AdapterDescriptor(
+    "module_depth",
+    (),
+    _parse_spec,
+    _run,
+    runs_suite=False,
+    measures="tree",
+    profile_rule=ProfileRule(required=False, repository_wide=True),
+    layer=policy.INTERFACE_LAYER,
+)

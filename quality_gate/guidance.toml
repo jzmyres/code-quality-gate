@@ -81,6 +81,11 @@ principle = "Resolve the source issue reported by the language tool while preser
 fixes = ["Delete unused constructs or redundant expressions.", "Rewrite the construct in the language's supported, idiomatic form.", "Restore the declared tool and its required inputs if the check could not run."]
 refused = ["Disabling or suppressing the diagnostic.", "Treating an unavailable tool or unreadable report as a pass."]
 
+[adapters.module_depth]
+principle = "Measure how much production code a module exposes to other modules."
+fixes = ["Restore the language reader or its required inputs when measurement is unavailable."]
+refused = ["Treating unavailable source evidence as a measured interface of zero."]
+
 [adapters.module_graph]
 principle = "Keep dependencies acyclic and route access through the target module's declared or conventional interface."
 fixes = ["Remove an unnecessary dependency.", "Direct callers to the module that owns the capability through its public entry point.", "Move related state and behavior behind one interface to break cycles or upward dependencies."]

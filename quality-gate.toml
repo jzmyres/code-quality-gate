@@ -300,6 +300,7 @@ files = [
     "quality_gate/command.py",
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
+    "quality_gate/module_depth.py",
     "quality_gate/path_scope.py",
     "quality_gate/secrets.py",
     "quality_gate/shape.py",
@@ -311,6 +312,7 @@ entry_points = [
     "quality_gate/clones.py",
     "quality_gate/command.py",
     "quality_gate/env_surface.py",
+    "quality_gate/module_depth.py",
     "quality_gate/path_scope.py",
     "quality_gate/secrets.py",
     "quality_gate/shape.py",
@@ -414,6 +416,11 @@ enforcement = "enforced"
 classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
 suites = ["tests/test_*.py", "tests/elisp/*-tests.el"]
 baseline = "quality-gate-module-graph.toml"
+
+[checks.module-depth]
+adapter = "module_depth"
+tier = 1
+enforcement = "advisory"
 
 [checks.surface-owner]
 adapter = "surface_owner"

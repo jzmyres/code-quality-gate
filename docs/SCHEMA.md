@@ -380,6 +380,7 @@ The same `tests` evidence identifies producers for verification and its
 | `shape` | `duplication` |
 | `path_scope` | `static` |
 | `module_graph` | `static` |
+| `module_depth` | `static` |
 | `surface_owner` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
@@ -1116,6 +1117,26 @@ rows with `subject`, `file`, and `kind` in `red_test_details`, the overlay error
 `startup_proofs`, and the check IDs in `unmeasured_suites` that have no native
 driver. `duration_seconds` includes
 checkout, discovery and replay.
+
+#### Module depth measurement
+
+The advisory `module_depth` adapter records static evidence with metric version
+`module-depth/1`. Its check result has the reason `no limits set; measurement only`.
+The `measurement.modules` array contains one object per declared module, ordered by
+descending interface width and then module name. Unmeasured modules appear last.
+
+| Key | Meaning |
+|---|---|
+| `module` | Declared module name. |
+| `files` | Number of owned production source files. |
+| `lines` | Total physical lines across those files. |
+| `definitions` | Number of callable definitions in those files. |
+| `interface` | Number of those definitions with at least one call or value reference from production source in another declared module, using the shape check's name matching within each language. |
+| `depth` | `lines / interface`, or null for an interface of zero. |
+
+`measurement.not_measured` lists messages of the form `<language>: module depth not measured`
+for languages without a reader. A module with source in an unmeasured language has null
+values for all five measurements.
 
 #### Module contract evidence
 
