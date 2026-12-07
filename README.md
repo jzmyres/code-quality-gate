@@ -685,7 +685,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 
 The gate uses the same order for every repository.
 
-1. **Elimination**. The advisory `test-only` check reports definitions that have test consumers
+1. **Elimination**. The enforced `test-only` check reports definitions that have test consumers
    and no production use. [Test-only definitions](docs/checks/test_only.md)
 2. **Architecture** (`module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`module_depth`, `variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.

@@ -562,7 +562,7 @@ requires = "tests"
 [checks.test-only]
 adapter = "test_only"
 tier = 1
-enforcement = "advisory"
+enforcement = "enforced"
 
 [checks.shape]
 adapter = "shape"

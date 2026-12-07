@@ -20,13 +20,14 @@ Python methods on classes with a base defined outside the repository are protoco
 alongside data-model methods such as `__enter__`. Overrides of repository base classes are
 measured by their callers.
 
-The shipped policy sets the check to advisory.
+The gate enforces the check on its own repository: a test-only definition fails the gate. Consumers
+choose their own enforcement.
 
 ```toml
 [checks.test-only]
 adapter = "test_only"
 tier = 1
-enforcement = "advisory"
+enforcement = "enforced"
 ```
 
 The labelled Python sample's name search found six true positives among 24 candidates, for
