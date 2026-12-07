@@ -37,9 +37,8 @@ from quality_gate.tools import (
     _extract_tar,
     _extract_wheel,
     _pinned_tool,
-    _wheel_member_path,
+    _wheel_member_record,
     lock_override,
-    _verify_tool_directory,
 )
 
 __all__ = ()
@@ -526,10 +525,9 @@ class ToolsTests(FixtureCase):
             entries,
         )
         self.assertEqual(self.payload_digest(installation), payload)
-        with lock_override(lock):
-            self.assertEqual(
-                _verify_tool_directory("jscpd", installation), installation
-            )
+        with lock_override(lock), gate_tools.tool_cache_override(tools):
+            _, verified = gate_tools.installed_tool("jscpd")
+            self.assertEqual(verified, installation)
 
     def test_fetch_with_wrong_hash_installs_nothing(self) -> None:
         archive = self.make_tarball()
@@ -1753,7 +1751,7 @@ class ToolsTests(FixtureCase):
         link.create_system = 3
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
         with self.assertRaises(GateError) as raised:
-            _wheel_member_path(link, tool)
+            _wheel_member_record(link, tool)
         self.assertEqual(
             str(raised.exception),
             f"tools: jscpd {VERSION}: unsafe archive member 'pkg/link' "
@@ -1763,7 +1761,7 @@ class ToolsTests(FixtureCase):
         device.create_system = 3
         device.external_attr = (stat.S_IFCHR | 0o644) << 16
         with self.assertRaises(GateError) as raised:
-            _wheel_member_path(device, tool)
+            _wheel_member_record(device, tool)
         self.assertEqual(
             str(raised.exception),
             f"tools: jscpd {VERSION}: unsafe archive member 'pkg/device' "
@@ -1771,7 +1769,7 @@ class ToolsTests(FixtureCase):
         )
         escape = zipfile.ZipInfo("../escape")
         with self.assertRaises(GateError) as raised:
-            _wheel_member_path(escape, tool)
+            _wheel_member_record(escape, tool)
         self.assertEqual(
             str(raised.exception),
             f"tools: jscpd {VERSION}: unsafe archive member '../escape'; "
@@ -1780,7 +1778,8 @@ class ToolsTests(FixtureCase):
         directory = zipfile.ZipInfo("pkg/")
         directory.create_system = 3
         directory.external_attr = (stat.S_IFDIR | 0o755) << 16
-        self.assertEqual(str(_wheel_member_path(directory, tool)), "pkg")
+        path, _ = _wheel_member_record(directory, tool)
+        self.assertEqual(str(path), "pkg")
 
     def test_direct_extractors_refuse_member_kinds_without_writes(self) -> None:
         tar_path = self.make_tarball(files={"../tar-escape": b"evil\n"})
@@ -1974,7 +1973,7 @@ class ToolUseVerificationTests(FixtureCase):
         self.assertFalse(sentinel.exists())
 
     def test_unreadable_tool_entry_is_unsupported_before_it_runs(self) -> None:
-        _tools, installation, binary, _sentinel, expected = self.ruff_tool()
+        tools, installation, binary, _sentinel, expected = self.ruff_tool()
         destination = binary.parent
         scandir = os.scandir
 
@@ -1983,13 +1982,13 @@ class ToolUseVerificationTests(FixtureCase):
                 raise PermissionError("Permission denied")
             return scandir(path)
 
-        with lock_override(
-            self.gate / "tools.lock.toml"
-        ), mock.patch(
-            "quality_gate.payload.os.scandir", side_effect=unreadable
+        with (
+            lock_override(self.gate / "tools.lock.toml"),
+            gate_tools.tool_cache_override(tools),
+            mock.patch("quality_gate.payload.os.scandir", side_effect=unreadable),
         ):
             with self.assertRaises(UnsupportedError) as raised:
-                _verify_tool_directory("ruff", installation)
+                gate_tools.installed_tool("ruff")
         message = str(raised.exception)
         for needle in (
             f"ruff {RUFF_VERSION}",

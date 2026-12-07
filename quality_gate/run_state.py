@@ -8,8 +8,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
 
-from .json_input import array, field, load_json
-
 
 class FailureKind(StrEnum):
     """Distinguish assertion failures and missing definitions from other errors."""
@@ -61,19 +59,6 @@ class RunState:
             request = {"tests": selection, "excluded": sorted(excluded)}
         path.write_text(json.dumps(request), encoding="utf-8")
         return path
-
-    def write_test_files(self, files: Collection[str]) -> None:
-        """Write the sorted defining paths available to a replay probe."""
-        self.test_files.write_text(json.dumps(sorted(files)), encoding="utf-8")
-
-    def read_test_files(self, *, strict: bool) -> set[str]:
-        """Return the recorded defining paths, or an empty set before discovery writes them."""
-        path = self.test_files
-        if not path.exists():
-            return set()
-        content = path.read_text(encoding="utf-8")
-        reported = array(load_json(content) if strict else json.loads(content), path.name)
-        return {field(file, str, path.name) for file in reported}
 
     def write_merged_result(self, document: Mapping[str, object]) -> Path:
         """Persist the merged ERT result with the suite's canonical JSON encoding."""

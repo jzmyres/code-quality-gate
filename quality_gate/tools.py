@@ -292,13 +292,6 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> str:
     return actual
 
 
-def _verify_tool_directory(name: str, directory: Path) -> Path:
-    """Verify an install directory against its pinned payload digest."""
-    _lock, tool = _pinned_tool(name)
-    _verify_tool_payload(tool, directory)
-    return directory
-
-
 def installed_tool(name: str) -> tuple[Tool, Path]:
     """The pinned tool and its verified install directory."""
     _lock, tool = _pinned_tool(name)
@@ -480,10 +473,6 @@ def _wheel_member_record(
         tool,
     )
     return path, rule
-
-
-def _wheel_member_path(member: zipfile.ZipInfo, tool: Tool) -> PurePosixPath:
-    return _wheel_member_record(member, tool)[0]
 
 
 def _extract_wheel(archive_path: Path, destination: Path, tool: Tool) -> None:

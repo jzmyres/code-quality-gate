@@ -715,7 +715,7 @@ class InventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("gone.md", files._enumerate_files(self.repo))
+        self.assertIn("gone.md", [entry.path for entry in files.enumerate_entries(self.repo)])
 
     def test_shebang_reads_are_bounded(self) -> None:
         path = self.repo / "long-shebang"

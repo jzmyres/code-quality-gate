@@ -217,26 +217,6 @@ def _sarif_lines(region: RawTable, where: str, report: Path) -> tuple[int, int]:
     return start, _sarif_integer(end, "endLine", where, report)
 
 
-class _SarifRange(NamedTuple):
-    location: Location
-    has_end_line: bool
-
-
-def _sarif_range[Value](
-    location: Mapping[str, Value], root: Path, where: str, report: Path
-) -> _SarifRange:
-    uri, region = _sarif_fields(location, where, report)
-    start, end = _sarif_lines(region, where, report)
-    return _SarifRange(Location(_sarif_path(uri, root), start, end), region.get("endLine") is not None)
-
-
-def _sarif_location(
-    location: RawTable, root: Path, where: str, report: Path
-) -> str:
-    span, _ = _sarif_range(location, root, where, report)
-    return str(span)
-
-
 def _complete_range(location: Location, *, has_end_line: bool) -> bool:
     path = Path(location.path)
     return (
@@ -299,14 +279,6 @@ def _sarif_location_list(result: dict[str, RecordValue], where: str, report: Pat
     return [*locations, *related]
 
 
-def _sarif_raw_location(
-    location: RecordValue, root: Path, where: str, report: Path,
-) -> _SarifRange:
-    if not isinstance(location, dict):
-        raise _no_completed(report, f"{where} has a non-object location")
-    return _sarif_range(location, root, where, report)
-
-
 def _sarif_locations(
     locations: list[RecordValue], root: Path, where: str, report: Path,
     aliases: dict[str, str],
@@ -315,7 +287,12 @@ def _sarif_locations(
     seen: set[Location] = set()
     complete = True
     for location in locations:
-        span, has_end_line = _sarif_raw_location(location, root, where, report)
+        if not isinstance(location, dict):
+            raise _no_completed(report, f"{where} has a non-object location")
+        uri, region = _sarif_fields(location, where, report)
+        start, end = _sarif_lines(region, where, report)
+        span = Location(_sarif_path(uri, root), start, end)
+        has_end_line = region.get("endLine") is not None
         span = replace(span, path=aliases.get(span.path, span.path))
         complete &= _complete_range(span, has_end_line=has_end_line)
         if span not in seen:

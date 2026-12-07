@@ -112,16 +112,3 @@ class RunStateTests(FixtureCase):
             json.loads((self.base / "request.json").read_text(encoding="utf-8")),
             {"tests": selection, "excluded": []},
         )
-
-    def test_test_files_round_trip(self) -> None:
-        """Validate the run-state defining-file manifest independently of the ERT probe."""
-        state = RunState(self.base)
-        self.assertEqual(state.read_test_files(strict=False), set())
-        state.write_test_files(set())
-        self.assertEqual(state.read_test_files(strict=True), set())
-        state.write_test_files({"tests/z.el", "tests/a.el"})
-        self.assertEqual(state.test_files.read_text(encoding="utf-8"), '["tests/a.el", "tests/z.el"]')
-        self.assertEqual(state.read_test_files(strict=True), {"tests/a.el", "tests/z.el"})
-        state.test_files.write_text("[1]", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, r"test-files\.json: expected str"):
-            state.read_test_files(strict=True)

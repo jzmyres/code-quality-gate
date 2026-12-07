@@ -661,10 +661,6 @@ def enumerate_entries(root: Path) -> list[_GitFile]:
     return sorted(entries, key=lambda entry: entry.path)
 
 
-def _enumerate_files(root: Path) -> list[str]:
-    return [entry.path for entry in enumerate_entries(root)]
-
-
 class _EnvArguments:
     def __init__(self, arguments: str | list[str]) -> None:
         self.raw = arguments.lstrip() if isinstance(arguments, str) else ""

@@ -24,6 +24,8 @@ from support import (
     with_clones,
 )
 
+from quality_gate.digest_fields import RecordValue
+
 __all__ = ()
 
 sys.path.insert(0, str(GATE))
@@ -1103,7 +1105,7 @@ class SarifLocationTests(unittest.TestCase):
         self.assertIn("duplicate name 'results'", message)
         self.assertIn(str(report), message)
 
-    def location(self, **physical: object) -> dict[str, object]:
+    def location(self, **physical: RecordValue) -> dict[str, RecordValue]:
         return {"physicalLocation": physical}
 
     def test_single_line_and_range(self) -> None:
@@ -1111,32 +1113,26 @@ class SarifLocationTests(unittest.TestCase):
             artifactLocation={"uri": "./a.py"},
             region={"startLine": 3},
         )
-        self.assertEqual(
-            clones._sarif_location(
-                single, self.root, "runs[0].results[0]", self.report
-            ),
-            "a.py:3",
-        )
         same = self.location(
             artifactLocation={"uri": "a.py"},
             region={"startLine": 3, "endLine": 3},
-        )
-        self.assertEqual(
-            clones._sarif_location(
-                same, self.root, "runs[0].results[0]", self.report
-            ),
-            "a.py:3",
         )
         span = self.location(
             artifactLocation={"uri": "a.py"},
             region={"startLine": 3, "endLine": 4},
         )
-        self.assertEqual(
-            clones._sarif_location(
-                span, self.root, "runs[0].results[0]", self.report
-            ),
-            "a.py:3-4",
+        for location, expected in ((single, "a.py:3"), (same, "a.py:3"), (span, "a.py:3-4")):
+            with self.subTest(location=location):
+                (resolved,), _ = clones._sarif_locations(
+                    [location], self.root, "runs[0].results[0]", self.report, {},
+                )
+                self.assertEqual(str(resolved), expected)
+
+        (resolved,), complete = clones._sarif_locations(
+            [span, span], self.root, "runs[0].results[0]", self.report, {},
         )
+        self.assertEqual(str(resolved), "a.py:3-4")
+        self.assertFalse(complete)
 
     def test_file_uri_and_absolute_path_under_the_root_are_relative(self) -> None:
         self.assertEqual(clones._sarif_path("file:///repo/a.py", self.root), "a.py")
@@ -1153,7 +1149,8 @@ class SarifLocationTests(unittest.TestCase):
         )
 
     def test_malformed_location_is_unsupported(self) -> None:
-        cases = [
+        cases: list[tuple[RecordValue, str]] = [
+            (None, "has a non-object location"),
             ({}, "missing location data"),
             ({"physicalLocation": "x"}, "missing location data"),
             (
@@ -1198,13 +1195,19 @@ class SarifLocationTests(unittest.TestCase):
         for location, needle in cases:
             with self.subTest(location=location):
                 with self.assertRaises(policy.UnsupportedError) as raised:
-                    clones._sarif_location(
-                        location,
+                    clones._sarif_locations(
+                        [location],
                         self.root,
                         "runs[0].results[0]",
                         self.report,
+                        {},
                     )
                 self.assertIn(needle, str(raised.exception))
+
+        with self.assertRaisesRegex(policy.UnsupportedError, "has no locations"):
+            clones._sarif_locations(
+                [], self.root, "runs[0].results[0]", self.report, {},
+            )
 
 
 if __name__ == "__main__":
