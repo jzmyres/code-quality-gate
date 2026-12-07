@@ -78,7 +78,7 @@ class SurveyTests(FixtureCase):
         result = self.run_qg_process("survey", "--map", str(path), env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
         snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
-        self.assertEqual(snapshot["schema"], "repo-map/1")
+        self.assertEqual(snapshot["schema"], "repo-map/2")
         self.assertIs(snapshot["survey"], expr2=True)
         modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
         self.assertEqual(set(modules), {"a", "b", "root"})

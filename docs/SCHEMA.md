@@ -1550,9 +1550,14 @@ file to its top-level folder and uses `root` for top-level files. It records
 the derived policy digest and reports graph findings with the usual evidence.
 Survey exits 0 whenever it writes the snapshot.
 
+The schema string changes whenever the map structure fingerprint changes. The
+`test_map_schema_names_its_structure` test checks the sorted top-level keys,
+the set of row kinds, the row layout table, and the ordered section titles for
+the fixture snapshot against the fingerprint recorded for its schema.
+
 | Field | Contents |
 | --- | --- |
-| `schema` | The string `repo-map/1`. |
+| `schema` | The string `repo-map/2`. |
 | `survey` | Boolean. True for `survey --map` and false for `check --map`. |
 | `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
 | `repository` | The consumer root's directory basename from the run document, or null when absent in the result. |
@@ -1804,7 +1809,7 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
   schema number.
 * Worklist result: `schema = 1`.
 * Debt result: `schema = 1`.
-* Repository map: `schema = "repo-map/1"`.
+* Repository map: `schema = "repo-map/2"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
   `jscpd-clone-occurrences/1`, `python-lines/1`, `python-lines-branches/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,

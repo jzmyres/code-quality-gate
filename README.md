@@ -931,7 +931,7 @@ module-graph rules. It measures history over up to 500 first-parent commits. It
 writes the map to `PATH` and exits 0 when the snapshot is written, including when
 the graph reports findings.
 
-The `repo-map/1` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
+The `repo-map/2` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
 global layer debt, clone groups, and the baseline entries reported by the result. Its
 module → file → function tree includes the full check inventory with file classes and line counts.

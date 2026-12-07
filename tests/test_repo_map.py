@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 from collections.abc import Iterator
@@ -30,6 +31,8 @@ from support import (
 )
 
 __all__ = ()
+
+MAP_STRUCTURE = ("repo-map/2", "7293a06222ef3eb8f620d0d25c4f43b00b56ce69aaa16227f75b1d6b5a9c0c9f")
 
 MAP_CONFIG = """\
 schema = 2
@@ -238,6 +241,29 @@ class RepoMapTests(FixtureCase):
         result = self.run_qg("outline", str(path), *options, cwd=self.base, include_repo=False)
         self.assertEqual(result.returncode, 0, output(result))
         return result.stdout.splitlines()
+
+    def test_map_schema_names_its_structure(self) -> None:
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        tree = self.check_by_id(document, "tree")
+        tree.update(outcome="fail", satisfied=False, findings=[{
+            "subject": "fixture finding", "blocking": True, "locations": located_span("pkg/loader.py"),
+        }])
+        snapshot = self._map_document(document)
+        sections = report_rows(snapshot, "rows")
+        structure = {
+            "keys": sorted(snapshot),
+            "kinds": sorted({report_text(row, "kind") for row in _walk_rows(sections)}),
+            "row_layouts": report_object(snapshot, "row_layouts"),
+            "section_titles": [report_strings(section, "columns")[0] for section in sections],
+        }
+        schema = report_text(snapshot, "schema")
+        digest = hashlib.sha256(json.dumps(structure, sort_keys=True).encode("utf-8")).hexdigest()
+        self.assertEqual(
+            (schema, digest),
+            MAP_STRUCTURE,
+            "the map structure changed: bump the map schema in gate_result.py and record the new fingerprint"
+            f" (computed digest: {digest})",
+        )
 
     def test_snapshot_rows_are_what_outline_prints(self) -> None:
         path, snapshot = self.outline_snapshot("--only", "tree")
@@ -1268,7 +1294,7 @@ def default():
 
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
         document, snapshot = self.snapshot("--full")
-        self.assertEqual(snapshot["schema"], "repo-map/1")
+        self.assertEqual(snapshot["schema"], "repo-map/2")
         self.assertEqual(snapshot["scope"], "full")
         self.assertEqual(snapshot["revision"], document["revision"])
         self.assertEqual(snapshot["policy_sha256"], document["policy_sha256"])

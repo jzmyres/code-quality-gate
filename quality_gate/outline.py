@@ -26,8 +26,8 @@ def _children(row: JsonObject) -> list[JsonObject]:
 def _snapshot_rows(source: str) -> tuple[list[JsonObject], JsonObject]:
     snapshot = mapping(load_json(source), "snapshot")
     schema = snapshot.get("schema")
-    if schema != "repo-map/1":
-        raise ValueError(f"schema: expected repo-map/1, got {schema!r}")
+    if schema != "repo-map/2":
+        raise ValueError(f"schema: expected repo-map/2, got {schema!r}")
     for expected, keys in _SNAPSHOT_TYPES:
         for key in keys:
             if (value := snapshot.get(key)) is not None:

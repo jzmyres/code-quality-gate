@@ -2874,7 +2874,7 @@ def _project_map(
     reports = _map_check_reports(checks, layers)
     plan = _map_plan(parsed, findings)
     snapshot: _Record = {
-        SCHEMA_FIELD: "repo-map/1",
+        SCHEMA_FIELD: "repo-map/2",
         "survey": survey_definitions is not None,
         **parsed.run,
         "classes": _map_class_overlay(parsed),
