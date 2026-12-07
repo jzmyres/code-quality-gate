@@ -118,6 +118,7 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--map", dest="map_path", metavar="PATH", help="write this run's repository map to PATH",
     )
+    check.add_argument("--progress", action="store_true", help="write progress events to stderr")
     check.add_argument(
         "--json",
         action="store_true",
@@ -197,6 +198,7 @@ class _Options:
     cpu_unit: str = runner.LOGICAL_CPU_UNIT
     diff_base: str | None = None
     map_path: str | None = None
+    progress: bool = False
     json: bool = False
     only: list[str] | None = None
     prune: list[str] = field(default_factory=list)
@@ -294,6 +296,7 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
             only_ids=args.only,
             scope=scope,
             map_path=args.map_path,
+            progress=args.progress,
             record=(args.record, args.reason)
             if args.record is not None and args.reason is not None
             else None,
@@ -338,6 +341,7 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
                 only_ids=args.only,
                 scope=invocation.scope,
                 map_path=args.map_path,
+                progress=args.progress,
             ),
         )
     finally:

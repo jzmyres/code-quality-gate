@@ -459,6 +459,8 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
 
     python3 -I qg.py check
     python3 -I qg.py check --json
+    python3 -I qg.py check --map repo-map.json
+    python3 -I qg.py check --progress
     python3 -I qg.py check --base main --json
     python3 -I qg.py check --only lint clones
     python3 -I qg.py check --preflight --diff-base REV
@@ -923,6 +925,9 @@ python3 -I qg.py --repo DIR survey --map repo-map.json
 `check --map PATH` writes the repository map for that run to `PATH`. The flag also works
 with `--json`. This repository's `make check` writes the map to `/dev/null` in its full gate run
 and fails if projection fails.
+
+`check --progress` streams machine-readable progress events to stderr and can be combined with
+`--map` and `--json`. See the [progress event schema](docs/SCHEMA.md#progress-events).
 
 `survey --map PATH` maps a Git work tree from tracked files without reading its
 `quality-gate.toml`. It assigns every tracked file, including Gitlinks, to its

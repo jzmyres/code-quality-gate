@@ -621,6 +621,27 @@ matching occurrences by subject and reports their count, location ranges, and
 measurement details. Selected files the readers cannot read produce an `error`
 outcome with the reader's diagnostic.
 
+## Progress events
+
+`check --progress` writes one flushed stderr line per event. Each line starts with the literal
+prefix `qg-progress `, including the trailing space, followed by one JSON object. Human-readable
+output can appear between events. Progress lines are emitted only with `--progress`.
+
+| Event | Fields | Timing |
+| --- | --- | --- |
+| `plan` | `total` is the number of planned checks and `checks` lists their IDs in run order. | Once, before any check runs. The list begins with `inventory` and `hygiene` and includes selected policy checks and their prerequisites. |
+| `start` | `check` is the check ID. | Once per planned check, at dispatch. A work unit containing several checks emits a start for each one. |
+| `done` | `check` is the check ID, `state` is the check state string, and `seconds` is the numeric elapsed wall time since its start. | Once per planned check, on result delivery. A skipped check has state `not measured`. |
+| `end` | `decision` is the run decision string. | Once, after all checks in the plan have been accounted for. |
+
+The `event` field identifies the event type. The parent emits all four event types, including
+when checks run in worker processes. In a concurrent run, several `start` events can precede
+the next `done` event. A retry keeps the original start time. A completed check reports `pass`
+or `fail`, and a check that does not apply reports `not applicable`. Incomplete measurements
+report `not measured`. If a handled error interrupts a plan, checks without results finish as
+`not measured`. The parent emits a start for each check it skips before dispatch and ends the
+stream with decision `error`.
+
 ## Result: `check --json`
 
 The example shows the configured tests result from the `checks` array.

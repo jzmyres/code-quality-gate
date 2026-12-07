@@ -433,6 +433,7 @@ class CheckOptions:
     only_ids: list[str] | None = None
     scope: CheckScope | None = None
     map_path: str | None = None
+    progress: bool = False
     record: tuple[str, str] | None = None
 
 
@@ -710,6 +711,53 @@ _StreamName = Literal["stdout", "stderr"]
 _OutputCall = tuple[_StreamName, bool, str | bytes | None]
 
 
+class _CheckProgress:
+    """Write and time progress events from the parent process."""
+
+    def __init__(self, *, enabled: bool) -> None:
+        self._enabled = enabled
+        self._pending: dict[str, float | None] | None = None
+
+    def _write(self, event: str, **fields: str | int | float | list[str]) -> None:
+        sys.stderr.write(f"qg-progress {json.dumps({'event': event, **fields})}\n")
+        sys.stderr.flush()
+
+    def plan(self, identifiers: list[str]) -> None:
+        if self._enabled:
+            self._pending = dict.fromkeys(identifiers)
+            self._write("plan", total=len(identifiers), checks=identifiers)
+
+    def start(self, *identifiers: str) -> None:
+        if self._pending is not None:
+            for identifier in identifiers:
+                if self._pending[identifier] is None:
+                    self._pending[identifier] = time.monotonic()
+                    self._write("start", check=identifier)
+
+    def _complete(self, identifier: str, state: str) -> None:
+        assert self._pending is not None
+        started = self._pending.pop(identifier)
+        assert started is not None
+        self._write("done", check=identifier, state=state, seconds=time.monotonic() - started)
+
+    def done(self, result: CheckResult) -> None:
+        if self._pending is not None:
+            state = "not measured"
+            if result.completed_with_verdict() or result.outcome == NOT_APPLICABLE:
+                state = result.outcome.replace("_", " ")
+            self._complete(result.id, state)
+
+    def end(self, decision: str) -> None:
+        if self._pending is not None:
+            for identifier in tuple(self._pending):
+                self.start(identifier)
+                self._complete(identifier, "not measured")
+            self._write("end", decision=decision)
+
+
+_NO_PROGRESS = _CheckProgress(enabled=False)
+
+
 class _RecordedBuffer(io.BytesIO):
     def __init__(self, log: list[_OutputCall], name: _StreamName) -> None:
         super().__init__()
@@ -842,17 +890,26 @@ def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> It
             yield from _independent_batches(group, closures)
 
 
-def _dispatch_workers(dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult]) -> int:
+def _worker_jobs(batch: list[_Unit], progress: _CheckProgress) -> Iterator[tuple[str, _Unit]]:
+    for unit in batch:
+        progress.start(*(check.id for check in unit))
+        yield unit[0].id, unit
+
+
+def _dispatch_workers(
+    dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: _CheckProgress,
+) -> int:
     stdout_name: _StreamName = "stderr" if sys.stdout is sys.stderr else "stdout"
     execute = partial(_measure_unit_in_worker, dispatch=dispatch, stdout_name=stdout_name)
-    jobs = ((unit[0].id, unit) for unit in batch)
     with check_deadline(batch[0][0].id, time.monotonic(), 0.0) as deadline:
         deadline.step = "concurrent batch"
-        with runner.concurrent_workers(jobs, execute) as deliveries:
+        with runner.concurrent_workers(_worker_jobs(batch, progress), execute) as deliveries:
             for index, delivery in enumerate(deliveries):
                 if delivery.results is None:
                     return index
                 deadline.check = batch[min(index + 1, len(batch) - 1)][0].id
+                for result in delivery.results:
+                    progress.done(result)
                 delivery.replay()
                 _merge_tool_resolutions(delivery.resolutions)
                 results.extend(delivery.results)
@@ -860,18 +917,29 @@ def _dispatch_workers(dispatch: _ConfiguredDispatch, batch: list[_Unit], results
     return len(batch)
 
 
-def _dispatch_batch(dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult]) -> None:
+def _dispatch_in_process(
+    dispatch: _ConfiguredDispatch, unit: _Unit, results: list[CheckResult], progress: _CheckProgress,
+) -> None:
+    progress.start(*(check.id for check in unit))
+    for result in dispatch.measure(unit):
+        progress.done(result)
+        results.append(result)
+
+
+def _dispatch_batch(
+    dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: _CheckProgress,
+) -> None:
     while runner.CHECK_POOL > 1 and len(batch) > 1:
-        delivered = _dispatch_workers(dispatch, batch, results)
+        delivered = _dispatch_workers(dispatch, batch, results, progress)
         if delivered == len(batch):
             return
         failed, *batch = batch[delivered:]
         dispatch.discard(failed)
-        results.extend(dispatch.measure(failed))
+        _dispatch_in_process(dispatch, failed, results, progress)
         for unit in batch:
             dispatch.discard(unit)
     for unit in batch:
-        results.extend(dispatch.measure(unit))
+        _dispatch_in_process(dispatch, unit, results, progress)
 
 
 def _prepare_dispatch(
@@ -920,6 +988,7 @@ def run_policy_checks(
     workspace: CheckInventory,
     selection: CheckSelectionPlan = _DEFAULT_CHECK_SELECTION_PLAN,
     results: list[CheckResult] | None = None,
+    progress: _CheckProgress = _NO_PROGRESS,
 ) -> list[CheckResult]:
     """Execute selected adapters in policy order inside a temporary evidence directory."""
     config = workspace.config
@@ -938,7 +1007,7 @@ def run_policy_checks(
             results=results,
         )
         for batch in _policy_batches(selected_checks, dispatch.closures):
-            _dispatch_batch(dispatch, batch, results)
+            _dispatch_batch(dispatch, batch, results, progress)
     return results
 
 
@@ -1583,11 +1652,16 @@ def _preflight_plan(
 
 
 def _run_builtins(
-    root: Path, config: Config, results: list[CheckResult],
+    root: Path, config: Config, results: list[CheckResult], progress: _CheckProgress,
 ) -> tuple[list[str], dict[str, str], int]:
+    progress.start(INVENTORY)
     inventory, files, classes, code = inventory_check(root, config)
+    progress.done(inventory)
     results.append(inventory)
-    results.append(_hygiene_check(root, config))
+    progress.start(HYGIENE)
+    hygiene = _hygiene_check(root, config)
+    progress.done(hygiene)
+    results.append(hygiene)
     return files, classes, code
 
 
@@ -1597,8 +1671,11 @@ def _check_command(
     results: list[CheckResult],
     *,
     selection: _FinalizeSelection,
+    progress: _CheckProgress,
 ) -> None:
-    files, classes, code = _run_builtins(root, config, results)
+    selected = list(config.checks) if selection.selected is None else selection.selected
+    progress.plan([INVENTORY, HYGIENE, *selected])
+    files, classes, code = _run_builtins(root, config, results, progress)
     if selection.selected is not None and "module-graph" not in selection.selected:
         validate_contract_selection(config, classes)
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
@@ -1608,11 +1685,12 @@ def _check_command(
                 root=root, config=config, files=files, classes=classes, inventory_code=code,
             ),
             selection=CheckSelectionPlan(
-                selected_ids=selection.selected,
+                selected_ids=selected,
                 base_override=selection.scope.judged,
                 changed_only=selection.changed_only,
             ),
             results=results,
+            progress=progress,
         )
     finally:
         _PRUNE_TARGETS.reset(token)
@@ -1769,11 +1847,13 @@ def _run_check_engine(
     *,
     selection: _RunSelection,
     results: list[CheckResult],
+    progress: _CheckProgress = _NO_PROGRESS,
 ) -> tuple[int, gate_result.RunDocument]:
     requested = selection.requested
     scope = selection.scope
     problem = _prune_request_problem(config, requested)
     if problem is not None:
+        progress.plan([])
         code, document = _prune_option_error(config, requested, problem)
         gate_result.add_scope(document, scope)
         return code, document
@@ -1803,7 +1883,7 @@ def _run_check_engine(
                 prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
                 preflight=preflight, changed_only=changed_only,
             )
-            _check_command(root, config, results, selection=finalize_selection)
+            _check_command(root, config, results, selection=finalize_selection, progress=progress)
             _assign_causes(config, results)
             unevaluated = finalize_selection.unevaluated
             obligations = gate_result.obligations(config, results, unevaluated=unevaluated)
@@ -2094,25 +2174,33 @@ def command_check(
     record = options.record
     results: list[CheckResult] = []
     notices: list[str] = []
-    with _check_trust(trust) as activation:
-        with activation:
-            catalog = load_guidance(ADAPTERS)
-            code, document = _run_check_engine(root, config, selection=selection, results=results)
-        if trust is not None:
-            code, document = trust.finish(code, document, notices=notices)
-    document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
-    if record is None:
-        code = _finish_prune(
-            config,
-            selection.requested,
-            results,
-            document,
-            completion=_PruneCompletion(
-                code=code, json_output=json_output, trust=trust,
-            ),
-        )
-    else:
-        code = _finish_record(config, record, results, document, code=code)
-    _publish_check_map(document, options.map_path)
+    progress = _CheckProgress(enabled=options.progress)
+    try:
+        with _check_trust(trust) as activation:
+            with activation:
+                catalog = load_guidance(ADAPTERS)
+                code, document = _run_check_engine(
+                    root, config, selection=selection, results=results, progress=progress,
+                )
+            if trust is not None:
+                code, document = trust.finish(code, document, notices=notices)
+        document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
+        if record is None:
+            code = _finish_prune(
+                config,
+                selection.requested,
+                results,
+                document,
+                completion=_PruneCompletion(
+                    code=code, json_output=json_output, trust=trust,
+                ),
+            )
+        else:
+            code = _finish_record(config, record, results, document, code=code)
+        _publish_check_map(document, options.map_path)
+    except GateError:
+        progress.end(gate_result.ERROR)
+        raise
+    progress.end(document["decision"])
     _publish_check(document, results, notices, json_output=json_output)
     return code
