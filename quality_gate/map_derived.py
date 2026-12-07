@@ -8,6 +8,7 @@ from operator import itemgetter
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from .json_input import JsonObject, JsonValue, array, field, mapping
+from .policy import direction_named
 
 
 class LocationRange(TypedDict):
@@ -53,6 +54,7 @@ class MapNode(TypedDict):
     churn: NotRequired[_Record]
     hotspot: NotRequired[_Record]
     metrics: NotRequired[dict[str, _Metric]]
+    headroom: NotRequired[_Record]
 
 
 class MapFunction(MapNode):
@@ -90,6 +92,7 @@ class _FolderChild(TypedDict):
     path: str
     name: str
     finding_counts: dict[str, int]
+    headroom: _Record
     metrics: dict[str, _Metric]
     children: list[_FileChild | _FolderChild]
 
@@ -107,6 +110,7 @@ class MapModule(TypedDict):
     files: Sequence[MapFile]
     findings: NotRequired[dict[str, _FindingOverlay]]
     metrics: NotRequired[dict[str, _Metric]]
+    headroom: NotRequired[_Record]
     tree: NotRequired[list[_FileChild | _FolderChild]]
     uses: NotRequired[_Record | _Unavailable]
     used_by: NotRequired[_Record | _Unavailable]
@@ -297,9 +301,13 @@ def finding_counts(rows: Iterable[MapFinding]) -> dict[str, int]:
     return counts
 
 
+def _overlay_rows(overlays: Mapping[str, _FindingOverlay]) -> Iterator[MapFinding]:
+    return (row for overlay in overlays.values() for row in overlay["items"])
+
+
 def node_finding_counts(node: MapNode) -> dict[str, int]:
     """Count the findings attributed to a file or function."""
-    return finding_counts(row for overlay in node["findings"].values() for row in overlay["items"])
+    return finding_counts(_overlay_rows(node["findings"]))
 
 
 def locations_by[Key](
@@ -381,6 +389,52 @@ def _problem_count(counts: dict[str, int]) -> _Metric:
     return _measured(sum(counts[kind] for kind in _PROBLEM_KINDS))
 
 
+_NEAR_FRACTION = 0.8
+
+
+def _finding_direction(finding: JsonObject) -> str:
+    """Read a saved finding's direction; the writer records only min, so an absent key means max."""
+    raw = finding.get("direction", "max")
+    direction = direction_named(raw)
+    if direction is None:
+        raise ValueError(
+            f"checks.findings.direction: finding {finding.get('subject')!r} "
+            f"expected max or min, got {raw!r}"
+        )
+    return direction
+
+
+def _headroom_band(finding: JsonObject) -> str | None:
+    direction = _finding_direction(finding)
+    value, threshold = finding.get("value"), finding.get("threshold")
+    if not isinstance(value, (int, float)) or not isinstance(threshold, (int, float)):
+        return None
+    if value == threshold:
+        return "at"
+    if direction == "min":
+        near = threshold < value <= threshold / _NEAR_FRACTION
+    else:
+        near = _NEAR_FRACTION * threshold <= value < threshold
+    return "near" if near else None
+
+
+def _headroom_counts(rows: Iterable[MapFinding]) -> dict[str, int]:
+    bands = Counter(band for row in rows if (band := _headroom_band(row["finding"])) is not None)
+    return {"at": bands["at"], "near": bands["near"]}
+
+
+def _untested(functions: Sequence[MapFunction], label: str) -> int | _Metric:
+    coverage = [metric for function in functions
+                if (metric := function["metrics"]["coverage"])["status"] == "measured"]
+    if not coverage:
+        return _missing(f"no function with measured coverage in {label}")
+    return sum(1 for metric in coverage if metric.get("value") == 0)
+
+
+def _headroom(rows: Iterable[MapFinding], functions: Sequence[MapFunction], label: str) -> _Record:
+    return {**_headroom_counts(rows), "untested": _untested(functions, label)}
+
+
 def _node_overlays(node: MapNode) -> dict[str, _Metric]:
     return {
         "churn": _overlay_metric(node.get("churn", {}), "revisions", "churn revisions"),
@@ -404,12 +458,24 @@ def _function_metrics(function: MapFunction, path: str) -> dict[str, _Metric]:
     metrics["findings"] = _problem_count(node_finding_counts(function))
     metrics["lines"] = _measured(function["end_line"] - function["start_line"] + 1)
     function["metrics"] = metrics
+    function["headroom"] = _headroom(
+        _overlay_rows(function["findings"]), [function], f"function {function['subject']}",
+    )
     return metrics
 
 
-def _file_metrics(file: MapFile) -> None:
+def _listed_functions(file: MapFile) -> list[MapFunction]:
     functions = file["functions"]
     assert isinstance(functions, list)
+    return functions
+
+
+def _functions_of(files: Sequence[MapFile]) -> list[MapFunction]:
+    return [function for file in files for function in _listed_functions(file)]
+
+
+def _file_metrics(file: MapFile) -> None:
+    functions = _listed_functions(file)
     scores = [_function_metrics(function, file["path"]) for function in functions]
     fallback = _crap_fallback(file["crap"])
     file["metrics"] = {
@@ -419,6 +485,7 @@ def _file_metrics(file: MapFile) -> None:
         "findings": _problem_count(file["finding_counts"]),
         "lines": _number_metric(file.get("lines"), "file line count"),
     }
+    file["headroom"] = _headroom(_overlay_rows(file["findings"]), functions, f"file {file['path']}")
 
 
 def _container_rollup(files: Sequence[MapFile], metric: str, combine: _Combine, label: str) -> _Metric:
@@ -494,6 +561,7 @@ def _folder_child(
     return {
         "kind": "folder", "path": path, "name": path[len(prefix):], "finding_counts": counts,
         "metrics": _container_metrics(files, counts, _folder_lines(files), f"folder {path}"),
+        "headroom": _headroom(distinct_findings.values(), _functions_of(files), f"folder {path}"),
         "children": _tree_children(groups, path, by_path),
     }
 
@@ -522,6 +590,9 @@ def _derive_nodes(modules: list[MapModule], findings: dict[str, list[MapFinding]
         overlays = by_module.get(index, {})
         module["tree"] = _tree_children(_folder_groups(files, ""), "", _findings_by_path(overlays))
         module["findings"] = overlays
+        module["headroom"] = _headroom(
+            _overlay_rows(overlays), _functions_of(files), f"module {module['name']}",
+        )
 
 
 type _Counts = dict[str, Counter[str]]

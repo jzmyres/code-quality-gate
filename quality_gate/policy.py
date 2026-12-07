@@ -1058,13 +1058,18 @@ def policy_order(config: Config, needed: set[str]) -> list[str]:
     return [identifier for identifier in config.checks if identifier in needed]
 
 
+def direction_named(value: object) -> str | None:
+    """Return the direction a configured or saved value names, or None for any other value."""
+    return value if isinstance(value, str) and value in ("max", "min") else None
+
+
 def _parse_direction(
     raw: dict[str, object], path: Path, full_key: str
 ) -> str:
     if _DIRECTION_KEY not in raw:
         return "max"
     direction = string(raw, _DIRECTION_KEY, path, f"{full_key}.direction")
-    if direction not in ("max", "min"):
+    if direction_named(direction) is None:
         raise config_error(
             path,
             f"{full_key}.direction",

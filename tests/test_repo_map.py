@@ -143,6 +143,16 @@ def function_check(check_id: str, subjects: list[tuple[str, bool]]) -> dict[str,
     }
 
 
+def headroom_counts(node: dict[str, object]) -> dict[str, object]:
+    """Read a node's at and near counts from its headroom record."""
+    return {key: report_value(node, "headroom", key) for key in ("at", "near")}
+
+
+def located_span(path: str) -> list[dict[str, object]]:
+    """Locate a finding on the first line of a file."""
+    return [{"path": path, "start_line": 1, "end_line": 1}]
+
+
 class RepoMapTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
@@ -655,6 +665,82 @@ class RepoMapTests(FixtureCase):
         unlocated, = report_rows(snapshot, "unlocated_findings")
         self.assertEqual(unlocated["kind"], "measurement")
         self.assertEqual(report_value(unlocated, "finding", "subject"), "no source span")
+
+    def test_headroom_counts_findings_at_or_near_their_limit_once_per_node(self) -> None:
+        document, _ = self.snapshot("--full")
+        crap = self.check_by_id(document, "crap")
+        source, loader = "pkg/a:literal.py", "pkg/loader.py"
+        crap["findings"] = [
+            {"subject": "max at", "value": 6.0, "threshold": 6.0, "blocking": True,
+             "locations": located_span(source)},
+            {"subject": "max near", "value": 5.0, "threshold": 6.0, "locations": located_span(source)},
+            {"subject": "max far", "value": 4.0, "threshold": 6.0, "locations": located_span(source)},
+            {"subject": "no threshold", "value": 6.0, "locations": located_span(source)},
+            {"subject": "shared at", "value": 6.0, "threshold": 6.0,
+             "locations": located_span(source) + located_span(loader)},
+            {"subject": "min at", "value": 0.8, "threshold": 0.8, "direction": "min",
+             "locations": located_span(loader)},
+            {"subject": "min near", "value": 0.9, "threshold": 0.8, "direction": "min",
+             "locations": located_span(loader)},
+            {"subject": "min far", "value": 1.1, "threshold": 0.8, "direction": "min",
+             "locations": located_span(loader)},
+        ]
+        snapshot = self._map_document(document)
+        pkg = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
+        files = {row["path"]: row for row in report_rows(pkg, "files")}
+        self.assertEqual(headroom_counts(files[source]), {"at": 2, "near": 1})
+        self.assertEqual(headroom_counts(files[loader]), {"at": 2, "near": 1})
+        function = next(row for row in report_rows(files[source], "functions")
+                        if report_text(row, "subject").endswith(":choose"))
+        self.assertEqual(headroom_counts(function), {"at": 2, "near": 1})
+        self.assertEqual(headroom_counts(pkg), {"at": 3, "near": 2})
+        folder, = report_rows(pkg, "tree")
+        self.assertEqual((folder["kind"], folder["path"]), ("folder", "pkg/"))
+        self.assertEqual(headroom_counts(folder), {"at": 3, "near": 2})
+
+    def test_untested_counts_zero_coverage_functions_and_sums_each_module(self) -> None:
+        self.add_file("pkg/a:literal.py", "def choose():\n    return 1\n\n\n"
+                      "def second():\n    return 2\n\n\ndef third():\n    return 3\n")
+        self.add_file("pkg/loader.py", "def load():\n    return 0\n")
+        self.commit_all()
+        document, _ = self.snapshot("--full")
+        coverage = {"choose": 0, "second": 0.5, "third": 1, "load": 0, "<module>": 1}
+        rows = report_rows(self.check_by_id(document, "crap"), "measurement", "function_measurements")
+        self.assertEqual({row["subject"] for row in rows}, {
+            "pkg/a:literal.py:choose", "pkg/a:literal.py:second", "pkg/a:literal.py:third",
+            "pkg/a:literal.py:<module>", "pkg/loader.py:load", "pkg/loader.py:<module>",
+        })
+        for row in rows:
+            name = report_text(row, "subject").rpartition(":")[2]
+            report_object(row, "measurement")["coverage"] = coverage[name]
+        snapshot = self._map_document(document)
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        pkg = modules["pkg"]
+        files = {row["path"]: row for row in report_rows(pkg, "files")}
+        functions = {row["subject"]: row for row in report_rows(files["pkg/a:literal.py"], "functions")}
+        self.assertEqual(report_value(functions["pkg/a:literal.py:choose"], "headroom", "untested"), 1)
+        self.assertEqual(report_value(functions["pkg/a:literal.py:second"], "headroom", "untested"), 0)
+        self.assertEqual(report_value(files["pkg/a:literal.py"], "headroom", "untested"), 1)
+        self.assertEqual(report_value(files["pkg/loader.py"], "headroom", "untested"), 1)
+        self.assertEqual(report_value(pkg, "headroom", "untested"), 2)
+        sample = next(row for row in report_rows(modules["tests"], "files")
+                      if row["path"] == "tests/test_sample.py")
+        self.assertEqual(report_value(sample, "headroom", "untested", "status"), "not measured")
+        self.assertIn("coverage", report_text(sample, "headroom", "untested", "reason"))
+        self.assertEqual(report_value(modules["tests"], "headroom", "untested", "status"), "not measured")
+
+    def test_headroom_rejects_an_unknown_finding_direction(self) -> None:
+        document, _ = self.snapshot("--full")
+        for measured in ({"value": 1.0, "threshold": 2.0}, {"value": 1.0}):
+            with self.subTest(finding=measured):
+                self.check_by_id(document, "crap")["findings"] = [
+                    {"subject": "odd", **measured, "direction": "up",
+                     "locations": located_span("pkg/a:literal.py")},
+                ]
+                error = self.projection_error(document)
+                self.assertIn("checks.findings.direction", error)
+                self.assertIn("'odd'", error)
+                self.assertIn("'up'", error)
 
     def test_map_carries_check_states_and_groups(self) -> None:
         result = self.run_qg("check", "--json", "--only", "tree")
