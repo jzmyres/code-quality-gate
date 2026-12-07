@@ -149,8 +149,8 @@ reason = "Exercise the unsupported reader"
         check = self.measured(0)
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertEqual(report_array(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "untyped_interior"},
-            {"language": "lisp", "driver": "untyped_interior"},
+            {"language": "bash", "driver": "untyped_interior", "paths": ["demo.sh"]},
+            {"language": "lisp", "driver": "untyped_interior", "paths": ["demo.el"]},
         ])
 
     def test_invalid_python_reports_the_file(self) -> None:

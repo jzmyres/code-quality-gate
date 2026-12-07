@@ -61,7 +61,7 @@ class LintTests(FixtureCase):
         )
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
         self.assertEqual(report_value(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "lint"},
+            {"language": "bash", "driver": "lint", "paths": ["sample.sh"]},
         ])
 
     def test_shipped_ruff_requires_function_annotations(self) -> None:

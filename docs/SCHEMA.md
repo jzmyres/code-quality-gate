@@ -262,9 +262,13 @@ sub-table language, `fails_first` uses the runner languages of the tests checks 
 and `module_depth` uses the languages of the files owned by declared modules.
 For each language the check reads that lacks the named driver, the runner prints
 `{prefix}: {language}: not measured (no {driver} reader)` once and adds a row with
-`language` and `driver` to `measurement.missing_readers`. If any files the check reads
-have no detected language, the runner prints `{prefix}: unknown language: not measured (<n> files)`
-once and adds a row with `language: null` and the named `driver`. The runner is the sole
+`language`, `driver`, and `paths` to `measurement.missing_readers`. The `paths` array
+lists every selected path for that language in path order and is empty when the check
+reads the language by policy. If any files the check reads have no detected language,
+the runner prints `{prefix}: unknown language: not measured (3 files: a.x, b.y, c.z)`
+once and adds a row with `language: null`, the named `driver`, and all unknown-language
+paths. For more than 10 files, the printed line lists the first 10 in path order and
+ends the list with `and <n> more`. The runner is the sole
 reporter of missing language readers, and `measurement.missing_readers` is the only result
 field for these gaps. The field is absent when there are no reader gaps.
 File-level `measurement.not_measured` rows use `path` and `reason` for other

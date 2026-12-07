@@ -15,7 +15,6 @@ import signal
 import sys
 import tempfile
 import time
-from collections import Counter
 from collections.abc import Buffer, Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -49,6 +48,7 @@ from .files import (
     GitInspectionError,
     InventoryClasses,
     format_class_names,
+    partition_languages,
     read_regular,
     resolve_diff_base,
     select_files,
@@ -495,19 +495,29 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
     return result
 
 
-def _selected_language_counts(context: AdapterContext) -> Counter[str | None]:
+def _selected_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     selected, _ = select_files(context.config, context.check, context.files, context.classes)
     classes = context.classes
     if isinstance(classes, InventoryClasses):
-        paths = set(selected) - classes.deferred_links
-        return Counter(classes.languages.get(path) for path in paths)
+        return partition_languages({
+            path: classes.languages.get(path) for path in selected if path not in classes.deferred_links
+        })
     sources = source_languages(context.root, selected, context.config, classes)
-    return Counter(sources.values())
+    return partition_languages(sources)
 
 
 class _MissingReader(TypedDict):
     language: str | None
     driver: str
+    paths: list[str]
+
+
+def _unknown_language_reason(paths: list[str]) -> str:
+    limit = 10
+    preview = ", ".join(paths[:limit])
+    if len(paths) > limit:
+        preview += f" and {len(paths) - limit} more"
+    return f"{len(paths)} files: {preview}"
 
 
 def _report_missing_readers(context: AdapterContext, descriptor: AdapterDescriptor) -> list[_MissingReader]:
@@ -515,18 +525,19 @@ def _report_missing_readers(context: AdapterContext, descriptor: AdapterDescript
     driver = rule.driver
     if driver is None:
         return []
-    read_languages = descriptor.read_languages or _selected_language_counts
-    counts = read_languages(context)
+    read_languages = descriptor.read_languages or _selected_languages
+    paths_by_language = read_languages(context)
     missing: list[_MissingReader] = []
-    for name in sorted(counts, key=lambda name: (name is None, str(name))):
+    for name in sorted(paths_by_language, key=lambda name: (name is None, str(name))):
+        paths = list(paths_by_language[name])
         if name is None:
-            label, reason = "unknown language", f"{counts[name]} files"
+            label, reason = "unknown language", _unknown_language_reason(paths)
         elif not rule.supports(name, context.language_drivers):
             label, reason = name, f"no {driver} reader"
         else:
             continue
         print(f"{context.prefix}: {label}: not measured ({reason})", file=sys.stderr)
-        missing.append(_MissingReader(language=name, driver=driver))
+        missing.append(_MissingReader(language=name, driver=driver, paths=paths))
     return missing
 
 

@@ -712,7 +712,7 @@ class VerificationTests(FindingMixin, FixtureCase):
 
         notice = "bash: not measured (no suppressions reader)"
         notice_line = f"check: verification: {notice}"
-        missing = [{"language": "bash", "driver": "suppressions"}]
+        missing = [{"language": "bash", "driver": "suppressions", "paths": ["one.sh", "two.sh"]}]
         with self.subTest(outcome="pass"):
             result, _document, check = self.run_verification()
             self.assertEqual(result.returncode, 0, output(result))

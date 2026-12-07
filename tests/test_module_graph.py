@@ -3260,7 +3260,7 @@ reason = "Extensionless executable link"
         self.assertEqual(tree["reason"], str(error))
         self.assertEqual(
             tree.get("measurement"),
-            {"missing_readers": [{"language": "markdown", "driver": "module_edges"}]},
+            {"missing_readers": [{"language": "markdown", "driver": "module_edges", "paths": ["README.md"]}]},
         )
 
     def test_measure_tree_preserves_occurrences_in_advisory_cycles(self) -> None:

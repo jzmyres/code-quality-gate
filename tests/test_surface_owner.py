@@ -127,7 +127,7 @@ class SurfaceOwnerTests(FixtureCase):
         self.assertEqual(finding["location"], "first.py:3, first.py:4, second.el:2")
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertEqual(report_array(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "surfaces"},
+            {"language": "bash", "driver": "surfaces", "paths": ["example.sh"]},
         ])
 
     def test_python_reads_definition_headers_and_respects_parameter_shadowing(self) -> None:

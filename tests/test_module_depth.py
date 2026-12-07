@@ -89,7 +89,7 @@ enforcement = "advisory"
         self.assertEqual(producer_row, producer)
         self.assertIsNone(consumer_row["interface"])
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "shape_facts"},
+            {"language": "javascript", "driver": "shape_facts", "paths": ["b/unread.js"]},
         ])
 
     def test_every_language_reader_is_measured(self) -> None:
@@ -121,5 +121,5 @@ enforcement = "advisory"
             "lines": None, "files": None, "depth": None,
         })
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "shape_facts"},
+            {"language": "javascript", "driver": "shape_facts", "paths": ["b/unread.js"]},
         ])

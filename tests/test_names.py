@@ -137,7 +137,7 @@ class NamesTests(FixtureCase):
         self.assertEqual(check["measurement"], {
             "findings": [],
             "not_measured": [],
-            "missing_readers": [{"language": "bash", "driver": "names"}],
+            "missing_readers": [{"language": "bash", "driver": "names", "paths": ["sample.sh"]}],
         })
         self.assertIn("bash: not measured (no names reader)", result.stderr)
         rule = adapters.ADAPTERS["names"].profile_rule

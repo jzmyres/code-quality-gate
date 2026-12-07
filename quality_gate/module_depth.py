@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,13 +96,13 @@ def _owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str
     return owners
 
 
-def _read_languages(context: AdapterContext) -> Counter[str | None]:
+def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     classes = context.classes
     assert isinstance(classes, InventoryClasses)
-    return Counter(
-        classes.languages.get(path) for path in _owners(context, classes)
+    return partition_languages({
+        path: classes.languages.get(path) for path in sorted(_owners(context, classes))
         if path not in classes.deferred_links
-    )
+    })
 
 
 def _measure(context: AdapterContext, owners: Mapping[str, str]) -> list[_ModuleDepth]:

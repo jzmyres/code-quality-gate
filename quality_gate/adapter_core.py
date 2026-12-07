@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import time
-from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -153,7 +152,7 @@ class AdapterDescriptor:
     file_local: bool = False
     metric_version: Callable[[CheckDef], str] | None = None
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
-    read_languages: Callable[[AdapterContext], Counter[str | None]] | None = None
+    read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
 
     @property
     def needs_suite_evidence(self) -> bool:

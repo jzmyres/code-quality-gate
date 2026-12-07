@@ -133,5 +133,5 @@ if __name__ == "__main__":
         check = self.check_by_id(document, "api-shape")
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
         self.assertEqual(report_value(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "api_shape"},
+            {"language": "bash", "driver": "api_shape", "paths": ["fixture.sh"]},
         ])

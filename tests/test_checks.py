@@ -48,15 +48,13 @@ enforcement = "advisory"
         check = self.check_by_id(document, "module-depth")
         measurement = report_object(check["measurement"])
         self.assertEqual(measurement.get("missing_readers", []), [
-            {"language": "javascript", "driver": "shape_facts"},
+            {"language": "javascript", "driver": "shape_facts", "paths": ["b.js"]},
         ], result.stderr)
         notice = "check: module-depth: javascript: not measured (no shape_facts reader)"
         self.assertEqual(result.stderr.splitlines().count(notice), 1, result.stderr)
         self.assertNotIn("javascript: module depth not measured", result.stderr)
 
     def test_fails_first_reads_the_configured_test_runner_language(self) -> None:
-        from collections import Counter
-
         from support import fixture_context
         from support_python_tests import tests_config
 
@@ -92,7 +90,7 @@ reason = "Shell input to the Python tests"
         read_languages = fails_first.ADAPTER.read_languages
         assert read_languages is not None
         context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
-        self.assertEqual(read_languages(context), Counter({"python": 1}))
+        self.assertEqual(read_languages(context), {"python": ()})
 
     def test_a_selected_language_without_the_driver_is_reported_not_measured(self) -> None:
         from support_python_tests import tests_config
@@ -140,18 +138,38 @@ reason = "Test inputs without a detected language"
         self.assertEqual(result.returncode, 0, output(result))
         reader.assert_called_once()
         check = self.check_by_id(document, "lint")
+        unknown_notice = "check: lint: unknown language: not measured"
+        expected = f"{unknown_notice} (2 files: tests/one.example, tests/two.example)"
+        self.assertEqual(lines.count(expected), 1, result.stderr)
         self.assertEqual(report_array(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "lint"},
-            {"language": None, "driver": "lint"},
+            {"language": "bash", "driver": "lint", "paths": ["tests/one.sh", "tests/two.sh"]},
+            {"language": None, "driver": "lint", "paths": ["tests/one.example", "tests/two.example"]},
         ])
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
-        self.assertEqual(lines.count("check: lint: unknown language: not measured (2 files)"), 1)
         self.assertNotIn("lint not measured", result.stderr)
         self.assertNotIn("not measured (no suite_translation reader)", result.stderr)
         for check_id in ("tests", "source-chars"):
             self.assertNotIn(f"check: {check_id}: unknown language: not measured", result.stderr)
             other = self.check_by_id(document, check_id)
             self.assertNotIn("missing_readers", report_object(other.get("measurement", {})))
+
+        extra_paths = [f"tests/{index:02}.example" for index in range(10)]
+        for path in reversed(extra_paths):
+            self.add_file(path, "more input\n")
+        with mock.patch.object(checks, "language_drivers", return_value=drivers):
+            result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn(
+            f"{unknown_notice} (12 files: {', '.join(extra_paths)} and 2 more)",
+            result.stderr.splitlines(),
+        )
+        check = self.check_by_id(document, "lint")
+        self.assertIn({
+            "language": None,
+            "driver": "lint",
+            "paths": [*extra_paths, "tests/one.example", "tests/two.example"],
+        }, report_array(check, "measurement", "missing_readers"))
 
 
 class CheckProgressTests(FixtureCase):

@@ -1,7 +1,6 @@
 """Apply the test-suite rule to evidence from one language driver."""
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import partial
@@ -47,8 +46,8 @@ def _run(context: AdapterContext) -> CheckResult:
     return _driver(context).run(context)
 
 
-def _read_languages(context: AdapterContext) -> Counter[str | None]:
-    return Counter([policy.suite_language(context.check)])
+def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
+    return {policy.suite_language(context.check): ()}
 
 
 def _with_language(

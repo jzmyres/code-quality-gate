@@ -668,11 +668,11 @@ def _test_checks(config: Config, names: tuple[str, ...] | None = None) -> Iterab
     return (config.checks[name] for name in selected)
 
 
-def _read_languages(context: AdapterContext) -> Counter[str | None]:
-    return Counter(
-        language for check in _test_checks(context.config)
+def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
+    return {
+        language: () for check in _test_checks(context.config)
         if (language := suite_language(check)) is not None
-    )
+    }
 
 
 def _configured_suites(

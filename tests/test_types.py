@@ -124,7 +124,7 @@ reason = "Mixed measurement fixture"
         check = self.check_by_id(document, "types")
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
         self.assertEqual(report_value(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "types"},
-            {"language": "lisp", "driver": "types"},
+            {"language": "bash", "driver": "types", "paths": ["sample.sh"]},
+            {"language": "lisp", "driver": "types", "paths": ["sample.el"]},
         ])
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import sys
 import time
-from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
@@ -106,8 +105,8 @@ def _run(context: AdapterContext) -> CheckResult:
     return driver.measure(context)
 
 
-def _read_languages(context: AdapterContext) -> Counter[str | None]:
-    return Counter([policy.crap_language(context.check)])
+def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
+    return {policy.crap_language(context.check): ()}
 
 
 def crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
