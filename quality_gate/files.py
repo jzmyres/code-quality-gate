@@ -39,6 +39,13 @@ PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
 SHEBANG_LIMIT = 4096
 _GIT_INSPECTION_BUDGET_SECONDS = 600
+MAKE = "make"
+TOML = "toml"
+YAML = "yaml"
+SOURCE_LANGUAGE_BY_NAME = {
+    "makefile": MAKE,
+    "gnumakefile": MAKE,
+}
 SOURCE_LANGUAGE_BY_SUFFIX = {
     PYTHON_SUFFIX: "python",
     ".sh": "bash",
@@ -80,6 +87,10 @@ SOURCE_LANGUAGE_BY_SUFFIX = {
     ".sql": "sql",
     ".md": "markdown",
     ".json": "json",
+    ".mk": MAKE,
+    ".toml": TOML,
+    ".yaml": YAML,
+    ".yml": YAML,
 }
 INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), "bash",
@@ -926,10 +937,12 @@ class _SourcePolicy(Protocol):
 def source_language(
     path: Path, relative: str, config: _SourcePolicy, *, selected: bool = True,
 ) -> _SourceClassification:
-    """Classify a file by its configured interpreter first and its suffix second."""
-    suffix = SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower())
+    """Classify a file by its configured interpreter, basename, or suffix."""
+    path_language = SOURCE_LANGUAGE_BY_NAME.get(
+        path.name.lower(), SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()),
+    )
     code_by_path = _matches_patterns(relative, config.code_patterns)
-    fallback = _SourceClassification(suffix, code=code_by_path)
+    fallback = _SourceClassification(path_language, code=code_by_path)
     patterns = config.code_shebangs
     if not patterns:
         return fallback
@@ -937,7 +950,7 @@ def source_language(
     if stat.S_ISREG(mode):
         language = _configured_shebang_language(path, patterns)
         return fallback if language is None else _SourceClassification(language, code=True)
-    if suffix is None and stat.S_ISLNK(mode):
+    if path_language is None and stat.S_ISLNK(mode):
         return _classify_link(path, patterns, code_by_path=code_by_path, selected=selected)
     return fallback
 

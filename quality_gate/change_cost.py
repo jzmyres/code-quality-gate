@@ -111,7 +111,7 @@ class _Endpoint:
                 continue
             target = self.stage_blob(path)
             source = source_language(target, path, self.source_policy)
-            language = languages.comment_language(path, source.language)
+            language = source.language
             if source.code or language in {languages.PYTHON, languages.LISP, languages.BASH}:
                 sources[path] = language
         return sources

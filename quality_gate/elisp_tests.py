@@ -144,7 +144,7 @@ def validate_report_version[Value](document: Value, version: str) -> None:
 def parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     """Validate the ERT suite and its load settings against the configured source root."""
     suite = string(raw, "suite", path, f"{key}.suite")
-    lint.validate_relative_path(root, suite, path, f"{key}.suite", "regular file")
+    lint.validate_relative_path(root, suite, path, f"{key}.suite", Path.is_file)
     return ElispTestsSpec(suite, *lint.common_spec(raw, root, path, key))
 
 

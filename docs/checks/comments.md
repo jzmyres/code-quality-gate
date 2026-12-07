@@ -13,9 +13,9 @@ takes precedence over the suffix. The shell family includes `sh`, `bash`,
 reads Emacs Lisp files. The shared `quality_gate/shell_syntax.py` module
 sends source bytes to the pinned shfmt from the gate's tools directory
 and validates the caller's JSON fields within the remaining check deadline.
-The comments registry recognizes `Makefile`, `GNUmakefile`, `.mk`, `.toml`, `.yml`, and `.yaml`
-when inventory supplies no language. In Makefiles it counts Make comments
-outside recipes and shell comments in recipes. In TOML it counts hashes outside
+Inventory records Make, TOML, and YAML for dispatch to their comment readers.
+In Makefiles the reader counts Make comments outside recipes and shell comments
+in recipes. In TOML it counts hashes outside
 basic, literal, and multiline strings. In YAML it counts full-line and trailing
 comments and treats hashes in quoted scalars, block scalars, and unbroken plain
 scalars such as URL fragments as content. The gate's own workflow is selected
@@ -76,18 +76,18 @@ version digits, including dotted versions. If that name matches a configured
 name is in the family table.
 The shell family includes `sh`, `bash`, `rbash`, `dash`, `ksh`, `mksh`, and
 `posh`. The Python and Emacs Lisp families use `python` and `emacs`,
-respectively. The suffix decides the language when the interpreter is unmatched
+respectively. The basename or suffix decides the language when the interpreter is unmatched
 or outside the family table. For example, a `.sh` file with a configured `zsh`
-shebang still uses the shell driver. An eligible extensionless symlink
-to a regular file with a configured Python shebang uses the Python driver.
+shebang still uses the shell driver. An eligible symlink with no recognized
+basename or suffix uses the Python driver when its target is a regular file with
+a configured Python shebang.
 Inventory resolves such a symlink's language when a check selects it for
 language dispatch and caches the result for the rest of the run. Inventory
 leaves unselected symlink targets unopened. Language precedence is
 independent of which checks a class lists.
 
-The comments adapter recognizes `Makefile`, `GNUmakefile`, and `.mk` as Makefiles,
-`.toml` as TOML, and `.yml` and `.yaml` as YAML when inventory has no language
-for the path. The Makefile driver inventories Make
+Inventory assigns `make` to `Makefile`, `GNUmakefile`, and `*.mk`, `toml` to `*.toml`,
+and `yaml` to `*.yaml` and `*.yml`. The Makefile driver inventories Make
 comments outside recipes and literal shell comments in recipes, including
 recipes following a target's semicolon. It reads source without expanding Make
 variables. The TOML driver reads `#` outside basic, literal, and multiline

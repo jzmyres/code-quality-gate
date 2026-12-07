@@ -203,18 +203,26 @@ def _safe_relative(value: str, target: Path) -> bool:
     return bool(value.strip()) and "\0" not in value and not target.is_absolute() and ".." not in target.parts
 
 
-def validate_relative_path(root: Path | None, value: str, path: Path, key: str, kind: str) -> None:
+_PATH_TYPE_LABELS: dict[Callable[[Path], bool], str] = {
+    Path.is_file: "regular file",
+    Path.is_dir: "directory",
+}
+
+
+def validate_relative_path(
+    root: Path | None, value: str, path: Path, key: str, matches: Callable[[Path], bool],
+) -> None:
     """Validate an Emacs check path against the repository root when supplied."""
     if root is None:
         return
+    kind = _PATH_TYPE_LABELS[matches]
     target = Path(value)
     if not _safe_relative(value, target):
         raise config_error(path, key, f"a repository-relative {kind}", repr(value))
     resolved = _resolved_path(root, target, path, key, kind)
     if not resolved.is_relative_to(root.resolve()):
         raise config_error(path, key, f"a repository-relative {kind}", repr(value))
-    exists = resolved.is_file() if kind == "regular file" else resolved.is_dir()
-    if not exists:
+    if not matches(resolved):
         raise config_error(path, key, f"a {kind}", f"{value!r} is missing or not a {kind}")
 
 
@@ -224,7 +232,7 @@ def common_spec(
     """Read normalized Emacs load directories and budget shared by lint and test checks."""
     load_path = optional_string_list(raw, "load_path", path, f"{key}.load_path")
     for index, directory in enumerate(load_path):
-        validate_relative_path(root, directory, path, f"{key}.load_path[{index}]", "directory")
+        validate_relative_path(root, directory, path, f"{key}.load_path[{index}]", Path.is_dir)
     budget = integer(
                  raw,
                  "budget_seconds",

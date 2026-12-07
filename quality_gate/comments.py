@@ -9,7 +9,7 @@ import tokenize
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path, PurePath
+from pathlib import Path
 from typing import Final
 
 from . import policy, ratchet, static_findings
@@ -21,29 +21,14 @@ from .adapter_core import (
     occurrence_spec,
     source_selection,
 )
+from .files import MAKE as MAKE
+from .files import TOML as TOML
+from .files import YAML as YAML
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
 from .json_input import JsonObject
 from .runner import remaining_budget
 from .shell_syntax import ShellFields, parse_shell
-
-MAKE = "make"
-TOML = "toml"
-YAML = "yaml"
-
-
-def comment_language(path: str, language: str | None) -> str | None:
-    """Choose a comment reader using the detected language or a recognized configuration filename."""
-    if language is not None:
-        return language
-    name = PurePath(path).name.lower()
-    if name in {"makefile", "gnumakefile"} or name.endswith(".mk"):
-        return MAKE
-    if name.endswith(".toml"):
-        return TOML
-    if name.endswith((".yaml", ".yml")):
-        return YAML
-    return None
 
 
 @dataclass(frozen=True)
@@ -471,7 +456,7 @@ def _measure(
     """Report forbidden comments and files that could not be analyzed."""
     findings: list[Finding] = []
     errors: list[ReadError] = []
-    selected = {path: comment_language(path, languages.get(path)) for path in sorted(set(files))}
+    selected = {path: languages.get(path) for path in sorted(set(files))}
     for language, paths in partition_languages(selected).items():
         try:
             driver = driver_for(language)

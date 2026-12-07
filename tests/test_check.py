@@ -953,16 +953,22 @@ class ConcurrentCheckTests(TrustCase):
 
     def test_deferred_link_language_is_resolved_before_first_check(self) -> None:
         target = self.add_file("script.py", "#!/usr/bin/env python3\n")
+        link = "script.data"
+        (self.repo / link).symlink_to(target.name)
         (self.repo / "script.toml").symlink_to(target.name)
 
         def run(context: AdapterContext) -> CheckResult:
             classes = context.classes
             assert isinstance(classes, InventoryClasses)
-            self.assertNotIn("script.toml", classes.deferred_links)
-            self.assertEqual(classes.languages["script.toml"], "python")
+            self.assertNotIn(link, classes.deferred_links)
+            self.assertEqual(classes.languages[link], "python")
+            self.assertEqual(classes.languages["script.toml"], "toml")
             return stub_check_result(context.check, 60)
 
         self.configure_checks({"first": 'adapter = "pooled-stub"'}, run)
+        self.write_config(self.config_path.read_text(encoding="utf-8") + (
+            f'\n[[rule]]\npattern = "{link}"\nclass = "config"\nreason = "Deferred link fixture"\n'
+        ))
         result = self.run_qg("check")
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_check_runs("first")

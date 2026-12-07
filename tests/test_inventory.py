@@ -259,6 +259,25 @@ class InventoryTrustTests(FixtureCase):
 
 
 class InventoryTests(FixtureCase):
+    def test_inventory_classifies_make_toml_and_yaml(self) -> None:
+        expected = {
+            "Makefile": "make",
+            "nested/GNUmakefile": "make",
+            "a.mk": "make",
+            "b.toml": "toml",
+            "c.yaml": "yaml",
+            "d.yml": "yaml",
+        }
+        for path in expected:
+            self.add_file(path, "")
+        self.write_config(BASE_CONFIG + "".join(
+            f'\n[[rule]]\npattern = "{path}"\nclass = "config"\nreason = "configuration input"\n'
+            for path in expected if path != "b.toml"
+        ))
+        config = load_config(self.repo)
+        _, classes, _ = files.validate_inventory(self.repo, config)
+        self.assertEqual({path: classes.languages[path] for path in expected}, expected)
+
     def test_valid_inventory_passes(self) -> None:
         self.add_file("b.py", "print('b')\n")
         result = self.run_qg("inventory")

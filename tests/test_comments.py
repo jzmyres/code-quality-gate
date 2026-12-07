@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from importlib import import_module
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_rows, report_text
+from support import (
+    BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object, report_rows, report_text,
+)
 
 from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax
 from quality_gate import files as inventory
@@ -479,13 +481,15 @@ reason = "Reference outside the repository"
             ">@echo '# quoted' \\\n"
             ">  argument # custom prefix\n"
         ))
-        self.assertEqual(report_rows(self.check_comments_none(1), "measurement", "findings"), [
+        check = self.check_comments_none(1)
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "Makefile", "line": 1, "text": "# make"},
             {"path": "Makefile", "line": 3, "text": "# shell"},
             {"path": "Makefile", "line": 4, "text": "# inline"},
             {"path": "Makefile", "line": 6, "text": "# same line"},
             {"path": "Makefile", "line": 8, "text": "# custom prefix"},
         ])
+        self.assertNotIn("missing_readers", report_object(check, "measurement"))
 
     def test_comments_makefile_allows_literal_hashes(self) -> None:
         self.add_file("sample.mk", (
@@ -628,13 +632,6 @@ reason = "Unmeasured configuration"
         result = comments._run_comments(context)
         self.assertEqual(result.outcome, "pass", result.reason)
         self.assertEqual(result.measurement, {"findings": []})
-
-    def test_comment_language_preserves_inventory_and_recognizes_config_paths(self) -> None:
-        self.assertEqual(languages.comment_language("sample.toml", "bash"), "bash")
-        self.assertEqual(languages.comment_language("nested/gnumakefile", None), "make")
-        self.assertEqual(languages.comment_language("nested/rules.MK", None), "make")
-        self.assertEqual(languages.comment_language("nested/settings.TOML", None), "toml")
-        self.assertIsNone(languages.comment_language("sample.txt", None))
 
     def test_make_recipe_prefix_can_reset_to_tab(self) -> None:
         scanner = comments._MakeComments(prefix=">")

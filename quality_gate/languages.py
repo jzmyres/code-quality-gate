@@ -16,10 +16,9 @@ from .adapter_core import (
     LanguageRegistry,
     unavailable_measurement,
 )
-from .comments import MAKE as MAKE
-from .comments import TOML as TOML
-from .comments import YAML as YAML
-from .comments import comment_language as comment_language
+from .files import MAKE as MAKE
+from .files import TOML as TOML
+from .files import YAML as YAML
 from .files import select_files
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
 from .graph_evidence import EdgeDriver
