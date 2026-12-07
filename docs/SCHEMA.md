@@ -140,7 +140,7 @@ budget_seconds = 900                # optional
 reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
 [checks.crap]
-adapter = "python_crap"
+adapter = "crap"
 tier = 1
 enforcement = "enforced"
 requires = "tests"            # an earlier tests check with a Python runner
@@ -148,8 +148,10 @@ threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 baseline = "quality-gate-crap.toml"
 
+[checks.crap.python]
+
 [checks.legacy-crap]
-adapter = "elisp_crap"
+adapter = "crap"
 tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"     # an earlier tests check with a Lisp runner
@@ -157,13 +159,17 @@ threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 baseline = "quality-gate-crap-legacy.toml"
 
+[checks.legacy-crap.lisp]
+
 [checks.shell-crap]
-adapter = "shell_crap"
+adapter = "crap"
 tier = 1
 enforcement = "enforced"
 requires = "tests"            # an earlier tests check with a Python runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
+
+[checks.shell-crap.bash]
 
 [checks.verification]
 adapter = "verification"
@@ -384,7 +390,7 @@ The same `tests` evidence identifies producers for verification and its
 | `untyped_interior` | `static` |
 | `names` | `static` |
 | `clones` | `duplication` |
-| `python_crap` | `crap` |
+| `crap` | `crap` |
 | `shape` | `duplication` |
 | `path_scope` | `static` |
 | `module_graph` | `static` |
@@ -397,8 +403,6 @@ The same `tests` evidence identifies producers for verification and its
 | `speculative_generality` | `static` |
 | `mutation` | `static` |
 | `fails_first` | `static` |
-| `elisp_crap` | `crap` |
-| `shell_crap` | `crap` |
 | `verification` | none |
 
 A code class has one obligation per required tier:
@@ -1024,7 +1028,7 @@ passed, failed, skipped, errored or not run and retain the native outcome for re
 executed tests, including an entirely skipped suite, fail with
 `no test executed: N ran, M skipped; zero tests is not a pass`. A nonzero Python command exit is
 included when applicable. The executed count is in `measurement`; a Python suite measurement and
-the measurement of a `python_crap` check that requires it also carry `coverage_mode` (`line` or `branch`). Verification reports the executed
+the measurement of a Python `crap` check that requires it also carry `coverage_mode` (`line` or `branch`). Verification reports the executed
 and skipped counts as `tests:ID:executed` and `tests:ID:skipped`. Each of those findings carries
 the original `ran` and `skipped` counts in its `measurement`.
 Configured summary patterns supply the aggregate counts for Python and command suites.

@@ -448,12 +448,12 @@ def language_measurement[**Args, Result](
     return driver
 
 
-def deferred_measurement[**Args, Result](
-    registry: LanguageRegistry, kind: str, language: str,
+def deferred_suite_translation[**Args, Result](
+    registry: LanguageRegistry, language: str,
 ) -> Callable[Args, Result]:
-    """Resolve a measurement when its inputs are ready and failures can be reported."""
+    """Resolve a suite translator when its inputs are ready and failures can be reported."""
     def measure(*args: Args.args, **kwargs: Args.kwargs) -> Result:
-        driver: Callable[Args, Result] = language_measurement(registry, kind, language)
+        driver: Callable[Args, Result] = language_measurement(registry, "suite_translation", language)
         return driver(*args, **kwargs)
 
     return measure

@@ -45,7 +45,8 @@ run = ["{python}", "-m", "unittest", "discover", "-s", "."]
 tests_pattern = 'Ran (\d+) tests?'
 
 [checks.crap]
-adapter = "python_crap"
+adapter = "crap"
+python = {}
 tier = 1
 enforcement = "enforced"
 requires = "tests"

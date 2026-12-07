@@ -16,7 +16,7 @@ from typing import NotRequired, TypedDict, TypeGuard
 from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import (
     AdapterContext,
-    deferred_measurement,
+    deferred_suite_translation,
 )
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
@@ -837,8 +837,8 @@ def _run_suite(
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
     temporary = temporary_test_directory()
-    translate: ErtTranslator = deferred_measurement(
-        context.language_drivers, "suite_translation", spec.runner_language,
+    translate: ErtTranslator = deferred_suite_translation(
+        context.language_drivers, spec.runner_language,
     )
     shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate, only)
     mark_step("Emacs test command")

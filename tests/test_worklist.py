@@ -180,7 +180,8 @@ run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 
 [checks.elisp-crap]
-adapter = "elisp_crap"
+adapter = "crap"
+lisp = {}
 tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"
@@ -1092,9 +1093,9 @@ class DebtNoThresholdTests(FixtureCase):
     def test_a_check_without_a_threshold_counts_every_max_entry(self) -> None:
         (self.repo / "a.py").unlink()
         config = crap_config().replace(
-            '[checks.crap]\nadapter = "python_crap"',
+            '[checks.crap]\nadapter = "crap"',
             '[checks.crap]\nadapter = "no-threshold"',
-        ).replace(
+        ).replace("[checks.crap.python]\n", "").replace(
             'requires = "tests"\nbaseline = "quality-gate-crap.toml"',
             'baseline = "quality-gate-crap.toml"',
         )

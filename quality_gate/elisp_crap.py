@@ -3,25 +3,20 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import crap, gate_result, policy
+from . import crap, gate_result
 from .adapter_core import (
     Measurement,
     Reporting,
     AdapterContext,
-    AdapterDescriptor,
-    ProfileRule,
     adapter_selection,
-    deferred_measurement,
 )
 from .elisp_tests import BATCH_PREFIX, ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
     measurement_payload,
-    MAP_CRAP_FIELDS,
     CheckResult,
     CrapRecord,
     RatchetEvidence,
@@ -31,28 +26,17 @@ from .gate_result import (
     tail_diagnostics,
 )
 from .json_input import JsonObject, load_json
+from .languages import LISP, CrapDriver
 from .languages import ElispCrapSpec as ElispCrapSpec
-from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec, RawTable, SubjectPathRule
+from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, RawTable, SubjectPathRule
 from .run_state import RunState, read_result
 from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
 
 
-def _parse_spec(
-    raw: RawTable, root: Path, path: Path, full_key: str
-) -> ParsedSpec:
-    """Read the ERT prerequisite and baseline for the Emacs complexity metric."""
+def _parse_settings(raw: RawTable, path: Path, key: str, requires: str) -> ElispCrapSpec:
     from .elisp_rules import parse_rules
 
-    rules = parse_rules(raw, path, f"{full_key}.decision_rules")
-    return crap.crap_spec(
-        raw,
-        root,
-        path,
-        full_key,
-        metric=crap.CrapMetric(
-            spec_type=lambda requires: ElispCrapSpec(requires, rules), version="elisp-edebug/1"
-        ),
-    )
+    return ElispCrapSpec(requires, parse_rules(raw, path, f"{key}.decision_rules"))
 
 
 def _command(
@@ -206,7 +190,7 @@ _REPORTING = Reporting(
 )
 
 
-def measure_records(
+def _measure_records(
     root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
 ) -> list[Measurement]:
     """Join reader definitions with Edebug evidence, reporting missing or mismatched coverage."""
@@ -219,18 +203,14 @@ def measure_records(
     ]
 
 
-type _ComplexityDriver = Callable[[Path, list[_Definition], list[_EdebugDefinition]], list[Measurement]]
-
-
 def _analyse(
     root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
-    *, measure: _ComplexityDriver = measure_records,
 ) -> crap.Scores:
     failures = _duplicates(definitions)
     if failures:
         return crap.Scores([], failures)
     try:
-        records = crap.measure(measure, root, definitions, evidence)
+        records = _measure_records(root, definitions, evidence)
     except MeasurementUnavailableError as error:
         return crap.Scores([], [str(error)])
     return crap.score(records)
@@ -391,14 +371,13 @@ def _finish_scores(
 
 def _run_elisp_crap(context: AdapterContext) -> CheckResult:
     """Read complexity once and score it against an earlier Edebug run."""
-    measure: _ComplexityDriver = deferred_measurement(context.language_drivers, "crap", "lisp")
     _version, failure = probe_version(context)
     if failure is not None:
         return failure
-    return _run_crap(context, measure=measure)
+    return _run_crap(context)
 
 
-def _run_crap(context: AdapterContext, *, measure: _ComplexityDriver) -> CheckResult:
+def _run_crap(context: AdapterContext) -> CheckResult:
     spec, start, selected, names = adapter_selection(context)
     assert isinstance(spec, ElispCrapSpec)
     mark_step("Elisp coverage selection")
@@ -420,30 +399,17 @@ def _run_crap(context: AdapterContext, *, measure: _ComplexityDriver) -> CheckRe
         return failure
     assert definitions is not None
     mark_step("Elisp attribution")
-    scores = _analyse(context.root, definitions, evidence, measure=measure)
+    scores = _analyse(context.root, definitions, evidence)
     return _finish_scores(context, start, selected, scores)
 
 
-
-ADAPTER = AdapterDescriptor(
-    "elisp_crap",
-    ("requires", "threshold", "baseline", "decision_rules"),
-    _parse_spec,
-    _run_elisp_crap,
-    location_coverage="complete",
-    display=crap.display,
-    requires_adapter="tests",
-    requires_suite_coverage="lisp",
-    runs_suite=True,
-    measures="tree",
-    profile_rule=ProfileRule(
-        6, "crap", "lisp", required=True, coverage_priority=6,
-        threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
-    ),
-    layer=policy.DETAIL_LAYER,
-    map_fields=MAP_CRAP_FIELDS,
+DRIVER = CrapDriver(
+    requires_suite_coverage=LISP,
+    metric_version="elisp-edebug/1",
+    measure=_run_elisp_crap,
+    keys=("decision_rules",),
+    parse=_parse_settings,
     subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
-    reports_function_measurements=True,
     coverage_scored_functions=True,
     can_skip_empty_selection=_has_edebug_evidence,
 )

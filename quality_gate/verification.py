@@ -189,7 +189,7 @@ class _CrapExclusions:
     ) -> "_CrapExclusions":
         exclusions = cls()
         for check in config.checks.values():
-            if check.adapter != "python_crap":
+            if policy.crap_language(check) != "python":
                 continue
             result = prior.get(check.id)
             if result is None:

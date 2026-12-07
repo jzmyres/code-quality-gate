@@ -587,7 +587,8 @@ requires = "legacy-tests"
                                 'checks = ["legacy-tests", "crap", "lint"]')
         text += '''
 [checks.crap]
-adapter = "elisp_crap"
+adapter = "crap"
+lisp = {}
 tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"

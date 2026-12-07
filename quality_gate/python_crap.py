@@ -15,21 +15,17 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, overload, runtime_checkable
 
-from . import crap, gate_result, policy
+from . import crap, gate_result
 from .adapter_core import (
     Measurement,
     Reporting,
     AdapterContext,
-    AdapterDescriptor,
-    ProfileRule,
     adapter_selection,
-    deferred_measurement,
 )
 from .coverage_tool import CoverageMode, coverage_config_data, coverage_mode, import_coverage
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
     measurement_payload,
-    MAP_CRAP_FIELDS,
     CheckResult,
     CoverageEvidence,
     CrapRecord,
@@ -39,14 +35,10 @@ from .gate_result import (
     ratchet_result,
     tail_diagnostics,
 )
-from .policy import CheckDef, GateError, ParsedSpec, RawTable, UnsupportedError
+from .languages import CrapDriver, CrapSpec, PYTHON
+from .policy import CheckDef, GateError, UnsupportedError
 from .python_syntax import is_private_component
 from .runner import Diagnostics, mark_step
-
-
-@dataclass(frozen=True)
-class _PythonCrapSpec:
-    requires: str
 
 
 _METRIC_VERSIONS = {CoverageMode.LINE: "python-lines/1", CoverageMode.BRANCH: "python-lines-branches/1"}
@@ -59,21 +51,11 @@ class _SuiteCoverage(Protocol):
         ...
 
 
-def _metric_version(suite: CheckDef) -> str:
+def _metric_version(suite: CheckDef | None) -> str:
+    if suite is None:
+        return _METRIC_VERSIONS[CoverageMode.LINE]
     assert isinstance(suite.spec, _SuiteCoverage)
     return _METRIC_VERSIONS[suite.spec.coverage]
-
-
-def _parse_spec(
-    raw: RawTable, root: Path, path: Path, full_key: str
-) -> ParsedSpec:
-    """Validate the Python suite dependency, threshold and optional score baseline."""
-    return crap.crap_spec(
-               raw,
-               root,
-               path,
-               full_key,
-               metric=crap.CrapMetric(spec_type=_PythonCrapSpec, version=_METRIC_VERSIONS[CoverageMode.LINE]))
 
 
 @dataclass(frozen=True)
@@ -1060,7 +1042,7 @@ def _analyse_coverage(
     return records
 
 
-def measure_records(
+def _measure_records(
     root: Path, selected: list[str], evidence: Path, settings: str,
 ) -> tuple[list[Measurement], list[str]]:
     """Match Python branches and statements with hits from the gate-owned coverage settings."""
@@ -1081,19 +1063,15 @@ def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, 
     return {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()}
 
 
-type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[Measurement], list[str]]]
-
-
 def _measure_crap(
     root: Path,
     selected: list[str],
     evidence: Path,
     settings: str,
-    *, measure: CrapDriver = measure_records,
 ) -> _CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
     try:
-        records, failures = crap.measure(measure, root, selected, evidence, settings)
+        records, failures = _measure_records(root, selected, evidence, settings)
     except MeasurementUnavailableError as error:
         return _CrapMeasurement([], [str(error)], None)
     if failures:
@@ -1121,7 +1099,7 @@ def _crap_missing_evidence(required: CheckResult) -> str | None:
 
 def _crap_required(
     prior: dict[str, CheckResult],
-    spec: _PythonCrapSpec,
+    spec: CrapSpec,
     prefix: str,
 ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
     required = prior.get(spec.requires)
@@ -1163,7 +1141,6 @@ def _measurement_with_mode(
 
 def _crap_measure(
     root: Path,
-    measure: CrapDriver = measure_records,
     *,
     inputs: _CrapInputs,
     status: _CrapStatus,
@@ -1180,7 +1157,6 @@ def _crap_measure(
             inputs.selected,
             inputs.evidence_path,
             inputs.settings,
-            measure=measure,
         )
     except UnsupportedError as error:
         print(f"{prefix}: {error}", file=sys.stderr)
@@ -1212,7 +1188,6 @@ def _crap_measure(
 
 def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
-    measure: CrapDriver = deferred_measurement(context.language_drivers, "crap", "python")
     root, check = context.root, context.check
     prefix, prior = context.prefix, context.prior
     _, start, selected, names = adapter_selection(context)
@@ -1225,7 +1200,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
         print(f"{prefix}: {reason}", file=sys.stderr)
         return ratchet_result(check, start, "fail", evidence=RatchetEvidence(reason=reason))
 
-    assert isinstance(spec, _PythonCrapSpec)
+    assert isinstance(spec, CrapSpec)
     mark_step("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
         prior, spec, prefix
@@ -1240,7 +1215,6 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
 
     measurement, failure = _crap_measure(
         root,
-        measure,
         inputs=_CrapInputs(selected=selected, evidence_path=evidence_path, settings=settings),
         status=_CrapStatus(check=check, start=start, prefix=prefix),
     )
@@ -1265,27 +1239,11 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     return result
 
 
-
-ADAPTER = AdapterDescriptor(
-    "python_crap",
-    ("requires", "threshold", "baseline"),
-    _parse_spec,
-    _run_python_crap,
-    location_coverage="complete",
-    display=crap.display,
-    requires_adapter="tests",
-    requires_suite_coverage="python",
-    runs_suite=True,
-    measures="tree",
-    profile_rule=ProfileRule(
-        6, "crap", "python", required=True, coverage_priority=14,
-        threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
-    ),
-    layer=policy.DETAIL_LAYER,
-    map_fields=MAP_CRAP_FIELDS,
-    reports_function_measurements=True,
+DRIVER = CrapDriver(
+    requires_suite_coverage=PYTHON,
+    metric_version=_metric_version,
+    measure=_run_python_crap,
     coverage_scored_functions=True,
     provides_suite_coverage=True,
     declaration_evidence="excluded_lines",
-    metric_version=_metric_version,
 )

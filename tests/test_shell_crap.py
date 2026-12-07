@@ -21,10 +21,11 @@ class = "shell"
 reason = "shell script"
 
 [checks.shell-crap]
-adapter = "shell_crap"
+adapter = "crap"
 tier = 1
 enforcement = "enforced"
 requires = "tests"
+[checks.shell-crap.bash]
 '''
 
 SUITE = '''
@@ -112,7 +113,9 @@ decisions() {
              {"subject": "example.sh:decisions", "bound": 110.0, "reason": "known decision debt"}],
             check="shell-crap", metric_version="shell-xtrace/1",
         ))
-        self.write_config(tests_config() + SHELL_CHECK + 'baseline = "shell-baseline.toml"\n')
+        self.write_config(tests_config() + SHELL_CHECK.replace(
+            "[checks.shell-crap.bash]", 'baseline = "shell-baseline.toml"\n[checks.shell-crap.bash]',
+        ))
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
         self.assertTrue(self.check_by_id(document, "shell-crap")["satisfied"])

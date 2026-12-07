@@ -14,7 +14,6 @@ from .adapter_core import (
     AdapterContext,
     ElispTestsSpec,
     LanguageRegistry,
-    Measurement,
     unavailable_measurement,
 )
 from .comments import MAKE as MAKE
@@ -22,10 +21,10 @@ from .comments import TOML as TOML
 from .comments import YAML as YAML
 from .comments import comment_language as comment_language
 from .files import select_files
-from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD
+from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, CheckDef, suite_language
+from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, CheckDef, RawTable, SubjectPathRule, suite_language
 from .test_results import SuiteDriver, SuiteTranslation, suite_driver
 from .type_check import TypesSpec
 
@@ -44,8 +43,8 @@ _TEST_DIRECTORY = "tests"
 
 
 @dataclass(frozen=True)
-class ShellCrapSpec:
-    """Name the test check that records Bash coverage."""
+class CrapSpec:
+    """Name the test check that records coverage."""
 
     requires: str
 
@@ -79,7 +78,20 @@ class Surface:
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 
 
-type _CoverageDriver = Callable[..., list[Measurement] | tuple[list[Measurement], list[str]]]
+@dataclass(frozen=True, kw_only=True)
+class CrapDriver:
+    """Supply the policy and measurement capabilities for one language's CRAP check."""
+
+    requires_suite_coverage: str
+    metric_version: str | Callable[[CheckDef | None], str]
+    measure: Callable[[AdapterContext], CheckResult]
+    keys: tuple[str, ...] = ()
+    parse: Callable[[RawTable, Path, str, str], CrapSpec | ElispCrapSpec] | None = None
+    subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
+    coverage_scored_functions: bool = False
+    provides_suite_coverage: bool = False
+    declaration_evidence: str | None = None
+    can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,7 @@ class Language:
     """Register the measurements a source language supports through the same dispatch table."""
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
-    crap: _CoverageDriver | None
+    crap: CrapDriver | None
     suite_translation: SuiteTranslation | None
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None

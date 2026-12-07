@@ -10,7 +10,7 @@ Standard profile: required, detector; threshold 0; `max_chain` at most 6; `clone
     enforcement = "enforced"
     scope = "changed"                     # changed or tree
     base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a python_crap or elisp_crap check
+    crap_check = "crap"                   # required; the id of a Python or Lisp CRAP check
     max_chain = 6                         # optional; this is the default
     reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
     clone_min_tokens = 30                 # optional; 20-49; this is the default
@@ -104,7 +104,7 @@ a configuration error, never a skipped rule: unknown keys,
 a `scope` other than `changed` or `tree`, a missing or non-existent `base`, `max_chain` below 1,
 `clone_min_tokens` outside 20-49,
 `clone_similarity` outside 0.5-1.0, and a `crap_check` naming no check or a check other than
-`python_crap` or `elisp_crap` are all rejected. A required source that cannot be read, decoded or
+a Python or Lisp `crap` check are all rejected. A required source that cannot be read, decoded or
 parsed raises an error naming the path. A path Git still quotes in the patch also raises an error.
 
 The shapes the rules accept are deliberate. A single-use helper with a direct test passes CPF and
@@ -146,8 +146,7 @@ tree or blob is a configuration error that names the flag and its value.
 ## Policy
 
 * `shape` replaces the `python_shape` adapter identifier. It requires `base` and `crap_check`
-  and has no `baseline` key. `scope` is `changed` or `tree`. `crap_check` names a `python_crap`
-  or `elisp_crap` check whose `threshold`
+  and has no `baseline` key. `scope` is `changed` or `tree`. `crap_check` names a Python or Lisp `crap` check whose `threshold`
   is CPF's limit; `max_chain` is an integer of at least 1; `clone_min_tokens` is 20-49;
   `clone_similarity` is a finite number in [0.5, 1.0]. An unknown or invalid value is a
   configuration error, never a skipped rule.

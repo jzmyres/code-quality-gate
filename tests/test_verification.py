@@ -70,11 +70,12 @@ def verification_with_crap_config() -> str:
     )
     block = (
         "[checks.crap]\n"
-        'adapter = "python_crap"\n'
+        'adapter = "crap"\n'
         "tier = 1\n"
         'enforcement = "enforced"\n'
         'requires = "tests"\n'
         'baseline = "quality-gate-crap.toml"\n'
+        "[checks.crap.python]\n"
         "\n"
     )
     return text.replace("[checks.verification]", block + "[checks.verification]", 1)
@@ -83,17 +84,18 @@ def verification_with_crap_config() -> str:
 def crap_check_block(identifier: str, baseline: str) -> str:
     return (
         f"[checks.{identifier}]\n"
-        'adapter = "python_crap"\n'
+        'adapter = "crap"\n'
         "tier = 1\n"
         'enforcement = "enforced"\n'
         'requires = "tests"\n'
         f'baseline = "{baseline}"\n'
+        f"[checks.{identifier}.python]\n"
         "\n"
     )
 
 
 def verification_with_crap_after_config() -> str:
-    """A verification policy whose python_crap check is declared after it."""
+    """A verification policy whose Python CRAP check is declared after it."""
     text = verification_config().replace(
         'checks = ["tests", "verification"]',
         'checks = ["tests", "risk", "audit"]',
@@ -594,6 +596,7 @@ class VerificationTests(FindingMixin, FixtureCase):
                 self.assertEqual(result.returncode, 2, text)
                 self.assertIn("risk", text)
                 self.assertIn("audit", text)
+                self.assertIn("every python crap check before every verification check", text)
                 self.assertIn(
                     "verification counts the exclusions of every CRAP check, "
                     "so it must come after them",

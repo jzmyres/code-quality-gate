@@ -4,7 +4,6 @@ from __future__ import annotations
 import importlib
 import time
 import unittest
-from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -12,11 +11,12 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
-from support import GATE
+from support import GATE, fixture_check, fixture_context
 
 from quality_gate import (
     adapters,
     comments,
+    crap,
     elisp_crap,
     elisp_lang,
     elisp_tests,
@@ -31,7 +31,7 @@ from quality_gate import (
     test_results,
     variant_dispatch,
 )
-from quality_gate.adapter_core import deferred_measurement, language_measurement
+from quality_gate.adapter_core import language_measurement
 from quality_gate.files import MeasurementUnavailableError
 
 __all__ = ()
@@ -105,22 +105,18 @@ class LanguageRegistryTests(unittest.TestCase):
         shell = replace(self.drivers["bash"], crap=None)
         with (mock.patch.dict(self.drivers, {"bash": shell}),
               self.assertRaisesRegex(MeasurementUnavailableError, "bash: crap not measured")):
-            language_measurement(self.drivers, "crap", "bash")
+            languages.driver_lookup(self.drivers, "crap", lambda language: language.crap)("bash")
 
     def test_crap_checks_report_missing_registered_drivers(self) -> None:
-        python = replace(self.drivers["python"], crap=None)
-        lisp = replace(self.drivers["lisp"], crap=None)
-        with mock.patch.dict(self.drivers, {"python": python, "lisp": lisp}):
-            python_result = python_crap._measure_crap(
-                Path("."), [], Path("coverage"), "",
-                measure=deferred_measurement(self.drivers, "crap", "python"),
-            )
-            lisp_result = elisp_crap._analyse(
-                Path("."), [], [], measure=deferred_measurement(self.drivers, "crap", "lisp"),
-            )
-        self.assertEqual(python_result.failures, ["python: crap not measured"])
-        self.assertEqual(lisp_result.failures, ["lisp: crap not measured"])
-        self.assertEqual((python_result.findings, lisp_result.findings), ([], []))
+        from support_crap import crap_descriptor
+
+        for language in ("python", "lisp"):
+            check = replace(fixture_check("crap", "crap"), descriptor=crap_descriptor(language))
+            context = replace(fixture_context(check=check), language_drivers=self.drivers)
+            without_crap = replace(self.drivers[language], crap=None)
+            with (mock.patch.dict(self.drivers, {language: without_crap}),
+                  self.assertRaisesRegex(MeasurementUnavailableError, f"{language}: crap not measured")):
+                crap._run(context)
 
     def test_shape_descriptor_uses_the_shared_spec_and_rules(self) -> None:
         descriptor = adapters.ADAPTERS["shape"]
@@ -138,6 +134,8 @@ class LanguageRegistryTests(unittest.TestCase):
             language_measurement(self.drivers, "suite_translation", "bash")
 
     def test_suite_result_reports_a_missing_translator(self) -> None:
+        from quality_gate.adapter_core import deferred_suite_translation
+
         record = replace(self.drivers["python"], suite_translation=None)
         check = adapters.load_config(GATE).checks["tests"]
         context = SimpleNamespace(check=check, prefix="check: tests")
@@ -149,7 +147,7 @@ class LanguageRegistryTests(unittest.TestCase):
                 time.monotonic(),
                 child,
                 report_tools=test_results.PythonReportTools(
-                    translator=deferred_measurement(self.drivers, "suite_translation", "python"),
+                    translator=deferred_suite_translation(self.drivers, "python"),
                     read_summary=read_summary,
                     collect_coverage=collect_coverage,
                 ),
@@ -158,8 +156,8 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertEqual(result.outcome, "unsupported")
         self.assertEqual(result.reason, "python: suite translation not measured")
         elisp = replace(self.drivers[languages.LISP], suite_translation=None)
-        elisp_translation: elisp_tests.ErtTranslator = deferred_measurement(
-            self.drivers, "suite_translation", "lisp",
+        elisp_translation: elisp_tests.ErtTranslator = deferred_suite_translation(
+            self.drivers, "lisp",
         )
         with (
             mock.patch.dict(self.drivers, {languages.LISP: elisp}),
@@ -199,12 +197,13 @@ class LanguageRegistryTests(unittest.TestCase):
                     self.assertIs(mutants.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
                     mutants = mutants.func
                 self.assertIs(mutants, implementation.measure_mutants)
-        self.assertIs(language_measurement(self.drivers, "crap", "python"), python_crap.measure_records)
-        shell_crap: Callable[..., object] = language_measurement(self.drivers, "crap", "bash")
-        self.assertIsInstance(shell_crap, partial)
-        assert isinstance(shell_crap, partial)
-        self.assertIs(shell_crap.func, shell_lang.measure_coverage)
-        self.assertIs(shell_crap.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
+        self.assertIs(self.drivers["python"].crap, python_crap.DRIVER)
+        self.assertIs(self.drivers["lisp"].crap, elisp_crap.DRIVER)
+        shell_driver = self.drivers["bash"].crap
+        assert shell_driver is not None and isinstance(shell_driver.measure, partial)
+        measure = shell_driver.measure.keywords["measure"]
+        self.assertIs(measure.func, shell_lang.measure_coverage)
+        self.assertIs(measure.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
         translate: elisp_tests.ErtTranslator = language_measurement(self.drivers, "suite_translation", "lisp")
         self.assertIs(translate, elisp_tests.ert_records)
         rows: list[elisp_tests._ErtResult] = [{

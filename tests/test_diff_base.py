@@ -45,7 +45,7 @@ SHAPE_CHECKS = (
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
     "\n[checks.crap]\n"
-    'adapter = "python_crap"\n'
+    'adapter = "crap"\npython = {}\n'
     "tier = 1\n"
     'enforcement = "enforced"\n'
     'requires = "tests"\n'

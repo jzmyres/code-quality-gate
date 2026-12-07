@@ -359,7 +359,7 @@ class RatchetTests(unittest.TestCase):
         result, _out, _errors = self.decide(
             [("subject", 1)],
             [("subject", 5, "accepted", None)],
-            criteria=_RatchetFixtureCriteria(adapter="python_crap"),
+            criteria=_RatchetFixtureCriteria(adapter="crap"),
         )
         self.assertTrue(result.satisfied)
         self.assertEqual(
@@ -533,7 +533,7 @@ class BaselineFileTests(unittest.TestCase):
             (root / "selected.py").touch()
             (root / "unselected.py").touch()
             scope = ratchet.baseline_scope(
-                root, adapters.ADAPTERS["python_crap"],
+                root, adapters.ADAPTERS["crap"],
                 [selected, unselected, missing], {"selected.py"},
             )
         self.assertEqual(scope.entries, [selected, unselected])
@@ -543,7 +543,7 @@ class BaselineFileTests(unittest.TestCase):
 
     def test_stale_finding_has_baseline_location_and_prune_command(self) -> None:
         check = policy.CheckDef(
-            "crap", "python_crap", 1, "advisory", "python-lines/1",
+            "crap", "crap", 1, "advisory", "python-lines/1",
             (), None, 6, Path("baseline.toml"),
         )
         entry = ratchet.BaselineEntry("missing.py:func", 7, "existing exception")
@@ -570,6 +570,8 @@ class BaselineFileTests(unittest.TestCase):
         self.assertEqual(ratchet.pruned_entries(result), [kept])
 
     def check_file_bound_subject_formats(self) -> None:
+        from support_crap import crap_descriptor
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "part:name.el").touch()
@@ -577,15 +579,16 @@ class BaselineFileTests(unittest.TestCase):
                 ("verification", "exclusions:deleted.py:noqa", {}, True),
                 ("verification", "tests:unit:executed", {}, False),
                 ("command", "command", {}, False),
-                ("elisp_crap", "part:name.el:pkg:choose", {}, False),
-                ("elisp_crap", "deleted.el:pkg:choose", {}, True),
+                ("crap", "part:name.el:pkg:choose", {}, False),
+                ("crap", "deleted.el:pkg:choose", {}, True),
                 ("clones", "fingerprint", {"files": ["part:name.el", "deleted.el"]}, True),
                 ("clones", "fingerprint", {}, False),
             )
             for adapter, subject, extras, missing in cases:
                 with self.subTest(adapter=adapter, subject=subject):
                     entry = ratchet.BaselineEntry(subject, 1, "existing exception", extras=extras)
-                    scope = ratchet.baseline_scope(root, adapters.ADAPTERS[adapter], [entry], set())
+                    descriptor = crap_descriptor("lisp") if adapter == "crap" else adapters.ADAPTERS[adapter]
+                    scope = ratchet.baseline_scope(root, descriptor, [entry], set())
                     self.assertEqual(bool(scope.stale), missing)
 
     def test_toml_value_covers_scalar_types(self) -> None:

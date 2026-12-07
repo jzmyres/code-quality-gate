@@ -750,7 +750,7 @@ class PackageOrigin(unittest.TestCase):
         )
         config += (
             "\n[checks.crap]\n"
-            'adapter = "python_crap"\n'
+            'adapter = "crap"\npython = {}\n'
             "tier = 1\n"
             'enforcement = "enforced"\n'
             'requires = "tests"\n'

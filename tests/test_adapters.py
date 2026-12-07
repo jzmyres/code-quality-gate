@@ -157,7 +157,8 @@ run = ["python3", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
 
 [checks.python-measure]
-adapter = "python_crap"
+adapter = "crap"
+python = {}
 tier = 1
 enforcement = "enforced"
 requires = "python-suite"
@@ -170,7 +171,8 @@ enforcement = "enforced"
 suite = "suite.el"
 
 [checks.elisp-measure]
-adapter = "elisp_crap"
+adapter = "crap"
+lisp = {}
 tier = 1
 enforcement = "enforced"
 requires = "elisp-suite"
@@ -219,12 +221,17 @@ def _package_imports(tree: ast.AST) -> Iterator[str]:
 
 class ArchitectureTests(unittest.TestCase):
     def test_descriptors_belong_to_their_checks(self) -> None:
+        from quality_gate import crap
+
         suites = importlib.import_module("quality_gate.suites")
 
         suite = adapters.ADAPTERS["tests"]
         self.assertEqual(
             dataclasses.replace(suite, keys=(), parse=None, suite_coverage_runners={}), suites.ADAPTER,
         )
+        coverage = adapters.ADAPTERS["crap"]
+        self.assertEqual(dataclasses.replace(coverage, keys=crap.ADAPTER.keys, parse=None), crap.ADAPTER)
+        bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER}
         occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
@@ -240,7 +247,7 @@ class ArchitectureTests(unittest.TestCase):
                 self.assertIsNotNone(owner)
                 self.assertIsNot(owner, adapters)
                 self.assertTrue(any(
-                    value is (suites.ADAPTER if descriptor is suite else descriptor)
+                    value is bound_adapters.get(descriptor.name, descriptor)
                     for value in vars(owner).values()
                 ))
 
@@ -445,7 +452,8 @@ run = ["python3", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
 
 [checks.other-measure]
-adapter = "python_crap"
+adapter = "crap"
+python = {}
 tier = 1
 enforcement = "enforced"
 requires = "other-suite"
@@ -528,6 +536,8 @@ requires = "python-suite"
             )
 
     def test_crap_and_verification_use_coverage_owned_exclusions(self) -> None:
+        from quality_gate.languages import CrapSpec
+
         config = self.crap_policy()
         source = (
             "def example(flag):\n    if flag:\n        return 1\n    return 0\n"
@@ -548,7 +558,7 @@ requires = "python-suite"
             for identifier, selected in selections.items():
                 result = self.run_adapter(config, identifier, classes, prior)
                 spec = config.checks[identifier].spec
-                assert isinstance(spec, python_crap._PythonCrapSpec)
+                assert isinstance(spec, CrapSpec)
                 analysis = analyses[spec.requires]
                 expected = {
                     path: tuple(sorted(owned & set(analysis[path])))
@@ -614,7 +624,7 @@ requires = "python-suite"
         self.assertIsNotNone(measured.ratchet, measured.reason)
         self.assert_no_cover_findings(measured, {})
         without_crap = dataclasses.replace(config, checks={
-            name: check for name, check in config.checks.items() if check.adapter != "python_crap"
+            name: check for name, check in config.checks.items() if policy.crap_language(check) != "python"
         })
         prior["python-measure"] = dataclasses.replace(
             prior["python-measure"], excluded_lines={"outside.py": (2,)},
@@ -846,16 +856,18 @@ class AdapterRegistrationTests(unittest.TestCase):
                 self.assertEqual(descriptor.measures, "tree")
 
     def test_descriptors_declare_their_result_facts(self) -> None:
+        from support_crap import crap_descriptor
+
         self.assertEqual(
             {
                 name for name, descriptor in adapters.ADAPTERS.items()
                 if descriptor.reports_function_measurements
             },
-            {"python_crap", "elisp_crap", "shell_crap"},
+            {"crap"},
         )
         self.assertEqual(
-            {name for name, descriptor in adapters.ADAPTERS.items() if descriptor.coverage_scored_functions},
-            {"python_crap", "elisp_crap"},
+            {name for name in ("bash", "lisp", "python") if crap_descriptor(name).coverage_scored_functions},
+            {"lisp", "python"},
         )
         self.assertEqual(
             {
@@ -974,7 +986,7 @@ class AdapterRegistrationTests(unittest.TestCase):
             self.assertEqual(adapters._adapter_names(), tuple(item.name for item in descriptors))
         self.assertEqual(adapters.ADAPTERS["command"].no_tests_hint, " (no tests_pattern)")
         self.assertTrue(adapters.ADAPTERS["tests"].parse_candidate_inputs)
-        self.assertEqual(adapters.ADAPTERS["python_crap"].requires_adapter, "tests")
+        self.assertEqual(adapters.ADAPTERS["crap"].requires_adapter, "tests")
         self.assertEqual(adapters.ADAPTERS["clones"].failure_wording, "occurrences")
         self.assertEqual(adapters.ADAPTERS["clones"].subject_noun, "clone")
         self.assertIs(adapters.ADAPTERS["clones"].run, clones._run_clones)
@@ -1044,14 +1056,17 @@ class AdapterRegistrationTests(unittest.TestCase):
 
 class CheckDependencyTests(unittest.TestCase):
     def earlier(self) -> list[policy.CheckDef]:
+        from support_crap import crap_descriptor
+
         return [
             dataclasses.replace(
-                fixture_check(name, adapter), evidence=(evidence,), descriptor=adapters.adapter_for(adapter),
+                fixture_check(name, adapter), evidence=(evidence,),
+                descriptor=crap_descriptor("python") if adapter == "crap" else adapters.adapter_for(adapter),
             )
             for name, adapter, evidence in (
                 ("lint", "command", "static"),
                 ("unit", "tests", "tests"),
-                ("crap", "python_crap", "crap"),
+                ("crap", "crap", "crap"),
                 ("acceptance", "tests", "tests"),
             )
         ]
@@ -1085,8 +1100,9 @@ class CheckDependencyTests(unittest.TestCase):
         )
 
     def test_metric_version_follows_the_required_suite_coverage_mode(self) -> None:
-        descriptor = adapters.adapter_for("python_crap")
-        assert descriptor is not None
+        from support_crap import crap_descriptor
+
+        descriptor = crap_descriptor("python")
         for mode, expected in (
             (CoverageMode.LINE, "python-lines/1"), (CoverageMode.BRANCH, "python-lines-branches/1"),
         ):

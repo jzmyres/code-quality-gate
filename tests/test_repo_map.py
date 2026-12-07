@@ -71,7 +71,8 @@ run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = '^Ran (\\d+) tests? in'
 
 [checks.crap]
-adapter = "python_crap"
+adapter = "crap"
+python = {}
 tier = 1
 enforcement = "enforced"
 requires = "tests"
@@ -140,7 +141,7 @@ def function_check(check_id: str, subjects: list[tuple[str, bool]]) -> dict[str,
     """Describe a Python CRAP check of pkg/a:literal.py with each subject's public flag."""
     path = "pkg/a:literal.py"
     return {
-        "id": check_id, "adapter": "python_crap", "execution": "completed", "outcome": "pass",
+        "id": check_id, "adapter": "crap", "execution": "completed", "outcome": "pass",
         "satisfied": True, "reason": None, "findings": [],
         "measurement": {"function_measurements": [
             {"path": path, "subject": f"{path}:{name}", "start_line": line, "end_line": line,
@@ -1858,19 +1859,19 @@ allowed_dependencies = []
         document, _ = self.snapshot("--only", "module-graph")
         owners = report_object(self.check_by_id(document, "module-graph"), "measurement", "owners")
         fixtures = (
-            ("application", "pkg/a:literal.py", "python_crap",
+            ("application", "pkg/a:literal.py", "python-score",
              (("run", True), ("_helper", False), ("Api.call", True), ("_Hidden.call", False)),
              {"status": "measured", "names": ["Api.call", "run"], "count": 2}),
-            ("library", "pkg/my-mod.el", "elisp_crap", (("my-mod-open", True), ("my-mod--parse", False)),
+            ("library", "pkg/my-mod.el", "lisp-score", (("my-mod-open", True), ("my-mod--parse", False)),
              {"status": "measured", "names": ["my-mod-open"], "count": 1}),
-            ("scripts", "bin/run.sh", "shell_crap", (("run", None),),
-             {"status": "not measured", "reason": "no public-name rule for legacy-scores, shell_crap"}),
+            ("scripts", "bin/run.sh", "bash-score", (("run", None),),
+             {"status": "not measured", "reason": "no public-name rule for bash-score, legacy-scores"}),
         )
         checks = report_array(document, "checks")
-        for module, path, adapter, subjects, _ in fixtures:
+        for module, path, check_id, subjects, _ in fixtures:
             owners[path] = module
             checks.append({
-                "id": adapter, "adapter": adapter, "execution": "completed", "outcome": "pass",
+                "id": check_id, "adapter": "crap", "execution": "completed", "outcome": "pass",
                 "satisfied": True, "reason": None, "findings": [],
                 "measurement": {"function_measurements": [
                     {"path": path, "subject": f"{path}:{subject}", "start_line": line,
@@ -1879,13 +1880,13 @@ allowed_dependencies = []
                     for line, (subject, public) in enumerate(subjects, start=1)
                 ]},
             })
-        checks.append({**report_object(checks[-1]), "id": "legacy-scores", "adapter": "python_crap"})
+        checks.append({**report_object(checks[-1]), "id": "legacy-scores", "adapter": "crap"})
         self.add_guidance(document)
 
         snapshot = self._map_document(document)
         modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
-        for module, _, adapter, _, expected in fixtures:
-            with self.subTest(adapter=adapter):
+        for module, _, check_id, _, expected in fixtures:
+            with self.subTest(check=check_id):
                 self.assertEqual(modules[module].get("public_definitions"), expected)
         self.assertEqual(modules["unassigned"].get("public_definitions"),
                          {"status": "measured", "names": [], "count": 0})

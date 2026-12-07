@@ -1,4 +1,4 @@
-"""Tests for the python_crap adapter, its CC table and its ratchet."""
+"""Tests for Python CRAP measurement, its complexity table and its ratchet."""
 from __future__ import annotations
 
 import ast
@@ -17,9 +17,6 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
 from unittest import mock
 
-from quality_gate import adapters
-from quality_gate.policy import CheckDef
-
 from support import report_field, report_rows, report_text, report_value
 from support import (
     GATE,
@@ -30,6 +27,8 @@ from support import (
     output,
 )
 from support_crap import crap_config
+from quality_gate import adapters
+from quality_gate.policy import CheckDef
 
 __all__ = ()
 
@@ -214,13 +213,13 @@ class PythonCrapTests(FixtureCase):
         line_data.add_lines({str(source): [1, 2]})
         line_data.write()
         with self.assertRaises(GateError) as raised:
-            python_crap.measure_records(
+            python_crap._measure_records(
                 self.repo, ["pkg/one.py"], evidence, coverage_config_text(self.repo, CoverageMode.BRANCH),
             )
         message = str(raised.exception)
         self.assertIn(str(evidence), message)
         self.assertIn("no arcs", message)
-        records, failures = python_crap.measure_records(
+        records, failures = python_crap._measure_records(
             self.repo, ["pkg/one.py"], evidence, coverage_config_text(self.repo, CoverageMode.LINE),
         )
         self.assertEqual(failures, [])
@@ -1446,14 +1445,16 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
 class CrapRunTests(unittest.TestCase):
     def check(self) -> CheckDef:
+        from quality_gate.languages import CrapSpec
+
         return CheckDef(
             id="crap",
-            adapter="python_crap",
+            adapter="crap",
             tier=1,
             enforcement="enforced",
             metric_version="python-lines/1",
             evidence=("tests", "crap"),
-            spec=python_crap._PythonCrapSpec("tests"),
+            spec=CrapSpec("tests"),
             threshold=6,
             baseline=None,
         )

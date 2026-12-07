@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -236,6 +236,7 @@ class ParsedSpec:
     requires: str | None = None
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
+    descriptor: PolicyAdapter | None = None
 
 
 def zero_ceiling_spec(
@@ -261,6 +262,17 @@ class SuiteSpec:
 def suite_language(check: CheckDef) -> str | None:
     """Return the runner language for a native test check."""
     return check.spec.runner_language if isinstance(check.spec, SuiteSpec) else None
+
+
+def crap_language(check: CheckDef) -> str | None:
+    """Return the language named by a CRAP check's policy table."""
+    return check.descriptor.requires_suite_coverage if check.descriptor is not None else None
+
+
+def check_adapter_label(check: CheckDef) -> str:
+    """Include the required coverage language when naming the adapter in a diagnostic."""
+    language = crap_language(check)
+    return f"{language} {check.adapter}" if language is not None else check.adapter
 
 
 type AdapterSpec = _SpecRecord | tuple[_PublicationTree, ...] | None
@@ -603,6 +615,30 @@ def check_keys(
         raise ConfigError(
             f"{path}: {where}: unknown key; expected an allowed key; allowed keys: {names}; got {key!r}"
         )
+
+
+def check_language_table(
+    raw: RawTable, location: tuple[Path, str], *, languages: Collection[str], kind: str,
+    shared_keys: tuple[str, ...] = (),
+) -> tuple[str, RawTable]:
+    """Validate check-level keys before selecting the single language table."""
+    path, key = location
+    allowed_keys = (*COMMON_CHECK_KEYS, *shared_keys)
+    tables: dict[str, RawTable] = {}
+    check_fields: RawTable = {}
+    for name, value in raw.items():
+        if isinstance(value, dict) and name not in allowed_keys:
+            tables[name] = value
+        else:
+            check_fields[name] = value
+    check_keys(check_fields, allowed_keys, path, key)
+    match list(tables.items()):
+        case [(language, fields)] if language in languages:
+            return language, fields
+    allowed_languages = ", ".join(sorted(languages))
+    raise config_error(
+        path, key, f"exactly one {kind} table ({allowed_languages})", ", ".join(sorted(tables)) or "none",
+    )
 
 
 _Value = TypeVar("_Value")
@@ -1143,9 +1179,12 @@ def _validate_requires(
         raise ConfigError(f"{path}: {key}: {mismatch}")
 
 
-_RETIRED_SUITE_ADAPTERS = dict.fromkeys(
+_RETIRED_ADAPTERS = dict.fromkeys(
     ("python_tests", "elisp_tests"),
     'adapter = "tests" with one runner sub-table ({check}.python or {check}.lisp)',
+) | dict.fromkeys(
+    ("python_crap", "elisp_crap", "shell_crap"),
+    'adapter = "crap" with one language sub-table ({check}.python, {check}.lisp or {check}.bash)',
 )
 
 
@@ -1159,7 +1198,7 @@ def _check_header(
         raise config_error(
             path,
             f"{full_key}.adapter",
-            _RETIRED_SUITE_ADAPTERS.get(adapter, f"one of {names}").format(check=full_key),
+            _RETIRED_ADAPTERS.get(adapter, f"one of {names}").format(check=full_key),
             describe(adapter),
         )
     tier = integer(
@@ -1289,7 +1328,7 @@ def validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, hist
 def _complete_check(
     check: CheckDef, parts: ParsedSpec, checks: dict[str, CheckDef], path: Path,
 ) -> CheckDef:
-    descriptor = check.descriptor
+    descriptor = parts.descriptor or check.descriptor
     assert descriptor is not None
     _validate_requires(checks, check.id, parts.requires, path, descriptor)
     required = descriptor.required_checks(parts.requires, list(checks.values()))
@@ -1305,6 +1344,7 @@ def _complete_check(
         required=required,
         diff_reference=parts.diff_reference,
         suite_coverage=parts.suite_coverage,
+        descriptor=descriptor,
     )
 
 
@@ -1316,12 +1356,13 @@ def _validate_declaration_order(checks: dict[str, CheckDef], path: Path) -> None
         evidence = descriptor.declaration_evidence
         if evidence is not None and (consumer := latest_consumers.get(evidence)) is not None:
             assert consumer.descriptor is not None
+            producer = check_adapter_label(check)
             raise config_error(
                 path,
                 f"checks.{check.id}",
-                f"every {check.adapter} check before every {consumer.adapter} check, "
+                f"every {producer} check before every {consumer.adapter} check, "
                 f"because {consumer.descriptor.declaration_order_reason}",
-                f"{check.adapter} check {check.id!r} declared after {consumer.adapter} "
+                f"{producer} check {check.id!r} declared after {consumer.adapter} "
                 f"check {consumer.id!r}",
             )
         if descriptor.declared_after is not None:

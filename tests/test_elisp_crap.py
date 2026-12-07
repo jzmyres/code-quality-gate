@@ -117,11 +117,12 @@ def crap_config(*, threshold: float | None = 6, requires: str = "legacy-tests") 
         threshold_line += 'reasons.threshold = "exercise the configured CRAP cutoff"\n'
     return (config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "crap"]')
             + f'''\n[checks.crap]
-adapter = "elisp_crap"
+adapter = "crap"
 tier = 1
 enforcement = "enforced"
 requires = "{requires}"
 {threshold_line}baseline = "crap.toml"
+[checks.crap.lisp]
 ''')
 
 
@@ -212,7 +213,7 @@ class ElispCrapTests(FixtureCase):
             [report_value(item, "measurement", "cc") for item in report_rows(check, "findings")], [2, 2, 2]
         )
         self.write_config(crap_config(threshold=100) + '''
-[checks.crap.decision_rules]
+[checks.crap.lisp.decision_rules]
 branch = ["if", "when", "unless", "while", "dolist", "dotimes", "cl-dolist", "cl-dotimes",
           "cl-do", "cl-do*", "dolist-with-progress-reporter", "ignore-errors", "bound-and-true-p", "identity"]
 ''')
@@ -237,7 +238,7 @@ branch = ["if", "when", "unless", "while", "dolist", "dotimes", "cl-dolist", "cl
                       " (custom-loop custom-key when))\n")
         self.add_file("tests/suite.el", simple_suite())
         self.write_config(crap_config(threshold=10000) + '''
-[checks.crap.decision_rules]
+[checks.crap.lisp.decision_rules]
 branch = ["identity"]
 operands = ["list"]
 cond = ["progn"]
@@ -258,7 +259,7 @@ catch_all = ["otherwise"]
                       " (cond (x 1) (t 0)) (pcase x (_ 0)))\n")
         self.add_file("tests/suite.el", simple_suite())
         self.write_config(crap_config(threshold=100) + '''
-[checks.crap.decision_rules]
+[checks.crap.lisp.decision_rules]
 branch = []
 loop_clauses = []
 catch_all = []
@@ -270,13 +271,13 @@ catch_all = []
     def test_duplicate_rule_names_report_the_key_and_first_duplicate_index(self) -> None:
         for family in ("branch", "loop_clauses", "catch_all"):
             with self.subTest(family=family):
-                self.write_config(crap_config() + '\n[checks.crap.decision_rules]\n'
+                self.write_config(crap_config() + '\n[checks.crap.lisp.decision_rules]\n'
                                   f'{family} = ["custom", "other", "custom", "other"]\n')
                 result, document = self.run_json()
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
                 self.assertIn(
-                    f"{self.repo / 'quality-gate.toml'}: checks.crap.decision_rules.{family}[2]: "
+                    f"{self.repo / 'quality-gate.toml'}: checks.crap.lisp.decision_rules.{family}[2]: "
                     "expected a unique symbol name, got 'custom'",
                     result.stderr,
                 )
@@ -457,7 +458,9 @@ checks = ["crap"]
         result, document = self.run_json()
         check = self.check_by_id(document, "crap")
         self.assertIn("no files selected", result.stderr)
-        self.assertIn("zero inputs is not a pass", report_text(check, "reason"))
+        reason = report_text(check, "reason")
+        self.assertIn("lisp:", reason)
+        self.assertIn("zero inputs is not a pass", reason)
         self.assertEqual((result.returncode, check["outcome"]), (1, "fail"), output(result))
         self.add_file("tests/suite.el", simple_suite("(should nil)"))
         result, _document, check = self.run_crap()

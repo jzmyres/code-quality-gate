@@ -9,7 +9,7 @@ from . import languages
 from .adapter_core import ADAPTERS, ProfileRule, adapter_for, detected_languages
 from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
-from .policy import CheckDef, Config, ConfigError, suite_language
+from .policy import CheckDef, Config, ConfigError, crap_language, suite_language
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -116,7 +116,8 @@ def _configured_coverage(config: Config) -> dict[str, dict[str | None, set[str]]
     for check in config.checks.values():
         selections = adapters.setdefault(check.adapter, {})
         if check.enforcement == "enforced":
-            selections.setdefault(suite_language(check), set()).update(selection_classes(config, check))
+            language = suite_language(check) or crap_language(check)
+            selections.setdefault(language, set()).update(selection_classes(config, check))
     return adapters
 
 

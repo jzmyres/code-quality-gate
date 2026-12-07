@@ -48,7 +48,7 @@ class Sample(unittest.TestCase):
         runner, rules = runner.split("\n[[rule]]", 1)
         python = "[checks.tests.python]\n" + runner
         lisp = '[checks.tests.lisp]\nsuite = "tests/suite.el"\n'
-        for tables in ("", python + lisp, "[checks.tests.bash]\n", 'python = "unittest"\n'):
+        for tables in ("", python + lisp, "[checks.tests.bash]\n"):
             with self.subTest(tables=tables):
                 self.write_config(f"{header}\n{tables}\n[[rule]]{rules}")
                 with self.assertRaisesRegex(
@@ -57,18 +57,34 @@ class Sample(unittest.TestCase):
                 ):
                     adapters.load_config(self.repo)
 
+    def test_tests_check_reports_unknown_scalar_keys(self) -> None:
+        """Report an unknown check-level scalar before choosing the runner table."""
+        config = tests_config()
+        heading = "[checks.tests.python]\n"
+        header, runner = config.split(heading, 1)
+        _, rules = runner.split("\n[[rule]]", 1)
+        for key, invalid in (
+            ("thresold", config.replace(heading, f"thresold = 7\n{heading}")),
+            ("python", f'{header}python = "unittest"\n\n[[rule]]{rules}'),
+        ):
+            with self.subTest(key=key):
+                self.write_config(invalid)
+                with self.assertRaisesRegex(policy.ConfigError, rf"checks\.tests\.{key}: unknown key"):
+                    adapters.load_config(self.repo)
+
     def test_coverage_requirement_names_the_missing_evidence(self) -> None:
         """Refuse a suite that cannot provide the requested coverage language."""
         self.add_file("src/core.el", MODULE)
         self.add_file("tests/suite.el", SUITE)
-        for adapter, language in (("python_crap", "python"), ("shell_crap", "bash")):
-            with self.subTest(adapter=adapter):
+        for language in ("python", "bash"):
+            with self.subTest(language=language):
                 self.write_config(elisp_config() + f"""
 [checks.crap]
-adapter = "{adapter}"
+adapter = "crap"
 tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"
+[checks.crap.{language}]
 """)
                 with self.assertRaisesRegex(
                     policy.ConfigError,

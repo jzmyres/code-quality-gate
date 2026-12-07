@@ -46,7 +46,7 @@ principle = "Keep one current contract and remove obsolete compatibility paths."
 fixes = ["Delete the obsolete path and update callers to the current contract.", "For a necessary default, state the real reason it exists and enforce its contract."]
 refused = ["Keeping old behavior through a fallback, shim, alias or migration.", "Using compatibility as the rationale for a default."]
 
-[adapters.elisp_crap]
+[adapters.crap]
 principle = "Reduce decision complexity through cohesive design and cover real behavior."
 fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
 refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
@@ -101,11 +101,6 @@ principle = "Tracked files must work independently of anyone's home directory or
 fixes = ["Delete machine-specific paths and unused path settings.", "Resolve repository inputs relative to a known root or the owning file.", "Accept a caller-specific location as an explicit input when needed."]
 refused = ["Substituting a different user's or machine's absolute path.", "Obscuring a hard-coded location with string construction."]
 
-[adapters.python_crap]
-principle = "Reduce decision complexity through cohesive design and cover real behavior."
-fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
-refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
-
 [adapters.secrets]
 principle = "Keep credentials out of tracked content and establish provenance for public values that resemble secrets."
 fixes = ["Remove the credential from tracked content and revoke or rotate it if exposed.", "Supply required credentials through a dedicated secret store or runtime interface.", "For a public digest, prove its provenance from its payload or its trusted writer."]
@@ -115,11 +110,6 @@ refused = ["Encoding, splitting or renaming a credential to conceal it.", "Exemp
 principle = "Improve the shape of a change by removing duplication and giving each abstraction a real purpose."
 fixes = ["Delete unused definitions and redundant forwarding functions.", "Replace cloned behavior with one cohesive implementation.", "Shorten single-caller chains and keep a helper only when it owns a clear responsibility."]
 refused = ["Shattering a duplicate into smaller clones.", "Moving lines into untested single-use helpers to qualify on complexity."]
-
-[adapters.shell_crap]
-principle = "Reduce decision complexity through cohesive design and cover real behavior."
-fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
-refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
 
 [adapters.source_chars]
 principle = "Keep source text readable and use visible, deliberate representations of special characters."

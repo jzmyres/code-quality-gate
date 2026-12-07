@@ -433,7 +433,7 @@ class ResultTests(FixtureCase):
             f"tests_pattern = {pattern}\n"
         )
         crap = (
-            "\n[checks.crap]\nadapter = \"python_crap\"\ntier = 1\n"
+            "\n[checks.crap]\nadapter = \"crap\"\npython = {}\ntier = 1\n"
             "enforcement = \"enforced\"\nrequires = \"tests\"\n"
             'baseline = "crap.toml"\n'
         )
@@ -441,7 +441,7 @@ class ResultTests(FixtureCase):
             "command": BASE_CONFIG,
             "clones": with_clones(),
             "tests": BASE_CONFIG + tests,
-            "python_crap": BASE_CONFIG + tests + crap,
+            "crap": BASE_CONFIG + tests + crap,
         }
 
     def test_malformed_tool_lock_is_one_json_error_for_every_adapter(self) -> None:

@@ -83,7 +83,8 @@ run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = '^Ran (\d+) tests? in'
 
 [checks.crap]
-adapter = "python_crap"
+adapter = "crap"
+python = {}
 tier = 1
 enforcement = "enforced"
 requires = "tests"
@@ -220,7 +221,7 @@ class Sample(unittest.TestCase):
         self.git("merge", "--no-ff", "--no-edit", "move")
         row = {"path": path, "subject": f"{path}:visit", "start_line": 11, "end_line": 12}
         results = [stub_check_result(
-            fixture_check(adapter="python_crap"), 60, measurement={"function_measurements": [row]},
+            fixture_check(adapter="crap"), 60, measurement={"function_measurements": [row]},
             coverage_scored_functions=True,
         )]
         evidence = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout

@@ -44,7 +44,8 @@ run = ["{python}", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
 
 [checks.crap]
-adapter = "python_crap"
+adapter = "crap"
+python = {}
 tier = 1
 enforcement = "enforced"
 requires = "tests"
@@ -634,7 +635,7 @@ allowed_dependencies = []
     def test_python_crap_requires_a_known_check(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "python_crap"\ntier = 1\n'
+            + '\n[checks.crap]\nadapter = "crap"\npython = {}\ntier = 1\n'
             'enforcement = "enforced"\nrequires = "missing"\n'
             'baseline = "crap.toml"\n',
             "checks.crap.requires",
@@ -644,7 +645,7 @@ allowed_dependencies = []
     def test_python_crap_requires_a_python_tests_check(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "python_crap"\ntier = 1\n'
+            + '\n[checks.crap]\nadapter = "crap"\npython = {}\ntier = 1\n'
             'enforcement = "enforced"\nrequires = "smoke"\n'
             'baseline = "crap.toml"\n',
             "checks.crap.requires",
@@ -654,7 +655,7 @@ allowed_dependencies = []
     def test_python_crap_requires_an_earlier_check(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "python_crap"\ntier = 1\n'
+            + '\n[checks.crap]\nadapter = "crap"\npython = {}\ntier = 1\n'
             'enforcement = "enforced"\nrequires = "tests"\n'
             'baseline = "crap.toml"\n'
             '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
@@ -677,7 +678,7 @@ allowed_dependencies = []
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest"]\n'
                     'tests_pattern = "Ran (\\\\d+) tests"\n'
-                    '\n[checks.crap]\nadapter = "python_crap"\n'
+                    '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
                     'tier = 1\nenforcement = "enforced"\n'
                     'requires = "tests"\nbaseline = "crap.toml"\n'
                     f"threshold = {value}\n",
@@ -839,9 +840,9 @@ allowed_dependencies = []
         self.assertIs(policy._identity(value), value)
 
     def test_elisp_decision_rules_refuse_invalid_entries(self) -> None:
-        prefix = (BASE_CONFIG + '\n[checks.crap]\nadapter = "elisp_crap"\n'
+        prefix = (BASE_CONFIG + '\n[checks.crap]\nadapter = "crap"\n'
                   'tier = 1\nenforcement = "enforced"\nrequires = "smoke"\n'
-                  'baseline = "crap.toml"\n')
+                  'baseline = "crap.toml"\n[checks.crap.lisp]\n')
         cases = (
             ('decision_rules = "bad-table"', "decision_rules", "bad-table"),
             ('decision_rules = { mystery = ["x"] }', "decision_rules.mystery", "mystery"),
@@ -855,7 +856,7 @@ allowed_dependencies = []
         )
         for rules, key, entry in cases:
             with self.subTest(rules=rules):
-                self.config_error(prefix + rules + "\n", f"checks.crap.{key}", entry)
+                self.config_error(prefix + rules + "\n", f"checks.crap.lisp.{key}", entry)
 
     def test_baseline_check_header_must_match_the_policy(self) -> None:
         self.write_config(

@@ -17,6 +17,7 @@ from . import (
     command,
     comments,
     compat_shims,
+    crap,
     elisp_batch,
     elisp_crap,
     elisp_lang,
@@ -253,7 +254,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
     languages.LISP: languages.Language(
         elisp_lang.measure_comments,
         elisp_lang.measure_edges,
-        elisp_crap.measure_records,
+        elisp_crap.DRIVER,
         elisp_tests.ert_records,
         elisp_lang.measure_swallowed_errors,
         elisp_lang.measure_compat_shims,
@@ -289,7 +290,15 @@ LANGUAGE_DRIVERS = MappingProxyType({
     languages.BASH: languages.Language(
         shell_lang.measure_comments,
         shell_lang.measure_edges,
-        partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
+        languages.CrapDriver(
+            requires_suite_coverage=languages.BASH,
+            metric_version="shell-xtrace/1",
+            measure=partial(
+                shell_crap.run_shell_crap,
+                measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
+            ),
+            subject_path_rule=policy.SubjectPathRule.EXISTING_FILE_PREFIX,
+        ),
         None,
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
@@ -307,7 +316,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
     languages.PYTHON: languages.Language(
         comments.measure_python,
         python_lang.measure_edges,
-        python_crap.measure_records,
+        python_crap.DRIVER,
         python_tests.result_report,
         python_lang.measure_swallowed_errors,
         python_lang.measure_compat_shims,
@@ -358,10 +367,14 @@ def language_drivers() -> Mapping[str, languages.Language]:
 
 
 def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:
-    """Resolve a runnable adapter with the configured suite runner's capabilities."""
+    """Resolve a runnable adapter with the configured language driver's capabilities."""
     descriptor = adapter_for(check.adapter)
     if descriptor is None or descriptor.run is None:
         raise GateError(f"unsupported adapter {check.adapter!r}")
+    if (language := policy.crap_language(check)) is not None:
+        coverage = language_drivers()[language].crap
+        assert coverage is not None
+        return crap.with_driver(descriptor, coverage, language=language)
     suite = test_results.suite_driver(language_drivers(), policy.suite_language(check))
     if suite is not None:
         return replace(
@@ -438,13 +451,11 @@ for _descriptor in (
     api_shape.ADAPTER,
     lint.ADAPTER,
     type_check.ADAPTER,
-    python_crap.ADAPTER,
+    crap.bind(_DRIVER_REGISTRY),
     shape.ADAPTER,
     test_only.ADAPTER,
     mutation.ADAPTER,
     variant_dispatch.ADAPTER,
-    elisp_crap.ADAPTER,
-    shell_crap.ADAPTER,
     verification.ADAPTER,
     module_graph.ADAPTER,
     module_depth.ADAPTER,
@@ -474,8 +485,8 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     check = context.check
     if context.config.checks_module_contracts(check.id):
         return None
-    descriptor = adapter_for(check.adapter)
-    if descriptor is None or not _selection_can_skip_adapter(context, descriptor):
+    descriptor = check.descriptor
+    if not isinstance(descriptor, AdapterDescriptor) or not _selection_can_skip_adapter(context, descriptor):
         return None
     selected, names = select_files(context.config, check, context.inventory_files, context.classes)
     if selected or set(names).difference(context.config.classes):

@@ -2,10 +2,26 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from support import PYTHON_COMMON_RULE_LINES
 
+if TYPE_CHECKING:
+    from quality_gate.adapter_core import AdapterDescriptor
+
 __all__ = ()
+
+
+def crap_descriptor(language: str) -> AdapterDescriptor:
+    """Resolve a CRAP descriptor for tests of its language-specific capabilities."""
+    from quality_gate.adapters import ADAPTERS, AdapterDescriptor
+
+    parse = ADAPTERS["crap"].parse
+    assert parse is not None
+    parts = parse({"requires": "tests", language: {}}, Path("."), Path("policy.toml"), "checks.crap")
+    assert isinstance(parts.descriptor, AdapterDescriptor)
+    return parts.descriptor
 
 
 def crap_config(
@@ -51,7 +67,7 @@ def crap_config(
         f"tests_pattern = {json.dumps(tests_pattern)}",
         "",
         "[checks.crap]",
-        'adapter = "python_crap"',
+        'adapter = "crap"',
         "tier = 1",
         'enforcement = "enforced"',
         'requires = "tests"',
@@ -63,6 +79,8 @@ def crap_config(
             lines.append('reasons.threshold = "exercise the configured CRAP cutoff"')
     lines.extend(
         [
+            "",
+            "[checks.crap.python]",
             "",
             "[[rule]]",
             'pattern = "tests/*.py"',

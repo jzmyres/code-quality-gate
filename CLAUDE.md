@@ -5,7 +5,7 @@ quality and maintainable. Consuming repositories pin it as a git submodule and d
 configuration (`quality-gate.toml`); this repository gates itself with the same tool. The
 implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, `files`, `tools`, `runner`,
 `ratchet`, `clones`, `source_chars`, `output_patterns`,
-`suites` (the `tests` check), `python_tests` (Python runner), `python_crap`, `shape`, `mutation`, `variant_dispatch`, `elisp_tests` (Lisp runner), `elisp_crap`, `elisp_lint`, `elisp/qg-elisp-child.el`,
+`suites` (the `tests` check), `python_tests` (Python runner), `crap` (the shared CRAP check), `python_crap`, `elisp_crap` and `shell_crap` (language evidence), `shape`, `mutation`, `variant_dispatch`, `elisp_tests` (Lisp runner), `elisp_lint`, `elisp/qg-elisp-child.el`,
 `elisp/qg-elisp-complexity.el`, `elisp/qg-elisp-lint.el`, `verification`, `covrun`,
 `coverage_tool`, `checks`, `gate_result`,
 `trust`, `cli`);
@@ -57,7 +57,7 @@ that owns the concern; tests execute the real command on disposable fixture repo
 * Simplest implementation that fully meets the current requirements; no speculative configuration,
   plugin layers or indirection. Grow in layers on top of a version that works end to end.
 * Compose maintained tools where they fit (pinned and checksum-verified in `tools.lock.toml`); build
-  only what no tool provides (inventory, hygiene, reasoned ratchets, CRAP adapters).
+  only what no tool provides (inventory, hygiene, reasoned ratchets, CRAP).
 * A gate must be able to fail: every check gates on a measured quantity, and every failure mode has a
   test that makes it fail. A missing input is an error, never a skipped check or a plausible default.
 * Tests execute the real command on disposable fixture repositories; no network, no real home.

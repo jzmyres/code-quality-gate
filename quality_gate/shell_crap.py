@@ -9,19 +9,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
-from . import crap, policy, shell_syntax
+from . import crap, shell_syntax
 from .adapter_core import (
     Measurement,
     AdapterContext,
-    AdapterDescriptor,
-    ProfileRule,
     adapter_selection,
-    deferred_measurement,
 )
 from .files import bounded_shebang
 from .gate_result import (
     measurement_payload,
-    MAP_CRAP_FIELDS,
     CheckResult,
     CrapRecord,
     RatchetEvidence,
@@ -30,19 +26,13 @@ from .gate_result import (
     ratchet_result,
     tail_diagnostics,
 )
-from .languages import ShellCrapSpec
-from .policy import GateError, ParsedSpec, RawTable, SubjectPathRule
+from .languages import CrapSpec
+from .policy import GateError
 from .runner import mark_step
 
-_METRIC = crap.CrapMetric(spec_type=ShellCrapSpec, version="shell-xtrace/1")
 _TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-9][0-9]*)\t")
 
-type CrapDriver = Callable[[str, bytes, set[int]], list[Measurement]]
-
-
-def _parse_spec(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
-    """Validate the prerequisite, score threshold and optional baseline."""
-    return crap.crap_spec(raw, root, path, full_key, metric=_METRIC)
+type ShellMeasurement = Callable[[str, bytes, set[int]], list[Measurement]]
 
 
 def _trace_path(start: bytes, cwd: bytes, command: bytes, source: bytes) -> Path:
@@ -80,7 +70,7 @@ def _unmeasured(content: bytes) -> str:
 
 
 def _measure(
-    context: AdapterContext, selected: list[str], requires: str, driver: CrapDriver,
+    context: AdapterContext, selected: list[str], requires: str, driver: ShellMeasurement,
 ) -> _Measurements:
     mark_step("Bash trace attribution")
     trace = context.evidence_dir.parent / requires / shell_syntax.TRACE_LOG
@@ -138,11 +128,10 @@ def _finish(
     ))
 
 
-def _run_shell_crap(context: AdapterContext) -> CheckResult:
+def run_shell_crap(context: AdapterContext, *, measure: ShellMeasurement) -> CheckResult:
     """Validate the test evidence and score only selected files with Bash traces."""
-    measure: CrapDriver = deferred_measurement(context.language_drivers, "crap", "bash")
     spec, start, selected, _names = adapter_selection(context)
-    assert isinstance(spec, ShellCrapSpec)
+    assert isinstance(spec, CrapSpec)
     if failure := crap.instrumentation_failure(context, start, selected, spec.requires):
         return failure
     required = context.prior.get(spec.requires)
@@ -153,26 +142,3 @@ def _run_shell_crap(context: AdapterContext) -> CheckResult:
     except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     return _finish(context, start, selected, measured)
-
-
-
-ADAPTER = AdapterDescriptor(
-    "shell_crap",
-    ("requires", "threshold", "baseline"),
-    _parse_spec,
-    _run_shell_crap,
-    location_coverage="complete",
-    display=crap.display,
-    requires_adapter="tests",
-    requires_suite_coverage="bash",
-    runs_suite=True,
-    measures="tree",
-    profile_rule=ProfileRule(
-        6, "crap", "bash", required=True, coverage_priority=19,
-        threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
-    ),
-    layer=policy.DETAIL_LAYER,
-    map_fields=MAP_CRAP_FIELDS,
-    subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
-    reports_function_measurements=True,
-)

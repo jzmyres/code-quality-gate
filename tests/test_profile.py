@@ -214,7 +214,8 @@ enforcement = "enforced"
 test_classes = ["python"]
 
 [checks.crap]
-adapter = "python_crap"
+adapter = "crap"
+python = {}
 tier = 1
 enforcement = "enforced"
 requires = "tests"
@@ -222,7 +223,8 @@ threshold = 6
 reasons.threshold = "exercise CRAP at the standard threshold"
 
 [checks.shell-crap]
-adapter = "shell_crap"
+adapter = "crap"
+bash = {}
 tier = 1
 enforcement = "enforced"
 requires = "tests"
@@ -287,7 +289,7 @@ class ProfileTests(FixtureCase):
             'enforcement = "enforced"\nrequires = "tests"\nthreshold',
             'enforcement = "advisory"\nrequires = "tests"\nthreshold',
         ))
-        with self.assertRaisesRegex(ConfigError, r"python_crap.*python.*1 file"):
+        with self.assertRaisesRegex(ConfigError, r"enforced crap.*python.*1 file"):
             load_config(self.repo)
 
     def test_advisory_variant_dispatch_satisfies_profile_without_evidence(self) -> None:
@@ -390,9 +392,11 @@ run = ["missing-command", "{files}"]
         drivers = adapters.language_drivers()
         self.assertTrue(adapters.ADAPTERS["lint"].profile_rule.supports(languages.PYTHON, drivers))
         self.assertFalse(adapters.ADAPTERS["lint"].profile_rule.supports(languages.BASH, drivers))
-        self.assertFalse(adapters.ADAPTERS["python_crap"].profile_rule.supports(languages.LISP, drivers))
-        self.assertTrue(adapters.ADAPTERS["shell_crap"].profile_rule.supports(languages.BASH, drivers))
-        self.assertFalse(adapters.ADAPTERS["shell_crap"].profile_rule.supports(languages.PYTHON, drivers))
+        crap = adapters.ADAPTERS["crap"].profile_rule
+        for language in (languages.BASH, languages.LISP, languages.PYTHON):
+            with self.subTest(language=language):
+                self.assertTrue(crap.supports(language, drivers))
+        self.assertFalse(crap.supports(languages.TOML, drivers))
         fails_first = adapters.ADAPTERS["fails_first"].profile_rule
         self.assertTrue(fails_first.supports(languages.PYTHON, drivers))
         self.assertTrue(fails_first.supports(languages.LISP, drivers))

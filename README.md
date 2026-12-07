@@ -26,13 +26,14 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
   the adapter's raw outcome and policy satisfaction, and carries diagnostics, obligations and prune
   reporting; `--policy-from` adds a `trust` object and result schema 4.
 
-Tier 1 includes test runs and per-function CRAP scores.
+Tier 1 includes test runs and per-function CRAP scores. Each [CRAP check](docs/checks/crap.md)
+uses `adapter = "crap"` and names one language sub-table.
 
-| Language | CRAP adapter | Coverage evidence |
+| Language | CRAP sub-table | Coverage evidence |
 | --- | --- | --- |
-| Python | `python_crap` | Measured with coverage.py during the Python suite |
-| Emacs Lisp | `elisp_crap` | Measured with Edebug during the ERT suite |
-| Shell | `shell_crap` | Measured with Bash xtrace during the required test suite |
+| Python | `[checks.<id>.python]` | Measured with coverage.py during the Python suite |
+| Emacs Lisp | `[checks.<id>.lisp]` | Measured with Edebug during the ERT suite |
+| Shell | `[checks.<id>.bash]` | Measured with Bash xtrace during the required test suite |
 
 The archived implementation can be inspected with
 `git show archive/result-reuse-2026-10-30:PATH`, or by checking out that tag.
@@ -78,8 +79,8 @@ in how each one invokes the gate.
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
 | This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
-| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
-| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
+| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
+| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
 ### Standard profile and consumer migration
 
@@ -189,7 +190,7 @@ includes `tests`.
 The registry is the only list of supported adapters. A test adapter reports how many tests ran and
 were skipped, and its outcome. A metric adapter returns findings. Verification's
 test prerequisite is every earlier check with `tests` evidence: `tests`,
-and `command` checks with `tests_pattern`; a policy lists every `python_crap` check before its
+and `command` checks with `tests_pattern`; a policy lists every Python `crap` check before its
 `verification` check, and checks run in policy order.
 
 Independent checks can run concurrently in forked workers. Adjacent `module_graph` checks
@@ -707,7 +708,7 @@ Each selected advisory check also reports its findings. For
 each selected check it runs the check and every check it requires, with each prerequisite before
 the check that needs it, using the same policy order and producer selection as `check`: every
 earlier test producer verification needs (all of them when `requires` is omitted), with every
-`python_crap` check listed before verification. The checks run in the repository itself, as with `check`,
+Python `crap` check listed before verification. The checks run in the repository itself, as with `check`,
 and may write what `check` writes.
 The worklist no longer runs its checks in a temporary copy.
 
@@ -751,7 +752,7 @@ A read, parse or staging failure reports the affected input and exits 2 with no 
 
 ### Locations
 
-The `python_crap`, `mutation`, `variant_dispatch`, `elisp_crap` and `clones` adapters provide
+The `crap`, `mutation`, `variant_dispatch` and `clones` adapters provide
 complete locations: respectively the entire function range (including Python decorators), the mutated
 function's range, every owner range of a vocabulary and a trial reader's caller, and both ranges of
 every clone in a fingerprint group.
@@ -1121,7 +1122,7 @@ and the allowed keys. The complete shape is:
     reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
     [checks.crap]
-    adapter = "python_crap"
+    adapter = "crap"
     tier = 1
     enforcement = "enforced"
     requires = "tests"                    # an earlier tests check with a Python runner id
@@ -1129,13 +1130,15 @@ and the allowed keys. The complete shape is:
     reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
     baseline = "quality-gate-crap.toml"   # optional; must name an existing file
 
+    [checks.crap.python]
+
     [checks.shape]
     adapter = "shape"
     tier = 1
     enforcement = "enforced"
     scope = "changed"                     # optional; changed or tree
     base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a python_crap or elisp_crap check
+    crap_check = "crap"                   # required; the id of a Python or Lisp CRAP check
     max_chain = 6                         # optional; this is the default
     reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
     clone_min_tokens = 30                 # optional; 20-49; this is the default
@@ -1240,38 +1243,34 @@ Notes:
 * The Python runner needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
   with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets), and standalone `{workers}` expands to the gate's worker count.
   Test-cost confirmation can re-run a single pytest node ID with the suite's configured xdist options.
-  `coverage = "line"` (the default) or `coverage = "branch"` chooses what the dependent `python_crap`
+  `coverage = "line"` (the default) or `coverage = "branch"` chooses what the dependent Python `crap`
   check scores; any other value is a configuration error. Line mode runs coverage's sysmon core;
   branch mode runs its C tracer and also measures branches. Branch mode refuses two cases: coverage
   fails the suite when it cannot import its C tracer, and the CRAP check fails when the combined
   data has no arcs. The tests and CRAP measurements report `coverage_mode`. See
-  [Python CRAP](docs/checks/python_crap.md) for the formula.
+  [CRAP scoring](docs/checks/crap.md#scoring) for the formula.
   Pytest's base temporary directory is `pytest-basetemp` in the check's data directory, and a `--basetemp` given before the first `--` in `run` is kept unchanged.
   Coverage includes local pytest-xdist workers: each worker measures itself with the pinned coverage
   package and saves `.coverage.WORKER_ID` in the data directory. A worker that finds another
   `coverage` package already imported or a coverage session already active refuses to start, and a
   worker that ran tests without saving its dataset fails the check. `--tx` values other than `popen`
   or `N*popen`, and any `--px`, are usage errors.
-* A `python_crap` check needs `requires`, naming one `tests` check with a Python runner declared earlier in the
-  policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
-  entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that
-  list it.
+* A `crap` check names exactly one language sub-table: `python`, `lisp` or `bash`.
+  At check level, `requires` names an earlier `tests` check, `threshold` is finite and defaults
+  to 6, and an optional `baseline` names an existing file. A check takes its files from the classes
+  that list it.
 * The Lisp runner needs a repository-relative `suite` file. The `load_path` and
   `budget_seconds` settings are optional. Its measured files come from the classes that list it.
 * `lint` selects files from the classes that list it. It accepts `baseline`, `budget_seconds`,
   and the Emacs Lisp setting `load_path`.
-* An `elisp_crap` check needs `requires`, naming an earlier `tests` check with a Lisp runner, and may name a
-  `baseline` path, which must exist; without one it accepts no baseline entries. Its `threshold`
-  defaults to 6 and must be finite. Every selected file's class must list both checks.
-  Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
-* A `shell_crap` check needs `requires`, naming an earlier `tests` check with a Python runner. Every selected
-  file's class must list both checks. Its finite `threshold` defaults to 6, and an optional
-  `baseline` names an existing file.
+* Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner, and
+  its `lisp` sub-table may set `decision_rules`. For Lisp and Bash, every selected file's class
+  must also list the required test check.
 * A `shape` check takes no `baseline` key: every finding is enforced. It requires `base`
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
   0.95). Its files come from the classes that list it, minus test files, and CPF's limit is the
-  `threshold` of the `python_crap` or `elisp_crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
+  `threshold` of the Python or Lisp `crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
   judged commit and its source.
 * A `mutation` check enforces every finding and accepts no `baseline` key. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
@@ -1287,16 +1286,16 @@ Notes:
   measures executed tests (a `min` floor) and skipped tests from those results, and inline `# noqa`
   comments and file-wide lint suppressions for the selected Python files, without running the tests
   again. The `no-cover` count is the lines CRAP's coverage excluded in the measured functions of the
-  policy's `python_crap` checks: one `exclusions:FILE:no-cover` subject per file, with each distinct
+  policy's Python `crap` checks: one `exclusions:FILE:no-cover` subject per file, with each distinct
   excluded line counted once even when several CRAP checks measure the file. It comes from the
   `excluded_lines` those checks reported, not from matching text and not from verification's file
   selection, so a file a CRAP check measures but verification's classes do not select is counted too.
-  A policy must list every `python_crap` check before every `verification` check: loading one
+  A policy must list every Python `crap` check before every `verification` check: loading one
   that does not is a configuration error naming both checks, because verification counts the
   exclusions of every CRAP check. Checks run in policy order, so a run and `--only verification`
-  run every `python_crap` check before verification. A `python_crap` check
+  run every Python `crap` check before verification. A Python `crap` check
   that ran without a measurement leaves the exclusion count unmeasured: the check is an error
-  naming that check, never 0. With no `python_crap` check there are no `no-cover` subjects. The
+  naming that check, never 0. With no Python `crap` check there are no `no-cover` subjects. The
   noqa and file-wide counts still scan the selected files. A selected file is Python when its name
   ends in `.py`, or when it is a regular file whose shebang interpreter is `python`, `python3` or
   `python3.N` for one or more digits N (as `env` and its options resolve), so an executable Python

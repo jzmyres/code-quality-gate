@@ -21,22 +21,16 @@ def _parse(
     drivers: Mapping[str, SuiteDriver],
 ) -> policy.ParsedSpec:
     """Parse the single language table with the driver for that language."""
-    tables = sorted(raw.keys() - set(policy.COMMON_CHECK_KEYS))
-    match [(table, raw[table]) for table in tables]:
-        case [(language, dict() as fields)] if language in drivers:
-            driver = drivers[language]
-            runner_key = f"{key}.{language}"
-            policy.check_keys(fields, (*driver.keys, "reasons"), path, runner_key)
-            spec = driver.parse(fields, root, path, runner_key)
-            if spec.runner_language != language:
-                raise ValueError(f"{runner_key}: driver returned suite policy for {spec.runner_language}")
-            policy.validate_threshold_reasons(fields, path, runner_key, historical=False)
-            return policy.ParsedSpec(
-                spec, "test-count/1", ("tests",), suite_coverage=driver.instrumented_languages,
-            )
-    allowed = ", ".join(sorted(drivers))
-    raise policy.config_error(
-        path, key, f"exactly one suite runner table ({allowed})", ", ".join(tables) or "none",
+    language, fields = policy.check_language_table(raw, (path, key), languages=drivers, kind="suite runner")
+    driver = drivers[language]
+    runner_key = f"{key}.{language}"
+    policy.check_keys(fields, (*driver.keys, "reasons"), path, runner_key)
+    spec = driver.parse(fields, root, path, runner_key)
+    if spec.runner_language != language:
+        raise ValueError(f"{runner_key}: driver returned suite policy for {spec.runner_language}")
+    policy.validate_threshold_reasons(fields, path, runner_key, historical=False)
+    return policy.ParsedSpec(
+        spec, "test-count/1", ("tests",), suite_coverage=driver.instrumented_languages,
     )
 
 

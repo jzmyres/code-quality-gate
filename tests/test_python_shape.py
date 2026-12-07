@@ -143,7 +143,7 @@ TEST_CHECK = (
 
 CRAP_CHECK = (
     "\n[checks.crap]\n"
-    'adapter = "python_crap"\n'
+    'adapter = "crap"\npython = {}\n'
     "tier = 1\n"
     'enforcement = "enforced"\n'
     'requires = "tests"\n'
@@ -1712,7 +1712,7 @@ class KeyTests(ShapeCase):
             'crap_check = "crap"', 'crap_check = "smoke"'
         ))
         self.assert_config_error(result, "crap_check 'smoke'")
-        self.assertIn("got a command check", output(result))
+        self.assertIn("got command check 'smoke'", output(result))
 
     def test_an_unknown_key_is_a_configuration_error(self) -> None:
         result = self.run_config(extra="max_chain_length = 3\n")
@@ -1952,10 +1952,22 @@ class HelperTests(unittest.TestCase):
         ))
 
     def test_crap_limit_returns_the_named_threshold(self) -> None:
-        config = fixture_config(checks={"crap": fixture_check("crap", "python_crap", threshold=4.5)})
+        from dataclasses import replace
+
+        from support_crap import crap_descriptor
+
+        check = replace(fixture_check("crap", "crap", threshold=4.5), descriptor=crap_descriptor("python"))
+        config = fixture_config(checks={"crap": check})
         self.assertEqual(_crap_limit(config, SHAPE_SPEC), 4.5)
-        with self.assertRaises(policy.GateError):
+        expected = "expected the id of a crap check whose language scores functions (lisp, python)"
+        with self.assertRaises(policy.GateError) as unknown:
             _crap_limit(fixture_config(), SHAPE_SPEC)
+        self.assertIn(f"{expected}, got an unknown check", str(unknown.exception))
+
+        bash = replace(check, descriptor=crap_descriptor("bash"))
+        with self.assertRaises(policy.GateError) as unsupported:
+            _crap_limit(fixture_config(checks={"crap": bash}), SHAPE_SPEC)
+        self.assertIn(f"{expected}, got bash crap check 'crap'", str(unsupported.exception))
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(

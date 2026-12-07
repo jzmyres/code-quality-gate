@@ -9,7 +9,7 @@ Standard profile: required; threshold 0.
   uses every earlier check with that evidence. A reference to a check that
   produces no tests is a configuration error naming its id and adapter;
   for a command it also identifies the missing `tests_pattern`.
-* A policy must list every `python_crap` check before every `verification`
+* A policy must list every Python `crap` check before every `verification`
   check: loading one that does not is a configuration error naming both
   checks, because verification counts the exclusions of every CRAP check.
   Checks run in policy order, so a full run and an `--only` selection run
@@ -19,19 +19,19 @@ The `verification` adapter measures verification loss. For each earlier
 test-producing check it records `tests:CHECK:executed` (direction `min`,
 value `ran - skipped`) and `tests:CHECK:skipped` (direction `max`). Both findings
 carry the original `ran` and `skipped` counts in `measurement`. For each file
-a `python_crap` check measured it records `exclusions:FILE:no-cover`:
+a Python `crap` check measured it records `exclusions:FILE:no-cover`:
 the number of distinct lines CRAP's coverage excluded in that check's measured
 functions, one subject per file even when several CRAP checks measure it. The
 count is read from the `excluded_lines` the checks reported, not from matching
 text and not from verification's file selection, so a file CRAP measures but
 verification's classes do not select is counted. The policy lists every
-`python_crap` check before every `verification` check; loading a policy that
+Python `crap` check before every `verification` check; loading a policy that
 does not is a configuration error naming both checks, because verification
 counts the exclusions of every CRAP check. Checks run in policy order, so a
-full run and `--only verification` run every `python_crap` check before
-verification. A `python_crap` check that ran without a measurement leaves the exclusion count
+full run and `--only verification` run every Python `crap` check before
+verification. A Python `crap` check that ran without a measurement leaves the exclusion count
 unmeasured: the check is an error naming that check, never 0. With no
-`python_crap` check there are no `no-cover` subjects. It also records
+Python `crap` check there are no `no-cover` subjects. It also records
 `exclusions:FILE:noqa` (inline `# noqa` comments) and
 `exclusions:FILE:file-suppression` (file-wide lint suppression
 directives) for each selected Python file; all three exclusion subjects are

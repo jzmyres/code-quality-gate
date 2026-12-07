@@ -20,7 +20,7 @@ from . import test_shards as test_shards
 from .adapter_core import (
     AdapterContext,
     SelectedRun,
-    deferred_measurement,
+    deferred_suite_translation,
 )
 from .coverage_tool import (
     CoverageMode,
@@ -739,7 +739,7 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
 
 def _needs_shell_trace(context: AdapterContext) -> bool:
     return any(
-        isinstance(check.spec, languages.ShellCrapSpec) and check.spec.requires == context.check.id
+        policy.crap_language(check) == languages.BASH and context.check.id in check.required
         for check in context.config.checks.values()
     )
 
@@ -827,8 +827,8 @@ def _suite_translator(
         return partial(_pytest_result_report, only=only)
     if only is not None:
         return partial(result_report, only=only)
-    return deferred_measurement(
-        context.language_drivers, "suite_translation", languages.PYTHON,
+    return deferred_suite_translation(
+        context.language_drivers, languages.PYTHON,
     )
 
 

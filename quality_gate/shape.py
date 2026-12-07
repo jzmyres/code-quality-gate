@@ -852,18 +852,18 @@ def _shape_inputs(
 
 
 def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
+    expected = "expected the id of a crap check whose language scores functions (lisp, python)"
     check = config.checks.get(spec.crap_check)
     if check is None:
         known = ", ".join(config.checks) or "none"
         raise GateError(
-            f"crap_check {spec.crap_check!r}: expected the id of a python_crap or elisp_crap "
-            f"check, got an unknown check; known checks: {known}"
+            f"crap_check {spec.crap_check!r}: {expected}, got an unknown check; known checks: {known}"
         )
     descriptor = check.descriptor
     if descriptor is None or not descriptor.coverage_scored_functions or check.threshold is None:
         raise GateError(
-            f"crap_check {spec.crap_check!r}: expected the id of a python_crap or elisp_crap "
-            f"check, got a {check.adapter} check"
+            f"crap_check {spec.crap_check!r}: {expected}, "
+            f"got {policy.check_adapter_label(check)} check {check.id!r}"
         )
     return check.threshold
 

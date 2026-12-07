@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Final, NotRequired, TypedDict, TypeGuard
 
-from . import adapter_core
-from .adapter_core import AdapterContext
-from .gate_result import CheckResult, check_result
+from . import adapter_core, languages, policy
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
+from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
 from .policy import (
-    AdapterSpec,
     BaselineEntry,
     NumberBounds,
     ParsedSpec,
@@ -37,41 +37,60 @@ BRANCHES: Final = "branches"
 COVERED_BRANCHES: Final = "covered_branches"
 
 
-@dataclass(frozen=True, kw_only=True)
-class CrapMetric[Spec]:
-    """Choose the typed specification constructor and metric version used for a coverage adapter."""
-    spec_type: Callable[[str], Spec]
-    version: str
-
-
-def crap_spec[Spec: AdapterSpec](
-    raw: RawTable,
-    root: Path,
-    path: Path,
-    full_key: str,
-    *,
-    metric: CrapMetric[Spec],
+def _parse(
+    raw: RawTable, root: Path, path: Path, key: str, *,
+    drivers: Mapping[str, languages.CrapDriver],
 ) -> ParsedSpec:
-    """Read the required suite and optional baseline for a language-specific coverage metric."""
-    spec_type = metric.spec_type
-    version = metric.version
-    requires = string(raw, "requires", path, f"{full_key}.requires")
-    baseline = baseline_path(raw, root, path, full_key)
+    language, fields = policy.check_language_table(
+        raw, (path, key), languages=drivers, kind="CRAP language", shared_keys=ADAPTER.keys,
+    )
+    driver = drivers[language]
+    language_key = f"{key}.{language}"
+    policy.check_keys(fields, driver.keys, path, language_key)
+    requires = string(raw, "requires", path, f"{key}.requires")
+    spec = (languages.CrapSpec(requires) if driver.parse is None
+            else driver.parse(fields, path, language_key, requires))
     threshold = policy_number(
         raw,
         "threshold",
         path,
-        f"{full_key}.threshold",
+        f"{key}.threshold",
         bounds=NumberBounds(default=DEFAULT_CRAP_THRESHOLD, minimum=0),
     )
+    version = driver.metric_version
     return ParsedSpec(
-        spec_type(requires),
-        version,
+        spec,
+        version(None) if callable(version) else version,
         ("crap",),
         threshold=threshold,
-        baseline=baseline,
+        baseline=baseline_path(raw, root, path, key),
         requires=requires,
+        descriptor=with_driver(ADAPTER, driver, language=language),
     )
+
+
+def with_driver(
+    descriptor: AdapterDescriptor, driver: languages.CrapDriver, *, language: str,
+) -> AdapterDescriptor:
+    """Resolve the capabilities used to validate or run a particular CRAP check."""
+    version = driver.metric_version
+    return replace(
+        descriptor,
+        profile_rule=replace(descriptor.profile_rule, language=language),
+        requires_suite_coverage=driver.requires_suite_coverage,
+        subject_path_rule=driver.subject_path_rule,
+        coverage_scored_functions=driver.coverage_scored_functions,
+        provides_suite_coverage=driver.provides_suite_coverage,
+        declaration_evidence=driver.declaration_evidence,
+        metric_version=version if callable(version) else None,
+        can_skip_empty_selection=driver.can_skip_empty_selection,
+    )
+
+
+def _run(context: AdapterContext) -> CheckResult:
+    language = policy.crap_language(context.check)
+    driver = languages.driver_lookup(context.language_drivers, "crap", lambda record: record.crap)
+    return driver(language).measure(context)
 
 
 def crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
@@ -210,11 +229,6 @@ def _location(record: adapter_core.Measurement) -> str:
     return start if record.reporting.line_only else f"{start}-{record.end_line}"
 
 
-def measure[Measured, *Arguments](driver: Callable[[*Arguments], Measured], *args: *Arguments) -> Measured:
-    """Get a language's raw complexity and coverage measurements."""
-    return driver(*args)
-
-
 def score(records: list[adapter_core.Measurement]) -> Scores:
     """Convert measurements to findings and report subjects with zero points."""
     findings = []
@@ -242,6 +256,39 @@ def _finding(record: adapter_core.Measurement, location: str) -> Finding:
     )
 
 
-def display(value: float) -> str:
+def _display(value: float) -> str:
     """Format a complexity score using the precision expected in diagnostics and thresholds."""
     return f"{value:.1f}"
+
+
+ADAPTER = AdapterDescriptor(
+    "crap",
+    ("requires", "threshold", "baseline"),
+    None,
+    _run,
+    location_coverage="complete",
+    display=_display,
+    requires_adapter="tests",
+    parser_validates_keys=True,
+    runs_suite=True,
+    measures="tree",
+    profile_rule=ProfileRule(
+        6, "crap", required=True, coverage_priority=6,
+        threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
+    ),
+    layer=policy.DETAIL_LAYER,
+    map_fields=MAP_CRAP_FIELDS,
+    reports_function_measurements=True,
+)
+
+
+def bind(registry: LanguageRegistry) -> AdapterDescriptor:
+    """Bind policy parsing to the available CRAP drivers."""
+    drivers = {
+        name: record.crap for name, record in languages.language_records(registry).items()
+        if record.crap is not None
+    }
+    for language, driver in drivers.items():
+        if driver.requires_suite_coverage != language:
+            raise ValueError(f"{language}: CRAP coverage must use the language named by the driver")
+    return replace(ADAPTER, keys=(*ADAPTER.keys, *drivers), parse=partial(_parse, drivers=drivers))

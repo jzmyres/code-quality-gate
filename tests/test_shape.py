@@ -182,12 +182,14 @@ run = ["{{python}}", "-m", "unittest"]
 tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.fixture-crap]
-adapter = "python_crap"
+adapter = "crap"
 tier = 1
 enforcement = "enforced"
 requires = "fixture-tests"
 threshold = 6
 reasons.threshold = "exercise CRAP at the standard threshold"
+
+[checks.fixture-crap.python]
 
 [checks.shape]
 adapter = "{adapter}"

@@ -61,7 +61,7 @@ class ChangeCostReportingTests(unittest.TestCase):
 class RepoMapProjectionTests(unittest.TestCase):
     def test_worklist_churn_records_each_rankable_path_once(self) -> None:
         check = policy.CheckDef(
-            id="detail", adapter="python_crap", tier=1, enforcement="enforced",
+            id="detail", adapter="crap", tier=1, enforcement="enforced",
             metric_version="fixture/1", evidence=(), spec=None, threshold=2, baseline=None,
         )
         result = gate_result.check_result(check, None, "fail", findings=[
@@ -182,7 +182,7 @@ class RepoMapHistoryTests(unittest.TestCase):
         check = {"execution": "completed", "outcome": "pass", "satisfied": True,
                  "reason": None, "findings": []}
         document["checks"] = [{
-            **check, "id": "complexity", "adapter": "python_crap",
+            **check, "id": "complexity", "adapter": "crap",
             "measurement": {"function_measurements": [{
                 "path": "a.py", "subject": "a.py:f", "start_line": 1, "end_line": 3,
                 "value": 2, "measurement": {"cc": 2, "coverage": 1},

@@ -282,7 +282,7 @@ class SurveyTests(FixtureCase):
         gate_result._attach_function_measurements(
             nodes,
             {
-                "id": "crap", "adapter": "python_crap", "execution": "completed", "outcome": "pass",
+                "id": "crap", "adapter": "crap", "execution": "completed", "outcome": "pass",
                 "satisfied": True, "reason": None, "findings": [],
                 "measurement": {"function_measurements": [{
                     "path": "a.py", "subject": "a.py:public", "start_line": 1, "end_line": 2,
