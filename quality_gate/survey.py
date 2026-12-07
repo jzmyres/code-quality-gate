@@ -151,15 +151,22 @@ def _survey_scratch(root: Path) -> Iterator[None]:
                 os.environ["TMPDIR"] = previous
 
 
-def _survey_document(root: Path, config: policy.Config, classes: InventoryClasses) -> gate_result.RunDocument:
+def _survey_document(
+    root: Path, progress: checks.CheckProgress,
+) -> tuple[gate_result.RunDocument, InventoryClasses]:
+    progress.start(policy.INVENTORY)
+    config, classes = _survey_inventory(root)
+    inventory = _inventory_result(root, classes)
+    progress.done(inventory)
     catalog = load_guidance(ADAPTERS)
     graph, = checks.run_policy_checks(
         workspace=checks.CheckInventory(
             root=root, config=config, files=list(classes), classes=classes, inventory_code=0,
         ),
         selection=checks.CheckSelectionPlan(base_override=DiffBaseOverride()),
+        progress=progress,
     )
-    results = [_inventory_result(root, classes), graph]
+    results = [inventory, graph]
     decision = gate_result.decision(results, [])
     document = gate_result.run_document(root, config.policy_sha256)
     document.update(gate_result.RunDocument(
@@ -169,20 +176,27 @@ def _survey_document(root: Path, config: policy.Config, classes: InventoryClasse
     ))
     gate_result.add_scope(document, CheckScope("full"))
     document["history"] = measure_history(root, config.history, document["revision"], results)
-    return document
+    return document, classes
 
 
-def command_survey(root: Path, map_path: str) -> int:
+def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
     """Measure the derived module graph and write a survey snapshot."""
-    with _survey_scratch(root):
-        config, classes = _survey_inventory(root)
-        document = _survey_document(root, config, classes)
-        definitions = {
-            path: public_definition_names(root, path, classes[path]) for path in sorted(classes.code_paths)
-        }
-        projection = gate_result.project_repository_map(
-            json.dumps(document, allow_nan=False), checks.DECISION_MESSAGES,
-            adapters=ADAPTERS, survey_definitions=definitions,
-        )
-    gate_result.write_repository_map(map_path, projection)
+    events = checks.CheckProgress(enabled=progress)
+    events.plan([policy.INVENTORY, _GRAPH])
+    try:
+        with _survey_scratch(root):
+            document, classes = _survey_document(root, events)
+            definitions = {
+                path: public_definition_names(root, path, classes[path])
+                for path in sorted(classes.code_paths)
+            }
+            projection = gate_result.project_repository_map(
+                json.dumps(document, allow_nan=False), checks.DECISION_MESSAGES,
+                adapters=ADAPTERS, survey_definitions=definitions,
+            )
+        gate_result.write_repository_map(map_path, projection)
+    except policy.GateError:
+        events.end(gate_result.ERROR)
+        raise
+    events.end(document["decision"])
     return 0

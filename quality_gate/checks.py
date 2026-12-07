@@ -711,7 +711,7 @@ _StreamName = Literal["stdout", "stderr"]
 _OutputCall = tuple[_StreamName, bool, str | bytes | None]
 
 
-class _CheckProgress:
+class CheckProgress:
     """Write and time progress events from the parent process."""
 
     def __init__(self, *, enabled: bool) -> None:
@@ -723,11 +723,13 @@ class _CheckProgress:
         sys.stderr.flush()
 
     def plan(self, identifiers: list[str]) -> None:
+        """Announce the planned check IDs and initialize their timing."""
         if self._enabled:
             self._pending = dict.fromkeys(identifiers)
             self._write("plan", total=len(identifiers), checks=identifiers)
 
     def start(self, *identifiers: str) -> None:
+        """Announce the first start of each given check."""
         if self._pending is not None:
             for identifier in identifiers:
                 if self._pending[identifier] is None:
@@ -741,6 +743,7 @@ class _CheckProgress:
         self._write("done", check=identifier, state=state, seconds=time.monotonic() - started)
 
     def done(self, result: CheckResult) -> None:
+        """Report the completed check's state and elapsed time."""
         if self._pending is not None:
             state = "not measured"
             if result.completed_with_verdict() or result.outcome == NOT_APPLICABLE:
@@ -748,6 +751,7 @@ class _CheckProgress:
             self._complete(result.id, state)
 
     def end(self, decision: str) -> None:
+        """Close pending checks as unmeasured and report the run decision."""
         if self._pending is not None:
             for identifier in tuple(self._pending):
                 self.start(identifier)
@@ -755,7 +759,7 @@ class _CheckProgress:
             self._write("end", decision=decision)
 
 
-_NO_PROGRESS = _CheckProgress(enabled=False)
+_NO_PROGRESS = CheckProgress(enabled=False)
 
 
 class _RecordedBuffer(io.BytesIO):
@@ -890,14 +894,14 @@ def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> It
             yield from _independent_batches(group, closures)
 
 
-def _worker_jobs(batch: list[_Unit], progress: _CheckProgress) -> Iterator[tuple[str, _Unit]]:
+def _worker_jobs(batch: list[_Unit], progress: CheckProgress) -> Iterator[tuple[str, _Unit]]:
     for unit in batch:
         progress.start(*(check.id for check in unit))
         yield unit[0].id, unit
 
 
 def _dispatch_workers(
-    dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: _CheckProgress,
+    dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: CheckProgress,
 ) -> int:
     stdout_name: _StreamName = "stderr" if sys.stdout is sys.stderr else "stdout"
     execute = partial(_measure_unit_in_worker, dispatch=dispatch, stdout_name=stdout_name)
@@ -918,7 +922,7 @@ def _dispatch_workers(
 
 
 def _dispatch_in_process(
-    dispatch: _ConfiguredDispatch, unit: _Unit, results: list[CheckResult], progress: _CheckProgress,
+    dispatch: _ConfiguredDispatch, unit: _Unit, results: list[CheckResult], progress: CheckProgress,
 ) -> None:
     progress.start(*(check.id for check in unit))
     for result in dispatch.measure(unit):
@@ -927,7 +931,7 @@ def _dispatch_in_process(
 
 
 def _dispatch_batch(
-    dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: _CheckProgress,
+    dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: CheckProgress,
 ) -> None:
     while runner.CHECK_POOL > 1 and len(batch) > 1:
         delivered = _dispatch_workers(dispatch, batch, results, progress)
@@ -988,7 +992,7 @@ def run_policy_checks(
     workspace: CheckInventory,
     selection: CheckSelectionPlan = _DEFAULT_CHECK_SELECTION_PLAN,
     results: list[CheckResult] | None = None,
-    progress: _CheckProgress = _NO_PROGRESS,
+    progress: CheckProgress = _NO_PROGRESS,
 ) -> list[CheckResult]:
     """Execute selected adapters in policy order inside a temporary evidence directory."""
     config = workspace.config
@@ -1652,7 +1656,7 @@ def _preflight_plan(
 
 
 def _run_builtins(
-    root: Path, config: Config, results: list[CheckResult], progress: _CheckProgress,
+    root: Path, config: Config, results: list[CheckResult], progress: CheckProgress,
 ) -> tuple[list[str], dict[str, str], int]:
     progress.start(INVENTORY)
     inventory, files, classes, code = inventory_check(root, config)
@@ -1671,7 +1675,7 @@ def _check_command(
     results: list[CheckResult],
     *,
     selection: _FinalizeSelection,
-    progress: _CheckProgress,
+    progress: CheckProgress,
 ) -> None:
     selected = list(config.checks) if selection.selected is None else selection.selected
     progress.plan([INVENTORY, HYGIENE, *selected])
@@ -1847,7 +1851,7 @@ def _run_check_engine(
     *,
     selection: _RunSelection,
     results: list[CheckResult],
-    progress: _CheckProgress = _NO_PROGRESS,
+    progress: CheckProgress = _NO_PROGRESS,
 ) -> tuple[int, gate_result.RunDocument]:
     requested = selection.requested
     scope = selection.scope
@@ -2174,7 +2178,7 @@ def command_check(
     record = options.record
     results: list[CheckResult] = []
     notices: list[str] = []
-    progress = _CheckProgress(enabled=options.progress)
+    progress = CheckProgress(enabled=options.progress)
     try:
         with _check_trust(trust) as activation:
             with activation:

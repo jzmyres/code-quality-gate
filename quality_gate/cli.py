@@ -170,6 +170,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
     survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
+    survey.add_argument("--progress", action="store_true", help="write progress events to stderr")
     outline = commands.add_parser(_OUTLINE_COMMAND, prog="outline", help="read a repository map snapshot")
     outline.add_argument("snapshot", metavar="SNAPSHOT")
     node = outline.add_mutually_exclusive_group()
@@ -483,7 +484,7 @@ def _main(raw: list[str], args: _Options) -> int:
                 return _run_tools(args)
             if args.command == _SURVEY_COMMAND:
                 assert args.map_path is not None
-                return command_survey(resolve_repo(args.repo), args.map_path)
+                return command_survey(resolve_repo(args.repo), args.map_path, progress=args.progress)
             with scratch_run():
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)

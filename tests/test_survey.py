@@ -11,6 +11,9 @@ from quality_gate.json_input import JsonObject
 from quality_gate.map_derived import MapFile
 
 
+_PROGRESS_PREFIX = "qg-progress "
+
+
 class SurveyTests(FixtureCase):
     """Cover map output and the derived check's inputs."""
 
@@ -20,6 +23,38 @@ class SurveyTests(FixtureCase):
         result = self.run_qg("survey", "--map", str(path))
         self.assertEqual(result.returncode, 0, output(result))
         return report_object(json.loads(path.read_text(encoding="utf-8")))
+
+    def test_survey_progress_events_cover_its_steps(self) -> None:
+        """Report one ordered start and done for each planned survey step."""
+        self.commit_all()
+        path = self.base / "survey.json"
+
+        result = self.run_qg("survey", "--map", str(path), "--progress")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        events = [
+            report_object(json.loads(line.removeprefix(_PROGRESS_PREFIX)))
+            for line in result.stderr.splitlines() if line.startswith(_PROGRESS_PREFIX)
+        ]
+        planned = ["inventory", "module-graph"]
+        self.assertEqual(events[0], {"event": "plan", "total": len(planned), "checks": planned})
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        self.assertEqual(events[-1], {"event": "end", "decision": snapshot["decision"]})
+        self.assertEqual(len(events), 2 + 2 * len(planned))
+        for check in planned:
+            self.assertEqual([event["event"] for event in events if event.get("check") == check],
+                             ["start", "done"])
+
+    def test_survey_writes_no_progress_without_the_flag(self) -> None:
+        """Keep progress events opt-in for surveys."""
+        self.commit_all()
+        path = self.base / "survey.json"
+
+        result = self.run_qg("survey", "--map", str(path))
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertFalse(any(line.startswith(_PROGRESS_PREFIX) for line in result.stderr.splitlines()),
+                         output(result))
 
     def test_survey_has_no_policy_classes(self) -> None:
         """Report class policy as unavailable in a survey snapshot."""

@@ -937,6 +937,9 @@ module-graph rules. It measures history over up to 500 first-parent commits. It
 writes the map to `PATH` and exits 0 when the snapshot is written, including when
 the graph reports findings.
 
+`survey --map PATH --progress` also streams progress events for `inventory` and
+`module-graph` to stderr. See the [progress event schema](docs/SCHEMA.md#progress-events).
+
 The `repo-map/2` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
 global layer debt, clone groups, and the baseline entries reported by the result. Its
