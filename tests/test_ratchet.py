@@ -373,51 +373,6 @@ class RatchetTests(unittest.TestCase):
             [entry.bound for entry in ratchet.pruned_entries(result)], [1]
         )
 
-    def test_verification_entries_take_their_subject_direction(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "verification.toml"
-            path.write_text(
-                'check = "verification"\n'
-                'metric_version = "verification/1"\n'
-                '[[entry]]\nsubject = "tests:tests:executed"\n'
-                'bound = 4\nreason = "floor"\n'
-                '[[entry]]\nsubject = "exclusions:a.py:noqa"\n'
-                'bound = 2\nreason = "ceiling"\n',
-                encoding="utf-8",
-            )
-            entries = _load_baseline(
-                path,
-                check_id="verification",
-                metric_version="verification/1",
-                adapter="verification",
-                direction="max",
-            )
-        self.assertEqual(
-            {entry.subject: entry.direction for entry in entries},
-            {"tests:tests:executed": "min", "exclusions:a.py:noqa": "max"},
-        )
-        result = _evaluate(
-            [
-                ratchet.Finding(
-                    "tests:tests:executed", 7, "test summary", kind="executed"
-                ),
-                ratchet.Finding(
-                    "exclusions:a.py:noqa", 1, "a.py:1", kind="exclusion"
-                ),
-            ],
-            entries,
-            threshold=0,
-            enforcement="enforced",
-            prefix="check: verification",
-            adapter="verification",
-            domain=ratchet.Domain.of_files(("a.py",)),
-        )
-        self.assertTrue(result.satisfied)
-        self.assertEqual(
-            {entry.subject: entry.bound for entry in ratchet.pruned_entries(result)},
-            {"tests:tests:executed": 7, "exclusions:a.py:noqa": 1},
-        )
-
     def evaluate_invalid_value(self, value: object) -> None:
         finding = ratchet.Finding("subject", 1, "file:1")
         object.__setattr__(finding, "value", value)
@@ -584,7 +539,7 @@ class BaselineFileTests(unittest.TestCase):
             (root / "part:name.el").touch()
             cases: tuple[tuple[str, str, dict[str, list[str]], bool], ...] = (
                 ("verification", "exclusions:deleted.py:noqa", {}, True),
-                ("verification", "tests:unit:executed", {}, False),
+                ("verification", "tests:unit:skipped", {}, False),
                 ("command", "command", {}, False),
                 ("crap", "part:name.el:pkg:choose", {}, False),
                 ("crap", "deleted.el:pkg:choose", {}, True),

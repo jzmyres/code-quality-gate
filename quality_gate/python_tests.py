@@ -70,6 +70,11 @@ class _PythonTestsSpec(SuiteSpec):
     coverage: CoverageMode
     test_classes: tuple[str, ...] = ()
 
+    @property
+    def declared_paths(self) -> tuple[str, ...]:
+        """Name the suite command's arguments, among them the runner file it starts."""
+        return self.run
+
 
 def _coverage_mode(raw: RawTable, path: Path, full_key: str) -> CoverageMode:
     mode = raw.get("coverage", CoverageMode.LINE)
@@ -306,6 +311,7 @@ class _TestOccurrence:
     boundary: resources.Boundary | None = None
     worker_pid: int | None = None
     cpu_seconds: float | None = None
+    source: str | None = None
 
 
 _DEFAULT_TEST_OCCURRENCE = _TestOccurrence()
@@ -348,6 +354,7 @@ def _unittest_record(
         boundary=boundary_details.boundary,
         worker_pid=boundary_details.worker_pid,
         cpu_seconds=boundary_details.cpu_seconds,
+        source=None if boundary_details.source is None else (boundary_details.source, None),
     )
 
 
@@ -385,6 +392,7 @@ def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.
                "\n".join(event[2] for event in events),
                boundary_details=_TestOccurrence(
                    position=position, boundary=interval, cpu_seconds=test_shards.record_cpu(native),
+                   source=test_shards.record_source(native),
                ))
 
 

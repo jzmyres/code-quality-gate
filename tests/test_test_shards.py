@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import types
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -397,6 +398,12 @@ class UnittestSelectionTests(unittest.TestCase):
 class ShardsTests(unittest.TestCase):
     maxDiff = None
 
+    def test_unittest_case_in_a_fileless_module_has_no_source(self) -> None:
+        module = types.ModuleType("fileless_test_module")
+        case = type("FilelessCase", (unittest.TestCase,), {"__module__": module.__name__})
+        with mock.patch.dict(sys.modules, {module.__name__: module}):
+            self.assertIsNone(shards._case_source(case()))
+
     def setUp(self) -> None:
         temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = temporary / "fixture"
@@ -546,7 +553,7 @@ class ShardsTests(unittest.TestCase):
     def test_shards_missing_duplicate_and_unexpected_records_name_ids(self) -> None:
         ids = ["case.a", "case.b"]
         records: list[list[object]] = [
-            [position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0] for position in (0, 0, 2)
+            [position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0, None, None] for position in (0, 0, 2)
         ]
         diagnostic = r"missing position 2.*case.b.*unexpected position 3.*duplicated position 1.*case.a"
         with self.assertRaisesRegex(ValueError, diagnostic):
@@ -737,7 +744,7 @@ class Releasing(unittest.TestCase):
         self.assertEqual(fixture[:5], [0, ids[0], "fixture skipped", [], None])
         self.assertEqual(invoked[:3], [1, ids[1], "passed"])
         self.assertEqual(invoked[4], 0.375)
-        self.assertEqual(fixture[6:], [os.getpid(), None, None])
+        self.assertEqual(fixture[6:], [os.getpid(), None, None, None, "tests/test_test_shards.py"])
         self.assertEqual(invoked[6], os.getpid())
         self.assertTrue(0 < invoked[7] <= invoked[8])
         self.assertEqual([(name.removeprefix(ids[1]), outcome) for name, outcome, _ in invoked[3]], [

@@ -81,8 +81,10 @@ Case and fixture events are triples of unittest ID, outcome, and detail text.
 The separate `fixtures` array holds setup and teardown events. A fixture-blocked or
 fixture-skipped case has a null duration. An invoked case, including a skip, measures
 elapsed time between unittest's start and stop callbacks, excluding shared fixtures. The row
-ends with the worker PID and the start and end Unix timestamps. Fixture-blocked and
-fixture-skipped rows have null timestamps.
+continues with the worker PID and the start and end Unix timestamps, and ends with the case's CPU
+seconds and the repository-relative file that defines its test case class. Fixture-blocked and
+fixture-skipped rows have null timestamps and CPU seconds. The file is null when the class is not
+defined in a file under the working directory.
 Duplicate IDs have distinct discovery positions. With `--only`, `ids` still lists all discovered
 IDs and `records` contains only the selected occurrences. The runner exits nonzero and names
 the path if it cannot produce the requested report.

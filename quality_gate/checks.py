@@ -541,6 +541,15 @@ def _report_missing_readers(context: AdapterContext, descriptor: AdapterDescript
     return missing
 
 
+def _report_source_gaps(context: AdapterContext, descriptor: AdapterDescriptor) -> list[_MissingReader]:
+    gaps = descriptor.source_gaps(context) if descriptor.source_gaps is not None else ()
+    for gap in gaps:
+        print(f"{context.prefix}: {gap.suite}: not measured (no {gap.driver})", file=sys.stderr)
+    return [
+        _MissingReader(language=gap.language, driver=gap.driver, paths=list(gap.paths)) for gap in gaps
+    ]
+
+
 def _adapter_runner(
     check: CheckDef,
     descriptor: AdapterDescriptor,
@@ -569,7 +578,9 @@ def _adapter_runner(
     use_tree_baseline = check.baseline is not None and descriptor.measures == "tree"
     measure = _measure_baseline if use_tree_baseline else _measure_adapter
     result = measure(context, narrowing.descriptor(check.id, descriptor))
-    missing_readers = _report_missing_readers(context, descriptor)
+    missing_readers = [
+        *_report_missing_readers(context, descriptor), *_report_source_gaps(context, descriptor),
+    ]
     if missing_readers:
         evidence = measurement_payload({"missing_readers": missing_readers})
         result.measurement = {**(result.measurement or {}), **evidence}

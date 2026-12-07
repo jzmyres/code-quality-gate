@@ -21,13 +21,14 @@ from quality_gate.adapter_core import (
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import STAGE_FILENAME, selected_worker_count, stage_worker
-from quality_gate.files import MeasurementUnavailableError, select_files
+from quality_gate.files import MeasurementUnavailableError, select_files, source_languages
 from quality_gate.gate_result import (
     CheckResult,
     EdebugDefinition,
     TestEvidence,
     TimedCheck,
     check_result,
+    configuration_error,
     finish_test_result,
     tests_result,
 )
@@ -37,6 +38,8 @@ from quality_gate.policy import (
     GateError,
     RawTable,
     UsageError,
+    config_error,
+    optional_string_list,
     string,
 )
 from quality_gate.run_state import RunState, read_result
@@ -145,7 +148,10 @@ def parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispT
     """Validate the ERT suite and its load settings against the configured source root."""
     suite = string(raw, "suite", path, f"{key}.suite")
     lint.validate_relative_path(root, suite, path, f"{key}.suite", Path.is_file)
-    return ElispTestsSpec(suite, *lint.common_spec(raw, root, path, key))
+    return ElispTestsSpec(
+        suite, *lint.common_spec(raw, root, path, key),
+        test_classes=optional_string_list(raw, "test_classes", path, f"{key}.test_classes"),
+    )
 
 
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
@@ -164,6 +170,7 @@ class _ErtResult(TypedDict):
     expected: bool
     duration_seconds: int | float
     cpu_seconds: NotRequired[int | float]
+    file: str | None
     worker_pid: int
     started_at: int | float
     ended_at: int | float
@@ -274,7 +281,7 @@ def _validate_counts(document: JsonObject) -> None:
 
 def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
     keys = {
-        "position", "id", "outcome", "expected", "duration_seconds",
+        "position", "id", "outcome", "expected", "duration_seconds", "file",
         "worker_pid", "started_at", "ended_at",
     }
     if not isinstance(row, dict) or type(row.get("expected")) is not bool:
@@ -321,8 +328,15 @@ def _validate_result_outcome(row: JsonObject, label: str) -> None:
     if not isinstance(outcome, str) or outcome not in _ERT_OUTCOMES:
         raise ValueError(f"{label}: invalid native outcome {outcome!r}")
     _validate_result_times(row, label)
+    _validate_result_file(row, label)
     if not row["expected"]:
         _validate_unexpected_result(row, label)
+
+
+def _validate_result_file(row: JsonObject, label: str) -> None:
+    file = row["file"]
+    if file is not None and (not isinstance(file, str) or not file):
+        raise ValueError(f"{label}: invalid test file {file!r}")
 
 
 def _ert_record(row: _ErtResult) -> test_results.TestRecord:
@@ -340,6 +354,7 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
         interval,
         expected=expected,
         cpu_seconds=row.get("cpu_seconds"),
+        source=None if row["file"] is None else (row["file"], None),
     )
 
 
@@ -572,10 +587,14 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def suite_files(context: AdapterContext) -> tuple[str, ...]:
-    """Name the file the ERT runner loads as its suite."""
+    """Find Lisp files in the declared test classes, or retain the runner file for shape checks."""
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
-    return (spec.suite,)
+    if not spec.test_classes:
+        return spec.declared_paths
+    paths = [path for path in context.inventory_files if context.classes.get(path) in spec.test_classes]
+    kinds = source_languages(context.root, paths, context.config, context.classes)
+    return tuple(path for path in paths if kinds[path] == spec.runner_language)
 
 
 def _suite_collision(context: AdapterContext, selected: list[str], start: float) -> CheckResult | None:
@@ -816,6 +835,12 @@ def _run_suite(
     start = time.monotonic()
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
+    if unknown := set(spec.test_classes) - context.config.classes.keys():
+        error = config_error(
+            context.config.path, f"checks.{context.check.id}.lisp.test_classes",
+            "declared classes", f"unknown classes {sorted(unknown)}",
+        )
+        return configuration_error(context.check, start, context.prefix, error)
     version, failure = probe_version(context)
     if failure is not None:
         return failure

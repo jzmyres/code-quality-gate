@@ -161,6 +161,11 @@ When IDS is nil, derive it from TESTS."
              qg-elisp-child--cpu-times)
     result))
 
+(defun qg-elisp-child--test-file (test)
+  "Return the file defining TEST relative to `default-directory', or nil."
+  (when-let* ((file (ert-test-file-name test)))
+    (file-relative-name file)))
+
 (defun qg-elisp-child--test-result (test result position start end)
   "Return TEST's native RESULT, POSITION, START and END as a JSON object."
   (let ((id (qg-elisp-child--test-id test)))
@@ -173,6 +178,7 @@ When IDS is nil, derive it from TESTS."
         ,@(when-let* ((cpu (and qg-elisp-child--cpu-times
                                 (gethash test qg-elisp-child--cpu-times))))
             `((cpu_seconds . ,cpu)))
+        (file . ,(qg-elisp-child--test-file test))
         (worker_pid . ,(emacs-pid))
         (started_at . ,(float-time start))
         (ended_at . ,(float-time end))

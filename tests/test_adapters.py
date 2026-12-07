@@ -68,7 +68,6 @@ from quality_gate import (
     static_findings,
     swallowed_errors,
     trust,
-    verification,
     worklist,
 )
 from quality_gate.adapter_core import occurrence_spec
@@ -995,9 +994,7 @@ class AdapterRegistrationTests(unittest.TestCase):
         self.assertEqual(adapters.ADAPTERS["clones"].subject_noun, "clone")
         self.assertIs(adapters.ADAPTERS["clones"].run, clones._run_clones)
         self.assertIs(adapters.ADAPTERS["source_chars"].run, source_chars._run_source_chars)
-        self.assertIs(
-            adapters.ADAPTERS["verification"].entry_direction, verification._verification_entry_direction,
-        )
+        self.assertIsNone(adapters.ADAPTERS["verification"].entry_direction)
         self.assertIs(adapters.language_drivers()["lisp"].api_shape, elisp_lang.measure_api_shape)
 
     def assert_rejected(self, descriptor: adapters.AdapterDescriptor, field: str) -> None:
@@ -1388,9 +1385,9 @@ class StubAdapterTests(unittest.TestCase):
         (self.root / "verification.toml").write_text(
             baseline_text(
                 [{
-                    "subject": "tests:stub:executed",
+                    "subject": "tests:stub:skipped",
                     "bound": 4,
-                    "reason": "stub floor",
+                    "reason": "stub ceiling",
                 }],
                 check="verification",
                 metric_version="verification/1",
@@ -1414,7 +1411,7 @@ class StubAdapterTests(unittest.TestCase):
         self.assertEqual(verification.outcome, "pass", verification.reason)
         self.assertTrue(verification.is_satisfied())
         self.assertIn(
-            "tests:stub:executed",
+            "tests:stub:skipped",
             [row["subject"] for row in report_rows(verification.to_json(), "findings")],
         )
 
@@ -1484,30 +1481,11 @@ class StubAdapterTests(unittest.TestCase):
                         " at file:2\n",
                     )
 
-    def test_findings_use_the_same_subject_direction_as_baseline_entries(self) -> None:
-        entry = ratchet.BaselineEntry("tests:tests:executed", 4, "floor")
-        finding = ratchet.Finding(
-            "tests:tests:executed", 5, "test summary", kind="metric"
-        )
+    def test_verification_judges_every_subject_as_a_ceiling(self) -> None:
+        finding = ratchet.Finding("tests:tests:executed", 5, "test summary", kind="metric")
         result = _evaluate(
             [finding],
-            [entry],
-            threshold=0,
-            enforcement="enforced",
-            prefix="check: verification",
-            adapter="verification",
-            domain=ratchet.Domain.all(),
-        )
-        self.assertEqual(result.entries[0].direction, "min")
-        self.assertEqual(result.findings[0].direction, "min")
-        self.assertFalse(result.findings[0].blocking)
-
-        finding = ratchet.Finding(
-            "not-a-test-subject", 5, "test summary", kind="executed"
-        )
-        result = _evaluate(
-            [finding],
-            [ratchet.BaselineEntry("not-a-test-subject", 4, "floor")],
+            [ratchet.BaselineEntry("tests:tests:executed", 4, "floor")],
             threshold=0,
             enforcement="enforced",
             prefix="check: verification",

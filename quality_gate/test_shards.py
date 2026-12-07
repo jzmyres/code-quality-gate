@@ -98,6 +98,7 @@ def _decode_journal_frame(line: str) -> tuple[str, object]:
 
 @dataclass(frozen=True, kw_only=True)
 class _WallClock:
+    duration: float | None = None
     started_wall: float | None = None
     stopped_wall: float | None = None
     cpu_seconds: float | None = None
@@ -227,30 +228,30 @@ class _ShardResult(_TextTestResult):
                 name = self.ids[self.position]
                 raise ValueError(f"unittest occurrence {name!r} stopped without an outcome")
             self.record(
+                test,
                 outcome,
                 events,
-                stopped_at - self.started_at,
                 None,
                 wall_clock=_WallClock(
-                    started_wall=self.started_wall, stopped_wall=stopped_wall, cpu_seconds=cpu_seconds,
+                    duration=stopped_at - self.started_at, started_wall=self.started_wall,
+                    stopped_wall=stopped_wall, cpu_seconds=cpu_seconds,
                 ))
         super().stopTest(test)
 
     def record(
         self,
+        test: unittest.TestCase,
         outcome: str,
         events: list[CaseEvent],
-        duration: float | None,
         fixture: str | None,
         *,
         wall_clock: _WallClock = _DEFAULT_WALL_CLOCK,
     ) -> None:
         record: list[object] = [
-            self.position, self.ids[self.position], outcome, events, duration, fixture,
-            self.worker_pid, wall_clock.started_wall, wall_clock.stopped_wall,
+            self.position, self.ids[self.position], outcome, events, wall_clock.duration, fixture,
+            self.worker_pid, wall_clock.started_wall, wall_clock.stopped_wall, wall_clock.cpu_seconds,
+            _case_source(test),
         ]
-        if wall_clock.cpu_seconds is not None:
-            record.append(wall_clock.cpu_seconds)
         self.records.append(record)
         self.emit("terminal", record)
 
@@ -306,7 +307,7 @@ class _ShardSuite(unittest.TestSuite):
             return
         outcome = result.fixture_outcomes.get(fixture)
         if outcome is not None:
-            result.record("fixture skipped" if outcome == "skipped" else "blocked", [], None, fixture)
+            result.record(test, "fixture skipped" if outcome == "skipped" else "blocked", [], fixture)
 
 
 def _blocking_fixture(test: unittest.TestCase, result: _ShardResult) -> str | None:
@@ -703,12 +704,20 @@ def record_position(record: object) -> int:
 
 def record_cpu(record: ReportRecord) -> float | None:
     """Return validated CPU seconds when supplied by the worker."""
-    if len(record) == 9 or record[9] is None:
+    if record[9] is None:
         return None
     cpu = record[9]
     if record[5] is None and valid_duration(cpu):
         return cpu
     raise ValueError(f"position {record_position(record) + 1}: invalid terminal CPU time")
+
+
+def record_source(record: ReportRecord) -> str | None:
+    """Return the repository-relative file defining the record's test, or None when the worker found none."""
+    source = record[10]
+    if source is None or (isinstance(source, str) and source):
+        return source
+    raise ValueError(f"position {record_position(record) + 1}: invalid test source {source!r}")
 
 
 def _record_problem_detail(ids: list[str], expected: list[int], records: list[ReportRecord]) -> str:
@@ -738,9 +747,10 @@ def _validate_record_shapes(ids: list[str], records: object) -> list[ReportRecor
         raise ValueError("expected a list of terminal records")
     for record in records:
         position = record_position(record)
-        if len(record) not in (9, 10):
+        if len(record) != 11:
             raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
         record_cpu(record)
+        record_source(record)
     return records
 
 
@@ -1375,13 +1385,23 @@ def _relative_source(path: str | Path) -> str:
     return Path(path).resolve().relative_to(Path.cwd()).as_posix()
 
 
-def _unittest_source(case: unittest.TestCase) -> str:
+def _case_source(case: unittest.TestCase) -> str | None:
     owner = vars(case).get("_testFunc") if isinstance(case, unittest.FunctionTestCase) else type(case)
     assert callable(owner)
-    source = inspect.getsourcefile(inspect.unwrap(owner))
-    if source is None:
-        raise ValueError(f"no defining source file for {case.id()}")
+    try:
+        source = inspect.getsourcefile(inspect.unwrap(owner))
+    except (TypeError, OSError):
+        return None
+    if source is None or not Path(source).resolve().is_relative_to(Path.cwd()):
+        return None
     return _relative_source(source)
+
+
+def _unittest_source(case: unittest.TestCase) -> str:
+    source = _case_source(case)
+    if source is None:
+        raise ValueError(f"no defining source file in the repository for {case.id()}")
+    return source
 
 
 def _unittest_definition(case: unittest.TestCase) -> str:

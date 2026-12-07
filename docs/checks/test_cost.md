@@ -130,8 +130,8 @@ directory that cannot be removed is an error (exit 2). The `worklist` command ru
 the same loop, so it uses the same run directory and run limit. Pattern matching runs in an
 interruptible child with its own budget.
 
-A completed run records the parsed run and skipped counts for verification, which reports them as
-its `tests:ID:executed` and `tests:ID:skipped` findings. It does not reconstruct individual test
+A completed run records the parsed run and skipped counts for verification, which reports them in
+its `tests:ID:skipped` finding. It does not reconstruct individual test
 outcomes. A failing run has `outcome = "fail"`; its reason is `command exited N`, extended with the
 zero-test detail when no test executed. Unittest's own failure details, when the command printed any,
 are in `diagnostics.output_tail`.

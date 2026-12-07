@@ -217,7 +217,8 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIs(translate, elisp_tests.ert_records)
         rows: list[elisp_tests._ErtResult] = [{
             "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
-            "duration_seconds": 0.25, "worker_pid": 123, "started_at": 1.0, "ended_at": 1.25,
+            "duration_seconds": 0.25, "file": "tests/suite.el", "worker_pid": 123, "started_at": 1.0,
+            "ended_at": 1.25,
         }]
         translated, = translate(rows)
         self.assertEqual((translated.name, translated.duration), ("passing", 0.25))

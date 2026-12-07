@@ -101,6 +101,14 @@ class SelectedRun:
     files: list[str]
 
 
+class SourceGap(NamedTuple):
+    """Name the missing evidence for a test check, with its language and suite files."""
+    suite: str
+    language: str | None
+    paths: tuple[str, ...]
+    driver: str
+
+
 @dataclass(frozen=True)
 class AdapterDescriptor:
     """Describe an adapter. A sampled measurement can vary on reruns of the same tree."""
@@ -153,6 +161,7 @@ class AdapterDescriptor:
     metric_version: Callable[[CheckDef], str] | None = None
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
     read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
+    source_gaps: Callable[[AdapterContext], Sequence[SourceGap]] | None = None
 
     @property
     def needs_suite_evidence(self) -> bool:
@@ -420,11 +429,17 @@ def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[st
 
 @dataclass(frozen=True)
 class ElispTestsSpec(SuiteSpec):
-    """Keep the suite file, load directories and execution budget from policy."""
+    """Keep the suite, load directories, execution budget and test classes from policy."""
     runner_language: ClassVar[str] = "lisp"
     suite: str
     load_path: tuple[str, ...]
     budget_seconds: int
+    test_classes: tuple[str, ...] = ()
+
+    @property
+    def declared_paths(self) -> tuple[str, ...]:
+        """Name the suite file the ERT runner loads."""
+        return (self.suite,)
 
 
 def occurrence_spec(

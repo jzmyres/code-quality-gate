@@ -183,12 +183,12 @@ DECISIONS = (
         "A maximum exception includes its exact bound.",
     ),
     Decision(
-        "verification_min_floor",
+        "baseline_min_bound",
         "quality_gate/ratchet.py",
         "_within",
         "comparison",
         "value >= bound",
-        "The executed-test floor includes its exact bound.",
+        "A minimum exception includes its exact bound.",
     ),
     Decision(
         "crap_threshold",

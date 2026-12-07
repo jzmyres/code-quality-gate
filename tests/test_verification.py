@@ -217,7 +217,7 @@ def multi_verification_config() -> str:
 
 def second_baseline(bound: int) -> str:
     return baseline_text(
-        [executed_entry(bound)], check="second", metric_version=METRIC_VERSION
+        [exclusion_entry("pkg/mod.py", "noqa", bound)], check="second", metric_version=METRIC_VERSION
     )
 
 
@@ -232,15 +232,15 @@ def skipped_entry(bound: int) -> dict[str, object]:
 def prepare_multiple_prune(case: FixtureCase) -> None:
     (case.repo / "a.py").unlink()
     case.write_config(multi_verification_config())
-    case.add_file("pkg/mod.py", "VALUE = 1\n")
+    case.add_file("pkg/mod.py", noqa_source(1))
     case.add_file(
         "tests/test_sample.py",
         PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
         "    def test_one(self): self.assertTrue(True)\n"
         "    def test_two(self): self.assertTrue(True)\n",
     )
-    case.add_file(BASELINE, verification_baseline([executed_entry(1)]))
-    case.add_file("second.toml", second_baseline(1))
+    case.add_file(BASELINE, verification_baseline([exclusion_entry("pkg/mod.py", "noqa", 2)]))
+    case.add_file("second.toml", second_baseline(2))
 
 
 class VerificationTests(FindingMixin, FixtureCase):
@@ -251,17 +251,13 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.add_file("pkg/mod.py", "VALUE = 1\n")
         self.write_config(verification_config())
 
-    def add_tests(self, count: int) -> None:
-        body = "".join(
-            f"    def test_{index}(self):\n"
-            "        self.assertTrue(True)\n\n"
-            for index in range(count)
-        )
+    def add_test(self) -> None:
         self.add_file(
             "tests/test_sample.py",
             PYTHON_TEST_HEADER
             + "\nclass Sample(unittest.TestCase):\n"
-            + body,
+            "    def test_0(self):\n"
+            "        self.assertTrue(True)\n\n",
         )
 
     def write_verification_baseline(
@@ -302,7 +298,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         return result, document, check
 
     def command_producer(self, summary: str, *, requires: str | None = None) -> None:
-        self.add_tests(1)
+        self.add_test()
         text = verification_config(requires=requires).replace(
             'adapter = "tests"', 'adapter = "command"'
         ).replace("[checks.tests.python]\n", "").replace(
@@ -311,45 +307,39 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
         self.write_config(text)
 
-    def test_command_producer_feeds_implicit_verification_counts_and_floor(self) -> None:
+    def test_command_producer_feeds_skips_and_reports_its_files_not_measured(self) -> None:
         self.command_producer("Ran 3 tests in 0.1s\nskipped=1")
-        self.write_verification_baseline([executed_entry(2), skipped_entry(1)])
+        self.write_verification_baseline([skipped_entry(1)])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
-        self.assertEqual(self.finding(check, "tests:tests:executed")["value"], 2)
         self.assertEqual(self.finding(check, "tests:tests:skipped")["value"], 1)
-
-        self.command_producer("Ran 2 tests in 0.1s\nskipped=1")
-        result, document, check = self.failed_verification()
-        self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
-        finding = self.finding(check, "tests:tests:executed")
-        self.assertEqual((finding["value"], finding["bound"]), (1, 2))
-        self.assertIn("tests:tests:executed: value 1 falls below baseline bound 2", result.stderr)
+        self.assertNotIn(":not-run:", json.dumps(check["findings"]))
+        self.assertIn("check: verification: tests: not measured (no test source)", result.stderr)
+        self.assertIn(
+            {"language": None, "driver": "test source", "paths": []},
+            report_rows(check, "measurement", "missing_readers"),
+        )
 
     def test_test_count_findings_carry_ran_and_skipped(self) -> None:
         self.command_producer("Ran 10 tests in 0.1s\nskipped=3")
-        self.write_verification_baseline([executed_entry(7), skipped_entry(3)])
+        self.write_verification_baseline([skipped_entry(3)])
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
-        executed = self.finding(check, "tests:tests:executed")
         skipped = self.finding(check, "tests:tests:skipped")
-        self.assertEqual(executed["value"], 7)
-        measurement = {"ran": 10, "skipped": 3}
-        self.assertEqual(executed.get("measurement"), measurement)
-        self.assertEqual(skipped.get("measurement"), measurement)
+        self.assertEqual(skipped["value"], 3)
+        self.assertEqual(skipped.get("measurement"), {"ran": 10, "skipped": 3})
 
     def test_verification_requires_accepts_command_producer(self) -> None:
         self.command_producer("Ran 1 test in 0.1s", requires="tests")
-        self.write_verification_baseline([executed_entry(1)])
+        self.write_verification_baseline([])
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(self.finding(check, "tests:tests:executed")["value"], 1)
         self.assertEqual(self.finding(check, "tests:tests:skipped")["value"], 0)
 
     def test_unmatched_command_summary_leaves_verification_unmeasured(self) -> None:
         self.command_producer("no test summary")
-        self.write_verification_baseline([executed_entry(1)])
+        self.write_verification_baseline([])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
         producer = self.check_by_id(document, "tests")
@@ -362,49 +352,86 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertNotIn("measurement", check)
         self.assertIn("test counts unreliable: tests did not pass", _field(check["reason"], str))
 
-    def test_deleted_test_lowers_executed_below_its_floor(self) -> None:
-        self.add_tests(2)
-        self.write_verification_baseline([executed_entry(2)])
-        result, _document, check = self.run_verification()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["outcome"], "pass")
-
-        self.add_tests(1)
-        result, _document, check = self.failed_verification()
-        finding = self.finding(check, "tests:tests:executed")
-        self.assertEqual(finding["value"], 1)
-        self.assertEqual(finding["bound"], 2)
-        self.assertIn("falls below baseline bound 2", result.stderr)
-
-    def test_added_skip_raises_skipped_above_its_ceiling(self) -> None:
-        self.add_tests(2)
-        self.write_verification_baseline([executed_entry(1)])
-        body = (
-            "    @unittest.skip('deliberate')\n"
-            "    def test_0(self):\n"
-            "        self.assertTrue(True)\n\n"
-            "    def test_1(self):\n"
-            "        self.assertTrue(True)\n"
-        )
+    def test_a_defined_test_that_did_not_run_is_a_finding(self) -> None:
+        config_text = verification_config().replace(
+            "[checks.tests.python]\n", '[checks.tests.python]\ntest_classes = ["test"]\n',
+        ).replace(f'baseline = "{BASELINE}"\n', "")
+        self.write_config(config_text)
+        self.add_file("tests/helper.py", "VALUE = True\n")
         self.add_file(
             "tests/test_sample.py",
-            PYTHON_TEST_HEADER
-            + "\nclass Sample(unittest.TestCase):\n"
-            + body,
+            PYTHON_TEST_HEADER + "import helper\n\nclass Sample(unittest.TestCase):\n"
+            "    def test_one(self):\n        self.assertTrue(helper.VALUE)\n",
+        )
+        self.add_file(
+            "tests/check_missed.py",
+            PYTHON_TEST_HEADER + "\nclass Missed(unittest.TestCase):\n"
+            "    def test_one(self):\n        self.assertTrue(True)\n",
+        )
+        result, _document, check = self.run_verification()
+        not_run = [
+            row for row in _rows(check["findings"], dict) if ":not-run:" in _field(row["subject"], str)
+        ]
+        self.assertEqual([row["subject"] for row in not_run], ["tests:tests:not-run:tests/check_missed.py"])
+        self.assertEqual((not_run[0]["value"], not_run[0]["bound"]), (1, None))
+        self.assertIn("tests:tests:not-run:tests/check_missed.py: value 1 exceeds threshold 0", result.stderr)
+
+    def test_a_stale_executed_floor_entry_is_reported_like_any_unknown_subject(self) -> None:
+        self.add_test()
+        self.write_verification_baseline([
+            {"subject": "tests:tests:executed", "bound": 1, "reason": ADOPTION_REASON},
+        ])
+        result, _document, check = self.run_verification()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertNotIn("tests:tests:executed", json.dumps(check["findings"]))
+        self.assertEqual(check["unmeasured_baseline_entries"], ["tests:tests:executed"])
+
+    def test_a_baseline_entry_cannot_cover_an_unrun_test_file(self) -> None:
+        self.write_config(verification_config().replace(
+            "[checks.tests.python]\n", '[checks.tests.python]\ntest_classes = ["test"]\n',
+        ))
+        self.add_test()
+        self.add_file(
+            "tests/check_missed.py",
+            PYTHON_TEST_HEADER + "\nclass Missed(unittest.TestCase):\n"
+            "    def test_one(self):\n        self.assertTrue(True)\n",
+        )
+        subject = "tests:tests:not-run:tests/check_missed.py"
+        self.write_verification_baseline([{"subject": subject, "bound": 1, "reason": ADOPTION_REASON}])
+        result, _document, check = self.failed_verification()
+        finding = self.finding(check, subject)
+        self.assertEqual((finding["value"], finding["bound"]), (1, None))
+        self.assertIn(f"{subject}: value 1 exceeds threshold 0", result.stderr)
+
+    def test_added_skip_raises_skipped_above_its_ceiling(self) -> None:
+        self.empty_verification_baseline()
+        self.add_file(
+            "tests/test_sample.py",
+            PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
+            "    @unittest.skip('deliberate')\n"
+            "    def test_0(self):\n        self.assertTrue(True)\n\n"
+            "    def test_1(self):\n        self.assertTrue(True)\n",
         )
         result, _document, check = self.failed_verification()
-        finding = self.finding(check, "tests:tests:skipped")
-        self.assertEqual(finding["value"], 1)
-        self.assertEqual(finding["bound"], None)
-        self.assertIn("exceeds threshold 0", result.stderr)
-        executed = self.finding(check, "tests:tests:executed")
-        self.assertEqual(executed["value"], 1)
-        self.assertTrue(executed["covered_by_baseline"])
+        self.assertEqual(
+            [(item["subject"], item["value"]) for item in report_rows(check, "findings")],
+            [
+                ("exclusions:pkg/__init__.py:file-suppression", 0),
+                ("exclusions:pkg/__init__.py:noqa", 0),
+                ("exclusions:pkg/mod.py:file-suppression", 0),
+                ("exclusions:pkg/mod.py:noqa", 0),
+                ("exclusions:tests/test_sample.py:file-suppression", 0),
+                ("exclusions:tests/test_sample.py:noqa", 0),
+                ("tests:tests:skipped", 1),
+            ],
+        )
+        self.assertIsNone(self.finding(check, "tests:tests:skipped")["bound"])
+        self.assertIn("tests:tests:skipped: value 1 exceeds threshold 0", result.stderr)
 
     def test_verification_ceiling_accepts_the_bound_and_rejects_an_increase(self) -> None:
-        self.add_tests(1)
+        self.add_test()
         self.add_file("pkg/ceiling.py", noqa_source(1))
-        self.write_verification_baseline([executed_entry(1), exclusion_entry("pkg/ceiling.py", "noqa", 1)])
+        self.write_verification_baseline([exclusion_entry("pkg/ceiling.py", "noqa", 1)])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted_with_exceptions")
@@ -418,8 +445,8 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_added_no_cover_pragma_fails(self) -> None:
         self.enable_crap()
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "VALUE = 1\nOTHER = 2  # pragma: no cover\n",
@@ -434,8 +461,8 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_no_cover_counts_only_files_a_crap_check_measures(self) -> None:
         self.enable_crap()
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "VALUE = 1\n"
@@ -466,8 +493,8 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_production_string_with_the_pragma_is_counted(self) -> None:
         self.enable_crap()
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "VALUE = 1\n"
@@ -502,7 +529,7 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_multiline_string_does_not_cross_the_exclusion_pattern(self) -> None:
         self.enable_crap()
-        self.write_verification_baseline([executed_entry(1)])
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/blocks.py",
             "def with_block():\n"
@@ -533,8 +560,8 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_crap_only_file_counts_its_no_cover_lines(self) -> None:
         self.enable_crap(with_crap_only_class(verification_with_crap_config()))
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "lib/hidden.py",
             "def hidden():\n"
@@ -556,8 +583,8 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_pyw_file_counts_its_no_cover_lines(self) -> None:
         self.enable_crap(with_pyw_pattern(verification_with_crap_config()))
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/windowed.pyw",
             "def windowed():\n"
@@ -615,8 +642,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self,
     ) -> None:
         self.enable_crap()
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/broken.py",
             "def same():\n    return 1\n\n\ndef same():\n    return 2\n",
@@ -632,8 +659,8 @@ class VerificationTests(FindingMixin, FixtureCase):
             "quality-gate-crap2.toml",
             baseline_text([], check="crap2", metric_version="python-lines/1"),
         )
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "def covered():\n"
@@ -655,8 +682,8 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_only_verification_runs_the_crap_prerequisite(self) -> None:
         self.enable_crap()
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file("pkg/mod.py", "VALUE = 1\nMARKER = '# pragma: no cover'\n")
         result, document, check = self.run_verification(
             "--only", "verification"
@@ -677,8 +704,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("exclusions:pkg/mod.py:no-cover", result.stderr)
 
     def test_without_a_crap_check_nothing_is_coverage_measured(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file("pkg/mod.py", "VALUE = 1\nMARKER = '# pragma: no cover'\n")
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
@@ -707,8 +734,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.write_config(config)
         self.add_file("one.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("two.sh", "#!/bin/bash\nexit 0\n")
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
 
         notice = "bash: not measured (no suppressions reader)"
         notice_line = f"check: verification: {notice}"
@@ -774,8 +801,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
 
     def test_a_python_program_without_the_suffix_is_scanned(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "program",
             "#!/usr/bin/env python3.13.1\nimport os  # noqa: F401\nVALUE = 1\n",
@@ -788,8 +815,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("exclusions:program:noqa", result.stderr)
 
     def test_a_versioned_python_interpreter_is_scanned(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "direct",
             "#!/usr/bin/python3.12\nimport os  # noqa: F401\nVALUE = 1\n",
@@ -808,8 +835,8 @@ class VerificationTests(FindingMixin, FixtureCase):
                 self.assertIn(f"exclusions:{relative}:noqa", result.stderr)
 
     def test_a_selected_shell_script_is_not_scanned(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "harness.sh",
             "#!/bin/sh\n# noqa: E501\nVALUE=1\n",
@@ -827,8 +854,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
 
     def test_a_selected_shell_polyglot_with_a_python_suffix_is_not_scanned(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_rule(shebangs='["sh", "python*"]')
         self.add_file(
             "pkg/polyglot.py",
@@ -840,8 +867,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
 
     def test_a_config_interpreter_is_not_a_python_program(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "configure",
             "#!/usr/bin/env python3-config\nimport os  # noqa: F401\nVALUE = 1\n",
@@ -863,8 +890,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
 
     def test_an_unreadable_selected_program_is_an_error_naming_it(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         program = self.add_file(
             "pkg/unreadable.py",
             "#!/usr/bin/env python3.12\nVALUE = 1  # noqa: E501\n",
@@ -885,8 +912,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("cannot read pkg/unreadable.py", result.stderr)
 
     def test_an_unreadable_selected_symlink_target_is_a_shebang_error(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         target = self.base / "target"
         target.write_text("#!/usr/bin/env python3\nVALUE = 1\n", encoding="utf-8")
         program = self.repo / "program"
@@ -906,8 +933,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("cannot read shebang of program", result.stderr)
 
     def test_added_noqa_comment_fails(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "import os  # noqa: F401\nVALUE = 1\n",
@@ -919,8 +946,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("exclusions:pkg/mod.py:noqa", result.stderr)
 
     def test_added_ruff_file_noqa_fails_with_and_without_codes(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         for directive in (
             "# ruff: noqa",
             "# ruff: noqa: E501",
@@ -937,10 +964,10 @@ class VerificationTests(FindingMixin, FixtureCase):
                 self.assertIn(directive, result.stderr)
 
     def test_replacing_inline_noqa_with_file_noqa_fails_and_refuses_prune(self) -> None:
-        self.add_tests(1)
+        self.add_test()
         self.add_file("pkg/mod.py", noqa_source(2))
         self.write_verification_baseline([
-            executed_entry(1), exclusion_entry("pkg/mod.py", "noqa", 2)
+            exclusion_entry("pkg/mod.py", "noqa", 2)
         ])
         result, _document, _check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
@@ -955,8 +982,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("# ruff: noqa", result.stderr)
 
     def test_file_suppression_syntax_and_multiple_directives(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "# note # ruff: NoQa: E501 # ruff: noqa: F401\n"
@@ -982,8 +1009,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("# ruff: NoQa", result.stderr)
 
     def test_file_directive_in_string_is_not_a_suppression(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             'A = "# ruff: noqa"\n'
@@ -997,8 +1024,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(self.finding(check, "exclusions:pkg/mod.py:noqa")["value"], 0)
 
     def test_isort_file_skips_count_on_comment_tokens(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
+        self.add_test()
+        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "# isort: skip_file\n"
@@ -1013,10 +1040,10 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(self.finding(check, "exclusions:pkg/mod.py:noqa")["value"], 0)
 
     def test_baselined_file_suppression_passes_and_removal_resolves(self) -> None:
-        self.add_tests(1)
+        self.add_test()
         self.add_file("pkg/mod.py", "# ruff: noqa\nVALUE = 1\n")
         self.write_verification_baseline([
-            executed_entry(1), exclusion_entry("pkg/mod.py", "file-suppression", 1)
+            exclusion_entry("pkg/mod.py", "file-suppression", 1)
         ])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
@@ -1034,39 +1061,24 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertNotIn('subject = "exclusions:pkg/mod.py:file-suppression"', self.read_file(BASELINE))
 
     def test_file_suppression_can_use_a_reasonless_debt_entry(self) -> None:
-        self.add_tests(1)
+        self.add_test()
         self.add_file("pkg/mod.py", "# flake8: noqa\nVALUE = 1\n")
         entry = exclusion_entry("pkg/mod.py", "file-suppression", 1)
         entry["reason"] = ""
-        self.write_verification_baseline([executed_entry(1), entry])
+        self.write_verification_baseline([entry])
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         finding = self.finding(check, "exclusions:pkg/mod.py:file-suppression")
         self.assertTrue(finding["covered_by_baseline"])
 
-    def test_prune_raises_the_executed_floor(self) -> None:
-        self.add_tests(1)
-        self.write_verification_baseline([executed_entry(1)])
-        self.add_tests(2)
-        result, document, check = self.run_verification(
-            "--prune", "verification"
-        )
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["outcome"], "pass")
-        self.assertTrue(_field(document["prune"], dict)["performed"])
-        text = self.read_file(BASELINE)
-        self.assertIn('subject = "tests:tests:executed"', text)
-        self.assertIn("bound = 2", text)
-
     def test_prune_lowers_the_noqa_ceiling(self) -> None:
-        self.add_tests(1)
+        self.add_test()
         self.add_file(
             "pkg/mod.py",
             "VALUE = 1  # noqa: E501\nOTHER = 2  # noqa: E501\n",
         )
         self.write_verification_baseline(
             [
-                executed_entry(1),
                 exclusion_entry("pkg/mod.py", "noqa", 2),
             ]
         )
@@ -1084,21 +1096,6 @@ class VerificationTests(FindingMixin, FixtureCase):
         text = self.read_file(BASELINE)
         self.assertIn('subject = "exclusions:pkg/mod.py:noqa"', text)
         self.assertIn("bound = 1", text)
-
-    def test_min_metric_without_a_baseline_entry_is_unmeasured(self) -> None:
-        self.add_tests(1)
-        self.empty_verification_baseline()
-        result, _document, check = self.failed_verification()
-        self.assertEqual(
-            check["unmeasured_baseline_entries"],
-            ["tests:tests:executed"],
-        )
-        finding = self.finding(check, "tests:tests:executed")
-        self.assertEqual(
-            finding["error"],
-            "unmeasured: no baseline entry for a min metric",
-        )
-        self.assertIn("unmeasured: no baseline entry", result.stderr)
 
     def test_no_test_producer_leaves_the_counts_unmeasured(self) -> None:
         text = """\
@@ -1149,8 +1146,8 @@ class MultiplePruneTests(FixtureCase):
         prepare_multiple_prune(self)
 
     def assert_both_bounds(self) -> None:
-        self.assertIn("bound = 2", self.read_file(BASELINE))
-        self.assertIn("bound = 2", self.read_file("second.toml"))
+        self.assertIn("bound = 1", self.read_file(BASELINE))
+        self.assertIn("bound = 1", self.read_file("second.toml"))
 
     def test_repeated_prune_tightens_both_baselines(self) -> None:
         result, document = self.run_json(
@@ -1169,7 +1166,7 @@ class MultiplePruneTests(FixtureCase):
         self.assert_both_bounds()
 
     def test_failing_check_refuses_all_requested_prunes(self) -> None:
-        self.add_file("second.toml", second_baseline(3))
+        self.add_file("second.toml", second_baseline(0))
         before = [self.read_file(BASELINE), self.read_file("second.toml")]
         result, document = self.run_json("--prune", "all", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
@@ -1189,7 +1186,7 @@ class MultiplePruneTests(FixtureCase):
         self.assertEqual(self.read_file(BASELINE), before)
 
     def test_repeated_prune_refuses_a_failing_check_before_either_write(self) -> None:
-        self.add_file("second.toml", second_baseline(3))
+        self.add_file("second.toml", second_baseline(0))
         before = [self.read_file(BASELINE), self.read_file("second.toml")]
         result, document = self.run_json(
             "--prune", "verification", "--prune", "second", env=self.default_tool_env()
@@ -1227,7 +1224,6 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         revision = self.prepare(tests=1, noqa=2, floor=1, ceiling=2)
         self.add_file("pkg/mod.py", "# ruff: noqa\nVALUE_0 = 0\nVALUE_1 = 1\n")
         self.add_file(BASELINE, verification_baseline([
-            executed_entry(1),
             exclusion_entry("pkg/mod.py", "noqa", 2),
             exclusion_entry("pkg/mod.py", "file-suppression", 1),
         ]))
@@ -1251,20 +1247,6 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         self.assertTrue(finding["blocking"])
         self.assertIn("exclusions:pkg/mod.py:noqa", _rows(check["resolved_baseline_entries"], str))
 
-    def test_candidate_test_cannot_lower_merged_verification_floor(self) -> None:
-        forged = verification_baseline([executed_entry(1)])
-        revision = self.prepare(tests=2, noqa=0, floor=2, ceiling=0)
-        self.add_file(
-            "tests/test_sample.py",
-            PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
-            "    def test_attack(self):\n"
-            + self.merge_attack("verification", forged),
-        )
-        check = self.attacked_check(revision, "verification")
-        finding = self.finding(check, "tests:tests:executed")
-        self.assertEqual((finding["value"], finding["bound"]), (1, 2))
-        self.assertTrue(finding["blocking"])
-
     def test_normal_trust_run_records_effective_baseline(self) -> None:
         revision = self.prepare(tests=2, noqa=0, floor=2, ceiling=0)
         result, document = self.trust_json(revision, env=self.default_tool_env())
@@ -1279,7 +1261,7 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         trusted = verification_baseline([
             executed_entry(2), exclusion_entry("pkg/mod.py", "noqa", 0)
         ])
-        forged = verification_baseline([executed_entry(1)])
+        forged = verification_baseline([])
         restore = (
             f"import pathlib; pathlib.Path({BASELINE!r}).write_text({trusted!r})"
         )
@@ -1301,10 +1283,10 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         result, document = self.trust_json(
             revision, "--allow-protected", BASELINE, env=self.default_tool_env()
         )
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "accepted")
         check = self.check_by_id(document, "verification")
-        self.assertEqual(self.finding(check, "tests:tests:executed")["bound"], 2)
+        self.assertEqual(check["unmeasured_baseline_entries"], ["tests:tests:executed"])
         self.assertEqual(
             _field(document["trust"], dict)["identity_before"],
             _field(document["trust"], dict)["identity_after"],
@@ -1314,7 +1296,7 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         revision = self.prepare(tests=2, noqa=0, floor=2, ceiling=0)
         new_baseline = "new-verification.toml"
         trusted = verification_baseline([executed_entry(2)])
-        forged = verification_baseline([executed_entry(1)])
+        forged = verification_baseline([])
         self.write_config(verification_config(baseline=new_baseline))
         self.add_file(new_baseline, trusted)
         self.add_file(
@@ -1332,8 +1314,7 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(new_baseline, _field(document["error"], str))
         check = self.check_by_id(document, "verification")
-        finding = self.finding(check, "tests:tests:executed")
-        self.assertEqual((finding["value"], finding["bound"]), (1, 2))
+        self.assertEqual(check["unmeasured_baseline_entries"], ["tests:tests:executed"])
         self.assertIn(
             "baseline " + new_baseline,
             _field(_field(document["trust"], dict)["identity_before"], dict)["effective_inputs"],
@@ -1404,131 +1385,6 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         )
         return str(self.trusted_directory(self.commit_revision()))
 
-    def candidate(
-        self,
-        revision: str,
-        floor: int,
-        ceiling: int,
-        decision: str = "rejected",
-    ) -> dict[str, object]:
-        self.add_file(
-            BASELINE,
-            verification_baseline(
-                [
-                    executed_entry(floor),
-                    exclusion_entry("pkg/mod.py", "noqa", ceiling),
-                ]
-            ),
-        )
-        result, document = self.trust_json(
-            revision, env=self.default_tool_env()
-        )
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], decision)
-        return document
-
-    def bounds(
-        self,
-        document: dict[str, object],
-        executed: tuple[int, int],
-        noqa: tuple[int, int],
-    ) -> None:
-        check = self.check_by_id(document, "verification")
-        executed_finding = self.finding(
-            check, "tests:tests:executed"
-        )
-        noqa_finding = self.finding(
-            check, "exclusions:pkg/mod.py:noqa"
-        )
-        self.assertEqual(
-            (executed_finding["value"], executed_finding["bound"]),
-            executed,
-        )
-        self.assertEqual(
-            (noqa_finding["value"], noqa_finding["bound"]), noqa
-        )
-
-    def test_candidate_lowered_floor_and_raised_ceiling_are_blocked(
-        self,
-    ) -> None:
-        revision = self.prepare(
-            tests=2, noqa=2, floor=2, ceiling=2
-        )
-        self.add_file("pkg/mod.py", noqa_source(3))
-        self.add_file(
-            "tests/test_sample.py",
-            PYTHON_TEST_HEADER
-            + "\nclass Sample(unittest.TestCase):\n"
-            "    def test_0(self):\n"
-            "        self.assertTrue(True)\n",
-        )
-        document = self.candidate(revision, 1, 5, decision="blocked")
-        entry = self.protected(document, BASELINE)
-        self.assertEqual(entry["status"], "blocked")
-        self.assertEqual(
-            set(_rows(entry["ignored_entries"], str)),
-            {
-                "tests:tests:executed",
-                "exclusions:pkg/mod.py:noqa",
-            },
-        )
-        self.bounds(document, (1, 2), (3, 2))
-
-    def test_candidate_lowered_floor_with_an_earlier_expiry_is_blocked(
-        self,
-    ) -> None:
-        revision = self.prepare(tests=2, noqa=2, floor=2, ceiling=2)
-        self.add_file(
-            BASELINE,
-            verification_baseline(
-                [
-                    {**executed_entry(0), "expires": "2099-12-31"},
-                    exclusion_entry("pkg/mod.py", "noqa", 2),
-                ]
-            ),
-        )
-        _result, document = self.blocked_run(
-            revision, self.default_tool_env()
-        )
-        self.assertEqual(
-            self.protected(document, BASELINE)["ignored_entries"],
-            ["tests:tests:executed"],
-        )
-        self.bounds(document, (2, 2), (2, 2))
-
-    def test_candidate_removed_floor_keeps_the_trusted_entry_and_blocks(self) -> None:
-        revision = self.prepare(tests=2, noqa=2, floor=2, ceiling=2)
-        self.add_file(
-            BASELINE,
-            verification_baseline(
-                [exclusion_entry("pkg/mod.py", "noqa", 2)]
-            ),
-        )
-        _result, document = self.blocked_run(
-            revision, self.default_tool_env()
-        )
-        check = self.check_by_id(document, "verification")
-        self.assertTrue(check["satisfied"])
-        entry = self.protected(document, BASELINE)
-        self.assertEqual(entry["status"], "blocked")
-        self.assertEqual(
-            entry["ignored_entries"], ["tests:tests:executed"]
-        )
-        finding = self.finding(check, "tests:tests:executed")
-        self.assertEqual(finding["bound"], 2)
-        self.assertNotIn("error", finding)
-
-    def test_candidate_raised_floor_and_lowered_ceiling_are_applied(
-        self,
-    ) -> None:
-        revision = self.prepare(
-            tests=1, noqa=3, floor=1, ceiling=5
-        )
-        self.add_file("pkg/mod.py", noqa_source(4))
-        document = self.candidate(revision, 2, 3)
-        entry = self.protected(document, BASELINE)
-        self.assertEqual(entry["status"], "tightened")
-        self.bounds(document, (1, 2), (4, 3))
 
 if __name__ == "__main__":
     unittest.main()

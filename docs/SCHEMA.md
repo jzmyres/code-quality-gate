@@ -136,6 +136,7 @@ enforcement = "enforced"
 [checks.legacy-tests.lisp]
 suite = "tests/config-tests.el"     # required repository-relative regular file
 load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
+test_classes = ["suite"]           # optional classes of Lisp test and support files
 budget_seconds = 900                # optional
 reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
@@ -494,8 +495,7 @@ no payload digest.
 
 Baseline entries and findings use the same direction for each subject: the adapter descriptor's
 `entry_direction(subject, configured)` rule, then its `default_direction`, then the policy's
-configured `direction`. Loading, merging, evaluation and pruning all use this rule. Verification's
-executed-test subjects remain minimum floors even under a maximum default.
+configured `direction`. Loading, merging, evaluation and pruning all use this rule.
 
 A baseline is a TOML file with an identity header and zero or more entries:
 
@@ -1048,9 +1048,9 @@ passed, failed, skipped, errored or not run and retain the native outcome for re
 executed tests, including an entirely skipped suite, fail with
 `no test executed: N ran, M skipped; zero tests is not a pass`. A nonzero Python command exit is
 included when applicable. The executed count is in `measurement`; a Python suite measurement and
-the measurement of a Python `crap` check that requires it also carry `coverage_mode` (`line` or `branch`). Verification reports the executed
-and skipped counts as `tests:ID:executed` and `tests:ID:skipped`. Each of those findings carries
-the original `ran` and `skipped` counts in its `measurement`.
+the measurement of a Python `crap` check that requires it also carry `coverage_mode` (`line` or `branch`). Verification reports the skipped
+count as `tests:ID:skipped`, which carries the original `ran` and `skipped` counts in its
+`measurement`, and each suite test file that no executed test accounts for as `tests:ID:not-run:FILE`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
 The Python runner reports `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
@@ -1199,6 +1199,13 @@ refusal.
 When a selected language lacks a suppression reader, the runner records
 its `language` and `driver: "suppressions"` in `measurement.missing_readers` and
 prints `<language>: not measured (no suppressions reader)` with the check prefix.
+When a test check's executed tests do not all name their defining file, the runner records the
+suite's `language`, `driver: "test source"` and test files in `measurement.missing_readers` and
+prints `<check>: not measured (no test source)` with the check prefix.
+For an ERT check without `test_classes`, the runner prints
+`<check>: not measured (no declared test classes)` and records `language: "lisp"`,
+`driver: "declared test classes"` and an empty `paths` list. An unknown
+`test_classes` name is a configuration error.
 
 #### Module contract evidence
 
@@ -1467,8 +1474,8 @@ write what `check` writes. The worklist no longer runs its checks in a temporary
   ],
   "slack": [
     {
-      "check": "verification",
-      "subject": "tests:tests:executed",
+      "check": "floor",
+      "subject": "floor-subject",
       "bound": 1,
       "value": 3,
       "slack": 2
@@ -1476,7 +1483,7 @@ write what `check` writes. The worklist no longer runs its checks in a temporary
   ],
   "notes": [
     {"check": "crap", "subject": "other/existing.py:ghost", "reason": "unmeasured"},
-    {"check": "verification", "subject": "tests:missing:executed", "reason": "not measured"},
+    {"check": "floor", "subject": "floor-missing", "reason": "not measured"},
     {"check": "crap", "subject": "pkg/alpha.py:removed", "reason": "no longer exists"},
     {
       "check": "crap",

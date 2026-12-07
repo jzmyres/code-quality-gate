@@ -59,7 +59,8 @@ REPORT_VERSION_MISMATCHES: tuple[object, ...] = (
 )
 PASSING_RESULT: collector._ErtResult = {
     "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
-    "duration_seconds": 0.125, "worker_pid": 123, "started_at": 1.0, "ended_at": 1.125,
+    "duration_seconds": 0.125, "file": "tests/suite.el", "worker_pid": 123, "started_at": 1.0,
+    "ended_at": 1.125,
 }
 
 
@@ -97,14 +98,6 @@ def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
 
 
 type _ErtRun = tuple[subprocess.CompletedProcess[str], dict[str, object]]
-
-
-def executed_entry(bound: int) -> dict[str, object]:
-    return {
-        "subject": "tests:legacy-tests:executed",
-        "bound": bound,
-        "reason": "floor",
-    }
 
 
 class ElispTests(FixtureCase):
@@ -934,52 +927,91 @@ enforcement = "enforced"
         _result, check = self.assert_outcome("pass")
         self.assertEqual(report_rows(check, "definitions")[0]["file"], 'src/module "one".el')
 
-    def verify_ert(self, entries: list[dict[str, object]]) -> _ErtRun:
-        text = config().replace(
+    def verify_ert(self, options: str = "", *, suite: str = "tests/suite.el") -> _ErtRun:
+        text = config(options).replace(
+            'suite = "tests/suite.el"', f'suite = "{suite}"',
+        ).replace(
             'checks = ["legacy-tests"]',
             'checks = ["legacy-tests", "verification"]',
         ) + ('\n[checks.verification]\nadapter = "verification"\ntier = 1\n'
              'enforcement = "enforced"\nrequires = "legacy-tests"\nbaseline = "verification.toml"\n')
         self.write_config(text)
         self.add_file("verification.toml", baseline_text(
-            entries, check="verification", metric_version="verification/1",
+            [], check="verification", metric_version="verification/1",
         ))
         result, document = self.run_json()
         return result, self.check_by_id(document, "verification")
 
-    def finding(self, check: dict[str, object], subject: str) -> dict[str, object]:
-        return next(item for item in report_rows(check, "findings") if item["subject"] == subject)
-
-    def test_verification_consumes_ert_counts(self) -> None:
-        result, check = self.verify_ert([executed_entry(2)])
+    def test_verification_consumes_ert_counts_and_test_files(self) -> None:
+        result, check = self.verify_ert('test_classes = ["suite"]')
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
-        self.assertEqual(self.finding(check, "tests:legacy-tests:executed")["value"], 2)
         self.assertEqual(
             sorted(item["subject"] for item in report_rows(check, "findings")),
-            ["tests:legacy-tests:executed", "tests:legacy-tests:skipped"],
+            ["tests:legacy-tests:skipped"],
+        )
+        self.assertNotIn("not measured (no test source)", result.stderr)
+        self.assertNotIn("test source", json.dumps(check.get("measurement")))
+
+    def test_verification_reports_unrun_ert_files_only_with_declared_test_classes(self) -> None:
+        self.add_file(
+            "tests/runner.el",
+            '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
+        )
+        self.add_file("tests/missed.el", "(require 'ert)\n(ert-deftest missed () (should t))\n")
+        for options in ('test_classes = ["suite"]', ""):
+            with self.subTest(options=options):
+                result, check = self.verify_ert(options, suite="tests/runner.el")
+                findings = [
+                    (item["subject"], item["value"]) for item in report_rows(check, "findings")
+                ]
+                gap = "check: verification: legacy-tests: not measured (no declared test classes)"
+                if options:
+                    self.assertEqual(result.returncode, 1, output(result))
+                    self.assertEqual(findings, [
+                        ("tests:legacy-tests:not-run:tests/missed.el", 1),
+                        ("tests:legacy-tests:skipped", 0),
+                    ])
+                    self.assertNotIn(gap, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, output(result))
+                    self.assertEqual(findings, [("tests:legacy-tests:skipped", 0)])
+                    self.assertIn(gap, result.stderr)
+                    self.assertIn(
+                        {"language": "lisp", "driver": "declared test classes", "paths": []},
+                        report_rows(check, "measurement", "missing_readers"),
+                    )
+
+    def test_an_unknown_ert_test_class_is_a_configuration_error(self) -> None:
+        self.write_config(config('test_classes = ["suite", "misspelled"]'))
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(
+            "checks.legacy-tests.lisp.test_classes: expected declared classes, "
+            "got unknown classes ['misspelled']",
+            result.stderr,
         )
 
-    def test_verification_floor_fails_with_a_reduced_ert_count(self) -> None:
-        self.add_file("tests/suite.el", "(require 'ert)\n"
-                      "(ert-deftest only () (should t))\n"
-                      "(ert-run-tests-batch-and-exit t)\n")
-        result, check = self.verify_ert([executed_entry(2)])
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(self.finding(check, "tests:legacy-tests:executed")["value"], 1)
-        self.assertIn("falls below baseline bound 2", result.stderr)
+    def test_ert_rows_name_the_defining_file_or_null(self) -> None:
+        self.assertEqual(collector._ert_record(PASSING_RESULT).source, ("tests/suite.el", None))
+        self.assertIsNone(collector._ert_record({**PASSING_RESULT, "file": None}).source)
+        for value in ("", 1):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid test file"):
+                collector._validate_result({**PASSING_RESULT, "file": value}, 0, "passing")
 
     def test_verification_counts_skipped_ert_tests(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest passing () (should t))\n"
                       "(ert-deftest skipped () (ert-skip \"fixture\"))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
-        result, check = self.verify_ert([executed_entry(1)])
+        result, check = self.verify_ert()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(self.finding(check, "tests:legacy-tests:executed")["value"], 1)
-        self.assertEqual(self.finding(check, "tests:legacy-tests:skipped")["value"], 1)
+        self.assertEqual(
+            [(item["subject"], item["value"]) for item in report_rows(check, "findings")],
+            [("tests:legacy-tests:skipped", 1)],
+        )
         self.assertIn("tests:legacy-tests:skipped", result.stderr)
         self.assertIn("exceeds threshold 0", result.stderr)
 

@@ -16,11 +16,37 @@ The requirement applies to languages with a suppression reader.
   is wrong. Full runs and `--only verification` run those prerequisites first.
 
 The `verification` adapter measures verification loss. For each earlier
-test-producing check it records `tests:CHECK:executed` (direction `min`,
-value `ran - skipped`) and `tests:CHECK:skipped` (direction `max`). Both findings
-carry the original `ran` and `skipped` counts in `measurement`. A missing or
+test-producing check it records `tests:CHECK:skipped`, the skipped count, with
+the original `ran` and `skipped` counts in `measurement`. A missing or
 unmatched summary leaves the counts unmeasured and makes verification
 unsupported, regardless of the source file selection.
+
+Every test file the suite defines must have run. For each native suite check,
+verification takes the suite's test files from its runner: the files of the
+check's `test_classes` in the runner's language. Python falls back to the files
+the runner discovers when it declares no classes. ERT without `test_classes`
+reports `CHECK: not measured (no declared test classes)` with the verification
+prefix and adds a `measurement.missing_readers` row with `language: "lisp"`,
+`driver: "declared test classes"` and an empty `paths` list. A file is
+satisfied when:
+
+* an executed test, neither skipped nor not run, was defined in it;
+* a file defining an executed test reaches it through module graph dependency edges, as
+  support and helper files are; or
+* the suite's own declaration names it: the runner in a Python `run` command or
+  the ERT `suite` file.
+
+Every other test file is a finding `tests:CHECK:not-run:FILE` with value 1.
+Threshold 0 enforces it without accepting a baseline entry. A test that ran from a file
+outside the suite's test files is not a finding, so generated tests are
+allowed. Each runner records the repository-relative file that defines a test:
+unittest the file of its test case class, pytest the file of its item, and ERT
+`ert-test-file-name`. When an executed test of a suite has no defining file, or
+the check records no per-test results (a `command` check), the suite is not
+measured. The runner then prints `CHECK: not measured (no test source)` with
+the verification prefix and adds a row to `measurement.missing_readers`. The
+row has the suite's `language`, `driver: "test source"` and the suite's test
+files.
 
 For each file measured by a `crap` check that supplies `excluded_lines`,
 verification records `exclusions:FILE:no-cover`. It counts distinct lines
@@ -45,9 +71,11 @@ includes the first directive and its line. Exclusion locations are numbered at
 each `\n` after universal-newline decoding, as Git and the tokenizer number
 them, so other Unicode line separators do not shift a later line.
 
-These verification `max` metrics have threshold 0, so a missing baseline entry
-accepts only 0; a `min` metric without an entry is unmeasured and fails until an
-entry exists. A file-wide suppression needs its own baseline entry, and the
+Every verification metric has direction `max` and threshold 0, so a missing
+baseline entry accepts only 0. An entry for a subject verification does not
+measure, such as a former `tests:CHECK:executed` floor, is listed in
+`unmeasured_baseline_entries` and does not fail the check.
+A file-wide suppression needs its own baseline entry, and the
 entry resolves when the count returns to 0. Replacing
 inline `noqa` comments with a file-wide directive therefore still fails unless
 the file-wide subject is covered.

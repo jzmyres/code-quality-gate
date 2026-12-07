@@ -278,7 +278,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         },
         lint=elisp_lint.measure,
         suite=test_results.SuiteDriver(
-            keys=("suite", "load_path", "budget_seconds"),
+            keys=("suite", "load_path", "budget_seconds", "test_classes"),
             parse=elisp_tests.parse_spec,
             run=elisp_tests.run_tests,
             run_alone=elisp_tests.run_alone,

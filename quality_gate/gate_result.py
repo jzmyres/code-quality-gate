@@ -322,6 +322,7 @@ class CheckResult:
     tool: dict[str, str] | None = None
     report_fields: _CheckReportFields = field(default_factory=_CheckReportFields)
     excluded_lines: dict[str, tuple[int, ...]] | None = None
+    test_sources: frozenset[str] | None = None
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
     reports_function_measurements: bool = False
@@ -753,6 +754,7 @@ class _CheckFields(TypedDict, total=False):
     tool: dict[str, str] | None
     report_fields: _CheckReportFields
     excluded_lines: dict[str, tuple[int, ...]] | None
+    test_sources: frozenset[str] | None
     resolved_base: str | None
 
 

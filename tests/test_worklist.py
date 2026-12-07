@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -29,11 +30,10 @@ from support import (
     report_value,
     with_clones,
 )
-from support_adapters import SLEEP_STUB, STUB_PROFILE_RULE
+from support_adapters import FLOOR_STUB, SLEEP_STUB, STUB_PROFILE_RULE, StubSpec
 from support_crap import crap_config
 from support_verification import (
     exclusion_entry,
-    executed_entry,
     verification_baseline,
     verification_config,
 )
@@ -41,7 +41,10 @@ from support_verification import (
 from quality_gate import adapters, checks, policy, worklist
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import load_config
-from quality_gate.gate_result import CheckResult, check_result
+from quality_gate.gate_result import (
+    CheckResult, RatchetRecord, check_result, finish_ratchet, load_check_baseline,
+)
+from quality_gate.ratchet import Domain, Finding
 
 __all__ = ()
 
@@ -243,6 +246,43 @@ def _bridge_run(context: AdapterContext) -> CheckResult:
     required = prior[spec.requires]
     return check_result(check, time.monotonic(), required.outcome,
                          tests_ran=required.tests_ran, tests_skipped=required.tests_skipped)
+
+
+def _run_floor_metric(context: AdapterContext) -> CheckResult:
+    spec = context.check.spec
+    assert isinstance(spec, StubSpec)
+    return finish_ratchet(
+        context.check, context.prefix, time.monotonic(), "floor fixture measured",
+        record=RatchetRecord(
+            findings=[Finding("floor-subject", spec.count, "floor fixture")],
+            entries=load_check_baseline(context.check),
+            domain=Domain.of_subjects(["floor-subject"]),
+        ),
+    )
+
+
+FLOOR_METRIC = dataclasses.replace(
+    FLOOR_STUB, name="floor-metric", run=_run_floor_metric, layer=policy.DETAIL_LAYER,
+    entry_direction=lambda subject, configured: "min" if subject.startswith("floor-") else configured,
+)
+
+
+FLOOR_CHECK = (
+    '\n[checks.floor]\nadapter = "floor-metric"\ntier = 1\nenforcement = "enforced"\ncount = 3\n'
+    'reasons.count = "measure three from the floor fixture"\nbaseline = "floor.toml"\n'
+)
+
+
+def floor_baseline(*subjects: tuple[str, int]) -> str:
+    return baseline_text(
+        [{"subject": subject, "bound": bound, "reason": "floor fixture"} for subject, bound in subjects],
+        check="floor", metric_version="stub/1",
+    )
+
+
+def use_floor_metric(case: FixtureCase, *subjects: tuple[str, int]) -> None:
+    case.enterContext(mock.patch.dict(adapters.ADAPTERS, {FLOOR_METRIC.name: FLOOR_METRIC}))
+    case.add_file("floor.toml", floor_baseline(*subjects))
 
 
 def _no_threshold_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
@@ -717,7 +757,8 @@ class WorklistMinimumTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(verification_config(requires=None))
+        use_floor_metric(self, ("floor-subject", 1))
+        self.write_config(verification_config(requires=None) + FLOOR_CHECK)
         self.add_file("pkg/mod.py", "VALUE = 1  # noqa: E501\n")
         self.add_file(
             "tests/test_sample.py",
@@ -728,9 +769,7 @@ class WorklistMinimumTests(FixtureCase):
         )
         self.add_file(
             "quality-gate-verification.toml",
-            verification_baseline([
-                executed_entry(1), exclusion_entry("pkg/mod.py", "noqa", 2),
-            ]),
+            verification_baseline([exclusion_entry("pkg/mod.py", "noqa", 2)]),
         )
         self.commit_all()
 
@@ -742,20 +781,17 @@ class WorklistMinimumTests(FixtureCase):
                   "tests_pattern = '^Ran (\\d+) tests? in'\n\n")
         self.write_config(verification_config(requires=None).replace(
             "[checks.verification]", second + "[checks.verification]"))
-        self.add_file("quality-gate-verification.toml", verification_baseline([
-            executed_entry(1),
-            {"subject": "tests:second-tests:executed", "bound": 1, "reason": "second producer"},
-            exclusion_entry("pkg/mod.py", "noqa", 2),
-        ]))
-        self.commit_all("Store the baseline for both producers")
+        self.commit_all("Add the second producer")
         check, _document = self.run_json(env=self.default_tool_env())
         self.assertEqual(check.returncode, 0, output(check))
         result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
-        slack = report_rows(self.parse_json(result), "slack")
-        self.assertEqual({report_value(item, "subject"): item["value"] for item in slack}, {
-            "tests:tests:executed": 3, "tests:second-tests:executed": 3,
-        })
+        self.assertIn("check: tests (tests)", result.stderr)
+        self.assertIn("check: second-tests (tests)", result.stderr)
+        self.assertEqual(
+            [report_value(row, "subject") for row in report_rows(self.parse_json(result), "rows")],
+            ["exclusions:pkg/mod.py:noqa"],
+        )
 
     def test_explicit_verification_runs_only_its_named_producer(self) -> None:
         second = ('[checks.second-tests]\nadapter = "tests"\ntier = 1\n'
@@ -768,7 +804,7 @@ class WorklistMinimumTests(FixtureCase):
         result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("check: second-tests", result.stderr)
-        self.assertEqual(report_value(report_array(self.parse_json(result), "slack")[0], "value"), 3)
+        self.assertEqual(report_value(report_array(self.parse_json(result), "rows")[0], "value"), 1)
 
     def test_a_selected_producer_also_runs_its_own_prerequisite(self) -> None:
         descriptor = adapters.AdapterDescriptor(
@@ -782,50 +818,30 @@ class WorklistMinimumTests(FixtureCase):
                   'enforcement = "enforced"\nrequires = "tests"\n\n')
         self.write_config(verification_config(requires="bridge").replace(
             "[checks.verification]", bridge + "[checks.verification]"))
-        self.add_file("quality-gate-verification.toml", verification_baseline([
-            {"subject": "tests:bridge:executed", "bound": 1, "reason": "bridge producer"},
-            exclusion_entry("pkg/mod.py", "noqa", 2),
-        ]))
         with mock.patch.dict(adapters.ADAPTERS, {"bridge": descriptor}):
             result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(report_value(report_array(self.parse_json(result), "slack")[0], "value"), 3)
+        self.assertEqual(report_value(report_array(self.parse_json(result), "rows")[0], "value"), 1)
         self.assertIn("check: tests (tests)", result.stderr)
         self.assertIn("check: bridge (bridge)", result.stderr)
 
     def test_minimum_slack_is_reported_beside_maximum_debt(self) -> None:
-        human = run_worklist(self, "verification")
+        human = run_worklist(self, "verification", "floor")
         self.assertEqual(human.returncode, 0, output(human))
         self.assertIn("SLACK", human.stdout)
-        self.assertIn("1.0     3.0     2.0  verification  tests:tests:executed", human.stdout)
+        self.assertIn("1.0     3.0     2.0  floor  floor-subject", human.stdout)
         self.assertIn("exclusions:pkg/mod.py:noqa", human.stdout)
         machine = run_worklist(self, "--json")
         self.assertEqual(machine.returncode, 0, output(machine))
         document = self.parse_json(machine)
         self.assertEqual(document["slack"], [{
-            "check": "verification", "subject": "tests:tests:executed",
-            "bound": 1, "value": 3, "slack": 2,
+            "check": "floor", "subject": "floor-subject", "bound": 1, "value": 3, "slack": 2,
         }])
         self.assertEqual(
             report_value(report_array(document, "rows")[0], "subject"), "exclusions:pkg/mod.py:noqa"
         )
         self.assertEqual(report_value(report_array(document, "rows")[0], "bound"), 2)
         self.assertEqual(report_value(report_array(document, "rows")[0], "value"), 1)
-
-    def test_unmeasured_minimum_is_a_note_without_fabricated_slack(self) -> None:
-        missing = {"subject": "tests:missing:executed", "bound": 5, "reason": "old producer"}
-        self.add_file(
-            "quality-gate-verification.toml",
-            verification_baseline([executed_entry(1), missing]),
-        )
-        self.add_file("pkg/mod.py", "VALUE = 1\n")
-        result = run_worklist(self, "--json", "verification")
-        self.assertEqual(result.returncode, 0, output(result))
-        document = self.parse_json(result)
-        self.assertEqual(len(report_array(document, "slack")), 1)
-        self.assertEqual(document["notes"], [{
-            "check": "verification", "subject": "tests:missing:executed", "reason": "not measured",
-        }])
 
 
 class WorklistJsonTests(FixtureCase):
@@ -864,7 +880,8 @@ class WorklistSchemaTests(FixtureCase):
                    'enforcement = "enforced"\nrequires = "tests"\n'
                    'baseline = "quality-gate-verification.toml"\n'
                    '\n[[rule]]\npattern = "other/*.py"\nclass = "other"\nreason = "outside CRAP"\n')
-        self.write_config(config)
+        use_floor_metric(self, ("floor-subject", 1), ("floor-missing", 1))
+        self.write_config(config + FLOOR_CHECK)
         self.add_file("pkg/alpha.py", ALPHA + "\n" + SIMPLE)
         self.add_file("other/existing.py", GHOST)
         self.add_file("tests/test_sample.py", PASSING_TEST)
@@ -876,10 +893,7 @@ class WorklistSchemaTests(FixtureCase):
                 ("pkg/ghost.py:ghost", 15),
             )
         ]))
-        self.add_file("quality-gate-verification.toml", verification_baseline([
-            executed_entry(1),
-            {"subject": "tests:missing:executed", "bound": 1, "reason": "outside domain"},
-        ]))
+        self.add_file("quality-gate-verification.toml", verification_baseline([]))
         self.commit_all()
         self.add_file("pkg/ghost.py", GHOST)
 
@@ -891,9 +905,7 @@ class WorklistSchemaTests(FixtureCase):
                 with self.subTest(array=name, subject=item["subject"]):
                     self.assertEqual(set(item), set(report_rows(example, name)[0]))
         self.assertEqual([row["subject"] for row in report_rows(document, "rows")], ["pkg/alpha.py:alpha"])
-        self.assertEqual(
-            [item["subject"] for item in report_rows(document, "slack")], ["tests:tests:executed"]
-        )
+        self.assertEqual([item["subject"] for item in report_rows(document, "slack")], ["floor-subject"])
         documented_notes = {note["reason"]: set(note) for note in report_rows(example, "notes")}
         self.assertEqual({note["reason"] for note in report_rows(document, "notes")}, set(documented_notes))
         for note in report_rows(document, "notes"):
@@ -901,7 +913,7 @@ class WorklistSchemaTests(FixtureCase):
                 self.assertEqual(set(note), documented_notes[note["reason"]])
         self.assertEqual({note["subject"]: note["reason"] for note in report_rows(document, "notes")}, {
             "other/existing.py:ghost": "unmeasured",
-            "tests:missing:executed": "not measured",
+            "floor-missing": "not measured",
             "pkg/alpha.py:removed": "no longer exists",
             "pkg/ghost.py:ghost": "churn not measured",
         })
@@ -1066,27 +1078,6 @@ class DebtCloneTests(FixtureCase):
                          ("clones", 2, 2))
         self.assertEqual([row["threshold"] for row in report_rows(check, "rows")], [0, 0])
         self.assertEqual(document["debt"], 2)
-
-
-class DebtFloorTests(FixtureCase):
-    def setUp(self) -> None:
-        super().setUp()
-        (self.repo / "a.py").unlink()
-        self.write_config(verification_config())
-        self.add_file("pkg/mod.py", "VALUE = 1\n")
-        self.add_file("tests/test_sample.py", PASSING_TEST)
-        self.add_file(
-            "quality-gate-verification.toml",
-            verification_baseline([executed_entry(1)]),
-        )
-        self.commit_all()
-
-    def test_a_verification_minimum_counts_no_debt(self) -> None:
-        result = run_debt(self, "--json")
-        self.assertEqual(result.returncode, 0, output(result))
-        check = report_rows(self.parse_json(result), "checks")[0]
-        self.assertEqual((report_value(check, "entries"), check["debt"], check["rows"]),
-                         (1, 0, []))
 
 
 class DebtNoThresholdTests(FixtureCase):

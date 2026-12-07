@@ -1550,7 +1550,8 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         return {
             "ids": ["case.test"],
             "records": [
-                [0, "case.test", "passed", [["case.test", "passed", ""]], 0.25, None, 123, 1.0, ended_at],
+                [0, "case.test", "passed", [["case.test", "passed", ""]], 0.25, None, 123, 1.0, ended_at,
+                 None, "tests/test_case.py"],
             ],
             "fixtures": [],
         }
@@ -1560,6 +1561,27 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         document = self.result_report_document()
         path.write_text(json.dumps(document), encoding="utf-8")
         self.assertEqual(python_tests._read_result_report(path), document)
+
+    def test_result_report_keeps_the_file_defining_each_test(self) -> None:
+        path = self.result_report_path()
+        record: list[object] = [
+            0, "case.test", "passed", [["case.test", "passed", ""]], 0.25, None, 123, 1.0, 1.25, None, None,
+        ]
+
+        def report(source: object) -> tuple[list[object] | None, str | None]:
+            record[10] = source
+            document = {"ids": ["case.test"], "records": [record], "fixtures": []}
+            path.write_text(json.dumps(document), encoding="utf-8")
+            records, reason = python_tests.result_report(path)
+            return None if records is None else [item.source for item in records], reason
+
+        self.assertEqual(report("tests/test_case.py"), ([("tests/test_case.py", None)], None))
+        self.assertEqual(report(None), ([None], None))
+        for source in ("", 1):
+            with self.subTest(source=source):
+                sources, reason = report(source)
+                self.assertIsNone(sources)
+                self.assertIn(f"invalid test source {source!r}", reason or "")
 
     def test_result_report_refuses_records_without_boundaries(self) -> None:
         path = self.result_report_path()
@@ -1587,7 +1609,9 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             with self.subTest(field=field):
                 document = {
                     "ids": ["case.Example.test"],
-                    "records": [[0, "case.Example.test", "blocked", [], None, fixture, *metadata]],
+                    "records": [
+                        [0, "case.Example.test", "blocked", [], None, fixture, *metadata, None, None],
+                    ],
                     "fixtures": [[fixture, "error", "setup failed"]],
                 }
                 path.write_text(json.dumps(document), encoding="utf-8")

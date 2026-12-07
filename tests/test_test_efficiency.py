@@ -475,5 +475,5 @@ class CallbackTimingTests(unittest.TestCase):
             test(result)
         self.assertEqual(result.records, [
             [0, test.id(), "skipped", [(test.id(), "skipped", "invoked")], 0.125, None,
-             os.getpid(), 130.0, 130.125, 0.0625],
+             os.getpid(), 130.0, 130.125, 0.0625, "tests/test_test_efficiency.py"],
         ])

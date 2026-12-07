@@ -331,9 +331,16 @@ gate's instrumentation."
             (should (equal (alist-get 'selected_ids report) ["qg-elisp-tests-nested-result"]))
             (should (equal (alist-get 'outcome (aref (alist-get 'test_results report) 0))
                            "ert-test-passed"))
+            (should (equal (alist-get 'file (aref (alist-get 'test_results report) 0))
+                           "suite.el"))
             (should (equal (alist-get 'file entry) "module.el"))
             (should (> (alist-get 'stop_points entry) 0))))
       (qg-elisp-tests--delete directory))))
+
+(ert-deftest qg-elisp-tests-child-test-file-outside-any-file ()
+  "Name no file for a test defined outside any file."
+  (should-not (qg-elisp-child--test-file
+               (make-ert-test :name 'qg-elisp-tests-unfiled :body #'ignore))))
 
 (ert-deftest qg-elisp-tests-child-error-document ()
   "Write the child error document when a fixture module fails."

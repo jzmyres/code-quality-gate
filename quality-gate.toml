@@ -591,7 +591,6 @@ adapter = "verification"
 tier = 1
 enforcement = "enforced"
 requires = "tests"
-baseline = "quality-gate-verification.toml"
 
 [checks.elisp-tests]
 adapter = "tests"

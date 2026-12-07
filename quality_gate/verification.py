@@ -1,16 +1,18 @@
-"""The verification-loss adapter: test counts, coverage exclusions and lint suppressions."""
+"""The verification-loss adapter: unrun test files, skipped tests, coverage exclusions and suppressions."""
 from __future__ import annotations
 
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
-from . import policy
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
+from . import module_graph, policy
+from .adapter_core import AdapterContext, AdapterDescriptor, ElispTestsSpec, ProfileRule, SourceGap
 from .files import read_utf8, select_files, source_languages
 from .gate_result import (
+    PASS,
     CheckResult,
     RatchetEvidence,
     RatchetRecord,
@@ -19,7 +21,7 @@ from .gate_result import (
     ratchet_error,
     ratchet_result,
 )
-from .languages import Suppressions, SuppressionsReader, language_records
+from .languages import Suppressions, SuppressionsReader, language_records, registered_languages
 from .policy import (
     CheckDef,
     Config,
@@ -29,12 +31,12 @@ from .policy import (
     SubjectPathRule,
     baseline_path,
     string,
+    suite_language,
     test_check_dependencies,
 )
-from .ratchet import Domain, Finding, Location
+from .ratchet import BaselineEntry, Domain, Finding, Location
 from .runner import Diagnostics, mark_step
-
-EXECUTED_FIELD = "executed"
+from .test_results import suite_driver
 
 
 @dataclass(frozen=True)
@@ -58,13 +60,6 @@ def _parse_spec(
         baseline=baseline,
         requires=requires,
     )
-
-
-def _verification_entry_direction(subject: str, configured: str) -> str:
-    """Use a minimum bound for executed test counts and ceilings for exclusions or skips."""
-    if subject.startswith("tests:") and subject.endswith(":executed"):
-        return "min"
-    return "max"
 
 
 def _location(relative: str, lines: list[int]) -> str:
@@ -104,26 +99,98 @@ def _measure_exclusions(
     ]
 
 
-def _test_findings(
-    check_id: str, ran: int, skipped: int
+def _skipped_finding(check_id: str, ran: int, skipped: int) -> Finding:
+    return Finding(
+        f"tests:{check_id}:skipped",
+        skipped,
+        f"test summary {check_id}",
+        measurement={"ran": ran, "skipped": skipped},
+        kind="skipped",
+    )
+
+
+@runtime_checkable
+class _DeclaredSuite(Protocol):
+    @property
+    def declared_paths(self) -> tuple[str, ...]:
+        """Name the paths the suite's own declaration lists, such as its runner or the suite file it loads."""
+        ...
+
+
+def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
+    """List the test check's suite files in the language its runner runs."""
+    language = suite_language(test_check)
+    runner = suite_driver(context.language_drivers, language)
+    if runner is None or runner.files is None:
+        return []
+    listed = sorted(set(runner.files(replace(context, check=test_check))))
+    kinds = source_languages(context.root, listed, context.config, context.classes)
+    return [path for path in listed if kinds[path] == language]
+
+
+def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[str]:
+    """Return the executed files and every suite file they reach through dependency edges."""
+    sources = registered_languages(context, files)
+    extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
+        evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
+    ))
+    targets: dict[str, set[str]] = {}
+    for edge in extraction.edges:
+        targets.setdefault(edge.source, set()).add(edge.target)
+    reached = set(seeds)
+    pending = list(seeds)
+    while pending:
+        for target in targets.get(pending.pop(), set()) - reached:
+            reached.add(target)
+            pending.append(target)
+    return reached
+
+
+def _not_run_findings(
+    context: AdapterContext, test_check: CheckDef, sources: frozenset[str],
 ) -> list[Finding]:
-    location = f"test summary {check_id}"
+    """Name each suite file that no executed test, dependency edge or suite declaration accounts for."""
+    spec = test_check.spec
+    assert isinstance(spec, _DeclaredSuite)
+    files = _suite_files(context, test_check)
+    seeds = sources.intersection(context.inventory_files)
+    reached = _reached(context, sorted(seeds.union(files)), set(seeds))
+    reached.update(spec.declared_paths)
     return [
-        Finding(
-            f"tests:{check_id}:executed",
-            ran - skipped,
-            location,
-            measurement={"ran": ran, "skipped": skipped},
-            kind=EXECUTED_FIELD,
-        ),
-        Finding(
-            f"tests:{check_id}:skipped",
-            skipped,
-            location,
-            measurement={"ran": ran, "skipped": skipped},
-            kind="skipped",
-        ),
+        Finding(f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run")
+        for path in files if path not in reached
     ]
+
+
+def _suite_sources(context: AdapterContext) -> dict[str, frozenset[str] | None]:
+    """Map each passing test check verification reads to its executed test files, or None when unrecorded."""
+    spec = context.check.spec
+    assert isinstance(spec, _VerificationSpec)
+    sources: dict[str, frozenset[str] | None] = {}
+    for identifier in test_check_dependencies(spec.requires, context.prior.values()):
+        result = context.prior.get(identifier)
+        if result is not None and result.outcome == PASS:
+            sources[identifier] = result.test_sources
+    return sources
+
+
+def _missing_suite_evidence(test_check: CheckDef, sources: frozenset[str] | None) -> str | None:
+    """Identify the evidence missing from the unrun-test rule for this check."""
+    spec = test_check.spec
+    if isinstance(spec, ElispTestsSpec) and not spec.test_classes:
+        return "declared test classes"
+    return "test source" if sources is None else None
+
+
+def _source_gaps(context: AdapterContext) -> list[SourceGap]:
+    """Name each suite whose unrun-test rule cannot be measured."""
+    gaps: list[SourceGap] = []
+    for identifier, sources in _suite_sources(context).items():
+        test_check = context.config.checks[identifier]
+        if driver := _missing_suite_evidence(test_check, sources):
+            files = tuple(_suite_files(context, test_check)) if driver == "test source" else ()
+            gaps.append(SourceGap(identifier, suite_language(test_check), files, driver))
+    return gaps
 
 
 class _CrapExclusions:
@@ -184,7 +251,7 @@ def _measure_verification(
 ) -> list[Finding]:
     findings: list[Finding] = no_cover.findings()
     for check_id, ran, skipped in test_counts:
-        findings.extend(_test_findings(check_id, ran, skipped))
+        findings.append(_skipped_finding(check_id, ran, skipped))
     for relative, reader in files.items():
         findings.extend(_measure_exclusions(relative, reader(relative, read_utf8(root, relative))))
     findings.sort(key=lambda item: item.subject)
@@ -258,7 +325,20 @@ def _verification_findings(
         )
     assert counts is not None
     mark_step("verification analysis")
-    return _measure_verification(context.root, files, counts, no_cover)
+    findings = _measure_verification(context.root, files, counts, no_cover)
+    mark_step("verification test sources")
+    for identifier, sources in _suite_sources(context).items():
+        test_check = context.config.checks[identifier]
+        if sources is not None and _missing_suite_evidence(test_check, sources) is None:
+            findings.extend(_not_run_findings(context, test_check, sources))
+    findings.sort(key=lambda item: item.subject)
+    return findings
+
+
+def _verification_baseline(check: CheckDef, findings: list[Finding]) -> list[BaselineEntry]:
+    """Load exemptions while keeping unrun test files ineligible for baseline coverage."""
+    required = {finding.subject for finding in findings if finding.kind == "not-run"}
+    return [entry for entry in load_check_baseline(check) if entry.subject not in required]
 
 
 def _verification_ratchet(
@@ -269,7 +349,7 @@ def _verification_ratchet(
 ) -> CheckResult:
     check, prefix = context.check, context.prefix
     mark_step("baseline loading")
-    entries = load_check_baseline(check)
+    entries = _verification_baseline(check, findings)
     mark_step("verification domain analysis")
     reader_languages = ", ".join(name.capitalize() for name in sorted(readers)) or "source"
     domain = Domain.of_subjects(
@@ -298,7 +378,7 @@ def _suppression_readers(context: AdapterContext) -> dict[str, SuppressionsReade
 
 
 def _run_verification(context: AdapterContext) -> CheckResult:
-    """Compare test totals and measured source exemptions with their accepted bounds."""
+    """Compare skipped tests, unrun test files and measured source exemptions with their accepted bounds."""
     root, config, check = context.root, context.config, context.check
     start = time.monotonic()
     mark_step("file selection")
@@ -327,7 +407,6 @@ ADAPTER = AdapterDescriptor(
     location_coverage="partial",
     default_direction="max",
     requires_tests=True,
-    entry_direction=_verification_entry_direction,
     runs_suite=False,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
@@ -337,4 +416,5 @@ ADAPTER = AdapterDescriptor(
     declaration_order_reason=(
         "verification counts the exclusions of every CRAP check, so it must come after them"
     ),
+    source_gaps=_source_gaps,
 )

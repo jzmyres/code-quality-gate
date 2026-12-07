@@ -218,9 +218,7 @@ the descriptor, including when it is registered under another name.
 An adapter's baseline entries and findings use the same direction for each subject. A descriptor can
 declare `entry_direction(subject, configured)` to choose it; otherwise its `default_direction` applies,
 or the policy's configured `direction` when no descriptor default is set. This subject rule is the
-only source of direction for loading, merging, evaluation and pruning. For example, verification's
-rule identifies executed-test subjects as minimum floors before findings exist, so the trusted
-baseline merge can preserve them even under a maximum default.
+only source of direction for loading, merging, evaluation and pruning.
 
 ## Quick start in a consuming repository
 
@@ -1289,7 +1287,8 @@ Notes:
   `tests`, or a `command` with `tests_pattern`.
   A reference to a check without test evidence is a configuration error; for a command the error
   identifies its missing `tests_pattern`. Without `requires` every earlier test-producing check is used. It
-  measures executed tests (a `min` floor) and skipped tests from those results, and inline `# noqa`
+  measures skipped tests and every suite test file no executed test accounts for
+  (`tests:ID:not-run:FILE`, see [verification](docs/checks/verification.md)), and inline `# noqa`
   comments and file-wide lint suppressions for the selected Python files, without running the tests
   again. The `no-cover` count is the lines CRAP's coverage excluded in the measured functions of the
   policy's Python `crap` checks: one `exclusions:FILE:no-cover` subject per file, with each distinct
@@ -1492,7 +1491,7 @@ fails before any mutant runs. Its test IDs give suite order and its reached even
 reaching tests. The runner exposes the current test ID through the environment, so hits from child
 processes are attributed to the test that started them; a hit that cannot be attributed is recorded
 as unattributed. The declared decisions in `tests/mutate_gate.py` cover baseline bounds, threshold
-and expiry comparisons, verification floors, prune refusal and exit status, gate decisions, trust-root
+and expiry comparisons, minimum bounds, prune refusal and exit status, gate decisions, trust-root
 identity and protection, the rule that an ERT run must execute a test, and the rule that a test suite
 may not leave temporary paths. They use comparison flips, boolean negation, an opposite boolean return,
 and removal of a raise. This is a selected set of faults,

@@ -258,7 +258,7 @@ class TestRecord:
     memory_reason: str | None = "test boundary unavailable"
     worker_pid: int | None = None
     cpu_seconds: float | None = field(default=None, kw_only=True)
-    source: tuple[str, int] | None = field(default=None, kw_only=True)
+    source: tuple[str, int | None] | None = field(default=None, kw_only=True)
 
 
 class _CountFields(TypedDict, total=False):
@@ -292,6 +292,15 @@ def ert_native_counts(records: Sequence[TestRecord]) -> dict[str, int]:
     return {outcome.value: outcomes[outcome] for outcome in (Outcome.PASSED, Outcome.FAILED, Outcome.SKIPPED)}
 
 
+def _executed_sources(records: Sequence[TestRecord]) -> frozenset[str] | None:
+    """Name the files defining an executed test, or None when an executed record carries no source."""
+    unexecuted = (Outcome.SKIPPED, Outcome.NOT_RUN)
+    sources = [record.source for record in records if record.outcome not in unexecuted]
+    if None in sources:
+        return None
+    return frozenset(source[0] for source in sources if source is not None)
+
+
 def _failures(records: Sequence[TestRecord]) -> list[TestRecord]:
     return [record for record in records if record.outcome in (Outcome.FAILED, Outcome.ERRORED)]
 
@@ -305,7 +314,8 @@ def _findings(
     findings: list[FindingResult] = []
     for _, record in sorted(first_failures.items()):
         source = record.source
-        locations = None if source is None else (Location(source[0], source[1], source[1]),)
+        line = None if source is None else source[1]
+        locations = None if source is None or line is None else (Location(source[0], line, line),)
         findings.append(FindingResult(
             subject=record.name, value=1, bound=None, threshold=0, baseline_reason=None,
             blocking=True, location=location, locations=locations,
@@ -573,7 +583,7 @@ def finish_ert(
         diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence_path,
         tool={NAME_FIELD: "Emacs", "version": version}, adapter_data=definitions,
         report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
-        findings=_findings(failures, spec.suite), **counts.fields(),
+        findings=_findings(failures, spec.suite), test_sources=_executed_sources(records), **counts.fields(),
     )
     merge_temporary_reason(result, temporary_reason)
     if result.reason is not None:
@@ -694,6 +704,7 @@ def _attach_unittest_report(
 ) -> None:
     if report_evidence.records is not None:
         result.report_fields["test_results"] = _native_rows(report_evidence.records, report_evidence.sampler)
+        result.test_sources = _executed_sources(report_evidence.records)
     result.findings = report_evidence.findings
     if report is not None and child.returncode and not (result.reason or "").startswith("command exited"):
         result.reason = combined_reason(f"command exited {child.returncode}", result.reason)
