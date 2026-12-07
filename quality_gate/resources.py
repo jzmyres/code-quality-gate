@@ -72,9 +72,10 @@ def _processes(proc: Path) -> dict[int, _Process]:
 
 
 def _kib(path: Path, field: str) -> int:
-    with path.open() as source:
+    prefix = field.encode()
+    with path.open("rb") as source:
         for line in source:
-            if line.startswith(field):
+            if line.startswith(prefix):
                 return int(line.split()[1])
     if field == "VmRSS:":
         raise ProcessLookupError(errno.ESRCH, "process has no address space", str(path))

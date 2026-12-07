@@ -249,6 +249,12 @@ class ResourceTests(unittest.TestCase):
             sampler._identify_workers(processes, list(processes), {100})
             self.assertEqual(sampler.direct_workers, {101})
 
+    def test_a_process_name_that_is_not_utf8_does_not_stop_memory_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            status = Path(directory) / "status"
+            status.write_bytes(b"Name:\t\xff\xfe\nVmRSS:\t 1234 kB\n")
+            self.assertEqual(resources._kib(status, "VmRSS:"), 1234)
+
     def test_read_memory_omits_processes_that_disappeared_after_the_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             sampler = Sampler(Path(directory))
