@@ -796,6 +796,48 @@ def default():
         self.assertEqual(repository.split("  ")[1:3], ["Repository", self.repo.name])
         self.assertEqual(snapshot["repository"], self.repo.name)
 
+    def test_map_skipped_checks_are_not_measured(self) -> None:
+        layer_checks = (("arch-extra", "architecture"), ("interface", "interface"), ("shape", "shape"))
+        self.write_config(MAP_CONFIG + "".join(f"""
+[checks.{check}]
+adapter = "command"
+tier = 1
+enforcement = "enforced"
+layer = "{layer}"
+run = ["true"]
+""" for check, layer in layer_checks))
+        self.add_file("unclassified.txt", "No inventory rule matches this file.\n")
+        _, snapshot = self.outline_snapshot("--only", "tree", "crap", *(check for check, _ in layer_checks))
+        status, modules, *_ = report_rows(snapshot, "rows")
+        rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
+        debt = report_strings(rows["Debt"], "columns")
+        self.assertEqual(debt[2:8], ["A –", "I –", "S –", "D –", "at –", "near –"])
+        self.assertIn("architecture 0/2, 2 not measured", report_strings(rows["Checks"], "columns"))
+        self.assertEqual(list(rows), ["Repository", "Checks", "Not measured", "Debt", "Pass"])
+        self.assertEqual(rows["Not measured"]["layout"], "nv")
+        _, summary = report_strings(rows["Not measured"], "columns")
+        self.assertEqual(summary, "6 of 8 checks, most often: skipped because inventory failed")
+
+        states = report_object(snapshot, "check_states")
+        assigned = [row for row in report_rows(modules, "children") if "cells" in row]
+        self.assertTrue(assigned)
+        for module in assigned:
+            for layer in report_rows(snapshot, "layers"):
+                name = report_text(layer, "name")
+                cell = report_object(module, "cells", name)
+                self.assertIsNone(cell["value"])
+                members = report_strings(layer, "checks")
+                if members:
+                    first = members[0]
+                    self.assertEqual(cell["text"], f"{name} –")
+                    self.assertEqual(cell["reason"], f"{first}: {report_text(states, first, 'reason')}")
+            for key, label in (("at", "at"), ("near", "near"), ("untested", "untested"),
+                               ("api", "API"), ("uses", "uses"), ("used_by", "used by")):
+                cell = report_object(module, "cells", key)
+                self.assertIsNone(cell["value"])
+                self.assertEqual(cell["text"], f"{label} –")
+                self.assertIn("inventory failed", report_text(cell, "reason"))
+
     def test_map_layer_without_checks_is_no_check(self) -> None:
         path, _ = self.layered_outline()
         _, _, checks_line, debt, _ = self.outline_lines(path, "--section", "1")
@@ -863,12 +905,13 @@ def default():
     def test_layer_check_texts_mark_a_layer_with_an_unmeasured_check_not_measured(self) -> None:
         from quality_gate.map_rows import _Data, _layer_check_texts
         self.assertEqual(_layer_check_texts(_Data({}, "check_states"), {"architecture": ["arch"]}),
-                         [f"{name} not measured" for name in LAYER_ORDER])
+                         ["elimination not measured", "architecture 0/1, 1 not measured",
+                          "interface not measured", "shape not measured", "detail not measured"])
         states = _Data({"arch": {"state": "pass"}, "crap": {"reason": "no state recorded"}}, "check_states")
         self.assertEqual(
             _layer_check_texts(states, {"architecture": ["arch", "crap"], "shape": ["arch"]}),
-            ["elimination not measured", "architecture not measured", "interface not measured", "shape 1/1",
-             "detail not measured"],
+            ["elimination not measured", "architecture 1/2, 1 not measured", "interface not measured",
+             "shape 1/1", "detail not measured"],
         )
 
     def test_headroom_texts_total_known_values_and_mark_unmeasured_totals(self) -> None:
@@ -876,11 +919,11 @@ def default():
 
         def board(at: int | None, near: int | None, untested: int | None) -> _Board:
             return _Board(lines=None, public=None, functions=0, uses=None, used_by=None, problems=(),
-                          unchecked_layers=frozenset(), at=at, near=near, untested=untested)
+                          unchecked_layers=frozenset(), at=at, near=near, untested=untested, unmeasured={})
 
-        self.assertEqual(_headroom_texts([board(1, 2, 3), board(4, 5, None)]),
+        self.assertEqual(_headroom_texts([board(1, 2, 3), board(4, 5, None)], {}),
                          ["at 5", "near 7", "untested 3"])
-        self.assertEqual(_headroom_texts([board(1, None, None)]),
+        self.assertEqual(_headroom_texts([board(1, None, None)], {}),
                          ["at 1", "near –", "untested –"])
 
     def _map_saved(self, source: Path) -> dict[str, object]:

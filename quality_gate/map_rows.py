@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from fractions import Fraction
+from itertools import chain
 from typing import Literal, NamedTuple, TypedDict
 
 from .json_input import JsonObject, JsonValue, array, field, mapping
 from .policy import LAYER_ORDER
+from .runner import EXECUTION_ERROR
 
 _MISSING = "not measured"
 _NO_CHECK = "no check"
+_DASH = "–"
 _RANKED_SPAN = re.compile(r"(.+?):([0-9]+)(?:-[0-9]+)?(?:; |\Z)", re.DOTALL)
 
 _ACTIVE_LAYER = "active_layer"
@@ -273,7 +277,7 @@ def _prune_empty(rows: list[JsonValue]) -> None:
 
 
 def _status_kind(status: str | None, *, default: str = "detail") -> str:
-    if status in (_PASS, _FAIL, _MISSING, "not applicable", "not run", "error", "unsupported"):
+    if status in (_PASS, _FAIL, _MISSING, "not applicable", "not run", EXECUTION_ERROR, "unsupported"):
         return status
     return default
 
@@ -625,6 +629,7 @@ class _Board(NamedTuple):
     at: int | None
     near: int | None
     untested: int | None
+    unmeasured: dict[str, str]
 
 
 def _integer_or_none(record: _Data) -> int | None:
@@ -640,29 +645,34 @@ def _related_count(record: _Data) -> int | None:
     return None if record.unavailable() is not None else len(record.get(_MODULES).items())
 
 
-def _layer_problems(findings: _Data, checks: list[str] | None) -> int | None:
-    if not checks or findings.value is None:
+def _measured_count(count: int | None, omission: str | None) -> int | None:
+    return count if omission is None else None
+
+
+def _layer_problems(findings: _Data, checks: list[str] | None, reason: str | None) -> int | None:
+    if reason is not None or not checks or findings.value is None:
         return None
     return sum(len(_partition(findings.get(check).get("items").items())[0]) for check in checks)
 
 
-def _board(module: _Data, layers: dict[str, list[str]]) -> _Board:
+def _board(module: _Data, layers: dict[str, list[str]], unmeasured: dict[str, str]) -> _Board:
     headroom = module.get("headroom")
     functions = sum(len(file.get(_FUNCTIONS).items()) for file in module.get("files").items())
     return _Board(
-        lines=_module_size(module)[1],
-        public=_public_count(module),
+        lines=_measured_count(_module_size(module)[1], unmeasured.get(_LINES)),
+        public=_measured_count(_public_count(module), unmeasured.get("api")),
         functions=functions,
-        uses=_related_count(module.get("uses")),
-        used_by=_related_count(module.get("used_by")),
+        uses=_measured_count(_related_count(module.get("uses")), unmeasured.get("uses")),
+        used_by=_measured_count(_related_count(module.get("used_by")), unmeasured.get("used_by")),
         problems=tuple(
-            _layer_problems(module.get(_FINDINGS), layers.get(name))
+            _layer_problems(module.get(_FINDINGS), layers.get(name), unmeasured.get(name))
             for name in LAYER_ORDER
         ),
         unchecked_layers=frozenset(name for name, checks in layers.items() if not checks),
-        at=_integer_or_none(headroom.get("at")),
-        near=_integer_or_none(headroom.get("near")),
-        untested=_integer_or_none(headroom.get("untested")),
+        at=_measured_count(_integer_or_none(headroom.get("at")), unmeasured.get("at")),
+        near=_measured_count(_integer_or_none(headroom.get("near")), unmeasured.get("near")),
+        untested=_measured_count(_integer_or_none(headroom.get("untested")), unmeasured.get("untested")),
+        unmeasured=unmeasured,
     )
 
 
@@ -689,9 +699,60 @@ def _layer_checks(snapshot: _Data) -> dict[str, list[str]]:
     }
 
 
+def _unmeasured_checks(states: _Data, checks: Iterable[str]) -> dict[str, str]:
+    reasons = {}
+    for check in checks:
+        record = states.get(check)
+        state = record.get(_STATE).string() or _MISSING
+        if state not in (_PASS, _FAIL):
+            reasons[check] = record.get("reason").string() or state
+    return reasons
+
+
+def _snapshot_checks(snapshot: _Data, layers: dict[str, list[str]]) -> list[str]:
+    reported = _index(snapshot.get(_CHECKS), "id")
+    states = snapshot.get(_CHECK_STATES).object()
+    layered = (check for checks in layers.values() for check in checks)
+    return list(dict.fromkeys([*reported, *states, *layered]))
+
+
+def _first_omission(omissions: dict[str, str], checks: Iterable[str]) -> str | None:
+    return next((f"{check}: {omissions[check]}" for check in checks if check in omissions), None)
+
+
+def _board_checks(snapshot: _Data) -> dict[str, Iterable[str]]:
+    reports = _index(snapshot.get(_CHECKS), "id")
+    graph = [
+        identifier for identifier, report in reports.items()
+        if report.get("adapter").string() == "module_graph"
+    ]
+    function_checks = dict.fromkeys(chain.from_iterable(
+        file.get(_CRAP).object()
+        for module in snapshot.get(_MODULES).items() for file in module.get("files").items()
+    ))
+    return {
+        _LINES: (_INVENTORY,), "uses": graph, "used_by": graph, "untested": function_checks,
+        "api": () if snapshot.get(_SURVEY).flag() else function_checks,
+    }
+
+
+def _board_omissions(
+    snapshot: _Data, layers: dict[str, list[str]], omissions: dict[str, str],
+) -> dict[str, str]:
+    inputs = {
+        **layers, **_board_checks(snapshot), "at": omissions, "near": omissions,
+    }
+    return {
+        key: reason for key, checks in inputs.items()
+        if (reason := _first_omission(omissions, checks)) is not None
+    }
+
+
 def _module_boards(snapshot: _Data) -> list[tuple[_Data, _Board]]:
     layers = _layer_checks(snapshot)
-    return [(module, _board(module, layers)) for module in snapshot.get(_MODULES).items()]
+    omissions = _unmeasured_checks(snapshot.get(_CHECK_STATES), _snapshot_checks(snapshot, layers))
+    unmeasured = _board_omissions(snapshot, layers, omissions)
+    return [(module, _board(module, layers, unmeasured)) for module in snapshot.get(_MODULES).items()]
 
 
 def _ranked_modules(boards: list[tuple[_Data, _Board]]) -> list[tuple[_Data, _Board]]:
@@ -700,14 +761,14 @@ def _ranked_modules(boards: list[tuple[_Data, _Board]]) -> list[tuple[_Data, _Bo
 
 
 def _board_cell(
-    text: str, value: int | float | None, source: _Data | None = None, *, reason: str = "no value recorded",
+    text: str, value: int | float | None, source: _Data, *, label: str = "", omission: str | None = None,
 ) -> JsonObject:
-    cell: JsonObject = {"text": text, "value": value}
+    if omission is not None:
+        return {"text": label + _DASH, "value": None, "reason": _plain(omission)}
+    cell: JsonObject = {"text": label + text, "value": value}
     if value is None:
-        recorded = (
-            source.get("reason").string() if source is not None and isinstance(source.value, dict) else None
-        )
-        cell["reason"] = _plain(recorded or reason)
+        recorded = source.get("reason").string() if isinstance(source.value, dict) else None
+        cell["reason"] = _plain(recorded or "no value recorded")
     return cell
 
 
@@ -715,37 +776,39 @@ def _api_cell(module: _Data, board: _Board) -> JsonObject:
     public, functions = board.public, board.functions
     text = _MISSING if public is None else f"{public}/{functions}"
     value = None if public is None else public / max(functions, 1)
-    cell = _board_cell(f"API {text}", value, module.get(_PUBLIC_DEFINITIONS))
+    cell = _board_cell(text, value, module.get(_PUBLIC_DEFINITIONS), label="API ",
+                       omission=board.unmeasured.get("api"))
     return {**cell, "public": public, _FUNCTIONS: functions}
 
 
-def _layer_problem_text(name: str, count: int | None, *, unchecked: bool) -> str:
-    return f"{name} {_NO_CHECK if unchecked else _count(count, 'problem')}"
-
-
-def _layer_cell(name: str, count: int | None, *, unchecked: bool) -> JsonObject:
-    reason = "layer has no checks" if unchecked else "no layer count recorded"
-    return _board_cell(_layer_problem_text(name, count, unchecked=unchecked), count, reason=reason)
+def _layer_cell(name: str, count: int | None, board: _Board) -> JsonObject:
+    if name in board.unchecked_layers:
+        return {"text": f"{name} {_NO_CHECK}", "value": None, "reason": "layer has no checks"}
+    if (reason := board.unmeasured.get(name)) is not None:
+        return {"text": f"{name} {_DASH}", "value": None, "reason": _plain(reason)}
+    cell: JsonObject = {"text": f"{name} {_count(count, 'problem')}", "value": count}
+    if count is None:
+        cell["reason"] = "no layer count recorded"
+    return cell
 
 
 def _board_cells(module: _Data, board: _Board) -> JsonObject:
     headroom = module.get("headroom")
     cells: JsonObject = {
-        _LINES: _board_cell(_count(board.lines, "line"), board.lines, module.get(_SIZE)),
+        _LINES: _board_cell(_count(board.lines, "line"), board.lines, module.get(_SIZE),
+                           omission=board.unmeasured.get(_LINES)),
         "api": _api_cell(module, board),
-        "uses": _board_cell(f"uses {_count(board.uses, 'module')}", board.uses, module.get("uses")),
-        "used_by": _board_cell(
-            f"used by {_count(board.used_by, 'module')}", board.used_by, module.get("used_by"),
-        ),
     }
+    for key, label, value in (("uses", "uses", board.uses), ("used_by", "used by", board.used_by)):
+        cells[key] = _board_cell(_count(value, "module"), value, module.get(key), label=f"{label} ",
+                                 omission=board.unmeasured.get(key))
     cells.update({
-        name: _layer_cell(name, count, unchecked=name in board.unchecked_layers)
+        name: _layer_cell(name, count, board)
         for name, count in zip(LAYER_ORDER, board.problems, strict=True)
     })
-    cells.update({
-        key: _board_cell(f"{key} {_number(value)}", value, headroom.get(key))
-        for key, value in (("at", board.at), ("near", board.near), ("untested", board.untested))
-    })
+    for key, value in (("at", board.at), ("near", board.near), ("untested", board.untested)):
+        cells[key] = _board_cell(_number(value), value, headroom.get(key), label=f"{key} ",
+                                 omission=board.unmeasured.get(key))
     return cells
 
 
@@ -998,9 +1061,10 @@ def _layer_check_texts(states: _Data, members: dict[str, list[str]]) -> list[str
         if not checks:
             texts.append(f"{name} {_MISSING if checks is None else _NO_CHECK}")
             continue
-        outcomes = [states.get(check).get(_STATE).string() for check in checks]
-        passed = _MISSING if None in outcomes else f"{outcomes.count(_PASS)}/{len(checks)}"
-        texts.append(f"{name} {passed}")
+        passed = sum(states.get(check).get(_STATE).string() == _PASS for check in checks)
+        unmeasured = len(_unmeasured_checks(states, checks))
+        suffix = f", {unmeasured} not measured" if unmeasured else ""
+        texts.append(f"{name} {passed}/{len(checks)}{suffix}")
     return texts
 
 
@@ -1009,8 +1073,8 @@ def _total(values: list[int | None]) -> int | None:
     return sum(known) if len(known) == len(values) else None
 
 
-def _layer_debt(totals: _Data, checks: list[str] | None) -> int | None:
-    if not checks:
+def _layer_debt(totals: _Data, checks: list[str] | None, omissions: dict[str, str]) -> int | None:
+    if not checks or _first_omission(omissions, checks) is not None:
         return None
     kinds = (_BLOCKING, _BASELINED)
     return _total([totals.get(check).get(kind).integer() for check in checks for kind in kinds])
@@ -1022,32 +1086,42 @@ def _known_total(values: list[int | None]) -> int | None:
 
 
 def _debt_count(value: int | None) -> str:
-    return "–" if value is None else str(value)
+    return _DASH if value is None else str(value)
 
 
-def _headroom_texts(boards: list[_Board]) -> list[str]:
+def _headroom_texts(boards: list[_Board], omissions: dict[str, str]) -> list[str]:
+    omission = _first_omission(omissions, omissions)
+    at = _measured_count(_total([board.at for board in boards]), omission)
+    near = _measured_count(_total([board.near for board in boards]), omission)
     return [
-        f"at {_debt_count(_total([board.at for board in boards]))}",
-        f"near {_debt_count(_total([board.near for board in boards]))}",
+        f"at {_debt_count(at)}",
+        f"near {_debt_count(near)}",
         f"untested {_debt_count(_known_total([board.untested for board in boards]))}",
     ]
 
 
-def _debt_texts(snapshot: _Data, members: dict[str, list[str]]) -> list[str]:
+def _debt_texts(snapshot: _Data, members: dict[str, list[str]], omissions: dict[str, str]) -> list[str]:
     totals = snapshot.get(_FINDING_TOTALS)
     layers = [
-        f"{name[0].upper()} {_debt_count(_layer_debt(totals, members.get(name)))}"
+        f"{name[0].upper()} {_debt_count(_layer_debt(totals, members.get(name), omissions))}"
         for name in LAYER_ORDER
     ]
     boards = [board for _, board in _module_boards(snapshot)]
-    return [*layers, *_headroom_texts(boards)]
+    return [*layers, *_headroom_texts(boards, omissions)]
 
 
 def _status(view: _View, snapshot: _Data) -> None:
     _status_repository(view, snapshot)
     members = _layer_checks(snapshot)
-    _status_line(view, "Checks", *_layer_check_texts(snapshot.get(_CHECK_STATES), members))
-    _status_line(view, "Debt", *_debt_texts(snapshot, members))
+    states = snapshot.get(_CHECK_STATES)
+    checks = _snapshot_checks(snapshot, members)
+    omissions = _unmeasured_checks(states, checks)
+    _status_line(view, "Checks", *_layer_check_texts(states, members))
+    if omissions:
+        reason, _ = Counter(omissions.values()).most_common(1)[0]
+        summary = f"{len(omissions)} of {len(checks)} checks, most often: {reason.splitlines()[0]}"
+        _status_line(view, "Not measured", summary)
+    _status_line(view, "Debt", *_debt_texts(snapshot, members, omissions))
     _status_line(view, "Pass", "a pass means no measured violation")
 
 

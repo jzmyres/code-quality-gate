@@ -1765,7 +1765,14 @@ module's `lines` cell represents the board's `size.lines` and the separate `Line
 metric column comes from `metrics.lines`. The `api` cell includes `public` and
 `functions` counts. Its `value` divides `public` by `functions` with a minimum
 denominator of 1, or is null when `public` is unavailable. Unmeasured board cells
-have a null `value` and carry a `reason`.
+have a null `value` and carry a `reason`. When any contributing check has a
+`check_states` state other than `pass` or `fail`, the board cell has a null `value`,
+displays `–`, and gives the first such check's ID and reason in `reason`. Each layer
+uses its own list of checks. The `at` and `near` cells use all checks because any
+check can contribute a finding with a threshold. Lines depend on inventory, and
+`uses` and `used_by` depend on the module graph checks. `untested` and the API
+share in a check map depend on the function checks recorded in file `crap`
+overlays. A survey obtains its API count from source definitions.
 
 A file may supply `addressed_text` for its heading when opened directly. A group
 may supply a `folded_suffix` for its folded heading. An `inline: true` row indents
@@ -1778,11 +1785,12 @@ includes the recorded history coupling measurements.
 
 | Section | Rows and snapshot fields |
 | --- | --- |
-| 1 Status | Four rows with a `name` column labelled `Repository`, `Checks`, `Debt`, or `Pass`. Each group has its own `value` column. Repository gives the repository name, decision, `tree <state>`, `<scope> scope`, `dirty` or `clean`, and the first 12 characters of `revision`. Missing values display `not measured`. A survey shows `survey (no project policy)` as its decision. |
-| | Checks gives one group per `LAYER_ORDER` layer, with the layer name and the passing checks from `check_states` over the member count. An empty check list displays `no check`. An absent check list or missing outcome displays `not measured`. |
-| | Debt gives each layer's `blocking` plus `baselined` count from `finding_totals`. The layer letters `E`, `A`, `I`, `S`, and `D` stand for elimination, architecture, interface, shape, and detail, in gate order. The next groups are `at`, `near`, and `untested` totals over `modules[].headroom`. `at` and `near` require a count from every module. `untested` sums the modules that measure it. Unmeasured counts and layers with no checks display `–`. Pass has one value, `a pass means no measured violation`. |
+| 1 Status | `Repository`, `Checks`, `Debt`, and `Pass` are row names. Each group has its own `value` column. Repository gives the repository name, decision, `tree <state>`, `<scope> scope`, `dirty` or `clean`, and the first 12 characters of `revision`. Missing values display `not measured`. A survey shows `survey (no project policy)` as its decision. |
+| | Checks gives one group per `LAYER_ORDER` layer in the form `<layer> <passed>/<n>`. It appends `, <k> not measured` when any layer member has a state other than `pass` or `fail`. An empty check list displays `no check`. An absent check list displays `not measured`. |
+| | If any check is unmeasured, `Not measured` follows Checks using the `nv` layout. Its single value is `<k> of <n> checks, most often: <reason>`. The reason is the first line of the most frequent reason, with ties broken by check order. |
+| | Debt gives each layer's `blocking` plus `baselined` count from `finding_totals`. The layer letters `E`, `A`, `I`, `S`, and `D` stand for elimination, architecture, interface, shape, and detail, in gate order. The next groups are `at`, `near`, and `untested` totals over `modules[].headroom`. `at` and `near` require a count from every module. `untested` sums the modules that measure it. Each count is unmeasured when any contributing check has a state other than `pass` or `fail`. Unmeasured counts and layers with no checks display `–`. Pass has one value, `a pass means no measured violation`. |
 | 2 Modules | One ranked row per assigned module. The name and file count are followed by `size.lines`, `API` as `public_definitions.count` over the module's function rows, `uses` and `used by` counts, one count of `blocking` plus `baselined` findings per layer, and `at`, `near`, and `untested` from `headroom`. The seven metric values from `metrics` follow. The fallback bucket appears after the ranked rows under `Not in a module (N files, L lines)`, with the same type of subtree as an assigned module. |
-| | Board order compares, most significant first: the layer counts in gate order, more first; the API share, public over function rows, higher first; uses plus used-by modules, more first; lines, more first; `at`, `untested`, then `near`, more first; then name ascending. Unmeasured values rank as 0. A layer with an empty `checks` list has a null `value` and displays `no check`. Other unmeasured board values display `not measured`. |
+| | Board order compares, most significant first: the layer counts in gate order, more first; the API share, public over function rows, higher first; uses plus used-by modules, more first; lines, more first; `at`, `untested`, then `near`, more first; then name ascending. Unmeasured values rank as 0. A layer with an empty `checks` list has a null `value` and displays `no check`. Missing values from sources other than check states display `not measured`. |
 | | Module bodies show `uses`, `used_by`, the tree, and `findings`. File bodies show `imports`, `imported_by`, `changes_with`, functions, the class's checks from `classes.items` and `check_states`, and `findings`. Function bodies show their `findings`. Node evidence shows saved structural and measurement fields, and Details shows remaining module and file fields. |
 | 3 Design | Rows uses `module_rows.rows` and `isolated`, with each member's `size` and `uses`. A component with multiple members is marked `cycle`. History coupling lists `coupling.pairs`. Clone groups uses `clone_groups`. Then one entry per assigned module in board order, with its name, count and sorted `public_definitions.names` (`none` when empty), or its not-measured status and reason. |
 | 4 Checks | Layer headings and member order come from `check_groups`, including the final Not layered group when present. Folded groups include their check IDs. Check headings use `check_states` and `finding_totals`. Check bodies use `checks`, `baseline_entries`, `check_findings`, and matching `unlocated_findings`. Non-passing checks show Why, Fix, and Do not after the heading, from `guidance.adapters`. Passing checks show that guidance in their bodies. |
