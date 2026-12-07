@@ -76,6 +76,8 @@ class Surface:
 
 
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
+type Suppressions = tuple[list[int], list[tuple[int, str]]]
+type SuppressionsReader = Callable[[str, str], Suppressions]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -119,6 +121,7 @@ class Language:
     untyped_interior: UntypedInteriorDriver | None = None
     module_initializer: str | None = None
     surfaces: SurfaceDriver | None = None
+    suppressions: SuppressionsReader | None = None
 
 
 @dataclass(frozen=True)

@@ -1155,6 +1155,15 @@ descending interface width and then module name. Unmeasured modules appear last.
 for languages without a reader. A module with source in an unmeasured language has null
 values for all five measurements.
 
+#### Verification measurement
+
+`measurement.not_measured` lists one message per detected language among the
+selected files that lacks a suppression reader. Each message has the form
+`<language>: suppressions not measured (no suppressions reader)`. The check also
+prints the message as `check: verification: <language>: suppressions not measured (no suppressions reader)`
+for a check with ID `verification`. The report includes these messages when the
+ratchet completes and any detected language lacks suppression evidence.
+
 #### Module contract evidence
 
 The configured `module-graph` check uses `adapter = "module_graph"` and

@@ -1,27 +1,27 @@
-"""The verification-loss adapter: test counts, coverage pragmas and noqa."""
+"""The verification-loss adapter: test counts, coverage exclusions and lint suppressions."""
 from __future__ import annotations
 
-import io
-import re
 import sys
 import time
-import tokenize
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
-from .files import select_files, source_languages
+from .files import read_utf8, select_files, source_languages
 from .gate_result import (
     CheckResult,
     RatchetEvidence,
-    evaluate_ratchet,
+    RatchetRecord,
+    finish_ratchet,
     load_check_baseline,
+    measurement_payload,
     ratchet_error,
     ratchet_result,
 )
+from .languages import Suppressions, SuppressionsReader, language_records
 from .policy import (
-    BaselineEntry,
     CheckDef,
     Config,
     GateError,
@@ -68,60 +68,10 @@ def _verification_entry_direction(subject: str, configured: str) -> str:
     return "max"
 
 
-NOQA = re.compile(r"#\s*noqa\b", re.IGNORECASE)
-FILE_NOQA = re.compile(
-    r"#\s*(?:ruff|flake8)\s*:\s*(?i:noqa)"
-    r"(?:\s*:\s*[A-Z]+[0-9]+(?:[\s,]+[A-Z]+[0-9]+)*"
-    r"|(?=$|#|\s+(?:$|[^\s:])))"
-)
-FLAKE8_FILE_NOQA = re.compile(r"# flake8[:=]\s*noqa", re.IGNORECASE)
-FILE_IGNORE = re.compile(
-    r"#\s*ruff\s*:\s*file-ignore\s*\[\s*"
-    r"[A-Za-z][A-Za-z0-9-]*(?:\s*,\s*[A-Za-z][A-Za-z0-9-]*)*\s*,?\s*\]"
-)
-ISORT_FILE_SKIP = re.compile(r"isort: ?skip_file")
-
-
 def _location(relative: str, lines: list[int]) -> str:
     if not lines:
         return relative
     return f"{relative}:{lines[0]}"
-
-
-def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
-    matches = list(ISORT_FILE_SKIP.finditer(token.string))
-    if token.line[:token.start[1]].strip():
-        return matches
-    file_noqa = {
-        match.start(): match
-        for match in (FLAKE8_FILE_NOQA.match(token.string), FILE_NOQA.search(token.string))
-        if match is not None
-    }
-    matches.extend(file_noqa.values())
-    if token.start[1] == 0:
-        file_ignore = FILE_IGNORE.match(token.string)
-        if file_ignore is not None:
-            matches.append(file_ignore)
-    return sorted(matches, key=lambda match: match.start())
-
-
-def _noqa_lines(
-    relative: str, source: str
-) -> tuple[list[int], list[tuple[int, str]]]:
-    lines: list[int] = []
-    file_suppressions: list[tuple[int, str]] = []
-    try:
-        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-        for token in tokens:
-            if token.type != tokenize.COMMENT:
-                continue
-            line = token.start[0]
-            if NOQA.search(token.string) is not None:
-                lines.append(line)
-            file_suppressions.extend((line, match.group()) for match in _file_suppression_matches(token))
-    except (tokenize.TokenError, SyntaxError) as error:
-        raise GateError(f"cannot tokenize {relative}: {error}") from error
-    return lines, file_suppressions
 
 
 def _file_suppression_location(relative: str, directives: list[tuple[int, str]]) -> str:
@@ -132,15 +82,15 @@ def _file_suppression_location(relative: str, directives: list[tuple[int, str]])
 
 
 def _measure_exclusions(
-    relative: str, source: str
+    relative: str, suppressions: Suppressions
 ) -> list[Finding]:
-    noqa, file_suppressions = _noqa_lines(relative, source)
+    lines, file_suppressions = suppressions
     return [
         Finding(
             f"exclusions:{relative}:noqa",
-            len(noqa),
-            _location(relative, noqa),
-            locations=tuple(Location(relative, line, line) for line in noqa),
+            len(lines),
+            _location(relative, lines),
+            locations=tuple(Location(relative, line, line) for line in lines),
             kind="exclusion",
         ),
         Finding(
@@ -178,7 +128,7 @@ def _test_findings(
 
 
 class _CrapExclusions:
-    """The union of coverage exclusions from the measured subjects of each Python CRAP check."""
+    """The union of coverage exclusions from CRAP checks that report excluded lines."""
 
     def __init__(self) -> None:
         self.files: dict[str, set[int]] = {}
@@ -189,7 +139,8 @@ class _CrapExclusions:
     ) -> "_CrapExclusions":
         exclusions = cls()
         for check in config.checks.values():
-            if policy.crap_language(check) != "python":
+            descriptor = check.descriptor
+            if descriptor is None or descriptor.declaration_evidence != "excluded_lines":
                 continue
             result = prior.get(check.id)
             if result is None:
@@ -228,19 +179,15 @@ class _CrapExclusions:
 
 def _measure_verification(
     root: Path,
-    files: list[str],
+    files: Mapping[str, SuppressionsReader],
     test_counts: list[tuple[str, int, int]],
     no_cover: _CrapExclusions,
 ) -> list[Finding]:
     findings: list[Finding] = no_cover.findings()
     for check_id, ran, skipped in test_counts:
         findings.extend(_test_findings(check_id, ran, skipped))
-    for relative in files:
-        try:
-            source = (root / relative).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as error:
-            raise GateError(f"cannot read {relative}: {error}") from error
-        findings.extend(_measure_exclusions(relative, source))
+    for relative, reader in files.items():
+        findings.extend(_measure_exclusions(relative, reader(relative, read_utf8(root, relative))))
     findings.sort(key=lambda item: item.subject)
     return findings
 
@@ -295,111 +242,98 @@ def _verification_counts(
     return counts, None
 
 
-def _verification_domain(findings: list[Finding]) -> Domain:
-    return Domain.of_subjects(
-        [finding.subject for finding in findings],
-        "the measured Python files and test checks",
-    )
-
-
-@dataclass(frozen=True, kw_only=True)
-class _VerificationContext:
-    check: CheckDef
-    start: float
-    prefix: str
-
-
 def _verification_findings(
-    root: Path,
-    files: list[str],
-    no_cover: _CrapExclusions,
-    prior: dict[str, CheckResult],
-    *,
-    status: _VerificationContext,
+    context: AdapterContext, files: Mapping[str, SuppressionsReader], start: float,
 ) -> list[Finding] | CheckResult:
-    check = status.check
+    check, prefix, prior = context.check, context.prefix, context.prior
+    no_cover = _CrapExclusions.measure(context.config, prior)
     mark_step("verification test counts")
     counts, problem = _verification_counts(check, prior)
     if problem is not None:
-        print(f"{status.prefix}: {problem}", file=sys.stderr)
+        print(f"{prefix}: {problem}", file=sys.stderr)
         return ratchet_result(
             check,
-            status.start,
+            start,
             "unsupported",
             evidence=RatchetEvidence(diagnostics=Diagnostics(error=problem), reason=problem),
         )
     assert counts is not None
     mark_step("verification analysis")
-    try:
-        return _measure_verification(root, files, counts, no_cover)
-    except GateError as error:
-        return ratchet_error(check, status.start, status.prefix, error)
-
-
-def _verification_entries(
-    check: CheckDef, start: float, prefix: str
-) -> tuple[list[BaselineEntry], None] | tuple[None, CheckResult]:
-    try:
-        mark_step("baseline loading")
-        return (load_check_baseline(check), None)
-    except GateError as error:
-        return None, ratchet_error(check, start, prefix, error)
+    return _measure_verification(context.root, files, counts, no_cover)
 
 
 def _verification_ratchet(
-    check: CheckDef,
+    context: AdapterContext,
     findings: list[Finding],
-    prefix: str,
+    readers: Mapping[str, SuppressionsReader],
+    notices: list[str],
     start: float,
 ) -> CheckResult:
-    entries, failure = _verification_entries(check, start, prefix)
-    if failure is not None:
-        return failure
-    assert entries is not None
+    check, prefix = context.check, context.prefix
+    mark_step("baseline loading")
+    entries = load_check_baseline(check)
     mark_step("verification domain analysis")
-    domain = _verification_domain(findings)
-    ratchet, reason = evaluate_ratchet(
-        findings, entries, check, prefix, domain
+    reader_languages = ", ".join(name.capitalize() for name in sorted(readers)) or "source"
+    domain = Domain.of_subjects(
+        [finding.subject for finding in findings],
+        f"the measured {reader_languages} files and test checks",
     )
-    if ratchet is None:
-        return ratchet_result(
-            check, start, reason or "error", evidence=RatchetEvidence(reason=reason)
-        )
-    result = ratchet_result(
-        check, start, ratchet.outcome, evidence=RatchetEvidence(ratchet=ratchet)
+    return finish_ratchet(
+        check,
+        prefix,
+        start,
+        f"{len(findings)} subjects within baseline",
+        record=RatchetRecord(
+            findings=findings,
+            entries=entries,
+            domain=domain,
+            measurement=measurement_payload({"not_measured": notices}) if notices else None,
+        ),
     )
-    if ratchet.satisfied:
-        print(
-            f"{prefix}: {len(findings)} subjects within baseline",
-            flush=True,
-        )
-    return result
+
+
+def _suppression_readers(context: AdapterContext) -> dict[str, SuppressionsReader]:
+    return {
+        name: record.suppressions
+        for name, record in language_records(context.language_drivers).items()
+        if record.suppressions is not None
+    }
+
+
+def _suppression_selection(
+    sources: Mapping[str, str | None], readers: Mapping[str, SuppressionsReader],
+) -> tuple[dict[str, SuppressionsReader], list[str]]:
+    files = {
+        path: reader for path, language in sources.items()
+        if (reader := readers.get(language or "")) is not None
+    }
+    missing = set(sources.values()).difference(readers, {None})
+    notices = [
+        f"{name}: suppressions not measured (no suppressions reader)"
+        for name in sorted(missing, key=str)
+    ]
+    return files, notices
 
 
 def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare test totals and measured source exemptions with their accepted bounds."""
     root, config, check = context.root, context.config, context.check
-    prefix, prior = context.prefix, context.prior
     start = time.monotonic()
     mark_step("file selection")
     selected, _names = select_files(config, check, context.files, context.classes)
-    mark_step("Python file selection")
+    mark_step("suppression file selection")
     try:
         languages = source_languages(root, selected, config, context.classes)
-        python_files = [path for path, language in languages.items() if language == "python"]
-        no_cover = _CrapExclusions.measure(config, prior)
+        readers = _suppression_readers(context)
+        files, notices = _suppression_selection(languages, readers)
+        for notice in notices:
+            print(f"{context.prefix}: {notice}", file=sys.stderr)
+        findings = _verification_findings(context, files, start)
+        if isinstance(findings, CheckResult):
+            return findings
+        return _verification_ratchet(context, findings, readers, notices, start)
     except GateError as error:
-        return ratchet_error(check, start, prefix, error)
-    measured = _verification_findings(
-        root,
-        python_files,
-        no_cover,
-        prior,
-        status=_VerificationContext(check=check, start=start, prefix=prefix),
-    )
-    if isinstance(measured, CheckResult):
-        return measured
-    return _verification_ratchet(check, measured, prefix, start)
+        return ratchet_error(check, start, context.prefix, error)
 
 
 ADAPTER = AdapterDescriptor(
@@ -413,7 +347,7 @@ ADAPTER = AdapterDescriptor(
     entry_direction=_verification_entry_direction,
     runs_suite=False,
     measures="tree",
-    profile_rule=ProfileRule(0, required=True, coverage_priority=28, language="python"),
+    profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
     layer=policy.DETAIL_LAYER,
     subject_path_rule=SubjectPathRule.EXCLUSIONS_FILE,
     declared_after="excluded_lines",

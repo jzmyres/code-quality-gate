@@ -690,15 +690,56 @@ class VerificationTests(FindingMixin, FixtureCase):
             ]
         )
 
+    def test_a_language_without_a_suppressions_reader_is_reported_not_measured(self) -> None:
+        config = verification_config().replace(
+            'patterns = ["*.py"]', 'patterns = ["*.py", "*.sh"]', 1
+        ).replace(
+            "[classes.config]",
+            '[classes.shell]\ncode = true\ndescription = "Bash source"\n'
+            'checks = ["tests", "verification"]\n\n[classes.config]',
+            1,
+        ).replace(
+            "[[rule]]",
+            '[[rule]]\npattern = "*.sh"\nclass = "shell"\n'
+            'reason = "shell source"\n\n[[rule]]',
+            1,
+        )
+        self.write_config(config)
+        self.add_file("one.sh", "#!/bin/bash\nexit 0\n")
+        self.add_file("two.sh", "#!/bin/bash\nexit 0\n")
+        self.add_tests(1)
+        self.write_verification_baseline([executed_entry(1)])
+
+        notice = "bash: suppressions not measured (no suppressions reader)"
+        notice_line = f"check: verification: {notice}"
+        with self.subTest(outcome="pass"):
+            result, _document, check = self.run_verification()
+            self.assertEqual(result.returncode, 0, output(result))
+            self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
+            self.assertEqual(report_array(check, "measurement", "not_measured"), [notice])
+
+        with self.subTest(outcome="error"):
+            self.add_file("pkg/mod.py", "VALUE = (\n")
+            result, _document, check = self.run_verification()
+            self.assertEqual(result.returncode, 1, output(result))
+            self.assertEqual(check["outcome"], "error")
+            self.assertIn("cannot tokenize pkg/mod.py", report_text(check, "reason"))
+            self.assertNotIn("measurement", check)
+            self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
+
     def test_measure_exclusions_names_file_when_tokenization_fails(self) -> None:
+        from quality_gate.python_lang import measure_suppressions
+
         with self.assertRaisesRegex(GateError, r"cannot tokenize pkg/mod\.py: .*multi-line statement"):
-            _measure_exclusions("pkg/mod.py", "VALUE = (\n")
+            measure_suppressions("pkg/mod.py", "VALUE = (\n")
 
     def test_measure_exclusions_numbers_lines_at_newline_only(self) -> None:
+        from quality_gate.python_lang import measure_suppressions
+
         source = '"""doc\u2028more"""\nVALUE = 1  # noqa: E501\n'
         findings = {
             finding.subject.rsplit(":", 1)[-1]: finding
-            for finding in _measure_exclusions("pkg/mod.py", source)
+            for finding in _measure_exclusions("pkg/mod.py", measure_suppressions("pkg/mod.py", source))
         }
         finding = findings["noqa"]
         assert finding.locations is not None

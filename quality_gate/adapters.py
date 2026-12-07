@@ -286,6 +286,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         mutants=elisp_lang.measure_mutants,
         api_shape=elisp_lang.measure_api_shape,
         surfaces=elisp_lang.measure_surfaces,
+        suppressions=None,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments,
@@ -312,6 +313,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         ),
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
+        suppressions=None,
     ),
     languages.PYTHON: languages.Language(
         comments.measure_python,
@@ -350,6 +352,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
+        suppressions=python_lang.measure_suppressions,
     ),
 })
 

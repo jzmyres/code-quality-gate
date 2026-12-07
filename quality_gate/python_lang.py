@@ -53,6 +53,7 @@ from .languages import (
     Owner,
     ShapeIndexes,
     ShapeSources,
+    Suppressions,
     Surface,
     SurfaceRole,
     TableReader,
@@ -89,6 +90,57 @@ from .tools import tool_binary
 
 
 DIAGNOSTIC_CODE_FIELD = "code"
+
+
+NOQA = re.compile(r"#\s*noqa\b", re.IGNORECASE)
+FILE_NOQA = re.compile(
+    r"#\s*(?:ruff|flake8)\s*:\s*(?i:noqa)"
+    r"(?:\s*:\s*[A-Z]+[0-9]+(?:[\s,]+[A-Z]+[0-9]+)*"
+    r"|(?=$|#|\s+(?:$|[^\s:])))"
+)
+FLAKE8_FILE_NOQA = re.compile(r"# flake8[:=]\s*noqa", re.IGNORECASE)
+FILE_IGNORE = re.compile(
+    r"#\s*ruff\s*:\s*file-ignore\s*\[\s*"
+    r"[A-Za-z][A-Za-z0-9-]*(?:\s*,\s*[A-Za-z][A-Za-z0-9-]*)*\s*,?\s*\]"
+)
+ISORT_FILE_SKIP = re.compile(r"isort: ?skip_file")
+
+
+def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
+    matches = list(ISORT_FILE_SKIP.finditer(token.string))
+    if token.line[:token.start[1]].strip():
+        return matches
+    file_noqa = {
+        match.start(): match
+        for match in (FLAKE8_FILE_NOQA.match(token.string), FILE_NOQA.search(token.string))
+        if match is not None
+    }
+    matches.extend(file_noqa.values())
+    if token.start[1] == 0:
+        file_ignore = FILE_IGNORE.match(token.string)
+        if file_ignore is not None:
+            matches.append(file_ignore)
+    return sorted(matches, key=lambda match: match.start())
+
+
+def measure_suppressions(
+    relative: str, source: str
+) -> Suppressions:
+    """Read the line and file-wide lint suppressions in one Python file."""
+    lines: list[int] = []
+    file_suppressions: list[tuple[int, str]] = []
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        for token in tokens:
+            if token.type != tokenize.COMMENT:
+                continue
+            line = token.start[0]
+            if NOQA.search(token.string) is not None:
+                lines.append(line)
+            file_suppressions.extend((line, match.group()) for match in _file_suppression_matches(token))
+    except (tokenize.TokenError, SyntaxError) as error:
+        raise GateError(f"cannot tokenize {relative}: {error}") from error
+    return lines, file_suppressions
 
 
 def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
