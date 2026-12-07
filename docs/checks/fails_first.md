@@ -50,6 +50,9 @@ and fixtures. Declare every class that supplies these files so each suite starts
 with all of its candidate test dependencies. Replay copies files in the listed
 classes and removes test-side files deleted by the candidate. Doctest replay
 also runs earlier examples in the same doctest to preserve shared state.
+To keep each test file loadable on the base, reach definitions that are new in
+the change inside the tests that use them, so each test fails on the base by
+itself.
 
 Under the strict rule, a failure or error proves a new or altered test red.
 A replay startup or load failure proves the tests it prevents red when the
