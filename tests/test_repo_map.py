@@ -934,7 +934,7 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(report_value(source, "findings", "tree"), {"status": "measured", "items": []})
         module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
         self.assertEqual(module["ownership"], {"status": "derived", "rule": "top-level folder"})
-        self.assertEqual(module["public_definitions"], {"status": "measured", "count": 3})
+        self.assertEqual(module["public_definitions"], {"status": "measured", "count": 1})
 
     def test_modules_group_owned_files(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
@@ -1381,7 +1381,7 @@ reason = "Test data"
                          ["pkg/a:literal.py", "pkg/loader.py"])
         self.assertEqual([row["path"] for row in report_rows(modules["tests"], "files")],
                          ["tests/test_sample.py"])
-        self.assertEqual(modules["pkg"]["public_definitions"], {"status": "measured", "count": 3})
+        self.assertEqual(modules["pkg"]["public_definitions"], {"status": "measured", "count": 1})
 
     def test_failed_measurement_remains_unknown(self) -> None:
         self.add_file("tests/test_sample.py", "raise RuntimeError('coverage failed')\n")

@@ -1273,8 +1273,9 @@ counts untaken branches, as the smaller of statement and branch coverage. Python
 scored module subjects, and Python also includes scored lambda subjects. A partially completed check can
 report scored rows alongside its failure reason; a partial Python report carries `coverage_mode` too.
 Python and Emacs Lisp CRAP rows include a boolean `public` flag in complete and partial reports.
-Python uses its leading-underscore rule on each dot-separated name component, preserving
-double-underscore special names. Emacs Lisp treats names containing `--` as private.
+Python counts a row public only when each dot-separated name component is a Python identifier and
+none is underscore-private, preserving double-underscore special names; module and lambda rows are
+never public. Emacs Lisp treats names containing `--` as private.
 Shell CRAP omits `public`.
 
 Obligation status is `satisfied`, `exempted` (with `reason`) or

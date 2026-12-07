@@ -971,9 +971,10 @@ and to its check's layer count for each owning module. Files with no owner go un
 changed paths, and finding and function locations.
 Each module node reports `size` as its file count, text file count, and total text lines.
 Its `fan_in` lists the other modules that depend on it, based on recorded graph edges.
-Its `public_definitions` counts CRAP function rows marked `public: true`. Python CRAP checks each
-dot-separated name component for a leading underscore, with an exception for double-underscore
-special names. Emacs Lisp CRAP treats names containing `--` as private. Shell CRAP omits the flag.
+Its `public_definitions` counts CRAP function rows marked `public: true`. Python counts a row public
+only when each dot-separated name component is a Python identifier and none is underscore-private,
+preserving double-underscore special names; module and lambda rows are never public. Emacs Lisp CRAP
+treats names containing `--` as private. Shell CRAP omits the flag.
 If any row lacks the flag, the module reports `not measured` and lists the check IDs for those
 rows in sorted order. A module with no function rows reports zero.
 

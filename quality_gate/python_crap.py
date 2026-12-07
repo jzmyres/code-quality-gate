@@ -40,7 +40,7 @@ from .gate_result import (
     tail_diagnostics,
 )
 from .policy import CheckDef, GateError, ParsedSpec, RawTable, UnsupportedError
-from .python_syntax import is_private_name
+from .python_syntax import is_private_component
 from .runner import Diagnostics, mark_step
 
 
@@ -1101,7 +1101,7 @@ def _measure_crap(
     scores = crap.score(records)
     if scores.failures:
         return _CrapMeasurement(
-            [], scores.failures, None, crap.partial_report(scores.findings, is_private_name),
+            [], scores.failures, None, crap.partial_report(scores.findings, is_private_component),
         )
     return _CrapMeasurement(scores.findings, [], _excluded_lines_by_file(records))
 
@@ -1256,7 +1256,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
             domain_for=lambda _entries: crap.crap_domain(selected),
             nouns=("functions", "function"),
             measurement=_measurement_with_mode(
-                crap.report(measurement.findings, is_private_name), settings
+                crap.report(measurement.findings, is_private_component), settings
             ),
         ),
     )

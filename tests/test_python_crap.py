@@ -116,6 +116,12 @@ class PythonCrapTests(FixtureCase):
             findings[row["subject"]] = row
         return findings
 
+    def public_rows(self, check: dict[str, object]) -> dict[object, object]:
+        return {
+            row["subject"]: row.get("public")
+            for row in report_rows(check, "measurement", "function_measurements")
+        }
+
     def test_crap_uses_the_smaller_of_line_and_branch_coverage(self) -> None:
         self.add_file(
             "pkg/choice.py",
@@ -285,13 +291,37 @@ class PythonCrapTests(FixtureCase):
         )
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
-        rows = {
-            row["subject"]: row.get("public")
-            for row in report_rows(check, "measurement", "function_measurements")
-        }
+        rows = self.public_rows(check)
         for name, public in (("run", True), ("_helper", False), ("Api.call", True), ("_Hidden.call", False)):
             with self.subTest(name=name):
                 self.assertIs(rows[f"pkg/api.py:{name}"], public)
+
+    def test_module_and_lambda_subjects_are_not_public(self) -> None:
+        self.add_file(
+            "pkg/synthetic.py",
+            "ready = True\n"
+            "scale = lambda value: (\n"
+            "    value * 2 if ready else value\n"
+            ")\n"
+            "def choose(flag):\n"
+            "    return scale(flag)\n"
+            "def _helper(flag):\n"
+            "    return flag\n",
+        )
+        self.add_tests(
+            "    def test_synthetic(self):\n"
+            "        from pkg.synthetic import _helper, choose\n"
+            "        self.assertTrue(choose(True))\n"
+            "        self.assertTrue(_helper(True))\n"
+        )
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = self.public_rows(check)
+        for name, public in (
+            ("choose", True), ("_helper", False), ("<module>", False), ("<lambda@2>", False),
+        ):
+            with self.subTest(name=name):
+                self.assertIs(rows[f"pkg/synthetic.py:{name}"], public)
 
     def test_untested_cc3_fails(self) -> None:
         self.add_default_test()

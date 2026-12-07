@@ -11,6 +11,11 @@ def is_private_name(name: str) -> bool:
     return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
 
 
+def is_private_component(name: str) -> bool:
+    """Name a component that keeps a subject non-public: not an identifier, or underscore-private."""
+    return not name.isidentifier() or is_private_name(name)
+
+
 def assignment_names(target: ast.AST) -> Iterator[str]:
     """Yield bare names bound by a possibly unpacked assignment target."""
     match target:
