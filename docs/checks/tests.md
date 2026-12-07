@@ -1,13 +1,38 @@
-# python_tests
+# tests
 
 Standard profile: required; no threshold.
+
+The standard profile requires a test check for every detected language with a suite driver.
+A check is enforced and has no threshold or baseline. Each check names exactly one runner
+in a sub-table, either `[checks.<id>.python]` or `[checks.<id>.lisp]`. Runner settings and any
+reasons for numeric settings go inside that sub-table.
+
+Fails-first discovers base tests for the same check id using the candidate's runner and
+suite settings, regardless of the adapter declared on the base. A missing suite file,
+load directory, or test discovery root gives that check an empty base suite.
+
+Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
+`quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
+for both runners. A suite with zero executed tests fails, including when every selected
+test is skipped. The report retains native outcomes and ERT expectedness and conditions.
+The gate's module contracts give each suite runner its own dependency boundary. Both depend on
+core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
+
+The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
+`/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
+Run peaks include the suite subprocess and its descendants. Each worker and test peak uses
+the RSS of that worker and its descendants. Per-test memory is null with a reason when the
+worker has no sample during the test or when memory inputs are unreadable. Test durations
+are recorded independently of memory. Opaque Python commands still get run-level peaks.
 
 ## Python tests
 
     [checks.tests]
-    adapter = "python_tests"
+    adapter = "tests"
     tier = 1
     enforcement = "enforced"
+
+    [checks.tests.python]
     run = ["{python}", "code-quality-gate/quality_gate/test_shards.py", "-s", "tests"]
     tests_pattern = "^Ran (\\d+) tests? in"
     skipped_pattern = "skipped=(\\d+)"  # optional; one capture group
@@ -62,7 +87,7 @@ Duplicate IDs have distinct discovery positions. With `--only`, `ids` still list
 IDs and `records` contains only the selected occurrences. The runner exits nonzero and names
 the path if it cannot produce the requested report.
 
-`python_tests` runs the consumer's own test command once from the repository root. The token `{python}`
+The Python runner runs the consumer's own test command once from the repository root. The token `{python}`
 expands in place to a prefix that starts the current interpreter under coverage: `-I`, the gate's
 `covrun.py`, a fresh data directory, the source root, the pinned coverage install, that install's
 version and payload digest from the effective tool lock, the gate-owned coverage configuration path,
@@ -144,22 +169,7 @@ because a remote or proxied worker cannot write into the local data directory. E
 carries its `xdist_worker` ID, or null in the controller; a row naming a worker that saved no
 dataset fails the check, naming the worker and the data directory.
 
-Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
-`quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
-for both suite adapters. A suite with zero executed tests fails, including when every selected
-test is skipped. The report retains native outcomes and ERT expectedness and conditions.
-The gate's module contracts give each suite runner its own dependency boundary. Both depend on
-core for shared test evidence. The adapter registry supplies the shared judge's gate result and
-finding operations.
-
-The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
-`/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
-Run peaks include the suite subprocess and its descendants. Each worker and test peak uses
-the RSS of that worker and its descendants. Per-test memory is null with a reason when the
-worker has no sample during the test or when memory inputs are unreadable. Test durations
-are recorded independently of memory. Opaque Python commands still get run-level peaks.
-
-## Preflight selection
+### Preflight selection
 
 In `check --preflight` the gate passes the adapter the changed paths and every module that
 transitively imports one through the `module_graph` edges. The adapter intersects them with the
@@ -193,9 +203,9 @@ files` in `preflight.widened`.
 The proof boundary is static ownership. A test that reaches changed code without a static import,
 for example through a subprocess or a data file, is not selected. The full gate is the final check.
 
-## Policy
+### Python policy
 
-* `python_tests` requires a one-group `tests_pattern`; `skipped_pattern` is
+* The Python runner requires a one-group `tests_pattern`; `skipped_pattern` is
   optional, has one group, and is only valid with `tests_pattern`. Both are
   searched with `re.MULTILINE` over combined stdout and stderr.
 * The `{python}` token expands to the gate's `covrun.py` under the current
@@ -205,3 +215,84 @@ for example through a subprocess or a data file, is not selected. The full gate 
 * The standalone `{workers}` token expands to the gate's worker count (for
   example, `"-n", "{workers}"`). Embedding `{workers}` inside a longer
   argument is a usage error.
+
+## Emacs Lisp tests
+
+    [checks.legacy-tests]
+    adapter = "tests"
+    tier = 1
+    enforcement = "enforced"
+
+    [checks.legacy-tests.lisp]
+    suite = "tests/config-tests.el"       # required repository-relative file
+    load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
+    budget_seconds = 900                  # optional; the default
+    reasons.budget_seconds = "allow up to 15 minutes for the configured command"
+
+Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
+All Emacs Lisp checks require Emacs 30.1 or later. An older Emacs makes the check `unsupported`,
+naming the version found and the minimum, before any suite or source file is loaded.
+Truncated version-probe output or output over 128 characters before whitespace is stripped also
+makes the check `unsupported`, naming the command and a bounded output excerpt. Failed version
+probes use the same excerpt bound. Test and lint reports must give an `emacs_version` exactly equal
+to the version accepted by that check's probe. A mismatch is `unsupported`, naming the expected
+version and a bounded excerpt of the reported value before it can be used in output or `tool`.
+Every lint batch is checked against the probed version, including the first batch.
+The suite must be a regular file, and every `load_path`
+entry must be a directory in the repository. Unknown keys and invalid configuration are errors. The
+adapter instruments the files of every class listing the check with Edebug, preserving each file's
+`load-file-name` context; a class may be empty. The suite itself must not be instrumented. A temporary,
+renamed copy of the gate's child helper does the measuring, so the original helper may be among the
+measured files without replacing the active measuring code.
+
+The suite must load its tests and call `ert-run-tests-batch-and-exit` exactly once, as a suite ending
+in `suite-guard-run` does. Each child loads the suite and the helper intercepts that call. The gate
+automatically runs as many Emacs children as there are selected tests, up to the same host worker
+limit as the Python test runner, with a minimum of one. Each child uses ERT to compute the suite's
+full ordered selection and runs the tests whose zero-based positions modulo the worker count equal
+its index. The children run concurrently within one wall-clock budget.
+Tests assigned to different children must be independent. A cgroup read error makes the check
+report an error naming the file.
+
+For test-cost confirmation, the adapter runs the requested test alone in one fresh Emacs process
+using the suite's command, environment, Edebug instrumentation, and per-test CPU timing. The adapter
+stages the test name and restricts the suite's selector to that test. A name outside the suite's
+selection fails the child and appears in the error. Policy has no setting for this selection.
+
+Expected ERT results count as passed, unexpected results as failed, and skipped tests are counted
+separately. A passing check requires exit statuses of zero, valid results, at least one executed
+test (`selected - skipped`), and a completed result or skip for every selected test. Unexpected
+results fail the check.
+The adapter reads the selected tests, native outcomes, expectedness, and durations from the
+children's ERT statistics, along with the worker PID and start and end Unix timestamps. It reports `unsupported` and names the child and the difference if the
+ordered selections or instrumented definitions disagree, a position is missing or duplicated, or
+a child's result count differs from its assigned share. The gate writes one `result.json` with the
+results in the suite's original selection order, summed test totals, and coverage computed by
+summing visits at each Edebug stop point. Each unexpected result yields a finding whose subject is
+the ERT symbol name. In JSON, the finding's `measurement` contains `failure` (the failure text or
+null) and `outcome` (the native ERT outcome) from the first failing record for that subject in
+run order. An expected failure and an unexpected pass have distinct native outcomes.
+
+The Lisp runner applies the [temporary-directory rule](test_cost.md#per-test-cpu-budgets) to each child. The gate creates a
+check directory in the run's scratch root with the same short prefix. Each child gets its
+own `TMPDIR` inside it and a separate staged result path. Every path left under a child's `TMPDIR`
+after it exits fails the check and names the child with the same path summary,
+`87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...`, counting and listing
+the entries left directly in the directory as the Python runner does: ten sorted entries at most, then
+`and N more`, with a count for an entry holding more than one path. A child that failed for another
+reason reports both reasons. The directory is removed afterwards, with every directory given the
+owner's read, write and search bits first; a listing or removal that still fails is a decision error
+naming the directory and the operating-system error.
+
+A failed test names the test and its printed ERT condition. Zero executed tests, a missing or repeated
+batch call, errors instrumenting a file or loading the suite, and an expired budget fail the check.
+A timeout reports `execution = "budget"`. A child that exits nonzero or writes an error document
+fails the check. A missing Emacs command, a child terminated by a signal, or an invalid or absent
+measurement after a zero exit is `unsupported`. Child errors identify the child and the input.
+Invalid-result messages state what was expected and found.
+
+The check reports `tool` (`{"name": "Emacs", "version": "30.1"}`), its executed and skipped counts
+for verification, and `definitions` in JSON; the human report includes the Emacs version. Each
+definition entry, including generated lambda symbols, gives its repository-relative file, character
+position, total stop points and reached stop points. This evidence is retained for a later check that
+requires it.

@@ -1,4 +1,4 @@
-"""Tests for the python_tests adapter and its child command arguments."""
+"""Tests for the Python suite runner and its child command arguments."""
 from __future__ import annotations
 
 import ast
@@ -69,7 +69,7 @@ def assert_tests_pass(
     case.assertEqual(result.returncode, 0, output(result))
     check = case.check_by_id(document, "tests")
     case.assertEqual(check["outcome"], "pass")
-    mode = {"coverage_mode": "line"} if check["adapter"] == "python_tests" else {}
+    mode = {"coverage_mode": "line"} if check["adapter"] == "tests" else {}
     case.assertEqual(check["measurement"], {"tests": expected, **mode})
     return check
 
@@ -222,10 +222,9 @@ class PythonTestsTests(FixtureCase):
         self.add_test("selected", "    def test_selected(self):\n        pass\n")
         self.add_test("test_unselected", "    def test_unselected(self):\n        self.fail('excluded')\n")
         argv = ["-m", "unittest", "discover", "-s", "tests", "-p", "selected.py", "-v"]
-        for adapter, interpreter in (("python_tests", "{python}"), ("command", sys.executable)):
+        for adapter, interpreter in (("tests", "{python}"), ("command", sys.executable)):
             with self.subTest(adapter=adapter):
-                config = tests_config(run=json.dumps([interpreter, *argv]))
-                self.write_config(config.replace('adapter = "python_tests"', f'adapter = "{adapter}"'))
+                self.write_config(tests_config(run=json.dumps([interpreter, *argv]), adapter=adapter))
                 result, document = self.run_json("--full", env=self.default_tool_env())
                 check = assert_tests_pass(self, result, document, 1)
                 self.assertEqual(document["scope"], "full")
@@ -234,9 +233,9 @@ class PythonTestsTests(FixtureCase):
                     "test_selected (selected.Sample.test_selected) ... ok",
                     report_text(diagnostics, "output_tail"),
                 )
-                arguments = argv[2:] if adapter == "python_tests" else argv
+                arguments = argv[2:] if adapter == "tests" else argv
                 self.assertEqual(report_array(diagnostics, "argv")[-len(arguments):], arguments)
-                if adapter == "python_tests":
+                if adapter == "tests":
                     row, = report_rows(check, "test_results")
                     self.assertIn("cpu_seconds", row)
 
@@ -561,7 +560,7 @@ class PackageOrigin(unittest.TestCase):
                 result, document = self.run_tests()
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
-                self.assertIn("checks.tests.run", result.stderr)
+                self.assertIn("checks.tests.python.run", result.stderr)
                 self.assertIn(detail, result.stderr)
                 self.assertIn("the adapter supplies the worker count", result.stderr)
 
@@ -581,7 +580,7 @@ class PackageOrigin(unittest.TestCase):
                 result, document = self.run_tests()
                 self.assertEqual(document["decision"], "error")
                 self.assertIn(
-                    f"checks.tests.run: --only {test_id!r}: the adapter supplies the selection",
+                    f"checks.tests.python.run: --only {test_id!r}: the adapter supplies the selection",
                     result.stderr,
                 )
                 self.assertEqual(result.returncode, 2, output(result))
@@ -1368,7 +1367,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         )
         self.check = policy.CheckDef(
             id="tests",
-            adapter="python_tests",
+            adapter="tests",
             tier=1,
             enforcement="enforced",
             metric_version="test-count/1",
@@ -1790,7 +1789,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     mock.patch.object(python_tests, "_read_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    result = python_tests._run_python_tests(context)
+                    result = python_tests.run_python_tests(context)
                 read_report.assert_not_called()
             assert result is not None
             self.assertEqual(result.outcome, outcome)

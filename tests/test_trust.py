@@ -1217,7 +1217,7 @@ class RenamedSuiteTrustTests(TrustCase):
     ) -> None:
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(result.stdout, "")
-        self.assertIn("checks.legacy-tests.suite", result.stderr)
+        self.assertIn("checks.legacy-tests.lisp.suite", result.stderr)
         self.assertIn(suite, result.stderr)
         self.assertIn("missing", result.stderr)
 

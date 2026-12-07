@@ -38,6 +38,11 @@ Unclassified paths, such as documentation outside the inventory classes, count
 as neither side. A change in any other class requires replay. A preserving
 change replays new and altered tests even when only the test side changed.
 
+For each check id shared by the candidate and the base, fails-first discovers tests on the
+base tree using the candidate's runner and suite settings, regardless of the base adapter.
+If a configured suite file, load directory, or test discovery root is absent on the base,
+the check has no base tests.
+
 Replay starts from a temporary checkout of the base's production code and
 applies the candidate's entire test side. The required `test_classes` list names
 the inventory classes that contain test sources, support files, suite runners,

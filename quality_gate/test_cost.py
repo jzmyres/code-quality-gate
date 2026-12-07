@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import median
 from typing import NotRequired, TypedDict
 
-from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import (
@@ -34,10 +34,11 @@ from .policy import (
     config_error,
     policy_number,
     string,
+    suite_language,
 )
 from .ratchet import Domain, Finding, RatchetCriteria, evaluate
 from .runner import temporary_directory
-from .test_results import Outcome, reported_test_rows
+from .test_results import Outcome, reported_test_rows, suite_driver
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,7 @@ class _Timing:
 
 class _Cost(TypedDict):
     suite: str
+    language: str | None
     id: str
     subject: str
     cpu_seconds: float
@@ -106,7 +108,7 @@ _UNMEASURED_OUTCOMES = {Outcome.SKIPPED, Outcome.NOT_RUN, "ert-test-skipped"}
 @dataclass
 class _SuiteCosts:
     name: str
-    adapter: str
+    language: str | None
     measured: dict[str, _Timing] = field(default_factory=dict)
     unmeasured: set[str] = field(default_factory=set)
     reason: str | None = None
@@ -122,7 +124,7 @@ class _SuiteCosts:
     def costs(self, median_cpu: float) -> list[_Cost]:
         return [
             {
-                "suite": self.name, "id": name, "subject": f"{self.name}:{name}",
+                "suite": self.name, "language": self.language, "id": name, "subject": f"{self.name}:{name}",
                 "cpu_seconds": timing.cpu_seconds, "wall_seconds": timing.wall_seconds,
                 "cost_medians": timing.cpu_seconds / median_cpu, "reading": "in-run", "new": False,
             }
@@ -162,7 +164,7 @@ def _cpu_reason(result: CheckResult) -> str:
 
 
 def _suite_costs(context: AdapterContext, name: str) -> _SuiteCosts:
-    suite = _SuiteCosts(name, context.config.checks[name].adapter)
+    suite = _SuiteCosts(name, suite_language(context.config.checks[name]))
     prior = context.prior.get(name)
     if prior is None or not prior.completed_with_verdict():
         suite.reason = f"{name}: suite did not finish with test evidence"
@@ -181,8 +183,8 @@ def _finding(row: _Cost, changed_ceiling: float | None) -> Finding:
 
 @dataclass(frozen=True, kw_only=True)
 class _ChangedScope:
-    ids: dict[str, set[str]] = field(default_factory=dict)
-    new_ids: dict[str, set[str]] = field(default_factory=dict)
+    ids: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    new_ids: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     commit: str | None = None
     reason: str | None = None
 
@@ -257,28 +259,30 @@ class _ConfirmedCosts:
         )
 
 
-def _alone_timing(result: CheckResult, name: str) -> tuple[_Timing | None, str]:
+def _alone_timing(result: CheckResult, name: str, language: str | None) -> tuple[_Timing | None, str]:
     if result.outcome != "pass":
         return None, result.reason or result.outcome
     for row in reported_test_rows(result):
         if row["id"] != name:
             return None, f"unexpected test {row['id']}"
-    measured = _SuiteCosts(result.id, result.adapter)
+    measured = _SuiteCosts(result.id, language)
     measured.collect(result)
     return measured.measured.get(name), "no CPU seconds for the selected test"
 
 
 def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | None]:
     suite = context.config.checks[row["suite"]]
-    run_alone = ADAPTERS[suite.adapter].run_alone
+    driver = suite_driver(context.language_drivers, row["language"])
+    run_alone = driver.run_alone if driver is not None else None
     if run_alone is None:
         raise MeasurementUnavailableError(
-            f"expected a suite that can run one test alone, got adapter {suite.adapter}"
+            f"expected a suite that can run one test alone, "
+            f"got {suite.adapter} with runner {row['language']}"
         )
     with temporary_directory(prefix="qg-test-cost-alone-") as directory:
         isolated = replace(context, check=suite, evidence_dir=Path(directory), prior={},
                            prefix=f"check: {suite.id} (alone)")
-        timing, outcome = _alone_timing(run_alone(isolated, row["id"]), row["id"])
+        timing, outcome = _alone_timing(run_alone(isolated, row["id"]), row["id"], row["language"])
     reason = f"expected outcome passed with CPU seconds, got {outcome}" if timing is None else None
     return timing, reason
 
@@ -416,8 +420,11 @@ def _report_unmeasured(
 def _cost_rows(suites: list[_SuiteCosts], scope: _ChangedScope, median_cpu: float) -> list[_Cost]:
     rows = []
     for suite in suites:
-        changed = scope.ids.get(suite.adapter, set())
-        new = scope.new_ids.get(suite.adapter, set())
+        changed, new = set(), set()
+        if suite.language is not None:
+            key = (suite.name, suite.language)
+            changed = scope.ids.get(key, set())
+            new = scope.new_ids.get(key, set())
         for row in suite.costs(median_cpu):
             if row["id"] in changed:
                 row["in_run_cost_medians"] = row["cost_medians"]

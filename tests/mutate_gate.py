@@ -1158,7 +1158,7 @@ def _run_native_mutations(root: Path) -> bool:
     ).decode("ascii").strip()
     base = files.DiffBaseOverride(base=files.DiffBase(empty_tree, "empty tree"))
     hook_tests = replace(
-        config.checks["tests"], id="hook-tests", spec=python_tests._parse_spec(
+        config.checks["tests"], id="hook-tests", spec=python_tests.parse_spec(
             {
                 "run": ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_pre_push.py"],
                 "tests_pattern": r"^Ran (\d+) tests? in",

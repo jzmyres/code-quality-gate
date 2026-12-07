@@ -61,6 +61,17 @@ enforcement = "enforced"
                     if skipped and identifier in checks:
                         self.assertEqual(lifecycle[1]["state"], "not measured")
 
+    def test_inventory_failure_keeps_python_suite_location_coverage(self) -> None:
+        from support_python_tests import tests_config
+
+        self.write_config(tests_config())
+        self.add_file("unclassified.xyz", "No matching inventory rule\n")
+        result, document = self.run_json("--only", "tests")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["reason"], "skipped because inventory failed")
+        self.assertEqual(check["location_coverage"], "partial")
+
     def test_no_progress_lines_without_the_flag(self) -> None:
         result = self.run_qg("check", "--only", "smoke")
         self.assertEqual(result.returncode, 0, output(result))

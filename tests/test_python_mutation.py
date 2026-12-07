@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -20,7 +21,6 @@ from support import (
     RunOptions,
     _FixtureSources,
     fixture_check,
-    fixture_config,
     fixture_context,
     output,
     report_array,
@@ -30,13 +30,14 @@ from support import (
     syntax_node,
 )
 from support_mutation import MutationCase, mutation_config
+from support_python_tests import tests_config
 
 from quality_gate import adapters, module_graph, mutation, python_lang, shape
 from quality_gate import mutation as engine
 from quality_gate.coverage_tool import coverage_tool_name
 from quality_gate.files import DiffBase
 from quality_gate.languages import FunctionShape, Mutation
-from quality_gate.policy import ClassDef
+from quality_gate.policy import Config
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -1629,11 +1630,6 @@ class GeneratorTests(unittest.TestCase):
         )
 
 
-@dataclass(frozen=True)
-class _DiscoverySpec:
-    run: tuple[str, ...]
-
-
 class ContractTests(unittest.TestCase):
     """Direct tests of the adapter's helpers, one contract each."""
 
@@ -1961,12 +1957,13 @@ class ContractTests(unittest.TestCase):
                 measure(drivers=mutation._mutation_drivers(registry))
         self.assertEqual([function.name for function in found.functions], ["second"])
 
+    def discovery_config(self, *run: str) -> Config:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "quality-gate.toml").write_text(tests_config(run=json.dumps(run)), encoding="utf-8")
+        return adapters.load_config(root)
+
     def test_selected_test_files_reads_python_tests_checks(self) -> None:
-        check = fixture_check("tests", "python_tests")
-        config = fixture_config(checks={"tests": check}, classes={
-            "python": ClassDef("python", "Code", ("mutation",), code=True),
-            "test": ClassDef("test", "Tests", ("tests",), code=True),
-        })
+        config = self.discovery_config("python", "-m", "unittest", "discover")
         context = fixture_context(
             config=config,
             sources=_FixtureSources(
@@ -1981,18 +1978,11 @@ class ContractTests(unittest.TestCase):
         )
 
     def test_test_discovery_pairs_the_directory_and_pattern(self) -> None:
-        check = fixture_check(
-            "tests", "python_tests",
-            spec=_DiscoverySpec(run=(
-                "python", "-m", "unittest", "discover", "-s", "tests",
-                "-p", "check_*.py",
-            )),
+        config = self.discovery_config(
+            "python", "-m", "unittest", "discover", "-s", "tests", "-p", "check_*.py",
         )
         context = fixture_context(
-            config=fixture_config(checks={
-                "other": fixture_check("other"),
-                "tests": check,
-            })
+            config=replace(config, checks={"other": fixture_check("other"), **config.checks}),
         )
         self.assertEqual(
             engine._test_discovery(context), [("tests", "check_*.py")]
@@ -2026,14 +2016,11 @@ class ContractTests(unittest.TestCase):
             )
 
     def test_fallback_uses_the_configured_pattern_without_a_directory(self) -> None:
-        check = fixture_check(
-            "tests", "python_tests",
-            spec=_DiscoverySpec(run=(
-                "python", "-m", "unittest", "discover", "-p", "check_*.py",
-            )),
+        config = self.discovery_config(
+            "python", "-m", "unittest", "discover", "-p", "check_*.py",
         )
         context = fixture_context(
-            config=fixture_config(checks={"tests": check}),
+            config=config,
             sources=_FixtureSources(
                 files=["pkg/check_app.py"],
                 inventory_files=["pkg/check_app.py", "tests/test_app.py", "tests/check_app.py"],
@@ -2047,12 +2034,9 @@ class ContractTests(unittest.TestCase):
             )
 
     def test_test_file_paths_keeps_python_files_sorted(self) -> None:
-        check = fixture_check(
-            "tests", "python_tests",
-            spec=_DiscoverySpec(run=("-s", "checks", "-p", "check*")),
-        )
+        config = self.discovery_config("python", "-m", "unittest", "discover", "-s", "checks", "-p", "check*")
         context = fixture_context(
-            config=fixture_config(checks={"tests": check}),
+            config=config,
             sources=_FixtureSources(files=["pkg/app.py"], inventory_files=[
                 "pkg/app.py", "checks/check_b.py", "checks/check_helper.txt", "checks/check_a.py",
             ]),

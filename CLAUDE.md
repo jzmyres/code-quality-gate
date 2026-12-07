@@ -5,7 +5,7 @@ quality and maintainable. Consuming repositories pin it as a git submodule and d
 configuration (`quality-gate.toml`); this repository gates itself with the same tool. The
 implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, `files`, `tools`, `runner`,
 `ratchet`, `clones`, `source_chars`, `output_patterns`,
-`python_tests`, `python_crap`, `shape`, `mutation`, `variant_dispatch`, `elisp_tests`, `elisp_crap`, `elisp_lint`, `elisp/qg-elisp-child.el`,
+`suites` (the `tests` check), `python_tests` (Python runner), `python_crap`, `shape`, `mutation`, `variant_dispatch`, `elisp_tests` (Lisp runner), `elisp_crap`, `elisp_lint`, `elisp/qg-elisp-child.el`,
 `elisp/qg-elisp-complexity.el`, `elisp/qg-elisp-lint.el`, `verification`, `covrun`,
 `coverage_tool`, `checks`, `gate_result`,
 `trust`, `cli`);

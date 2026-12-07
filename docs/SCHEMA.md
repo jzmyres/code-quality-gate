@@ -27,7 +27,7 @@ diagnostic naming the file and expected field.
 
 The gate divides the budget in bytes by `runner.default_workers()` and rounds down. It lowers the
 process's soft and hard `RLIMIT_DATA` to that share or its smaller inherited limit. Every
-descendant inherits the cap on private writable memory. In a `python_tests` or `command` check's
+descendant inherits the cap on private writable memory. In a Python `tests` check or a `command` check's
 `run` list, the standalone argument `{workers}` expands to that worker count; embedding `{workers}`
 inside a longer argument is a usage error. The `check --cpu-unit` flag selects how the gate sizes
 the worker count. With `logical` (the default), it counts logical CPUs in the process's affinity
@@ -115,9 +115,11 @@ reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens defau
 baseline = "quality-gate-clones.toml"
 
 [checks.tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+
+[checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"   # required; one capture group
 skipped_pattern = "skipped=(\\d+)"        # optional; one capture group
@@ -126,9 +128,11 @@ reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 coverage = "line"             # optional; "line" (default) or "branch"
 
 [checks.legacy-tests]
-adapter = "elisp_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+
+[checks.legacy-tests.lisp]
 suite = "tests/config-tests.el"     # required repository-relative regular file
 load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
 budget_seconds = 900                # optional
@@ -138,7 +142,7 @@ reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 adapter = "python_crap"
 tier = 1
 enforcement = "enforced"
-requires = "tests"            # an earlier python_tests check
+requires = "tests"            # an earlier tests check with a Python runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 baseline = "quality-gate-crap.toml"
@@ -147,7 +151,7 @@ baseline = "quality-gate-crap.toml"
 adapter = "elisp_crap"
 tier = 1
 enforcement = "enforced"
-requires = "legacy-tests"     # an earlier elisp_tests check
+requires = "legacy-tests"     # an earlier tests check with a Lisp runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 baseline = "quality-gate-crap-legacy.toml"
@@ -156,7 +160,7 @@ baseline = "quality-gate-crap-legacy.toml"
 adapter = "shell_crap"
 tier = 1
 enforcement = "enforced"
-requires = "tests"            # an earlier python_tests check
+requires = "tests"            # an earlier tests check with a Python runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 
@@ -180,6 +184,10 @@ pattern = "*.py"
 class = "python"
 reason = "Python source"
 ```
+
+Each `tests` check requires exactly one runner table. Use `[checks.<id>.python]` for
+Python or `[checks.<id>.lisp]` for Emacs Lisp. Keep runner settings and their numeric
+reasons inside that table. See [Test suites](checks/tests.md) for the runner contracts.
 
 Rules:
 
@@ -368,8 +376,7 @@ The same `tests` evidence identifies producers for verification and its
 |---|---|
 | `command` without `tests_pattern` | `static` |
 | `command` with `tests_pattern` | `tests` |
-| `python_tests` | `tests` |
-| `elisp_tests` | `tests` |
+| `tests` | `tests` |
 | `test_cost` | `static` |
 | `lint` | `static` |
 | `types` | `static` |
@@ -557,7 +564,7 @@ pre-write measurement. Run the second command to verify the resulting baselines.
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
 Each adapter declares its layer and measurement source.
-The `python_tests`, `elisp_tests` and `secrets` adapters are correctness checks, and either a
+The `tests` and `secrets` adapters are correctness checks, and either a
 baseline or advisory enforcement on one of them is a configuration error. A `command` check with a
 baseline or advisory enforcement requires a `layer` key set to one of the five layer names.
 
@@ -665,7 +672,7 @@ The example shows the configured tests result from the `checks` array.
       "kind": "check",
       "tier": 1,
       "enforcement": "enforced",
-      "adapter": "python_tests",
+      "adapter": "tests",
       "evidence": ["tests"],
       "metric_version": "test-count/1",
       "execution": "completed",
@@ -932,7 +939,7 @@ Check keys:
   discards any later bytes.
 * `findings`, `resolved_baseline_entries`, `unmeasured_baseline_entries`.
   Numeric findings for minimum metrics include `direction: "min"`.
-  Findings from `python_tests` and `elisp_tests` include `measurement.failure` (the failure
+  Findings from `tests` include `measurement.failure` (the failure
   text or null) and `measurement.outcome` (the native outcome) from the first failing record
   for the subject in run order.
 * `location_coverage` - `complete`, `partial` or `none` for the check's
@@ -1006,16 +1013,16 @@ Check keys:
 
 A test check reports its `outcome` and `reason` and keeps the command's output tail in
 `diagnostics`. The shared suite judge defines the outcome classes, counts, verdicts, findings and
-report fields for `python_tests` and `elisp_tests`. Both adapters translate native records into
+report fields for the `tests` adapter. Both runners translate native records into
 passed, failed, skipped, errored or not run and retain the native outcome for reporting. Zero
 executed tests, including an entirely skipped suite, fail with
 `no test executed: N ran, M skipped; zero tests is not a pass`. A nonzero Python command exit is
-included when applicable. The executed count is in `measurement`; a `python_tests` measurement and
+included when applicable. The executed count is in `measurement`; a Python suite measurement and
 the measurement of a `python_crap` check that requires it also carry `coverage_mode` (`line` or `branch`). Verification reports the executed
 and skipped counts as `tests:ID:executed` and `tests:ID:skipped`. Each of those findings carries
 the original `ran` and `skipped` counts in its `measurement`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
-The `python_tests` adapter declares `location_coverage = "partial"`. Failed or errored pytest
+The Python runner reports `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
 item's collecting test file when the defining file lies outside the repository. A pytest row that
 ran without a valid `path` and `line` makes the report invalid.

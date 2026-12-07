@@ -90,9 +90,10 @@ scope = "changed"
 base = "HEAD"
 
 [checks.tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.tests.python]
 run = @SHARD_COMMAND@
 tests_pattern = '^Ran (\d+) tests? in'
 """.replace("@SHARD_COMMAND@", SHARD_COMMAND)

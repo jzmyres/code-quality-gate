@@ -432,7 +432,8 @@ ADAPTER = AdapterDescriptor(
     _run_elisp_crap,
     location_coverage="complete",
     display=crap.display,
-    requires_adapter="elisp_tests",
+    requires_adapter="tests",
+    requires_suite_coverage="lisp",
     runs_suite=True,
     measures="tree",
     profile_rule=ProfileRule(

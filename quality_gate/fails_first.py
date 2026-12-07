@@ -6,13 +6,12 @@ import os
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
-from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import (
     DiffBaseOverride,
     GitExecution,
@@ -32,7 +31,7 @@ from .gate_result import (
     KIND_FIELD, NOT_APPLICABLE, SUBJECT_FIELD, CheckResult, FindingDocument, check_result,
     measurement_payload, not_measured,
 )
-from .languages import SuiteDriver, language_records
+from .languages import suite_drivers
 from .policy import (
     AdapterSpec,
     Config,
@@ -45,12 +44,13 @@ from .policy import (
     parse_rules,
     read_policy,
     string_list,
+    suite_language,
     test_check_dependencies,
 )
 from .policy import GateError as GateError
 from .runner import mark_step, temporary_directory
 from .run_state import Failure, FailureKind
-from .test_results import Outcome, SuiteEvidence
+from .test_results import Outcome, SuiteDriver, SuiteEvidence
 
 
 _TEST_CLASSES_EXPECTED = "a non-empty list of declared class names"
@@ -88,32 +88,29 @@ class _FailsFirstSpec:
 @dataclass(frozen=True)
 class _Suite:
     name: str
-    adapter: str
-    probe: Callable[[Path, Path, dict[str, str] | None], SuiteEvidence]
-    definitions: Callable[[Path, list[str]], Iterable[tuple[str, str]]] | None = None
+    language: str
+    spec: AdapterSpec
+    driver: SuiteDriver
 
-    @classmethod
-    def from_spec(cls, name: str, driver: SuiteDriver, spec: AdapterSpec) -> _Suite:
-        def probe(root: Path, directory: Path, selection: dict[str, str] | None) -> SuiteEvidence:
-            evidence = driver.probe(root, spec, directory, selection)
-            if not isinstance(evidence, SuiteEvidence):
-                raise ValueError("expected native suite evidence")
-            return evidence
-
-        definitions = partial(driver.definitions, spec) if driver.definitions is not None else None
-        return cls(name, driver.adapter, probe, definitions)
-
-    def discover(self, root: Path) -> SuiteEvidence:
-        mark_step(f"fails-first {self.name}: discovery")
-        return self._probe(root, None)
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.name, self.language
 
     def replay(self, root: Path, tests: dict[str, str]) -> SuiteEvidence:
         mark_step(f"fails-first {self.name}: replay")
-        return self._probe(root, tests)
+        return _probe_suite(self, root, tests, historical=False)
 
-    def _probe(self, root: Path, selection: dict[str, str] | None) -> SuiteEvidence:
-        with temporary_directory(prefix="qg-test-probe-") as work:
-            return self.probe(root, Path(work), selection)
+
+def _probe_suite(
+    suite: _Suite, root: Path, selection: dict[str, str] | None, *, historical: bool,
+) -> SuiteEvidence:
+    if selection is None:
+        mark_step(f"fails-first {suite.name}: discovery")
+    with temporary_directory(prefix="qg-test-probe-") as work:
+        evidence = suite.driver.probe(root, suite.spec, Path(work), selection, historical=historical)
+    if not isinstance(evidence, SuiteEvidence):
+        raise ValueError("expected native suite evidence")
+    return evidence
 
 
 def _checkout(root: Path, base: str, target: Path) -> None:
@@ -124,30 +121,6 @@ def _checkout(root: Path, base: str, target: Path) -> None:
                    "--", str(root), str(target)], f"checkout of base {base}", execution=GitExecution(env=env))
     run_git(target, ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", base],
             f"checkout of base {base}", execution=GitExecution(env=env))
-
-
-@dataclass(frozen=True)
-class _SuiteDeclaration:
-    name: str
-    adapter: str
-    fields: RawTable
-
-
-def _suite_declaration[Value](name: str, check: Value) -> _SuiteDeclaration:
-    if not isinstance(check, dict):
-        raise ValueError(f"checks.{name}: expected a table")
-    adapter = check["adapter"]
-    if not isinstance(adapter, str):
-        raise ValueError(f"checks.{name}.adapter: expected text")
-    return _SuiteDeclaration(name, adapter, check)
-
-
-def _base_suite_declarations(raw: RawTable) -> Iterator[_SuiteDeclaration]:
-    checks = raw.get(TOP_LEVEL_KEYS[7], {})
-    if not isinstance(checks, dict):
-        raise MeasurementUnavailableError("expected a table of base suite declarations")
-    for name, check in checks.items():
-        yield _suite_declaration(name, check)
 
 
 def _collection_failure(errors: Mapping[str, str]) -> str:
@@ -295,10 +268,11 @@ def _source_files(root: Path, paths: set[str]) -> list[str]:
 
 
 def _source_definitions(root: Path, paths: set[str], suite: _Suite) -> _Definitions:
-    if suite.definitions is None:
+    read_definitions = suite.driver.definitions
+    if read_definitions is None:
         return {}
     definitions: _Definitions = {}
-    for name, owner in suite.definitions(root, _source_files(root, paths)):
+    for name, owner in read_definitions(suite.spec, root, _source_files(root, paths)):
         definitions.setdefault(name, set()).add(owner)
     return definitions
 
@@ -562,23 +536,23 @@ class _Replay:
 
 @dataclass
 class _HistoricDiscovery:
-    seen: dict[str, dict[str, _TestDefinition]] = field(default_factory=dict)
+    seen: dict[tuple[str, str], dict[str, _TestDefinition]] = field(default_factory=dict)
     started: dict[tuple[str, str], bool] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
-    def record(self, declaration: _SuiteDeclaration, receipt: SuiteEvidence) -> None:
-        self.seen.setdefault(declaration.adapter, {}).update({
+    def record(self, suite: _Suite, receipt: SuiteEvidence) -> None:
+        self.seen.setdefault(suite.key, {}).update({
             name: _TestDefinition(receipt.definitions.get(name), receipt.assertions.get(name))
             for name in receipt.tests
         })
         if receipt.collection_errors:
-            self.failed(declaration, _collection_failure(receipt.collection_errors))
-        else:
-            self.started[declaration.adapter, declaration.name] = True
+            self.failed(suite.key, _collection_failure(receipt.collection_errors))
+        elif not receipt.input_missing:
+            self.started[suite.key] = True
 
-    def failed(self, declaration: _SuiteDeclaration, reason: str) -> None:
-        self.started[declaration.adapter, declaration.name] = False
-        self.errors.append(f"suite {declaration.name} on the unmodified base: {reason}")
+    def failed(self, key: tuple[str, str], reason: str) -> None:
+        self.started[key] = False
+        self.errors.append(f"suite {key[0]} on the unmodified base: {reason}")
 
 
 @dataclass(frozen=True)
@@ -597,11 +571,11 @@ class _TestDefinition:
 
 
 def _changed_tests(
-    discovered: SuiteEvidence, known: dict[str, _TestDefinition], seen: set[str],
+    discovered: SuiteEvidence, known: dict[str, _TestDefinition],
 ) -> tuple[dict[str, _JudgedTest], list[_TestFinding]]:
     tests: dict[str, _JudgedTest] = {}
     setup: list[_TestFinding] = []
-    for name in sorted(discovered.tests.keys() - seen):
+    for name in sorted(discovered.tests):
         file = discovered.tests[name]
         if name not in known:
             tests[name] = _JudgedTest(name, file, "new")
@@ -620,13 +594,13 @@ def _changed_tests(
 
 @dataclass(frozen=True)
 class _DiscoveredChanges:
-    ids: dict[str, set[str]]
+    ids: dict[tuple[str, str], set[str]]
     groups: list[_Replay]
 
-    def new_ids(self) -> dict[str, set[str]]:
-        ids: dict[str, set[str]] = {}
+    def new_ids(self) -> dict[tuple[str, str], set[str]]:
+        ids: dict[tuple[str, str], set[str]] = {}
         for group in self.groups:
-            ids.setdefault(group.suite.adapter, set()).update(
+            ids.setdefault(group.suite.key, set()).update(
                 test.name for test in group.tests.values() if test.kind == "new"
             )
         return ids
@@ -634,7 +608,7 @@ class _DiscoveredChanges:
 
 def _candidate_evidence(suite: _Suite, root: Path) -> SuiteEvidence:
     try:
-        evidence = suite.discover(root)
+        evidence = _probe_suite(suite, root, None, historical=False)
     except (OSError, GateError, ValueError) as error:
         raise MeasurementUnavailableError(f"suite {suite.name} on the candidate: {error}") from error
     if evidence.collection_errors:
@@ -644,24 +618,20 @@ def _candidate_evidence(suite: _Suite, root: Path) -> SuiteEvidence:
 
 
 def _discover_changed(
-    root: Path, candidate: list[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
+    root: Path, candidate: Iterable[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
 ) -> _DiscoveredChanges:
     groups = []
-    seen: dict[str, set[str]] = {}
-    changed: dict[str, set[str]] = {}
+    changed: dict[tuple[str, str], set[str]] = {}
     counts: Counter[_TestKind] = Counter()
     for suite in candidate:
-        adapter = suite.adapter
         candidate_evidence = _candidate_evidence(suite, root)
-        seen_ids = seen.setdefault(adapter, set())
-        tests, setup = _changed_tests(candidate_evidence, historic.seen.get(adapter, {}), seen_ids)
-        changed_ids = changed.setdefault(adapter, set())
+        tests, setup = _changed_tests(candidate_evidence, historic.seen.get(suite.key, {}))
+        changed_ids = changed.setdefault(suite.key, set())
         changed_ids.update(tests)
         changed_ids.update(row["subject"] for row in setup)
         counts.update(test.kind for test in tests.values())
         evidence.findings.extend(setup)
-        groups.append(_Replay(suite, tests, historic.started.get((adapter, suite.name))))
-        seen_ids.update(candidate_evidence.tests)
+        groups.append(_Replay(suite, tests, historic.started.get(suite.key)))
     evidence.counts = counts
     return _DiscoveredChanges(changed, groups)
 
@@ -675,39 +645,37 @@ def _exempt_characterizations(
             evidence.findings.append(_finding(tests.pop(name), commits[name]))
 
 
-@dataclass(frozen=True)
-class _SuitePolicy:
-    drivers: dict[str, SuiteDriver]
+def _discover_base(
+    root: Path, raw: RawTable, candidate: Mapping[str, _Suite],
+) -> _HistoricDiscovery:
+    checks = raw.get(TOP_LEVEL_KEYS[7], {})
+    if not isinstance(checks, dict):
+        raise MeasurementUnavailableError("expected a table of base check declarations")
+    discovery = _HistoricDiscovery()
+    for name, suite in candidate.items():
+        if name not in checks:
+            continue
+        try:
+            discovery.record(suite, _probe_suite(suite, root, None, historical=True))
+        except (OSError, GateError, ValueError) as error:
+            discovery.failed(suite.key, str(error))
+    return discovery
 
-    def discover_base(self, path: Path, raw: RawTable) -> _HistoricDiscovery:
-        discovery = _HistoricDiscovery()
-        for declaration in _base_suite_declarations(raw):
-            driver = self.drivers.get(declaration.adapter)
-            if driver is None:
-                continue
-            parse = ADAPTERS[driver.adapter].parse
-            assert parse is not None
-            try:
-                spec = parse(declaration.fields, path.parent, path, f"checks.{declaration.name}").spec
-                receipt = _Suite.from_spec(declaration.name, driver, spec).discover(path.parent)
-                discovery.record(declaration, receipt)
-            except (OSError, GateError, ValueError) as error:
-                discovery.failed(declaration, str(error))
-        return discovery
 
-    def configured(
-        self, config: Config, names: tuple[str, ...] | None = None,
-    ) -> tuple[list[_Suite], list[str]]:
-        suites, unsupported = [], []
-        selected = test_check_dependencies(None, config.checks.values()) if names is None else names
-        for name in selected:
-            check = config.checks[name]
-            driver = self.drivers.get(check.adapter)
-            if driver is None:
-                unsupported.append(check.id)
-            else:
-                suites.append(_Suite.from_spec(check.id, driver, check.spec))
-        return suites, unsupported
+def _configured_suites(
+    config: Config, drivers: Mapping[str, SuiteDriver], names: tuple[str, ...] | None = None,
+) -> tuple[dict[str, _Suite], list[str]]:
+    suites, unsupported = {}, []
+    selected = test_check_dependencies(None, config.checks.values()) if names is None else names
+    for name in selected:
+        check = config.checks[name]
+        language = suite_language(check)
+        driver = drivers.get(language) if language is not None else None
+        if driver is None or language is None:
+            unsupported.append(check.id)
+        else:
+            suites[name] = _Suite(check.id, language, check.spec, driver)
+    return suites, unsupported
 
 
 def _replay_changed(
@@ -727,14 +695,13 @@ def _replay_changed(
 def _with_definitions(
     candidate: Path, base: Path, groups: list[_Replay], sources: set[str],
 ) -> list[_Replay]:
-    changes: dict[str, _DefinitionChanges] = {}
-    for group in groups:
-        if group.tests and group.suite.adapter not in changes:
-            changes[group.suite.adapter] = _DefinitionChanges(
-                _source_definitions(base, sources, group.suite),
-                _source_definitions(candidate, sources, group.suite),
-            )
-    return [replace(group, definitions=changes[group.suite.adapter]) for group in groups if group.tests]
+    return [
+        replace(group, definitions=_DefinitionChanges(
+            _source_definitions(base, sources, group.suite),
+            _source_definitions(candidate, sources, group.suite),
+        ))
+        for group in groups if group.tests
+    ]
 
 
 def _base_policy(path: Path) -> RawTable:
@@ -744,49 +711,25 @@ def _base_policy(path: Path) -> RawTable:
         return {}
 
 
-def _suite_drivers(context: AdapterContext) -> dict[str, SuiteDriver]:
-    return {
-        language.suite.adapter: language.suite
-        for language in language_records(context.language_drivers).values()
-        if language.suite is not None
-    }
-
-
-def _discovery_suites(
-    context: AdapterContext, names: tuple[str, ...] | None,
-) -> tuple[_SuitePolicy, list[_Suite]]:
-    drivers = _suite_drivers(context)
-    policy = _SuitePolicy(drivers)
-    suites, unsupported = policy.configured(context.config, names)
-    if names is None:
-        return policy, suites
+def discover_changed_tests(
+    context: AdapterContext, base: str, *, names: tuple[str, ...],
+) -> _DiscoveredChanges:
+    """Classify changed native IDs for explicitly requested suites against a base commit."""
+    drivers = suite_drivers(context.language_drivers)
+    suites, unsupported = _configured_suites(context.config, drivers, names)
     if unsupported:
         raise MeasurementUnavailableError(f"no native test discovery for suites {', '.join(unsupported)}")
-    return _SuitePolicy({suite.adapter: drivers[suite.adapter] for suite in suites}), suites
-
-
-def discover_changed_tests(
-    context: AdapterContext, base: Path | str, *, names: tuple[str, ...] | None = None,
-    evidence: _Evidence | None = None,
-) -> _DiscoveredChanges:
-    """Classify new, assertion-altered and setup-changed native IDs by suite adapter."""
-    if isinstance(base, str):
-        with temporary_directory(prefix="qg-test-cost-base-") as directory:
-            checkout = Path(directory) / "repo"
-            _checkout(context.root, base, checkout)
-            return discover_changed_tests(context, checkout, names=names, evidence=evidence)
-    policy, suites = _discovery_suites(context, names)
-    path = base / context.config.path.name
-    historic = policy.discover_base(path, _base_policy(path))
-    if evidence is None:
+    with temporary_directory(prefix="qg-test-cost-base-") as directory:
+        checkout = Path(directory) / "repo"
+        _checkout(context.root, base, checkout)
+        path = checkout / context.config.path.name
+        historic = _discover_base(checkout, _base_policy(path), suites)
         if historic.errors:
             raise MeasurementUnavailableError("; ".join(historic.errors))
-        evidence = _Evidence()
-    evidence.errors.extend(historic.errors)
-    return _discover_changed(context.root, suites, historic, evidence)
+        return _discover_changed(context.root, suites.values(), historic, _Evidence())
 
 
-def _measure(context: AdapterContext, sha: str, suites: list[_Suite]) -> _Evidence:
+def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) -> _Evidence:
     evidence = _Evidence()
     spec = context.check.spec
     assert isinstance(spec, _FailsFirstSpec)
@@ -805,7 +748,9 @@ def _measure(context: AdapterContext, sha: str, suites: list[_Suite]) -> _Eviden
             paths = changed_paths(context.root, sha, operation)
             paths.update(untracked_files(context.root, operation))
             evidence.test_only = _test_only_change(context, paths, spec.test_classes, historic_rules)
-            groups = discover_changed_tests(context, base, evidence=evidence).groups
+            historic = _discover_base(base, raw, suites)
+            evidence.errors.extend(historic.errors)
+            groups = _discover_changed(context.root, suites.values(), historic, evidence).groups
             if evidence.requires_replay():
                 if evidence.preserving:
                     tests = _classified_test_paths(context, paths, historic_rules, spec.test_classes)
@@ -872,8 +817,7 @@ def _run(
         reason = "no diff base: there is no change to judge"
         print(f"{context.prefix}: {NOT_APPLICABLE}: {reason}", file=sys.stderr)
         return check_result(context.check, start, NOT_APPLICABLE, reason=reason)
-    policy = _SuitePolicy(_suite_drivers(context))
-    suites, unsupported = policy.configured(context.config)
+    suites, unsupported = _configured_suites(context.config, suite_drivers(context.language_drivers))
     sha = choice.base.commit
     evidence = _measure(context, sha, suites)
     return _report(context, start, sha, evidence, unsupported)

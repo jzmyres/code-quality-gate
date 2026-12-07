@@ -5,6 +5,7 @@ import ast
 import contextlib
 import dataclasses
 import hashlib
+import importlib
 import inspect
 import io
 import json
@@ -148,9 +149,10 @@ COVERAGE_CONFIG = STUB_CONFIG.replace(
     'checks = ["stub"]', 'checks = ["python-measure", "elisp-measure"]',
 ).split("[checks.stub]")[0] + r"""
 [checks.python-suite]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.python-suite.python]
 run = ["python3", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
 
@@ -161,9 +163,10 @@ enforcement = "enforced"
 requires = "python-suite"
 
 [checks.elisp-suite]
-adapter = "elisp_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.elisp-suite.lisp]
 suite = "suite.el"
 
 [checks.elisp-measure]
@@ -216,6 +219,12 @@ def _package_imports(tree: ast.AST) -> Iterator[str]:
 
 class ArchitectureTests(unittest.TestCase):
     def test_descriptors_belong_to_their_checks(self) -> None:
+        suites = importlib.import_module("quality_gate.suites")
+
+        suite = adapters.ADAPTERS["tests"]
+        self.assertEqual(
+            dataclasses.replace(suite, keys=(), parse=None, suite_coverage_runners={}), suites.ADAPTER,
+        )
         occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
@@ -230,7 +239,10 @@ class ArchitectureTests(unittest.TestCase):
                     self.assertIs(inspect.getmodule(parse), owner)
                 self.assertIsNotNone(owner)
                 self.assertIsNot(owner, adapters)
-                self.assertTrue(any(value is descriptor for value in vars(owner).values()))
+                self.assertTrue(any(
+                    value is (suites.ADAPTER if descriptor is suite else descriptor)
+                    for value in vars(owner).values()
+                ))
 
         tree = ast.parse(Path(adapters.__file__).read_text(encoding="utf-8"))
         constructors = [
@@ -425,9 +437,10 @@ description = "Second CRAP selection"
 checks = ["other-measure"]
 
 [checks.other-suite]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.other-suite.python]
 run = ["python3", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
 
@@ -857,8 +870,6 @@ class AdapterRegistrationTests(unittest.TestCase):
         expected_phrases = {
             "api_shape": "interface dependencies",
             "command": "command runtime dependencies",
-            "python_tests": "Python suite runtime dependencies",
-            "elisp_tests": "ERT suite runtime dependencies",
             "lint": "lint configuration and Emacs load inputs",
             "types": "full Python batch and its imports",
             "clones": "complete clone corpus",
@@ -872,6 +883,14 @@ class AdapterRegistrationTests(unittest.TestCase):
         for name, phrase in expected_phrases.items():
             with self.subTest(adapter=name):
                 self.assertIn(phrase, reasons[name])
+        for language, expected in (
+            ("python", "Python suite runtime dependencies"),
+            ("lisp", "ERT suite runtime dependencies"),
+        ):
+            with self.subTest(language=language):
+                driver = adapters.language_drivers()[language].suite
+                assert driver is not None
+                self.assertIn(expected, driver.full_measurement_reason or "")
         self.assertEqual(
             {name for name, descriptor in adapters.ADAPTERS.items() if descriptor.read_only_graph},
             {"module_graph"},
@@ -954,8 +973,8 @@ class AdapterRegistrationTests(unittest.TestCase):
                     self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
             self.assertEqual(adapters._adapter_names(), tuple(item.name for item in descriptors))
         self.assertEqual(adapters.ADAPTERS["command"].no_tests_hint, " (no tests_pattern)")
-        self.assertTrue(adapters.ADAPTERS["elisp_tests"].parse_candidate_inputs)
-        self.assertEqual(adapters.ADAPTERS["python_crap"].requires_adapter, "python_tests")
+        self.assertTrue(adapters.ADAPTERS["tests"].parse_candidate_inputs)
+        self.assertEqual(adapters.ADAPTERS["python_crap"].requires_adapter, "tests")
         self.assertEqual(adapters.ADAPTERS["clones"].failure_wording, "occurrences")
         self.assertEqual(adapters.ADAPTERS["clones"].subject_noun, "clone")
         self.assertIs(adapters.ADAPTERS["clones"].run, clones._run_clones)
@@ -1031,9 +1050,9 @@ class CheckDependencyTests(unittest.TestCase):
             )
             for name, adapter, evidence in (
                 ("lint", "command", "static"),
-                ("unit", "python_tests", "tests"),
+                ("unit", "tests", "tests"),
                 ("crap", "python_crap", "crap"),
-                ("acceptance", "python_tests", "tests"),
+                ("acceptance", "tests", "tests"),
             )
         ]
 
@@ -1076,7 +1095,7 @@ class CheckDependencyTests(unittest.TestCase):
                     run=(), tests_pattern="Ran", tests_pattern_re=re.compile("Ran"),
                     skipped_pattern=None, skipped_pattern_re=None, budget_seconds=1, coverage=mode,
                 )
-                suite = fixture_check("unit", "python_tests", spec)
+                suite = fixture_check("unit", "tests", spec)
                 self.assertEqual(descriptor.resolve_metric_version("parsed/1", suite), expected)
                 without_hook = self.descriptor(requires_tests=False)
                 self.assertEqual(without_hook.resolve_metric_version("parsed/1", suite), "parsed/1")
@@ -1100,7 +1119,7 @@ class CheckDependencyTests(unittest.TestCase):
 class MutationAdapterTests(unittest.TestCase):
     def test_suite_paths_include_only_the_required_matching_language_suite(self) -> None:
         ert = elisp_tests.ElispTestsSpec("tests/suite.el", (), 10)
-        required = (fixture_check("unit", "python_tests"), fixture_check("ert", "elisp_tests", ert))
+        required = (fixture_check("unit", "tests"), fixture_check("ert", "tests", ert))
         context = fixture_context()
         self.assertEqual(mutation._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})
         self.assertEqual(mutation._mutation_suite_paths(context, "python", required), set())
@@ -1118,7 +1137,7 @@ class MutationAdapterTests(unittest.TestCase):
         self.assertEqual(tuple(mutation._mutation_command_argument("--plain", [])), ("--plain",))
 
     def test_required_mutation_command_rejects_an_unsupported_runner(self) -> None:
-        check = fixture_check("unsupported", "elisp_tests")
+        check = fixture_check("unsupported", "tests")
         with self.assertRaisesRegex(policy.GateError, "check unsupported:.*has no mutation runner"):
             mutation._required_mutation_command(fixture_context(), check, [])
 
@@ -1127,11 +1146,11 @@ class MutationAdapterTests(unittest.TestCase):
         shell = fixture_check("shell", "command", command.CommandSpec(("sh", "{files}"), 5, None, None))
         arguments = mutation._required_mutation_command(context, shell, ["suite.sh"])
         self.assertEqual(arguments, ("sh", "suite.sh"))
-        unit = python_tests._parse_spec(
+        unit = python_tests.parse_spec(
             {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
             Path("quality-gate.toml"), "checks.unit",
         )
-        check = fixture_check("unit", "python_tests", unit)
+        check = fixture_check("unit", "tests", unit)
         with mock.patch.object(mutation, "tool_cache_dir", return_value=Path("/pinned/tools")):
             arguments = mutation._required_mutation_command(context, check, [])
         self.assertEqual(
@@ -1142,7 +1161,7 @@ class MutationAdapterTests(unittest.TestCase):
 class PythonTestsAdapterTests(FixtureCase):
     def test_invalid_run_argument_names_the_full_policy_key(self) -> None:
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.tests\.run\[0\].*embedded NUL"):
-            python_tests._parse_spec({"run": ["\0"]}, self.config_path, "checks.tests")
+            python_tests.parse_spec({"run": ["\0"]}, self.config_path, "checks.tests")
 
     def test_unavailable_evidence_directory_fails_the_check(self) -> None:
         self.write_config(tests_config())

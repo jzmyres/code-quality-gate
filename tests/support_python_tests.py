@@ -14,6 +14,7 @@ def tests_config(
     tests_pattern: str = r"^Ran (\d+) tests? in",
     skipped_pattern: str | None = None,
     budget: int | None = None,
+    adapter: str = "tests",
 ) -> str:
     lines = [
         "schema = 2",
@@ -39,9 +40,10 @@ def tests_config(
         'description = "Documentation"',
         "",
         "[checks.tests]",
-        'adapter = "python_tests"',
+        f'adapter = "{adapter}"',
         "tier = 1",
         'enforcement = "enforced"',
+        *(["[checks.tests.python]"] if adapter == "tests" else []),
         f"run = {run}",
         f"tests_pattern = {json.dumps(tests_pattern)}",
     ]

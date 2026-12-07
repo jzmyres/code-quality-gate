@@ -12,14 +12,15 @@ import json
 import os
 import sys
 from argparse import Namespace
-from collections.abc import Container, Generator
+from collections.abc import Callable, Container, Generator
 from dataclasses import dataclass
+from functools import partial
 from getopt import gnu_getopt
 from importlib import import_module
 from itertools import compress
 from pathlib import Path
 from types import FunctionType, ModuleType, TracebackType
-from typing import Protocol, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
 if not __package__:
     __package__ = "_qg_probe_support"
@@ -42,6 +43,7 @@ class _ProbeReport(TypedDict):
     assertions: dict[str, str]
     failures: dict[str, list[Failure]]
     collection_failures: dict[str, list[Failure]]
+    input_missing: NotRequired[bool]
 
 
 def _is_assertion(node: ast.AST) -> bool:
@@ -175,8 +177,10 @@ class _PytestHookResult(Protocol):
 
 
 class _PytestProbe:
-    def __init__(self, selection: dict[str, str] | None) -> None:
+    def __init__(self, selection: dict[str, str] | None, *, historical: bool = False) -> None:
         self.selection = selection
+        self.historical = historical
+        self.input_missing = False
         self.files: dict[str, str] = {}
         self.outcomes: dict[str, str] = {}
         self.errors: dict[str, str] = {}
@@ -185,6 +189,15 @@ class _PytestProbe:
         self.collection_failures: dict[str, list[Failure]] = {}
         self.root = Path.cwd()
         self.collected = False
+
+    def pytest_collection(self, session: _PytestSession) -> bool | None:
+        config = session.config
+        if self.historical and not vars(config.option).get("pyargs") and any(
+            not Path(argument.partition("::")[0]).exists() for argument in config.args
+        ):
+            self.input_missing = True
+            return True
+        return None
 
     def pytest_collection_finish(self, session: _PytestSession) -> None:
         self.files = {item.nodeid: _relative_source(item.path) for item in session.items}
@@ -247,9 +260,12 @@ class _PytestProbe:
         self.errors["<suite startup>"] = reason
 
 
-def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
+def _pytest_probe(
+    arguments: list[str], selection: dict[str, str] | None, *, historical: bool = False,
+) -> _ProbeReport:
     pytest = import_module("pytest")
-    probe = _PytestProbe(selection)
+    probe = _PytestProbe(selection, historical=historical)
+    pytest.hookimpl(tryfirst=True)(_PytestProbe.pytest_collection)
 
     def startup() -> Generator[None, _PytestHookResult, None]:
         result = yield
@@ -260,17 +276,17 @@ def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> _Pr
     class _StartupPlugin:
         pytest_load_initial_conftests = staticmethod(pytest.hookimpl(hookwrapper=True)(startup))
 
-    startup_plugin = _StartupPlugin()
     mode = "--collect-only" if selection is None else "--continue-on-collection-errors"
     with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
         status = pytest.main(
-            [*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe, startup_plugin],
+            [*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe, _StartupPlugin()],
         )
     probe.check_completion(status, diagnostics.getvalue())
     return {
         "tests": probe.files, "outcomes": probe.outcomes, "collection_errors": probe.errors,
         "definitions": probe.definitions, "assertions": assertion_digests(probe.definitions),
         "failures": probe.failures, "collection_failures": probe.collection_failures,
+        "input_missing": probe.input_missing,
     }
 
 
@@ -320,7 +336,8 @@ def _doctest_replay(
     test.globs.clear()
 
 
-def _doctest_arguments(arguments: list[str]) -> tuple[list[str], int]:
+def doctest_arguments(arguments: list[str]) -> tuple[list[str], int]:
+    """Parse doctest file arguments and option flags."""
     switches, files = gnu_getopt(arguments, "vfo:", ["verbose", "fail-fast", "option="])
     if not files:
         raise ValueError("python -m doctest requires at least one file")
@@ -373,7 +390,7 @@ def _record_doctests(
 
 
 def _doctest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
-    filenames, options = _doctest_arguments(arguments)
+    filenames, options = doctest_arguments(arguments)
     paths = {_relative_source(file): Path(file) for file in filenames}
     selected: Container[str] = ()
     if selection is not None:
@@ -390,7 +407,13 @@ def _doctest_probe(arguments: list[str], selection: dict[str, str] | None) -> _P
 
 
 PYTEST = "pytest"
-PROBES = {PYTEST: _pytest_probe, doctest.__name__: _doctest_probe}
+HISTORICAL_PYTEST = "historical-pytest"
+type _Probe = Callable[[list[str], dict[str, str] | None], _ProbeReport]
+
+PROBES: dict[str, _Probe] = {
+    PYTEST: _pytest_probe, doctest.__name__: _doctest_probe,
+}
+_CHILD_PROBES: dict[str, _Probe] = {**PROBES, HISTORICAL_PYTEST: partial(_pytest_probe, historical=True)}
 
 
 @dataclass(frozen=True)
@@ -418,8 +441,7 @@ class _ProbeRequest:
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
     request = _ProbeRequest.parse(argv)
-    probe = PROBES[request.kind]
-    evidence = probe(request.arguments, request.selection)
+    evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
     request.report.write_text(json.dumps(evidence), encoding="utf-8")
 
 

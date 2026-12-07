@@ -5,8 +5,7 @@ Standard profile: required; threshold 0.
 ## Policy
 
 * `verification.requires`, when present, names an earlier test-producing
-  check: a check whose parsed evidence includes `tests` (`python_tests`,
-  `elisp_tests`, or `command` with `tests_pattern`). Without it the adapter
+  check: a check whose parsed evidence includes `tests` (`tests`, or `command` with `tests_pattern`). Without it the adapter
   uses every earlier check with that evidence. A reference to a check that
   produces no tests is a configuration error naming its id and adapter;
   for a command it also identifies the missing `tests_pattern`.

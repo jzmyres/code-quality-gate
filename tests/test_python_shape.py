@@ -134,9 +134,10 @@ SHAPE_TABLE = (
 
 TEST_CHECK = (
     "\n[checks.tests]\n"
-    'adapter = "python_tests"\n'
+    'adapter = "tests"\n'
     "tier = 1\n"
     'enforcement = "enforced"\n'
+    "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
 )

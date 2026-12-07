@@ -15,7 +15,7 @@ from unittest import mock
 from support_pytest import create_pytest_venv
 
 from quality_gate import checks, fails_first
-from quality_gate.adapters import ADAPTERS
+from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.files import GitExecution, MeasurementUnavailableError
 from quality_gate.gate_result import project_repository_map, write_repository_map
 from quality_gate.runner import RunResult
@@ -24,6 +24,7 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    fixture_context,
     report_field,
     report_object,
     report_rows,
@@ -43,9 +44,10 @@ test_classes = ["test"]
 SHARDS = GATE / "quality_gate" / "test_shards.py"
 SUITE = r"""
 [checks.unit]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.unit.python]
 run = @RUN@
 tests_pattern = '^Ran (\d+) tests? in'
 """.replace("@RUN@", json.dumps(["{python}", str(SHARDS), "-s", "tests"]))
@@ -55,9 +57,10 @@ OLD_TEST_ID = "test_feature.Feature.test_old"
 DOCTEST_FILE = "tests/shell-tests.txt"
 DOCTEST_SUITE = r"""
 [checks.unit]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.unit.python]
 run = @RUN@
 tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\.$'
 """.replace("@RUN@", json.dumps(["{python}", "-m", "doctest", "-v", DOCTEST_FILE]))
@@ -98,9 +101,10 @@ GREEN_TEST = NEW_TEST.replace("a.answer, 2", "a.answer, 1")
 TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 ERT_SUITE = """
 [checks.ert]
-adapter = "elisp_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.ert.lisp]
 suite = "tests/suite.el"
 
 [classes.suites]
@@ -403,6 +407,114 @@ class FailsFirstTests(FixtureCase):
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
 
+    def test_changing_the_suite_adapter_keeps_existing_tests_in_base_discovery(self) -> None:
+        """Judge the new test and retain the existing test when the check changes adapters."""
+        current = self.read_file("quality-gate.toml")
+        previous = current.replace('adapter = "tests"', 'adapter = "command"')
+        self._prepare_new_python_test_with_base_policy(
+            current, previous.replace("[checks.unit.python]\n", ""),
+        )
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+
+    def _prepare_new_python_test_with_base_policy(self, current: str, previous: str) -> None:
+        self.write_config(previous)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.write_config(current)
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.add_file("a.py", "answer = 2\n")
+
+    def test_command_becoming_ert_suite_discovers_new_tests_when_the_base_has_no_suite_file(self) -> None:
+        self.use_ert()
+        current = self.read_file("quality-gate.toml")
+        previous = current.replace(
+            '[checks.ert]\nadapter = "tests"', '[checks.ert]\nadapter = "command"',
+        ).replace('[checks.ert.lisp]\nsuite = "tests/suite.el"', 'run = ["true"]')
+        self.write_config(previous)
+        (self.repo / "tests/suite.el").unlink()
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.write_config(current)
+        self.add_file("tests/suite.el", ERT_LAUNCHER)
+        self.add_file("tests/cases.el", "(ert-deftest gpw-new () (should (= gpw-answer 2)))\n")
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
+
+    def test_new_ert_load_directory_has_no_base_tests(self) -> None:
+        self.use_ert()
+        config = self.read_file("quality-gate.toml")
+        self.write_config(config.replace(
+            'suite = "tests/suite.el"', 'suite = "tests/suite.el"\nload_path = ["tests/helpers"]',
+        ))
+        self.add_file("tests/helpers/feature.el", "(setq gpw-value 2)\n")
+        self.add_file("tests/cases.el", "(ert-deftest gpw-new () (should (= gpw-answer 2)))\n")
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
+
+    def test_new_python_discovery_root_has_no_base_tests(self) -> None:
+        (self.repo / TEST_FILE).unlink()
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.add_file("a.py", "answer = 2\n")
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 2)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+
+    def test_new_positional_unittest_discovery_root_has_no_base_tests(self) -> None:
+        (self.repo / TEST_FILE).unlink()
+        config = self.read_file("quality-gate.toml").replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]),
+            json.dumps(["{python}", "-m", "unittest", "discover", "tests"]),
+        )
+        self.write_config(config)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + """
+import a
+
+class Feature(unittest.TestCase):
+    def test_new(self):
+        self.assertEqual(a.answer, 2)
+""")
+        self.add_file("a.py", "answer = 2\n")
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+
+    def test_base_discovery_keeps_tests_from_a_named_unittest_module(self) -> None:
+        from quality_gate import python_tests
+
+        test_file = "test_feature.py"
+        self.add_file(test_file, PYTHON_TEST_HEADER + OLD_TEST)
+        run = json.dumps(["{python}", "-m", "unittest", "test_feature"])
+        self.write_config(self.read_file("quality-gate.toml").replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+        ))
+        spec = load_config(self.repo).checks["unit"].spec
+        evidence = python_tests.probe_suite(self.repo, spec, self.base, None, historical=True)
+        self.assertFalse(evidence.input_missing)
+        self.assertEqual(evidence.tests, {OLD_TEST_ID: test_file})
+
+    def test_changed_test_discovery_distinguishes_setup_changes_from_new_ids(self) -> None:
+        """Give test-cost both sets of IDs under the check and runner that produced them."""
+        setup = OLD_TEST.replace("a.answer = 2", 'a.answer = int("2")')
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + setup + NEW_TEST)
+        config = load_config(self.repo)
+        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+
+        changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
+
+        self.assertEqual(changes.ids, {("unit", "python"): {OLD_TEST_ID, TEST_ID}})
+        self.assertEqual(changes.new_ids(), {("unit", "python"): {TEST_ID}})
+
     def test_class_named_tests_can_keep_base_files(self) -> None:
         config = self.read_file("quality-gate.toml").replace("[classes.python]", "[classes.tests]")
         config = config.replace('class = "python"', 'class = "tests"')
@@ -608,8 +720,8 @@ reason = "Test support"
             '        pathlib.Path("new-test-ran").touch()\n        self.assertEqual',
         )
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + old + new)
-        raw = tomllib.loads(SUITE)["checks"]["unit"]
-        spec = python_tests._parse_spec(raw, self.config_path, "checks.unit")
+        raw = tomllib.loads(SUITE)["checks"]["unit"]["python"]
+        spec = python_tests.parse_spec(raw, self.config_path, "checks.unit")
         directory = self.base / "probe"
         directory.mkdir()
 
@@ -739,15 +851,14 @@ reason = "Test support"
         from quality_gate.fails_first import _TestDefinition, _changed_tests
         from quality_gate.test_results import SuiteEvidence
 
-        files = dict.fromkeys((TEST_ID, OLD_TEST_ID, "unchanged", "seen"), TEST_FILE)
+        files = dict.fromkeys((TEST_ID, OLD_TEST_ID, "unchanged"), TEST_FILE)
         definitions = {OLD_TEST_ID: "after", "unchanged": "same"}
         known = {
             OLD_TEST_ID: _TestDefinition("before", "before"),
             "unchanged": _TestDefinition("same", "same"),
-            "seen": _TestDefinition(None, None),
         }
         evidence = SuiteEvidence(files, {}, {}, definitions, definitions)
-        changed, setup = _changed_tests(evidence, known, {"seen"})
+        changed, setup = _changed_tests(evidence, known)
         self.assertEqual({name: test.kind for name, test in changed.items()},
                          {TEST_ID: "new", OLD_TEST_ID: "altered"})
         self.assertEqual(setup, [])
@@ -757,7 +868,7 @@ reason = "Test support"
                 f"no comparable test definition for {OLD_TEST_ID} in {TEST_FILE}",
             ):
                 receipt = SuiteEvidence({OLD_TEST_ID: TEST_FILE}, {}, {}, after)
-                _changed_tests(receipt, {OLD_TEST_ID: _TestDefinition(before, "before")}, set())
+                _changed_tests(receipt, {OLD_TEST_ID: _TestDefinition(before, "before")})
         missing_assertions = (
             (_TestDefinition("before", None), _TestDefinition("after", "proof")),
             (_TestDefinition("before", "proof"), _TestDefinition("after", None)),
@@ -1136,28 +1247,40 @@ new_value = 2
         self.assertEqual(result["outcome"], "unsupported", result)
         self.assertIn("test_unrelated", report_text(result, "reason"))
 
+    def test_base_discovery_uses_the_candidate_runner_even_when_the_base_runner_is_invalid(self) -> None:
+        current = self.read_file("quality-gate.toml")
+        self._prepare_new_python_test_with_base_policy(
+            current, current.replace("[checks.unit.python]", "[checks.unit.bash]"),
+        )
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+
     def test_base_discovery_retains_successful_suites_and_failed_loads(self) -> None:
-        from quality_gate import fails_first, python_tests
-        from quality_gate.adapters import load_config
-        from quality_gate.languages import SuiteDriver
-        from quality_gate.policy import read_policy
+        from quality_gate import fails_first
+        from quality_gate.adapters import language_drivers, load_config
 
         config = load_config(self.repo)
+        from quality_gate.languages import suite_drivers
+        from quality_gate.policy import read_policy, suite_language
+
         suite = config.checks["unit"]
-        driver = SuiteDriver(suite.adapter, python_tests.probe_suite)
-        policy = fails_first._SuitePolicy({suite.adapter: driver})
+        language = suite_language(suite)
+        assert language is not None
+        key = (suite.id, language)
+        drivers = suite_drivers(language_drivers())
         raw = read_policy(self.config_path).document
-        discovery = policy.discover_base(self.config_path, raw)
-        self.assertEqual(discovery.started, {(suite.adapter, "unit"): True})
-        self.assertEqual(set(discovery.seen[suite.adapter]), {OLD_TEST_ID})
-        definition = discovery.seen[suite.adapter][OLD_TEST_ID]
+        suites, _ = fails_first._configured_suites(config, drivers)
+        discovery = fails_first._discover_base(self.repo, raw, suites)
+        self.assertEqual(discovery.started, {key: True})
+        self.assertEqual(set(discovery.seen[key]), {OLD_TEST_ID})
+        definition = discovery.seen[key][OLD_TEST_ID]
         self.assertEqual(definition.source, "    def test_old(self):\n        a.answer = 2\n")
         self.assertIsNotNone(definition.assertions)
 
         self.add_file("tests/test_broken.py", 'raise ImportError("base helper is missing")\n')
-        discovery = policy.discover_base(self.config_path, raw)
-        self.assertEqual(discovery.started, {(suite.adapter, "unit"): False})
-        self.assertEqual(set(discovery.seen[suite.adapter]), {OLD_TEST_ID})
+        discovery = fails_first._discover_base(self.repo, raw, suites)
+        self.assertEqual(discovery.started, {key: False})
+        self.assertEqual(set(discovery.seen[key]), {OLD_TEST_ID})
         self.assertIn("base helper is missing", "".join(discovery.errors))
 
     def test_shell_summary_is_reported_as_not_measured(self) -> None:
@@ -1186,8 +1309,8 @@ new_value = 2
   (with-temp-file "new-test-ran")
   (should (= gpw-answer 2)))
 """)
-        raw = tomllib.loads(ERT_SUITE)["checks"]["ert"]
-        spec = elisp_tests._parse_spec(raw, self.repo, self.config_path, "checks.ert")
+        raw = tomllib.loads(ERT_SUITE)["checks"]["ert"]["lisp"]
+        spec = elisp_tests.parse_spec(raw, self.repo, self.config_path, "checks.ert")
         directory = self.base / "probe"
         directory.mkdir()
 
@@ -1299,7 +1422,7 @@ new_value = 2
     def test_ert_startup_failure_requires_a_matching_base_suite(self) -> None:
         self.use_ert()
         config = self.config_path.read_text(encoding="utf-8")
-        self.write_config(config.replace("[checks.ert]", "[checks.editor]").replace('["ert"]', '["editor"]'))
+        self.write_config(config.replace("[checks.ert", "[checks.editor").replace('["ert"]', '["editor"]'))
         self.add_file("tests/cases.el", "(ert-deftest gpw-new () (should t))\n")
         self.add_file("a.el", "(setq gpw-answer 2)\n")
         self.add_file("tests/suite.el", ERT_LAUNCHER.replace(
@@ -1577,6 +1700,31 @@ literal""", str(value))
         with self.assertRaisesRegex(ValueError, r"could not start or complete \(exit 3\)"):
             probe.check_completion(3, "")
 
+    def test_pytest_base_discovery_distinguishes_missing_paths_from_pyargs(self) -> None:
+        from quality_gate import suite_probe
+
+        def pytest_main(argv: list[str], *, plugins: list[object]) -> int:
+            probe = plugins[0]
+            assert isinstance(probe, suite_probe._PytestProbe)
+            pyargs = "--pyargs" in argv
+            config = SimpleNamespace(
+                args=[next(argument for argument in argv if not argument.startswith("-"))],
+                option=SimpleNamespace(pyargs=pyargs),
+            )
+            self.assertIs(probe.pytest_collection(SimpleNamespace(config=config)), None if pyargs else True)
+            self.assertIs(probe.input_missing, not pyargs)
+            return 5
+
+        pytest_module = SimpleNamespace(
+            main=pytest_main, hookimpl=lambda **_: lambda function: function,
+        )
+        with contextlib.chdir(self.repo), mock.patch.dict(sys.modules, {"pytest": pytest_module}):
+            missing = suite_probe._pytest_probe(["tests/absent.py::test_example"], None, historical=True)
+            module = suite_probe._pytest_probe(["--pyargs", "example"], None, historical=True)
+        self.assertTrue(missing["input_missing"])
+        self.assertEqual(missing["collection_errors"], {})
+        self.assertFalse(module["input_missing"])
+
     def test_pytest_probe_collects_replays_and_reports_startup_errors_with_real_pytest(self) -> None:
         """Exercise collection, replay and startup errors without loading ancestor conftests."""
         from quality_gate import python_tests
@@ -1596,13 +1744,20 @@ literal""", str(value))
         raw = tomllib.loads(SUITE.replace(
             json.dumps(["{python}", str(SHARDS), "-s", "tests"]),
             run_command,
-        ))["checks"]["unit"]
-        spec = python_tests._parse_spec(raw, self.config_path, "checks.unit")
+        ))["checks"]["unit"]["python"]
+        spec = python_tests.parse_spec(raw, self.config_path, "checks.unit")
         directory = self.base / "pytest-probe"
         directory.mkdir()
 
         passing_id = f"{sample}::test_passing"
         failing_id = f"{sample}::test_failing"
+        historical = self.base / "historical"
+        historical.mkdir()
+        missing = python_tests.probe_suite(historical, spec, directory, None, historical=True)
+        self.assertTrue(missing.input_missing)
+        self.assertEqual(missing.tests, {})
+        self.assertEqual(missing.collection_errors, {})
+
         discovery = python_tests.probe_suite(self.repo, spec, directory, None)
         self.assertEqual(discovery.collection_errors, {})
         self.assertEqual(discovery.tests, {passing_id: sample, failing_id: sample})

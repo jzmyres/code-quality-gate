@@ -181,9 +181,9 @@ class ElispTests(FixtureCase):
             language_drivers=adapters.language_drivers(), inventory_files=files,
         )
         name = "missing-ert-case"
-        run_alone = collector.ADAPTER.run_alone
-        assert run_alone is not None, "ERT adapter lacks run_alone"
-        result = run_alone(context, name)
+        driver = adapters.language_drivers()["lisp"].suite
+        assert driver is not None and driver.run_alone is not None, "ERT suite driver lacks run_alone"
+        result = driver.run_alone(context, name)
         self.assertEqual(result.outcome, "fail")
         self.assertIn(name, result.reason or "")
 
@@ -360,7 +360,7 @@ requires = "legacy-tests"
 ''')
         descriptor = adapters.AdapterDescriptor(
             "evidence_consumer", ("requires",), _evidence_consumer_parse,
-            _evidence_consumer_run, requires_adapter="elisp_tests",
+            _evidence_consumer_run, requires_adapter="tests",
             runs_suite=False,
             measures="tree",
             profile_rule=STUB_PROFILE_RULE,
@@ -993,7 +993,7 @@ enforcement = "enforced"
                 result, document = self.run_json()
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
-                self.assertIn("checks.legacy-tests.suite", result.stderr)
+                self.assertIn("checks.legacy-tests.lisp.suite", result.stderr)
                 self.assertIn("expected", result.stderr)
                 self.assertIn("got", result.stderr)
 

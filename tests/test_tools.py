@@ -2024,11 +2024,11 @@ class ToolUseVerificationTests(FixtureCase):
         )
         self.write_config(
             BASE_CONFIG.replace(
-                'adapter = "command"', 'adapter = "python_tests"'
+                'adapter = "command"', 'adapter = "tests"'
             )
             .replace(
                 'run = ["python3", "-c", "print(1)"]',
-                f"run = {json.dumps(['{python}', 'tests/probe.py'])}",
+                f"[checks.smoke.python]\nrun = {json.dumps(['{python}', 'tests/probe.py'])}",
             )
             .replace(
                 "tests_pattern = '(\\d+)'",

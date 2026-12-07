@@ -59,7 +59,7 @@ description = "Documentation"
 adapter = "{adapter}"
 tier = 1
 enforcement = "enforced"
-run = {run}
+{runner_table}run = {run}
 tests_pattern = '^Ran (\d+) tests? in'
 {skipped_line}
 [[rule]]
@@ -78,9 +78,10 @@ code = true
 description = "ERT suite"
 checks = ["smoke"]
 [checks.legacy-tests]
-adapter = "elisp_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.legacy-tests.lisp]
 suite = "tests/suite.el"
 [[rule]]
 pattern = "src/*.el"
@@ -194,10 +195,13 @@ ERT_SUITE = """\
 
 
 def python_policy(
-    argv: list[str], *, adapter: str = "python_tests", skipped_pattern: str | None = None
+    argv: list[str], *, adapter: str = "tests", skipped_pattern: str | None = None
 ) -> str:
     skipped_line = "" if skipped_pattern is None else f"skipped_pattern = {json.dumps(skipped_pattern)}"
-    check = PYTHON_POLICY.format(adapter=adapter, run=json.dumps(argv), skipped_line=skipped_line)
+    runner_table = "[checks.tests.python]\n" if adapter == "tests" else ""
+    check = PYTHON_POLICY.format(
+        adapter=adapter, runner_table=runner_table, run=json.dumps(argv), skipped_line=skipped_line,
+    )
     return "\n".join([check, *PYTHON_COMMON_RULE_LINES])
 
 

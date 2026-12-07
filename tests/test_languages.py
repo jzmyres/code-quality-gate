@@ -1,6 +1,7 @@
 """Exercise the shared source language registry and measurement dispatch."""
 from __future__ import annotations
 
+import importlib
 import time
 import unittest
 from collections.abc import Callable
@@ -242,11 +243,17 @@ class LanguageRegistryTests(unittest.TestCase):
                 driver(change.apply(source), path)
 
     def test_suite_parser_preserves_spec_and_metric(self) -> None:
-        parse = mock.Mock()
-        raw: dict[str, object] = {}
+        suites = importlib.import_module("quality_gate.suites")
+        spec = elisp_tests.ElispTestsSpec("suite.el", (), 60)
+        parse = mock.Mock(return_value=spec)
+        lisp = self.drivers["lisp"]
+        assert lisp.suite is not None
+        registry = {**self.drivers, "lisp": replace(lisp, suite=replace(lisp.suite, parse=parse))}
+        parser = suites.bind(registry).parse
+        assert parser is not None
+        fields: dict[str, object] = {"suite": "suite.el"}
         root, path, key = Path("."), Path("quality-gate.toml"), "checks.suite"
-        with mock.patch.object(elisp_tests, '_parse_spec', parse):
-            result = elisp_tests._elisp_tests_spec(raw, root, path, key)
-        parse.assert_called_once_with(raw, root, path, key)
-        self.assertIs(result.spec, parse.return_value)
+        result = parser({"lisp": fields}, root, path, key)
+        parse.assert_called_once_with(fields, root, path, f"{key}.lisp")
+        self.assertIs(result.spec, spec)
         self.assertEqual(result.metric_version, "test-count/1")

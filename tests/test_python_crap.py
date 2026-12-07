@@ -142,7 +142,9 @@ class PythonCrapTests(FixtureCase):
         }
         for mode, (metric_version, choose, early) in expected.items():
             with self.subTest(mode=mode):
-                self.write_config(config.replace("[checks.tests]", f'[checks.tests]\ncoverage = "{mode}"'))
+                self.write_config(config.replace(
+                    "[checks.tests.python]", f'[checks.tests.python]\ncoverage = "{mode}"',
+                ))
                 self.add_file(
                     "quality-gate-crap.toml",
                     baseline_text([], check="crap", metric_version=metric_version),
@@ -170,7 +172,9 @@ class PythonCrapTests(FixtureCase):
             "        self.assertEqual(choose(True), 2)\n"
         )
         config = crap_config(threshold=2)
-        self.write_config(config.replace("[checks.tests]", '[checks.tests]\ncoverage = "branch"'))
+        self.write_config(config.replace(
+            "[checks.tests.python]", '[checks.tests.python]\ncoverage = "branch"',
+        ))
         self.add_file(
             "quality-gate-crap.toml",
             baseline_text([], check="crap", metric_version="python-lines-branches/1"),
@@ -190,7 +194,9 @@ class PythonCrapTests(FixtureCase):
             with self.subTest(mode=mode):
                 baseline = baseline_text([], check="crap", metric_version=actual)
                 self.add_file("quality-gate-crap.toml", baseline)
-                config = crap_config().replace("[checks.tests]", f'[checks.tests]\ncoverage = "{mode}"')
+                config = crap_config().replace(
+                    "[checks.tests.python]", f'[checks.tests.python]\ncoverage = "{mode}"',
+                )
                 self.write_config(config)
                 result, _ = self.run_json(env=self.default_tool_env())
                 self.assertNotEqual(result.returncode, 0, output(result))
@@ -1196,8 +1202,9 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
     def test_non_regular_coverage_configuration_is_refused_within_the_budget(self) -> None:
         self.write_config(crap_config(threshold=8).replace(
-            '[checks.tests]\n',
-            '[checks.tests]\nbudget_seconds = 1\nreasons.budget_seconds = "exercise the suite timeout"\n',
+            "[checks.tests.python]\n",
+            "[checks.tests.python]\nbudget_seconds = 1\n"
+            'reasons.budget_seconds = "exercise the suite timeout"\n',
         ))
         replacements = {
             "FIFO": "os.mkfifo(configuration)",

@@ -178,7 +178,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         cases = (
             dataclasses.replace(source, name="file-local-runs-suite", runs_suite=True),
             dataclasses.replace(source, name="file-local-requires-tests", requires_tests=True),
-            dataclasses.replace(source, name="file-local-requires-adapter", requires_adapter="python_tests"),
+            dataclasses.replace(source, name="file-local-requires-adapter", requires_adapter="tests"),
         )
         for descriptor in cases:
             with self.subTest(adapter=descriptor.name):

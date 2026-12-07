@@ -200,9 +200,10 @@ tier = 1
 enforcement = "enforced"
 
 [checks.tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.tests.python]
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\d+)'
 
@@ -396,6 +397,16 @@ run = ["missing-command", "{files}"]
         self.assertTrue(fails_first.supports(languages.PYTHON, drivers))
         self.assertTrue(fails_first.supports(languages.LISP, drivers))
         self.assertFalse(fails_first.supports(languages.BASH, drivers))
+
+    def test_missing_tests_are_reported_before_other_required_checks(self) -> None:
+        config = load_config(self.repo)
+        for missing, first in (({"env", "fails-first"}, "tests"), ({"comments", "env"}, "comments")):
+            with self.subTest(first=first):
+                incomplete = replace(config, checks={
+                    name: check for name, check in config.checks.items() if name not in missing | {"tests"}
+                })
+                with self.assertRaisesRegex(ConfigError, rf"requires an enforced {first} check.*python"):
+                    profile.validate(self.repo, incomplete, adapters.language_drivers())
 
     def test_fails_first_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(', "fails-first"', ""))

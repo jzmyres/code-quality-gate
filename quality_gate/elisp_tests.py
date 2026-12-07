@@ -16,11 +16,7 @@ from typing import NotRequired, TypedDict, TypeGuard
 from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import (
     AdapterContext,
-    AdapterDescriptor,
-    ProfileRule,
     deferred_measurement,
-    spec_budget,
-    suite_spec,
 )
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
@@ -39,7 +35,6 @@ from quality_gate.json_input import JsonObject, load_json
 from quality_gate.policy import (
     AdapterSpec,
     GateError,
-    ParsedSpec,
     RawTable,
     UsageError,
     string,
@@ -146,7 +141,7 @@ def validate_report_version[Value](document: Value, version: str) -> None:
             raise ValueError(f"Emacs version {version} from preflight, got {shown!r}")
 
 
-def _parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispTestsSpec:
+def parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     """Validate the ERT suite and its load settings against the configured source root."""
     suite = string(raw, "suite", path, f"{key}.suite")
     lint.validate_relative_path(root, suite, path, f"{key}.suite", "regular file")
@@ -794,7 +789,7 @@ def _finish_shard_temporary(directory: Path) -> str | None:
     return "; ".join(reasons) or None
 
 
-def _run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
+def run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, only=only)
@@ -803,8 +798,9 @@ def _run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResu
     )
 
 
-def _run_alone(context: AdapterContext, name: str) -> CheckResult:
-    return _run_tests(context, only=name)
+def run_alone(context: AdapterContext, name: str) -> CheckResult:
+    """Measure one ERT case using the configured suite and a single worker."""
+    return run_tests(context, only=name)
 
 
 def _run_suite(
@@ -834,7 +830,9 @@ def _run_suite(
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
     temporary = temporary_test_directory()
-    translate: ErtTranslator = deferred_measurement(context.language_drivers, "suite_translation", "lisp")
+    translate: ErtTranslator = deferred_measurement(
+        context.language_drivers, "suite_translation", spec.runner_language,
+    )
     shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate, only)
     mark_step("Emacs test command")
     try:
@@ -953,9 +951,12 @@ _SUITE_PROBE = r"""
 
 def probe_suite(
     root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
+    *, historical: bool = False,
 ) -> test_results.SuiteEvidence:
     """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
     assert isinstance(spec, ElispTestsSpec)
+    if historical and any(not (root / path).exists() for path in (spec.suite, *spec.load_path)):
+        return test_results.MISSING_SUITE_INPUT
     state = RunState(directory)
     report = state.result
     stage = directory / STAGE_FILENAME
@@ -973,30 +974,3 @@ def probe_suite(
         child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},
                     limits=RunLimits(budget_seconds=spec.budget_seconds))
     return test_results.read_suite_evidence(report, child)
-
-
-
-def _elisp_tests_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    return suite_spec(_parse_spec(raw, root, path, key))
-
-
-
-ADAPTER = AdapterDescriptor(
-    "elisp_tests",
-    ("suite", "load_path", "budget_seconds"),
-    _elisp_tests_spec,
-    _run_tests,
-    budget=spec_budget,
-    parse_candidate_inputs=True,
-    runs_suite=True,
-    measures="tree",
-    profile_rule=ProfileRule(
-        required=True, coverage_priority=7, driver="suite_translation", language="lisp",
-    ),
-    layer="no_debt",
-    run_alone=_run_alone,
-    missing_test_cpu_reason=(
-        "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
-    ),
-    full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
-)

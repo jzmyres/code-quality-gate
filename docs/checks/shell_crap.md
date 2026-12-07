@@ -12,7 +12,7 @@ Standard profile: required; threshold 6.
     threshold = 6
     reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 
-`requires` names an earlier `python_tests` check, and every selected file's class must list
+`requires` names an earlier `tests` check with a Python runner, and every selected file's class must list
 both checks. The finite threshold defaults to 6. An optional `baseline` names an existing
 baseline file. If the test check did not pass, shell CRAP is `unsupported` with
 `coverage unreliable: CHECK did not pass`.
@@ -46,7 +46,7 @@ The metric version is `shell-xtrace/1`.
 ## Policy
 
 * `shell_crap` measures Bash functions and top-level statements using the pinned shfmt
-  parser and Bash xtrace from an earlier `python_tests` check named by `requires`.
+  parser and Bash xtrace from an earlier `tests` check with a Python runner named by `requires`.
   Every selected file's class must list both checks. The finite `threshold` defaults
   to 6. An optional `baseline` must name an existing baseline file. If the test
   check did not pass, the outcome is `unsupported` and the reason is

@@ -165,9 +165,10 @@ description = "Emacs Lisp suite"
 checks = ["smoke"]
 
 [checks.legacy-tests]
-adapter = "elisp_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.legacy-tests.lisp]
 suite = "tests/suite.el"
 load_path = ["src"]
 
@@ -733,8 +734,9 @@ class WorklistMinimumTests(FixtureCase):
         self.commit_all()
 
     def test_implicit_verification_runs_every_earlier_producer(self) -> None:
-        second = ('[checks.second-tests]\nadapter = "python_tests"\ntier = 1\n'
+        second = ('[checks.second-tests]\nadapter = "tests"\ntier = 1\n'
                   'enforcement = "enforced"\n'
+                  '[checks.second-tests.python]\n'
                   'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
                   "tests_pattern = '^Ran (\\d+) tests? in'\n\n")
         self.write_config(verification_config(requires=None).replace(
@@ -755,8 +757,9 @@ class WorklistMinimumTests(FixtureCase):
         })
 
     def test_explicit_verification_runs_only_its_named_producer(self) -> None:
-        second = ('[checks.second-tests]\nadapter = "python_tests"\ntier = 1\n'
+        second = ('[checks.second-tests]\nadapter = "tests"\ntier = 1\n'
                   'enforcement = "enforced"\n'
+                  '[checks.second-tests.python]\n'
                   'run = ["{python}", "-c", "raise SystemExit(1)"]\n'
                   "tests_pattern = '^Ran (\\d+) tests? in'\n\n")
         self.write_config(verification_config(requires="tests").replace(
@@ -771,7 +774,7 @@ class WorklistMinimumTests(FixtureCase):
             "bridge", ("requires",), _bridge_parse, _bridge_run,
             runs_suite=False,
             measures="tree",
-            requires_adapter="python_tests",
+            requires_adapter="tests",
             profile_rule=STUB_PROFILE_RULE,
         )
         bridge = ('[checks.bridge]\nadapter = "bridge"\ntier = 1\n'
@@ -786,7 +789,7 @@ class WorklistMinimumTests(FixtureCase):
             result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report_value(report_array(self.parse_json(result), "slack")[0], "value"), 3)
-        self.assertIn("check: tests (python_tests)", result.stderr)
+        self.assertIn("check: tests (tests)", result.stderr)
         self.assertIn("check: bridge (bridge)", result.stderr)
 
     def test_minimum_slack_is_reported_beside_maximum_debt(self) -> None:

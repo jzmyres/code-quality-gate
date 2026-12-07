@@ -37,9 +37,10 @@ enforcement = "enforced"
 baseline = "tree.toml"
 
 [checks.tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "."]
 tests_pattern = 'Ran (\d+) tests?'
 

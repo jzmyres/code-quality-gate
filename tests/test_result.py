@@ -426,8 +426,9 @@ class ResultTests(FixtureCase):
     def adapter_configs(self) -> dict[str, str]:
         pattern = json.dumps(r"Ran (\d+) tests")
         tests = (
-            "\n[checks.tests]\nadapter = \"python_tests\"\ntier = 1\n"
+            "\n[checks.tests]\nadapter = \"tests\"\ntier = 1\n"
             "enforcement = \"enforced\"\n"
+            "[checks.tests.python]\n"
             'run = ["{python}", "-m", "unittest"]\n'
             f"tests_pattern = {pattern}\n"
         )
@@ -439,7 +440,7 @@ class ResultTests(FixtureCase):
         return {
             "command": BASE_CONFIG,
             "clones": with_clones(),
-            "python_tests": BASE_CONFIG + tests,
+            "tests": BASE_CONFIG + tests,
             "python_crap": BASE_CONFIG + tests + crap,
         }
 
@@ -542,9 +543,10 @@ allowed_dependencies = []
         argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
         self.write_config(_policy_with(("smoke", "suite", "lint"), [rf"""
 [checks.suite]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.suite.python]
 run = {json.dumps(argv)}
 tests_pattern = 'Ran (\d+) tests?'
 

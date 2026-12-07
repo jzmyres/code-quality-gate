@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start a Python program under the pinned coverage wheel.
 
-Invoked by the python_tests adapter as:
+Invoked by the Python runner of a tests check as:
 
     python -I covrun.py DATA_DIR SOURCE_ROOT COVERAGE_DIR VERSION PAYLOAD_SHA256
         CONFIG_FILE REGISTRY_DIR ARGS...
@@ -196,7 +196,7 @@ def _prepared(
     if not config_file.is_file():
         raise ValueError(
             f"coverage configuration is missing at {config_file}; "
-            "the python_tests adapter creates it"
+            "the Python runner of the tests check creates it"
         )
     return data_dir, source_root, coverage_dir, config_file, registry, command, _core(config_file)
 

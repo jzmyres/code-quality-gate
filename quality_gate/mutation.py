@@ -46,7 +46,6 @@ from .languages import (
     Mutation,
     ShapeDriver,
     ShapeSources,
-    SuiteDriver,
     driver,
     is_native_test_path,
     language_records,
@@ -80,6 +79,7 @@ from .runner import (
 from .runner import (
     run as run,
 )
+from .test_results import SuiteDriver, suite_driver
 from .tools import python_tool_args, tool_binary, tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
@@ -230,7 +230,7 @@ class _MutationDrivers:
     languages: Mapping[str, Language]
     suites_for: Callable[[AdapterContext, str, tuple[CheckDef, ...]], frozenset[str]]
     suite_for: Callable[[AdapterContext, CheckDef], _Suite]
-    python_tests: Callable[
+    python_cohorts: Callable[
         [AdapterContext, list[FunctionShape], list[str], str, Callable[[Path, str], str]],
         tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
     ]
@@ -339,7 +339,7 @@ class _ChangedFunctions:
 
 def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
     configured = _required_checks(context) or tuple(context.config.checks.values())
-    return tuple(check for check in configured if check.adapter == "python_tests")
+    return tuple(check for check in configured if policy.suite_language(check) == PYTHON)
 
 
 def _selected_test_files(context: AdapterContext) -> list[str]:
@@ -1384,7 +1384,7 @@ def _python_cohorts(
     test_files = (
         _pytest_test_file_paths(context) if spec.test_runner == "pytest" else _test_file_paths(context)
     )
-    tests, preferred = drivers.python_tests(context, functions, test_files, spec.test_runner, selected.read)
+    tests, preferred = drivers.python_cohorts(context, functions, test_files, spec.test_runner, selected.read)
     return tests, preferred, test_files
 
 
@@ -1398,8 +1398,10 @@ def _native_suite(
 
 
 def _require_ert(context: AdapterContext, required: tuple[CheckDef, ...], ert: SuiteDriver | None) -> None:
-    if ert is None or not required or required[0].adapter != ert.adapter:
-        raise GateError(f"check {context.check.id}: Emacs Lisp mutation requires an elisp_tests check")
+    if ert is None or not required or policy.suite_language(required[0]) != LISP:
+        raise GateError(
+            f"check {context.check.id}: Emacs Lisp mutation requires a tests check with a lisp runner",
+        )
 
 
 def _select_mutations(
@@ -1478,11 +1480,11 @@ def _mutation_suite_paths(
     context: AdapterContext, language: str, required: tuple[CheckDef, ...],
 ) -> frozenset[str]:
     select = SHAPE_SUITE_PATHS.get(language)
-    suite = language_records(context.language_drivers)[language].suite
-    if select is None or suite is None:
+    if select is None or suite_driver(context.language_drivers, language) is None:
         return frozenset()
     return frozenset(
-        path for check in required if check.adapter == suite.adapter for path in select(context, check)
+        path for check in required if policy.suite_language(check) == language
+        for path in select(context, check)
     )
 
 
@@ -1544,13 +1546,16 @@ def _required_mutation_command(context: AdapterContext, check: CheckDef, files: 
     if isinstance(spec, command.CommandSpec):
         expand = partial(_mutation_command_argument, files=files)
         return tuple(itertools.chain.from_iterable(map(expand, spec.run)))
-    if check.adapter == "python_tests" and isinstance(spec, _PythonSuite):
+    language = policy.suite_language(check)
+    if language == PYTHON and isinstance(spec, _PythonSuite):
         return _python_mutation_argv(context.root, spec.run)
-    raise GateError(f"check {check.id}: test adapter {check.adapter!r} has no mutation runner")
+    runner = f" with runner {language}" if language is not None else ""
+    raise GateError(f"check {check.id}: test adapter {check.adapter!r}{runner} has no mutation runner")
 
 
 def _required_mutation_suite(context: AdapterContext, check: CheckDef) -> _Suite:
-    if isinstance(check.spec, elisp_tests.ElispTestsSpec):
+    if policy.suite_language(check) == LISP:
+        assert isinstance(check.spec, elisp_tests.ElispTestsSpec)
         return _ert_mutation_suite(check.spec)
     selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
     tests = tuple(path for path in selected if languages.is_test_path(path))

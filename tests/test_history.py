@@ -75,9 +75,10 @@ max_changeset_size = 2
 reasons.max_changeset_size = "exclude the larger fixture changeset"
 
 [checks.tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = '^Ran (\d+) tests? in'
 

@@ -15,8 +15,8 @@ The `mutation` adapter measures changed Python, Emacs Lisp, and shell functions.
     base = "HEAD"
     requires = "elisp-tests"
 
-Use `requires` to name an earlier test check. Emacs Lisp uses the required `elisp_tests`
-check's ERT suite and load paths. Shell runs the required test check's suite, including suites in
+Use `requires` to name an earlier test check. Emacs Lisp uses the ERT suite and load paths
+from the required `tests` check with a Lisp runner. Shell runs the required test check's suite, including suites in
 another language such as Python. A declared shell suite supplies direct references under the
 same rule as `shape`. A cross-language suite can establish that it reaches a shell function
 in a separate copy with a function-entry probe. A shell function no test reaches is a finding.
@@ -104,12 +104,12 @@ suppressed it.
 There is no suppression list and no baseline: a surviving mutant is answered with a test or by
 fixing a generation rule here.
 
-The test files for a function are the Python files the required `python_tests` check discovers whose parsed source names the function or imports the function's module in any form:
+The test files for a function are the Python files the required `tests` check with a Python runner discovers whose parsed source names the function or imports the function's module in any form:
 `import pkg.mod`, `import pkg.mod as m`, `from pkg import mod`, `from pkg.mod import name` and
 `from pkg.mod import *` all select it. Module names are relative to `python_import_roots`.
 In unittest mode, the copied repository root is added to the isolated interpreter's import path.
 A suite with imports from other directories must make those packages importable. With no `requires`,
-mutation uses the configured `python_tests` checks. With no such check it considers every
+mutation uses the configured `tests` check with a Python runners. With no such check it considers every
 selected test-shaped Python file. A function no such file names is a finding with
 `no test names it`: it has no tests, and mutation testing cannot show its tests can fail. Each
 mutant is written to a copy of the repository in a temporary directory; the working tree is never
@@ -222,9 +222,9 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
   replacement in a repository copy. `requires` names an earlier test-producing check.
   The gate's shipped policy contains no checks using this adapter. `make mutation` runs the
   gate's Python, Emacs Lisp, and shell mutation tests on demand.
-  For Emacs Lisp this is an ERT suite from `elisp_tests`. Shell uses the required suite
+  For Emacs Lisp this is an ERT suite from the Lisp runner. Shell uses the required suite
   in any language and reports functions with neither a test reference nor observed reach.
-  Python uses the named `python_tests` check or falls back to discovery when `requires`
+  Python uses the named `tests` check with a Python runner or falls back to discovery when `requires`
   is omitted. `test_runner` is `unittest` by default. The copied repository root is on the
   isolated unittest interpreter's import path. Test homes and temporary directories are created
   alongside the copied tree so fixture repositories can discover their own configuration.

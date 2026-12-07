@@ -78,8 +78,8 @@ in how each one invokes the gate.
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
 | This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
-| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
-| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
+| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
+| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
 ### Standard profile and consumer migration
 
@@ -159,7 +159,8 @@ its parser and runner, `adapter_core.py` supplies their shared types and registr
 `adapters.py` assembles the descriptors in the supported-adapter registry, `files.py` resolves the repository and runs inventory
 and hygiene,
 `tools.py` owns the pinned tool lock and extraction, `ratchet.py` owns baseline decisions and pruning,
-`clones.py` measures jscpd clones, `python_tests.py` and `covrun.py` run tests under coverage,
+`clones.py` measures jscpd clones, `suites.py` dispatches test runners, and `python_tests.py` and
+`covrun.py` run tests under coverage,
 `python_crap.py` joins coverage with `ast` complexity, `shell_crap.py` scores Bash trace evidence
 with complexity from shfmt, `crap.py` defines the score for all three languages,
 `mutation.py` mutates changed functions and refuses a change whose tests survive,
@@ -187,7 +188,7 @@ The parser declares each configured check's evidence. A check produces tests exa
 includes `tests`.
 The registry is the only list of supported adapters. A test adapter reports how many tests ran and
 were skipped, and its outcome. A metric adapter returns findings. Verification's
-test prerequisite is every earlier check with `tests` evidence: `python_tests`, `elisp_tests`,
+test prerequisite is every earlier check with `tests` evidence: `tests`,
 and `command` checks with `tests_pattern`; a policy lists every `python_crap` check before its
 `verification` check, and checks run in policy order.
 
@@ -543,7 +544,7 @@ Pruning uses complete measurements and reports `scope: prune`, including when co
 `check --preflight --diff-base REV` runs inventory and hygiene, then every configured check that
 needs no test suite, in policy order, and reports `scope: preflight`. A check needs a suite when its
 adapter runs one or requires test or suite evidence, or when any check it requires needs one. A
-`python_tests` check is the exception: a preflight runs its suite on selected files, as
+`tests` check with a Python runner is the exception: a preflight runs its suite on selected files, as
 described below.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
@@ -567,7 +568,7 @@ has an entry that expired before today or cannot be read. The reason names each 
 subject or read error. `changed_only` and `widened` describe the plan; a check that an inventory
 failure skipped reports that in its own check row.
 
-A preflight runs a `python_tests` suite only on the files that reach the change. It selects the
+A preflight runs a `tests` check with a Python runner only on the files that reach the change. It selects the
 files the check selects that are changed paths or that transitively import a changed path through
 the edges the policy's `module_graph` check measured earlier in the same run, whatever their names,
 and lists `{id, files}` in `preflight.selected`. A unittest command, or the shared unittest runner,
@@ -1107,9 +1108,11 @@ and the allowed keys. The complete shape is:
     baseline = "quality-gate-source-chars.toml"  # optional; must name an existing file
 
     [checks.tests]
-    adapter = "python_tests"
+    adapter = "tests"
     tier = 1
     enforcement = "enforced"
+
+    [checks.tests.python]
     run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
     tests_pattern = "^Ran (\\d+) tests? in"
     skipped_pattern = "skipped=(\\d+)"  # optional; one capture group
@@ -1120,7 +1123,7 @@ and the allowed keys. The complete shape is:
     adapter = "python_crap"
     tier = 1
     enforcement = "enforced"
-    requires = "tests"                    # an earlier python_tests check id
+    requires = "tests"                    # an earlier tests check with a Python runner id
     threshold = 6                         # optional; finite; this is the default
     reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
     baseline = "quality-gate-crap.toml"   # optional; must name an existing file
@@ -1231,7 +1234,9 @@ Notes:
   `include_untracked = false`. A file that is not valid UTF-8 reports `PATH:decode`. For a
   `changed` scope, the caller's judged-diff override replaces `base`. The check's measurement
   reports the judged commit and its source.
-* A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
+* The `tests` adapter requires exactly one runner sub-table per check, either
+  `[checks.<id>.python]` or `[checks.<id>.lisp]`. See [Test suites](docs/checks/tests.md).
+* The Python runner needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
   with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets), and standalone `{workers}` expands to the gate's worker count.
   Test-cost confirmation can re-run a single pytest node ID with the suite's configured xdist options.
   `coverage = "line"` (the default) or `coverage = "branch"` chooses what the dependent `python_crap`
@@ -1246,19 +1251,19 @@ Notes:
   `coverage` package already imported or a coverage session already active refuses to start, and a
   worker that ran tests without saving its dataset fails the check. `--tx` values other than `popen`
   or `N*popen`, and any `--px`, are usage errors.
-* A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
+* A `python_crap` check needs `requires`, naming one `tests` check with a Python runner declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that
   list it.
-* An `elisp_tests` check needs a repository-relative `suite` file. The `load_path` and
+* The Lisp runner needs a repository-relative `suite` file. The `load_path` and
   `budget_seconds` settings are optional. Its measured files come from the classes that list it.
 * `lint` selects files from the classes that list it. It accepts `baseline`, `budget_seconds`,
   and the Emacs Lisp setting `load_path`.
-* An `elisp_crap` check needs `requires`, naming an earlier `elisp_tests` check, and may name a
+* An `elisp_crap` check needs `requires`, naming an earlier `tests` check with a Lisp runner, and may name a
   `baseline` path, which must exist; without one it accepts no baseline entries. Its `threshold`
   defaults to 6 and must be finite. Every selected file's class must list both checks.
   Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
-* A `shell_crap` check needs `requires`, naming an earlier `python_tests` check. Every selected
+* A `shell_crap` check needs `requires`, naming an earlier `tests` check with a Python runner. Every selected
   file's class must list both checks. Its finite `threshold` defaults to 6, and an optional
   `baseline` names an existing file.
 * A `shape` check takes no `baseline` key: every finding is enforced. It requires `base`
@@ -1275,7 +1280,7 @@ Notes:
   `tree` (the default) or `changed`; `base` defaults to `HEAD` and is used with `changed`.
 * A `verification` check may name a `baseline` path, which must exist; without one it accepts no
   baseline entries. Its optional `requires` names an earlier check with `tests` evidence:
-  `python_tests`, `elisp_tests`, or a `command` with `tests_pattern`.
+  `tests`, or a `command` with `tests_pattern`.
   A reference to a check without test evidence is a configuration error; for a command the error
   identifies its missing `tests_pattern`. Without `requires` every earlier test-producing check is used. It
   measures executed tests (a `min` floor) and skipped tests from those results, and inline `# noqa`

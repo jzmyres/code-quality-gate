@@ -425,8 +425,8 @@ reason = "another path to the instrumented file"
                 self.assertIn("finite", result.stderr)
 
     def test_requires_must_name_an_earlier_elisp_tests_check(self) -> None:
-        later = '''\n[checks.later]\nadapter = "elisp_tests"\ntier = 1\n'''
-        later += 'enforcement = "enforced"\nsuite = "tests/suite.el"\n'
+        later = '''\n[checks.later]\nadapter = "tests"\ntier = 1\n'''
+        later += 'enforcement = "enforced"\n[checks.later.lisp]\nsuite = "tests/suite.el"\n'
         for required, suffix in (("missing", ""), ("smoke", ""), ("later", later)):
             with self.subTest(required=required):
                 self.write_config(crap_config(requires=required) + suffix)
@@ -435,7 +435,7 @@ reason = "another path to the instrumented file"
                 self.assertEqual(document["decision"], "error")
                 self.assertIn("checks.crap.requires", result.stderr)
                 self.assertIn(required, result.stderr)
-                self.assertIn("elisp_tests check declared earlier", result.stderr)
+                self.assertIn("tests check declared earlier", result.stderr)
 
     def test_failed_required_check_is_unsupported(self) -> None:
         self.add_file("tests/suite.el", simple_suite("(should nil)"))
@@ -575,5 +575,5 @@ class ElispCrapTrustTests(TrustCase):
         result, document = self.trust_json(revision)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn("checks.legacy-tests.suite", result.stderr)
+        self.assertIn("checks.legacy-tests.lisp.suite", result.stderr)
         self.assertIn("repository-relative", result.stderr)

@@ -1,6 +1,7 @@
 """Run Python tests under coverage and translate unittest evidence."""
 from __future__ import annotations
 
+import doctest
 import json
 import os
 import re
@@ -12,18 +13,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import TypedDict, TypeGuard
+from typing import ClassVar, TypedDict, TypeGuard
 
 from . import languages, output_patterns, policy, resources, shell_syntax, suite_probe, test_results
 from . import test_shards as test_shards
 from .adapter_core import (
     AdapterContext,
-    AdapterDescriptor,
-    ProfileRule,
     SelectedRun,
     deferred_measurement,
-    spec_budget,
-    suite_spec,
 )
 from .coverage_tool import (
     CoverageMode,
@@ -42,8 +39,8 @@ from .policy import (
     AdapterSpec,
     CheckDef,
     IntegerBounds,
-    ParsedSpec,
     RawTable,
+    SuiteSpec,
     UnsupportedError,
     UsageError,
     config_error,
@@ -62,7 +59,8 @@ from .tools import installed_tool, python_tool_args, tool_cache_dir
 
 
 @dataclass(frozen=True)
-class _PythonTestsSpec:
+class _PythonTestsSpec(SuiteSpec):
+    runner_language: ClassVar[str] = languages.PYTHON
     run: tuple[str, ...]
     tests_pattern: str
     tests_pattern_re: re.Pattern[str]
@@ -82,7 +80,7 @@ def _coverage_mode(raw: RawTable, path: Path, full_key: str) -> CoverageMode:
     return CoverageMode(mode)
 
 
-def _parse_spec(
+def parse_spec(
     raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
     """Validate the suite command, count patterns and time budget for Python coverage."""
@@ -648,7 +646,7 @@ def _tests_evidence(
 type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
 
 
-def _run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = ()) -> CheckResult:
+def run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = ()) -> CheckResult:
     """Execute the configured suite, or the runner arguments' selection, with coverage and case totals."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, selection=selection)
@@ -672,16 +670,17 @@ def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | 
     return f"{' '.join(spec.run)!r} ({kind})"
 
 
-def _run_alone(context: AdapterContext, name: str) -> CheckResult:
+def run_alone(context: AdapterContext, name: str) -> CheckResult:
+    """Measure one native Python test with the configured suite runner."""
     runner = _selection_runner(context)
     if not isinstance(runner, str):
-        return _run_python_tests(context, selection=("--only", name))
+        return run_python_tests(context, selection=("--only", name))
     raise MeasurementUnavailableError(
-        f"expected a suite that can run one test alone, got adapter {context.check.adapter} command {runner}"
+        f"expected a suite that can run one test alone, got tests with python runner using {runner}"
     )
 
 
-def _run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedRun | str:
+def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedRun | str:
     """Run the suite on the check's files among REACHED, or name why its command cannot select files."""
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
@@ -703,7 +702,7 @@ def _run_selection(context: AdapterContext, reached: frozenset[str]) -> Selected
     if not chosen:
         source = TimedCheck(check=context.check, spec=spec, start=time.monotonic(), prefix=context.prefix)
         return SelectedRun(result=test_results.no_selected_test(source), files=chosen)
-    return SelectedRun(result=_run_python_tests(context, selection=("--files", *chosen)), files=chosen)
+    return SelectedRun(result=run_python_tests(context, selection=("--files", *chosen)), files=chosen)
 
 
 def _needs_shell_trace(context: AdapterContext) -> bool:
@@ -728,7 +727,7 @@ def _run_suite(
         )
         argv = _expand_workers(argv)
     except (OSError, UsageError) as error:
-        reason = f"checks.{check.id}.run: {error}"
+        reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         return tests_result(
             reason,
             configuration_error=True,
@@ -796,7 +795,9 @@ def _suite_translator(
         return partial(_pytest_result_report, only=only)
     if only is not None:
         return partial(result_report, only=only)
-    return deferred_measurement(context.language_drivers, "suite_translation", "python")
+    return deferred_measurement(
+        context.language_drivers, "suite_translation", languages.PYTHON,
+    )
 
 
 def _finish_python_tests(
@@ -873,6 +874,10 @@ def _unsupported_probe(argv: tuple[str, ...]) -> MeasurementUnavailableError:
 
 
 _MODULE_PROBE_PREFIXES = {("-m", name) for name in (unittest.__name__, *suite_probe.PROBES)}
+_PROBE_KINDS = {
+    **{(kind, historical): kind for kind in suite_probe.PROBES for historical in (False, True)},
+    (suite_probe.PYTEST, True): suite_probe.HISTORICAL_PYTEST,
+}
 
 
 def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
@@ -889,19 +894,33 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
     raise _unsupported_probe(argv)
 
 
+def _missing_suite_input(root: Path, kind: str, arguments: tuple[str, ...]) -> bool:
+    if kind == doctest.__name__:
+        files, _ = suite_probe.doctest_arguments(list(arguments))
+        return any(not (root / file).exists() for file in files)
+    if kind == suite_probe.PYTEST:
+        return False
+    start = test_shards.discovery_start(kind, arguments)
+    return start is not None and not (root / start).exists()
+
+
 def probe_suite(
     root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
+    *, historical: bool = False,
 ) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
     arguments = _expand_workers(arguments)
+    if historical and _missing_suite_input(root, kind, arguments):
+        return test_results.MISSING_SUITE_INPUT
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)
     python = [executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
     if kind in suite_probe.PROBES:
-        probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), kind]
+        probe_kind = _PROBE_KINDS[kind, historical]
+        probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), probe_kind]
     else:
         probe = [str(Path(test_shards.__file__).resolve()), "--_qg-unittest-probe", kind]
     environment = _test_environment()
@@ -918,28 +937,3 @@ def probe_suite(
     if kind not in suite_probe.PROBES:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence
-
-
-
-def _python_tests_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
-    return suite_spec(_parse_spec(raw, path, key))
-
-
-
-ADAPTER = AdapterDescriptor(
-    "python_tests",
-    ("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
-    _python_tests_spec,
-    _run_python_tests,
-    budget=spec_budget,
-    run_alone=_run_alone,
-    run_selection=_run_selection,
-    runs_suite=True,
-    measures="tree",
-    profile_rule=ProfileRule(
-        required=True, coverage_priority=17, driver="suite_translation", language=languages.PYTHON,
-    ),
-    location_coverage="partial",
-    layer="no_debt",
-    full_measurement_reason="Python suite runtime dependencies have no measurement contract",
-)

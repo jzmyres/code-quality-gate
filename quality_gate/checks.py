@@ -33,6 +33,7 @@ from .adapters import (
     GraphCache,
     adapter_for,
     bounded_graph_report,
+    check_descriptor,
     empty_class_selection,
     language_drivers,
     measure_change_cost,
@@ -172,13 +173,6 @@ def needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
     return policy_order(config, needed)
 
 
-def _check_descriptor(check: CheckDef) -> AdapterDescriptor:
-    descriptor = adapter_for(check.adapter)
-    if descriptor is None or descriptor.run is None:
-        raise GateError(f"unsupported adapter {check.adapter!r}")
-    return descriptor
-
-
 def _empty_class_result(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult | None:
     check = context.check
     budget = descriptor.budget_seconds(check.spec)
@@ -294,7 +288,7 @@ class _ChangedOnly:
         self.runs[check_id] = partial(self._run_selection, reached=reach.reached(self.paths))
 
     def _run_selection(self, context: AdapterContext, *, reached: frozenset[str]) -> CheckResult:
-        descriptor = _check_descriptor(context.check)
+        descriptor = check_descriptor(context.check)
         assert descriptor.run_selection is not None and descriptor.run is not None and self.report is not None
         outcome = descriptor.run_selection(context, reached)
         if isinstance(outcome, str):
@@ -502,13 +496,13 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
 
 def _adapter_runner(
     check: CheckDef,
+    descriptor: AdapterDescriptor,
     *,
     workspace: _CheckWorkspace,
     execution: _CheckExecution,
     destination: _CheckDestination,
 ) -> CheckResult:
-    descriptor = _check_descriptor(check)
-    effective = check if check.descriptor is descriptor else replace(check, descriptor=descriptor)
+    effective = replace(check, descriptor=descriptor)
     narrowing = execution.changed_only or _NO_NARROWING
     files = narrowing.files(check, workspace.files)
     context = AdapterContext(
@@ -529,7 +523,6 @@ def _adapter_runner(
     measure = _measure_baseline if use_tree_baseline else _measure_adapter
     result = measure(context, narrowing.descriptor(check.id, descriptor))
     result.enforcement = check.enforcement
-    result.declared_location_coverage = descriptor.location_coverage
     result.reports_function_measurements = descriptor.reports_function_measurements
     result.coverage_scored_functions = descriptor.coverage_scored_functions
     return result
@@ -542,12 +535,13 @@ def _run_check(
     execution: _CheckExecution = _DEFAULT_CHECK_EXECUTION,
     destination: _CheckDestination,
 ) -> CheckResult:
-    _check_descriptor(check)
+    descriptor = check_descriptor(check)
     deadline: CheckDeadline
-    with check_deadline(check.id, time.monotonic(), _check_budget(check)) as deadline:
+    with check_deadline(check.id, time.monotonic(), descriptor.budget_seconds(check.spec)) as deadline:
         start = deadline.started
         result = _adapter_runner(
             check,
+            descriptor,
             workspace=workspace,
             execution=execution,
             destination=destination,
@@ -557,13 +551,14 @@ def _run_check(
 
 
 def _check_budget(check: CheckDef) -> int:
-    return _check_descriptor(check).budget_seconds(check.spec)
+    return check_descriptor(check).budget_seconds(check.spec)
 
 
 def _skipped(check: CheckDef) -> CheckResult:
-    budget = _check_budget(check)
+    descriptor = check_descriptor(check)
     return check_result(
-        check, None, "unsupported", execution=EXECUTION_ERROR, budget_seconds=budget,
+        replace(check, descriptor=descriptor), None, "unsupported",
+        execution=EXECUTION_ERROR, budget_seconds=descriptor.budget_seconds(check.spec),
         reason="skipped because inventory failed",
     )
 
@@ -870,7 +865,7 @@ class _ConfiguredDispatch:
 
 
 def _unit_runs_alone(unit: _Unit) -> bool:
-    return any(_check_descriptor(check).runs_suite for check in unit)
+    return any(check_descriptor(check).runs_suite for check in unit)
 
 
 def _independent_batches(units: Iterator[_Unit], closures: dict[str, set[str]]) -> Iterator[list[_Unit]]:
@@ -887,7 +882,7 @@ def _independent_batches(units: Iterator[_Unit], closures: dict[str, set[str]]) 
 
 
 def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> Iterator[list[_Unit]]:
-    groups = groupby(checks, lambda check: True if _check_descriptor(check).read_only_graph else check.id)
+    groups = groupby(checks, lambda check: True if check_descriptor(check).read_only_graph else check.id)
     units = (tuple(group) for _, group in groups)
     for alone, group in groupby(units, _unit_runs_alone):
         if alone:
@@ -1033,7 +1028,7 @@ def _report_pruned(
         print(f"check: {check.id}: baseline updated at {destination}")
     else:
         print(f"check: {check.id}: baseline is now empty at {destination}")
-    if _check_descriptor(check).sampled:
+    if check_descriptor(check).sampled:
         print(f"check: {check.id}: bounds kept because the measurement varies between runs")
 
 
@@ -1141,7 +1136,7 @@ def _prune_plan(
         check = config.checks[identifier]
         ratchet = _prune_check_result(results, identifier).ratchet
         assert check.baseline is not None and ratchet is not None
-        entries = pruned_entries(ratchet, sampled=_check_descriptor(check).sampled)
+        entries = pruned_entries(ratchet, sampled=check_descriptor(check).sampled)
         plan.append((check, check.baseline, entries))
     return plan
 
@@ -1445,17 +1440,18 @@ def _check_decision(
 def _state_decision(config: Config, results: list[CheckResult], *, unevaluated: str | None) -> str:
     state_results = [
         result for result in results
-        if result.kind != "check" or not _check_descriptor(config.checks[result.id]).change_check
+        if result.kind != "check" or not check_descriptor(config.checks[result.id]).change_check
     ]
     obligations = gate_result.obligations(config, state_results, unevaluated=unevaluated)
     state, _ = _check_decision(state_results, obligations, unevaluated=unevaluated)
     return state
 
 
-def _full_measurement_reason(result: CheckResult) -> str | None:
+def _full_measurement_reason(result: CheckResult, config: Config) -> str | None:
     if result.execution == "not_run" or result.outcome == NOT_APPLICABLE:
         return None
-    descriptor = adapter_for(result.adapter)
+    check = config.checks.get(result.id)
+    descriptor = check_descriptor(check) if check is not None else adapter_for(result.adapter)
     return descriptor.full_measurement_reason if descriptor is not None else None
 
 
@@ -1471,9 +1467,9 @@ def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
         selection["selected"] = {}
 
 
-def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
+def _bounded_results(results: list[CheckResult], scope: CheckScope, config: Config) -> None:
     for result in results:
-        reason = _full_measurement_reason(result)
+        reason = _full_measurement_reason(result, config)
         if reason:
             scope.reasons.append(f"{result.id}: {reason}")
         descriptor = adapter_for(result.adapter)
@@ -1493,7 +1489,7 @@ def _finalize_check(
     prune_document = gate_result.PruneReport(requested=selection.prune_ids, performed=False, reason=None)
     exit_code = _decision_exit_code(evidence.decision, [], prune_document)
     if scope.name == "targeted":
-        _bounded_results(evidence.results, scope)
+        _bounded_results(evidence.results, scope, config)
     document = _result_document(
         root,
         config,
@@ -1598,12 +1594,12 @@ def _suite_plan(root: Path, config: Config, covered: list[str], narrowed: _Chang
     selects their tests."""
     checks = config.checks
     graph = next(
-        (check_id for check_id in covered if _check_descriptor(checks[check_id]).read_only_graph), "",
+        (check_id for check_id in covered if check_descriptor(checks[check_id]).read_only_graph), "",
     )
     inputs = _changed_input_reasons(root, _shared_inputs(config), narrowed.paths)
     suites = {
         check_id: (*inputs, *_graph_order_gap(graph, check_id, list(checks)))
-        for check_id in covered if _check_descriptor(checks[check_id]).runs_suite
+        for check_id in covered if check_descriptor(checks[check_id]).runs_suite
     }
     return replace(narrowed, root=root, suites=suites, graph=graph)
 
@@ -1619,7 +1615,7 @@ def _changed_only_plan(
     widened: list[gate_result.PreflightWidened] = []
     for check_id in covered:
         check = config.checks[check_id]
-        if not _check_descriptor(check).file_local:
+        if not check_descriptor(check).file_local:
             continue
         reasons = [
             *_changed_input_reasons(root, [*shared, *_baseline_inputs(check)], changed),
@@ -1641,7 +1637,7 @@ def _preflight_plan(
     not_covered: list[gate_result.PreflightUncovered] = []
     for check_id, check in config.checks.items():
         uncovered = [row["id"] for row in not_covered if row["id"] in closures[check_id]]
-        reason = _preflight_gap(_check_descriptor(check), uncovered)
+        reason = _preflight_gap(check_descriptor(check), uncovered)
         if reason is None:
             covered.append(check_id)
         else:

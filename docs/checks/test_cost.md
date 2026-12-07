@@ -70,7 +70,7 @@ M the run's total output size, then each tail line as `check: | LINE`. An empty 
 `check: output tail: empty`.
 See the [result schema](../SCHEMA.md#result-check---json).
 
-Every `python_tests` check runs its command with `TMPDIR` set to a fresh directory with a short
+Every `tests` check with a Python runner runs its command with `TMPDIR` set to a fresh directory with a short
 `qg-t-` prefix inside the gate run's scratch root. After the command exits, the gate lists every
 path left under that directory, relative to it and sorted. A path list holds one path for each entry
 left directly in the directory, plus one for each file and each directory inside a left directory at
@@ -159,7 +159,8 @@ it could not be measured. It is null when neither a diff base nor a changed-test
 
 `measurement.slowest_tests` contains up to ten rows ranked by `cost_medians`.
 `measurement.changed_tests` lists every measured changed test in subject order. Test rows carry
-the suite, native ID, subject, `cost_medians`, `cpu_seconds`, `wall_seconds`, and a `reading` of
+the suite check ID, runner `language` (or null for a command check), native ID, subject,
+`cost_medians`, `cpu_seconds`, `wall_seconds`, and a `reading` of
 `in-run` or `alone`. Findings carry the selected reading in their `measurement`.
 Changed-test rows also carry `in_run_cost_medians`, `in_run_cpu_seconds`, and `confirmed`.
 `alone_cost_medians` appears when a re-run produces usable evidence. `confirmed` is true

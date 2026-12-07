@@ -355,7 +355,7 @@ class TestResultReportingTests(unittest.TestCase):
 
     def test_temporary_failure_preserves_the_suite_reason_and_output(self) -> None:
         check = policy.CheckDef(
-            id="suite", adapter="elisp_tests", tier=1, enforcement="enforced",
+            id="suite", adapter="tests", tier=1, enforcement="enforced",
             metric_version="fixture/1", evidence=("tests",), spec=None,
             threshold=0, baseline=None,
         )

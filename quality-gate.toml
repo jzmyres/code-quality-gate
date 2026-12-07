@@ -192,6 +192,7 @@ files = [
     "quality_gate/shell_syntax.py",
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
+    "quality_gate/suites.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/test_results.py",
     "quality_gate/tools.py",
@@ -220,6 +221,7 @@ entry_points = [
     "quality_gate/shell_syntax.py",
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
+    "quality_gate/suites.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/test_results.py",
     "quality_gate/tools.py",
@@ -525,9 +527,11 @@ allow = [
 ]
 
 [checks.tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+
+[checks.tests.python]
 run = ["{python}", "quality_gate/test_shards.py", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"
 skipped_pattern = "skipped=(\\d+)"
@@ -578,9 +582,11 @@ requires = "tests"
 baseline = "quality-gate-verification.toml"
 
 [checks.elisp-tests]
-adapter = "elisp_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+
+[checks.elisp-tests.lisp]
 suite = "tests/elisp/qg-elisp-tests.el"
 load_path = ["quality_gate/elisp"]
 
@@ -615,4 +621,4 @@ reasons = { commits = "GTD1 12-03: of the 491 first-parent commits, windows of 1
 [[not_applicable]]
 class = "elisp-suite"
 tier = 1
-reason = "the suite is run by the elisp-tests check and is never instrumented"
+reason = "the elisp-tests check runs this suite with its Lisp runner and without Edebug instrumentation"

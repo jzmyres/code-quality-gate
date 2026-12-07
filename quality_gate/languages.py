@@ -25,7 +25,8 @@ from .files import select_files
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import AdapterSpec, CheckDef
+from .policy import CheckDef, suite_language
+from .test_results import SuiteDriver, SuiteTranslation, suite_driver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
         api_shape, compat_shims, names,
         speculative_generality, swallowed_errors,
     )
-    from .test_results import SuiteProbe, SuiteTranslation
     from .untyped_interior import Driver as UntypedInteriorDriver
 
 
@@ -48,14 +48,6 @@ class ShellCrapSpec:
     """Name the test check that records Bash coverage."""
 
     requires: str
-
-
-@dataclass(frozen=True)
-class SuiteDriver:
-    """Pair a test adapter with a probe that can discover or run selected cases."""
-    adapter: str
-    probe: SuiteProbe
-    definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[tuple[str, str]]] | None = None
 
 
 type SourceDriver = Callable[[Path, str], Iterable[Hashable]]
@@ -453,6 +445,15 @@ def driver_lookup[Driver](
     return partial(driver, language_records(registry), kind, select=select)
 
 
+def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:
+    """List the languages that can supply native suite evidence."""
+    return {
+        name: record.suite
+        for name, record in language_records(registry).items()
+        if record.suite is not None
+    }
+
+
 SHAPE_SUITE_PATHS: dict[str, Callable[[AdapterContext, CheckDef], Iterable[str]]] = {
     LISP: lambda _context, check: (
         (check.spec.suite,) if isinstance(check.spec, ElispTestsSpec) else ()
@@ -466,9 +467,10 @@ SHAPE_SUITE_PATHS: dict[str, Callable[[AdapterContext, CheckDef], Iterable[str]]
 def shape_suites(context: AdapterContext, language: str) -> frozenset[str]:
     """List configured native test suites used to classify source for shape checks."""
     select = SHAPE_SUITE_PATHS.get(language)
-    if select is None or (suite := language_records(context.language_drivers)[language].suite) is None:
+    if select is None or suite_driver(context.language_drivers, language) is None:
         return frozenset()
     selected = (
-        select(context, check) for check in context.config.checks.values() if check.adapter == suite.adapter
+        select(context, check) for check in context.config.checks.values()
+        if suite_language(check) == language
     )
     return frozenset(itertools.chain.from_iterable(selected))

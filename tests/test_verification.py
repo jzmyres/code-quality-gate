@@ -121,9 +121,10 @@ def verification_with_later_tests_and_crap_config() -> str:
     )
     tests2 = (
         "[checks.tests2]\n"
-        'adapter = "python_tests"\n'
+        'adapter = "tests"\n'
         "tier = 1\n"
         'enforcement = "enforced"\n'
+        "[checks.tests2.python]\n"
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
         f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}\n"
         f"skipped_pattern = {json.dumps(r'skipped=(\d+)')}\n\n"
@@ -301,8 +302,8 @@ class VerificationTests(FindingMixin, FixtureCase):
     def command_producer(self, summary: str, *, requires: str | None = None) -> None:
         self.add_tests(1)
         text = verification_config(requires=requires).replace(
-            'adapter = "python_tests"', 'adapter = "command"'
-        ).replace(
+            'adapter = "tests"', 'adapter = "command"'
+        ).replace("[checks.tests.python]\n", "").replace(
             'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
             f"run = {json.dumps([sys.executable, '-c', f'print({summary!r})'])}",
         )

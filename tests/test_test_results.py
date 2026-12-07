@@ -23,7 +23,7 @@ __all__ = ()
 class SuiteResultsTests(unittest.TestCase):
     def judge(self, records: list[TestRecord]) -> CheckResult:
         check = CheckDef(
-            id="tests", adapter="elisp_tests", tier=1, enforcement="enforced",
+            id="tests", adapter="tests", tier=1, enforcement="enforced",
             metric_version="test-count/1", evidence=("tests",),
             spec=elisp_tests.ElispTestsSpec("suite.el", (), 60), threshold=None, baseline=None,
         )

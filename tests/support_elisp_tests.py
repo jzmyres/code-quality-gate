@@ -61,9 +61,10 @@ description = "Configuration"
 code = false
 description = "Documentation"
 [checks.legacy-tests]
-adapter = "elisp_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.legacy-tests.lisp]
 suite = "tests/suite.el"
 {extra}
 [checks.smoke]

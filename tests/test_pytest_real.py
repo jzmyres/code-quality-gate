@@ -127,7 +127,7 @@ class PytestRealTests(FixtureCase):
             "    raise AssertionError('sibling test must not run')\n",
         )
         context = self._tests_context("alone", [path])
-        run_alone = python_tests.ADAPTER.run_alone
+        run_alone = python_tests.run_alone
         assert run_alone is not None
         with mock.patch.object(sys, "executable", str(self.pytest_python)):
             return run_alone(context, name)
@@ -161,7 +161,7 @@ class PytestRealTests(FixtureCase):
 
     def _select(self, label: str, files: list[str], reached: set[str]) -> SelectedRun | str:
         context = self._tests_context(label, files)
-        run_selection = python_tests.ADAPTER.run_selection
+        run_selection = python_tests.run_selection
         assert run_selection is not None
         with mock.patch.object(sys, "executable", str(self.pytest_python)):
             return run_selection(context, frozenset(reached))
@@ -245,8 +245,8 @@ class PytestRealTests(FixtureCase):
 
     def test_runners_that_cannot_select_files_name_why(self) -> None:
         """Name the command and kind, or the probe failure, when the command cannot carry a selection."""
-        run_selection = python_tests.ADAPTER.run_selection
-        run_alone = python_tests.ADAPTER.run_alone
+        run_selection = python_tests.run_selection
+        run_alone = python_tests.run_alone
         assert run_selection is not None and run_alone is not None
         for label, run, reason in (
             ("doctest", '["{python}", "-m", "doctest", "a.py"]',

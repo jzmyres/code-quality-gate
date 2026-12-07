@@ -8,12 +8,12 @@ Standard profile: required; threshold 6.
     adapter = "elisp_crap"
     tier = 1
     enforcement = "enforced"
-    requires = "legacy-tests"                  # an earlier elisp_tests check id
+    requires = "legacy-tests"                  # an earlier tests check id with a lisp runner
     threshold = 6                              # optional; finite; this is the default
     reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
     baseline = "quality-gate-crap-legacy.toml" # optional; must name an existing file
 
-`requires` must name an `elisp_tests` check declared earlier. Every file selected by this CRAP
+`requires` must name an `tests` check with a Lisp runner declared earlier. Every file selected by this CRAP
 check must belong to a class that also lists the required test check, so that it was instrumented.
 An unknown, later or different-adapter reference, or a selected file without that instrumentation,
 is a configuration error. If the required check did not pass, CRAP is `unsupported` with
@@ -79,7 +79,7 @@ entries and `--prune` follow the same ratchet rules as Python CRAP.
 
 ## Policy
 
-* `elisp_crap.requires` names an earlier `elisp_tests` check. Every file selected
+* `elisp_crap.requires` names an earlier `tests` check with a Lisp runner. Every file selected
   for CRAP must belong to a class that also lists that test check.
 * `elisp_crap.decision_rules` is an optional table overriding the
   [Emacs Lisp default decision rules](#emacs-lisp-crap). Its only keys

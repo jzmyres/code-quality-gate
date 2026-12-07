@@ -8,13 +8,13 @@ Standard profile: required; threshold 6.
     adapter = "python_crap"
     tier = 1
     enforcement = "enforced"
-    requires = "tests"                    # an earlier python_tests check id
+    requires = "tests"                    # an earlier tests check id with a python runner
     threshold = 6                         # optional; finite; this is the default
     reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
     baseline = "quality-gate-crap.toml"   # optional; must name an existing file
 
 `python_crap` measures every function in the files of the classes that list it. `requires` must name a
-`python_tests` check declared earlier in the policy; an unknown, later or different-adapter reference is
+`tests` check with a Python runner declared earlier in the policy; an unknown, later or different-adapter reference is
 a configuration error naming the check, the reference and what was expected. If the required check did
 not pass, the outcome is `unsupported` with `coverage unreliable: CHECK did not pass`; nothing is
 scored.
@@ -94,7 +94,7 @@ decimal, comparisons do not. An untested CC-3 function has value `3^2 * 1^3 + 3 
 
 Each finding carries `measurement`: `cc`, `statements`, `executed` and `excluded_lines` (the lines
 excluded by `# pragma: no cover` inside the measured span). An added pragma is therefore visible in
-`check --json`. When the required `python_tests` check sets `coverage = "branch"`, each finding also
+`check --json`. When the required `tests` check with a Python runner sets `coverage = "branch"`, each finding also
 carries `branches` and `covered_branches`, summed from coverage's per-line branch statistics over the
 span's statement lines, and CRAP uses the smaller of statement and branch coverage. The gate sets
 coverage's `report:partial_branches` to an empty list, so `# pragma: no branch` marks nothing as
@@ -110,5 +110,5 @@ branch-mode data without arcs. A check that fails with partly scored functions s
 
 ## Policy
 
-* `python_crap.requires` names an earlier `python_tests` check. Anything else
+* `python_crap.requires` names an earlier `tests` check with a Python runner. Anything else
   is a configuration error.

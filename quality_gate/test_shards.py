@@ -492,6 +492,18 @@ def _discovery_reading(kind: str, arguments: Sequence[str]) -> argparse.Namespac
     return options
 
 
+def discovery_start(kind: str, arguments: Sequence[str]) -> str | None:
+    """Read the tree-relative start of a unittest discovery command."""
+    prefix = _DISCOVERY_PREFIXES[kind]
+    if tuple(arguments[:len(prefix)]) != prefix:
+        return None
+    try:
+        options, unknown = _discovery_parser().parse_known_args(arguments[len(prefix):])
+    except argparse.ArgumentError:
+        return None
+    return options.start or next(iter(_positional_arguments(kind, unknown)), ".")
+
+
 def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: Sequence[str]) -> str | None:
     """Name why loading FILES by name may run other tests than the KIND command's discovery, or None."""
     reading = _discovery_reading(kind, arguments)

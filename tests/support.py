@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from quality_gate.gate_result import CheckResult, CoverageEvidence
     from quality_gate.guidance import Guidance
     from quality_gate.languages import Language
-    from quality_gate.policy import AdapterSpec, CheckDef, ClassDef, Config
+    from quality_gate.policy import AdapterSpec, CheckDef, Config
     from quality_gate.python_lang import ShapeFunction
     from quality_gate.runner import RunLimits
 
@@ -1058,7 +1058,6 @@ def fixture_check(name: str = "fixture", adapter: str = "command", spec: Adapter
 
 def fixture_config(
     root: Path = Path("."), *, checks: dict[str, CheckDef] | None = None,
-    classes: dict[str, ClassDef] | None = None,
 ) -> Config:
     from quality_gate.policy import Config
 
@@ -1068,7 +1067,7 @@ def fixture_config(
         2,
         ("*.py",),
         ("python*",),
-        classes or {},
+        {},
         (),
         10485760,
         checks or {},

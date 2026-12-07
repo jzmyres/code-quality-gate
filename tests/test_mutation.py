@@ -514,9 +514,9 @@ class = "native"
 reason = "Native production source"
 
 [checks.native-tests]
-{suite}
 tier = 1
 enforcement = "enforced"
+{suite}
 
 [checks.mutation]
 adapter = "mutation"
@@ -538,7 +538,7 @@ reasons.function_mutants = "exercise one mutant per function"
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         return self.check_native(
             "src/value.el", source, "tests/values.el",
-            'adapter = "elisp_tests"\nsuite = "tests/values.el"',
+            'adapter = "tests"\n[checks.native-tests.lisp]\nsuite = "tests/values.el"',
             "(require 'ert)\n(load (expand-file-name \"src/value.el\") nil t)\n"
             f"(ert-deftest value-test () {assertion})\n(ert-run-tests-batch-and-exit t)\n",
         )
@@ -548,7 +548,8 @@ reasons.function_mutants = "exercise one mutant per function"
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         return self.check_native(
             "src/value.sh", source, "tests/test_value.py",
-            'adapter = "python_tests"\nrun = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
+            'adapter = "tests"\n[checks.native-tests.python]\n'
+            'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
             "tests_pattern = '^Ran ([0-9]+) tests? in'",
             "import subprocess\nimport unittest\n\n"
             "class ValueTests(unittest.TestCase):\n"

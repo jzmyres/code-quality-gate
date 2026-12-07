@@ -51,11 +51,6 @@ principle = "Reduce decision complexity through cohesive design and cover real b
 fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
 refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
 
-[adapters.elisp_tests]
-principle = "Run the actual suite and count completed tests as evidence of behavior."
-fixes = ["Delete redundant tests when another test proves the same behavior.", "Repair the behavior, suite inputs or registration that prevents the required tests from running.", "Assert the guarantee and its failure path with the native runner."]
-refused = ["Counting skipped, quit or aborted cases as completed tests.", "Treating an empty suite or an incomplete report as a pass."]
-
 [adapters.env_surface]
 principle = "Give callers explicit choices through arguments or flags and keep the environment to declared external interfaces."
 fixes = ["Remove a private environment variable and its readers and writers.", "Pass a caller's choice directly as an argument or flag.", "Declare the real owner of a required external environment interface."]
@@ -111,11 +106,6 @@ principle = "Reduce decision complexity through cohesive design and cover real b
 fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
 refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
 
-[adapters.python_tests]
-principle = "Run the designated suite and require executed cases that prove real behavior."
-fixes = ["Delete redundant cases whose guarantee is already demonstrated.", "Repair failing behavior, test discovery or fixture setup so required cases execute.", "Assert the observable guarantee and exercise its failure paths."]
-refused = ["Counting skipped or undiscovered tests as evidence.", "Swallowing runner failures or supplying fabricated totals."]
-
 [adapters.secrets]
 principle = "Keep credentials out of tracked content and establish provenance for public values that resemble secrets."
 fixes = ["Remove the credential from tracked content and revoke or rotate it if exposed.", "Supply required credentials through a dedicated secret store or runtime interface.", "For a public digest, prove its provenance from its payload or its trusted writer."]
@@ -155,6 +145,11 @@ refused = ["Catching broadly to return an empty or default result.", "Continuing
 principle = "Reduce the work required to prove the same test guarantee."
 fixes = ["Delete expensive redundant tests whose guarantee is already proven elsewhere.", "Use a smaller input that still reproduces the behavior.", "Share suitable setup or reduce the production work the test needs."]
 refused = ["Splitting the test to move work between measurements without reducing it.", "Skipping assertions or raising the budget to accommodate the same work."]
+
+[adapters.tests]
+principle = "Run the designated suite and require executed cases that prove real behavior."
+fixes = ["Delete redundant cases whose guarantee is already demonstrated.", "Repair failing behavior, test discovery or fixture setup so required cases execute.", "Assert the observable guarantee and exercise its failure paths."]
+refused = ["Counting skipped or undiscovered tests as evidence.", "Swallowing runner failures or supplying fabricated totals."]
 
 [adapters.types]
 principle = "Use precise types to make the actual contract and possible failures visible."

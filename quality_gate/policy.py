@@ -140,6 +140,7 @@ class CheckDef:
     layer: str | None = None
     descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
     diff_reference: str | None = None
+    suite_coverage: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -234,6 +235,7 @@ class ParsedSpec:
     baseline: Path | None = None
     requires: str | None = None
     diff_reference: str | None = None
+    suite_coverage: frozenset[str] = frozenset()
 
 
 def zero_ceiling_spec(
@@ -247,6 +249,18 @@ def zero_ceiling_spec(
 
 class _SpecRecord(Protocol):
     __dataclass_fields__: ClassVar[dict[str, Field[object]]]
+
+
+@dataclass(frozen=True)
+class SuiteSpec:
+    """Identify the runner that parsed a native suite configuration."""
+
+    runner_language: ClassVar[str]
+
+
+def suite_language(check: CheckDef) -> str | None:
+    """Return the runner language for a native test check."""
+    return check.spec.runner_language if isinstance(check.spec, SuiteSpec) else None
 
 
 type AdapterSpec = _SpecRecord | tuple[_PublicationTree, ...] | None
@@ -283,6 +297,11 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def parser_validates_keys(self) -> bool:
+        """Indicate whether the parser validates keys against its selected configuration."""
+        ...
+
+    @property
     def layer(self) -> str | None:
         """Provide the layer assigned to this adapter for debt ordering."""
         ...
@@ -300,6 +319,11 @@ class PolicyAdapter(Protocol):
     @property
     def requires_adapter(self) -> str | None:
         """Identify the adapter that must supply prerequisite evidence."""
+        ...
+
+    @property
+    def requires_suite_coverage(self) -> str | None:
+        """Identify the language coverage a prerequisite suite must record."""
         ...
 
     @property
@@ -338,13 +362,13 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def missing_test_cpu_reason(self) -> str | None:
-        """Provide a suite-specific explanation when per-test CPU evidence is missing."""
+    def requires_tests(self) -> bool:
+        """Indicate whether the prerequisite must provide executed suite evidence."""
         ...
 
     @property
-    def requires_tests(self) -> bool:
-        """Indicate whether the prerequisite must provide executed suite evidence."""
+    def suite_coverage_runners(self) -> Mapping[str, str]:
+        """Describe the configured adapter's runners for each coverage language."""
         ...
 
     @property
@@ -1079,16 +1103,23 @@ def _parse_direction(
     return direction
 
 
-def _requires_match(
-    descriptor: PolicyAdapter, required: CheckDef | None
-) -> bool:
-    if required is None:
-        return False
-    if descriptor.requires_adapter is not None:
-        return required.adapter == descriptor.requires_adapter
+def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str | None:
+    required_descriptor = required.descriptor
+    assert required_descriptor is not None
+    actual = f"{required.id!r} is a {required.adapter} check"
     if descriptor.requires_tests:
-        return "tests" in required.evidence
-    return True
+        if "tests" in required.evidence:
+            return None
+        return ("expected the id of an earlier check that produces tests, "
+                f"got {actual} that produces no tests{required_descriptor.no_tests_hint}")
+    if descriptor.requires_adapter not in (None, required.adapter):
+        return f"expected the id of a {descriptor.requires_adapter} check declared earlier, got {actual}"
+    language = descriptor.requires_suite_coverage
+    if language is None or language in required.suite_coverage:
+        return None
+    runner = required_descriptor.suite_coverage_runners.get(language, "runner that provides it")
+    prefix = f"{required.id!r} runs {suite_language(required)}; {language} coverage needs a tests check"
+    return f"{prefix} with a {runner}"
 
 
 def _validate_requires(
@@ -1100,29 +1131,22 @@ def _validate_requires(
 ) -> None:
     if requires is None:
         return
+    key = f"checks.{name}.requires"
     required = checks.get(requires)
-    if _requires_match(descriptor, required):
-        return
-    actual = (
-        f"unknown check {requires!r}"
-        if required is None
-        else f"{requires!r} is a {required.adapter} check"
-    )
-    expected = f"the id of a {descriptor.requires_adapter} check declared earlier"
-    if descriptor.requires_tests:
-        expected = "the id of an earlier check that produces tests"
-        if required is not None:
-            assert required.descriptor is not None
-            actual += (
-                " that produces no tests"
-                f"{required.descriptor.no_tests_hint}"
-            )
-    raise config_error(
-        path,
-        f"checks.{name}.requires",
-        expected,
-        actual,
-    )
+    if required is None:
+        expected = (
+            "the id of an earlier check that produces tests" if descriptor.requires_tests
+            else f"the id of a {descriptor.requires_adapter} check declared earlier"
+        )
+        raise config_error(path, key, expected, f"unknown check {requires!r}")
+    if mismatch := _requirement_mismatch(descriptor, required):
+        raise ConfigError(f"{path}: {key}: {mismatch}")
+
+
+_RETIRED_SUITE_ADAPTERS = dict.fromkeys(
+    ("python_tests", "elisp_tests"),
+    'adapter = "tests" with one runner sub-table ({check}.python or {check}.lisp)',
+)
 
 
 def _check_header(
@@ -1135,7 +1159,7 @@ def _check_header(
         raise config_error(
             path,
             f"{full_key}.adapter",
-            f"one of {names}",
+            _RETIRED_SUITE_ADAPTERS.get(adapter, f"one of {names}").format(check=full_key),
             describe(adapter),
         )
     tier = integer(
@@ -1223,14 +1247,15 @@ def _adapter_spec(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) 
     descriptor = check.descriptor
     assert descriptor is not None
     layer_fields = _layer_fields(raw) if locations.historical else {}
-    keys = set(descriptor.allowed_keys()).union(layer_fields)
-    check_keys(raw, tuple(keys), path, full_key)
+    if not descriptor.parser_validates_keys:
+        keys = set(descriptor.allowed_keys()).union(layer_fields)
+        check_keys(raw, tuple(keys), path, full_key)
     candidate = locations.candidate_root if locations.parse_candidate_inputs else None
     parsed = _parse_check_inputs(
         raw, full_key, descriptor,
         locations=_InputLocations(root=locations.root, candidate=candidate, path=path),
     )
-    _validate_threshold_reasons(raw, path, full_key, historical=locations.historical)
+    validate_threshold_reasons(raw, path, full_key, historical=locations.historical)
     if "baseline" in layer_fields:
         return replace(parsed, baseline=baseline_path(layer_fields, locations.root, path, full_key))
     return parsed
@@ -1243,7 +1268,8 @@ def _threshold_keys(raw: RawTable) -> set[str]:
     }
 
 
-def _validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, historical: bool) -> None:
+def validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, historical: bool) -> None:
+    """Require a reason for each nonzero numeric setting in current policy."""
     if historical:
         return
     reasons_key = f"{full_key}.{_REASONS_KEY}"
@@ -1278,6 +1304,7 @@ def _complete_check(
         baseline=parts.baseline,
         required=required,
         diff_reference=parts.diff_reference,
+        suite_coverage=parts.suite_coverage,
     )
 
 
@@ -1704,7 +1731,7 @@ def _parse_history(
             bounds=IntegerBounds(default=30, minimum=1),
         ),
     )
-    _validate_threshold_reasons(raw, path, _HISTORY_KEY, historical=layer_order)
+    validate_threshold_reasons(raw, path, _HISTORY_KEY, historical=layer_order)
     return history
 
 

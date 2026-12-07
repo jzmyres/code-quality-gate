@@ -145,9 +145,10 @@ PYTHON_PROTOCOL_CASES = {
 def shape_checks(adapter: str) -> str:
     return f"""
 [checks.fixture-tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.fixture-tests.python]
 run = ["{{python}}", "-m", "unittest"]
 tests_pattern = '^Ran ([0-9]+) tests? in'
 

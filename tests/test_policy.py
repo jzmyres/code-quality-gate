@@ -36,9 +36,10 @@ allowed_dependencies = []
 """
 THRESHOLD_POLICY = BASE_CONFIG + r"""
 [checks.tests]
-adapter = "python_tests"
+adapter = "tests"
 tier = 1
 enforcement = "enforced"
+[checks.tests.python]
 run = ["{python}", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
 
@@ -257,7 +258,7 @@ allowed_dependencies = []
                 self.config_error(BASE_CONFIG + f"\n[[{name}]]\n", f"{name}: unknown key")
 
     def test_correctness_adapters_cannot_declare_debt(self) -> None:
-        for adapter in ("python_tests", "elisp_tests", "secrets"):
+        for adapter in ("tests", "secrets"):
             for enforcement, baseline in (("advisory", ""), ("enforced", '\nbaseline = "debt.toml"')):
                 with self.subTest(adapter=adapter, enforcement=enforcement):
                     check = (
@@ -580,12 +581,13 @@ allowed_dependencies = []
     def test_python_tests_rejects_workers_as_an_unknown_key(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "python_tests"\ntier = 1\n'
+            + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
             'enforcement = "enforced"\n'
+            '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest", "discover"]\n'
             "tests_pattern = 'Ran (\\d+) tests'\n"
             "workers = 2\n",
-            "checks.tests.workers",
+            "checks.tests.python.workers",
             "allowed keys",
         )
 
@@ -594,12 +596,13 @@ allowed_dependencies = []
             with self.subTest(value=value):
                 self.config_error(
                     BASE_CONFIG
-                    + '\n[checks.tests]\nadapter = "python_tests"\ntier = 1\n'
+                    + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
                     'enforcement = "enforced"\n'
+                    '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest", "discover"]\n'
                     "tests_pattern = 'Ran (\\d+) tests'\n"
                     f"coverage = {value}\n",
-                    "checks.tests.coverage",
+                    "checks.tests.python.coverage",
                     shown,
                     "'line' or 'branch'",
                 )
@@ -607,21 +610,23 @@ allowed_dependencies = []
     def test_python_tests_needs_a_tests_pattern(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "python_tests"\ntier = 1\n'
+            + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
             'enforcement = "enforced"\n'
+            '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n',
-            "checks.tests.tests_pattern",
+            "checks.tests.python.tests_pattern",
             "missing",
         )
 
     def test_python_tests_pattern_needs_one_capture_group(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "python_tests"\ntier = 1\n'
+            + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
             'enforcement = "enforced"\n'
+            '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
             'tests_pattern = "Ran \\\\d+ tests"\n',
-            "checks.tests.tests_pattern",
+            "checks.tests.python.tests_pattern",
             "one capture group",
             "0 capture groups",
         )
@@ -652,8 +657,9 @@ allowed_dependencies = []
             + '\n[checks.crap]\nadapter = "python_crap"\ntier = 1\n'
             'enforcement = "enforced"\nrequires = "tests"\n'
             'baseline = "crap.toml"\n'
-            '\n[checks.tests]\nadapter = "python_tests"\ntier = 1\n'
+            '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
             'enforcement = "enforced"\n'
+            '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
             'tests_pattern = "Ran (\\\\d+) tests"\n',
             "checks.crap.requires",
@@ -666,8 +672,9 @@ allowed_dependencies = []
             with self.subTest(value=value):
                 self.config_error(
                     BASE_CONFIG
-                    + '\n[checks.tests]\nadapter = "python_tests"\n'
+                    + '\n[checks.tests]\nadapter = "tests"\n'
                     'tier = 1\nenforcement = "enforced"\n'
+                    '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest"]\n'
                     'tests_pattern = "Ran (\\\\d+) tests"\n'
                     '\n[checks.crap]\nadapter = "python_crap"\n'
@@ -963,15 +970,16 @@ allowed_dependencies = []
 
     def test_shard_worker_policy_rejects_fixed_counts(self) -> None:
         config = BASE_CONFIG.replace('"smoke"', '"tests"').replace(
-            '[checks.smoke]\nadapter = "command"', '[checks.tests]\nadapter = "python_tests"',
+            '[checks.smoke]\nadapter = "command"', '[checks.tests]\nadapter = "tests"',
         )
         run = ["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"]
-        original_run = '["python3", "-c", "print(1)"]'
-        self.write_config(config.replace(original_run, json.dumps(run)))
+        original_run = 'run = ["python3", "-c", "print(1)"]'
+        self.write_config(config.replace(original_run, "[checks.tests.python]\nrun = " + json.dumps(run)))
         self.assert_default_shard_workers(load_config(self.repo))
         for args in (("-j", "4"), ("-j4",), ("--workers", "4"), ("--workers=4",)):
+            suite_run = "[checks.tests.python]\nrun = " + json.dumps([*run, *args])
             with self.subTest(args=args):
-                self.write_config(config.replace(original_run, json.dumps([*run, *args])))
+                self.write_config(config.replace(original_run, suite_run))
                 fixture = load_config(self.repo)
                 with self.assertRaises(AssertionError):
                     self.assert_default_shard_workers(fixture)

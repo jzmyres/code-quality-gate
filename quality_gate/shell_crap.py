@@ -163,7 +163,8 @@ ADAPTER = AdapterDescriptor(
     _run_shell_crap,
     location_coverage="complete",
     display=crap.display,
-    requires_adapter="python_tests",
+    requires_adapter="tests",
+    requires_suite_coverage="bash",
     runs_suite=True,
     measures="tree",
     profile_rule=ProfileRule(

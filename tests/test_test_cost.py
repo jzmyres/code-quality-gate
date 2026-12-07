@@ -7,6 +7,7 @@ import sys
 import textwrap
 import tomllib
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -108,7 +109,7 @@ class TestCostTests(FixtureCase):
         config = self.read_file("quality-gate.toml")
         start = config.index("[checks.tests]")
         end = config.index("[[rule]]", start)
-        second_suite = config[start:end].replace("[checks.tests]", "[checks.other-tests]")
+        second_suite = config[start:end].replace("[checks.tests", "[checks.other-tests")
         second_suite = second_suite.replace("test_sample.py", "test_other.py")
         self.write_config(config.replace("[checks.test-cost]", second_suite + "[checks.test-cost]"))
         self._add_timed_cases(0.4, 0.4, 1.0)
@@ -336,17 +337,16 @@ class TestCostTests(FixtureCase):
         self._add_timed_cases(0.01, 0.01)
         self.commit_all()
         subject = self._add_expensive_test()
-        adapter = adapters.ADAPTERS["python_tests"]
-        descriptor = adapters.AdapterDescriptor(
-            adapter.name, adapter.keys, adapter.parse, adapter.run, budget=adapter.budget,
-            runs_suite=True, measures=adapter.measures, layer=adapter.layer,
-            profile_rule=adapter.profile_rule,
-        )
-        with mock.patch.dict(adapters.ADAPTERS, python_tests=descriptor):
+        registry = dict(adapters.language_drivers())
+        python = registry["python"]
+        assert python.suite is not None
+        registry["python"] = replace(python, suite=replace(python.suite, run_alone=None))
+        with mock.patch.object(adapters, "_DRIVER_REGISTRY", registry):
             cost = self._measure(1, "--diff-base", "HEAD")
         self.assertEqual(cost["outcome"], "unsupported")
         self.assertIn(
-            f"alone run of {subject}: expected a suite that can run one test alone, got adapter python_tests",
+            f"alone run of {subject}: expected a suite that can run one test alone, "
+            "got tests with runner python",
             str(cost["reason"]),
         )
         self.assertEqual(report_value(cost, "measurement", "confirmation", "rerun"), 0)

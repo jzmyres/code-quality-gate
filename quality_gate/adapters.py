@@ -47,8 +47,10 @@ from . import (
     source_chars,
     speculative_generality,
     surface_owner,
+    suites,
     swallowed_errors,
     test_cost,
+    test_results,
     type_check,
     untyped_interior,
     variant_dispatch,
@@ -262,8 +264,19 @@ LANGUAGE_DRIVERS = MappingProxyType({
             elisp_lang.measure_variant_shapes, fixed=variant_dispatch.FIXED_POSITIONS[languages.LISP],
         ),
         lint=elisp_lint.measure,
-        suite=languages.SuiteDriver(
-            "elisp_tests", elisp_tests.probe_suite, _elisp_suite_definitions,
+        suite=test_results.SuiteDriver(
+            keys=("suite", "load_path", "budget_seconds"),
+            parse=elisp_tests.parse_spec,
+            run=elisp_tests.run_tests,
+            run_alone=elisp_tests.run_alone,
+            run_selection=None,
+            instrumented_languages=frozenset({languages.LISP}),
+            missing_test_cpu_reason=(
+                "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
+            ),
+            probe=elisp_tests.probe_suite,
+            definitions=_elisp_suite_definitions,
+            full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
         ),
         names=elisp_lang.measure_names,
         shape_facts=elisp_lang.measure_shape_facts,
@@ -304,8 +317,18 @@ LANGUAGE_DRIVERS = MappingProxyType({
             python_lang.measure_variant_shapes, fixed=variant_dispatch.FIXED_POSITIONS[languages.PYTHON],
         ),
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
-        suite=languages.SuiteDriver(
-            "python_tests", python_tests.probe_suite, _python_suite_definitions,
+        suite=test_results.SuiteDriver(
+            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
+            parse=lambda raw, _root, path, key: python_tests.parse_spec(raw, path, key),
+            run=python_tests.run_python_tests,
+            run_alone=python_tests.run_alone,
+            run_selection=python_tests.run_selection,
+            instrumented_languages=frozenset({languages.PYTHON, languages.BASH}),
+            missing_test_cpu_reason="suite driver provided no per-test CPU evidence",
+            probe=python_tests.probe_suite,
+            definitions=_python_suite_definitions,
+            location_coverage="partial",
+            full_measurement_reason="Python suite runtime dependencies have no measurement contract",
         ),
         names=python_lang.measure_names,
         shape_facts=_python_shape_facts,
@@ -329,6 +352,20 @@ _DRIVER_REGISTRY = MappingProxyType({
 def language_drivers() -> Mapping[str, languages.Language]:
     """Provide the composed language and configuration readers for check execution."""
     return _DRIVER_REGISTRY
+
+
+def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:
+    """Resolve a runnable adapter with the configured suite runner's capabilities."""
+    descriptor = adapter_for(check.adapter)
+    if descriptor is None or descriptor.run is None:
+        raise GateError(f"unsupported adapter {check.adapter!r}")
+    suite = test_results.suite_driver(language_drivers(), policy.suite_language(check))
+    if suite is not None:
+        return replace(
+            descriptor, location_coverage=suite.location_coverage, run_selection=suite.run_selection,
+            full_measurement_reason=suite.full_measurement_reason,
+        )
+    return descriptor
 
 
 _PUBLIC_DEFINITION_READERS: dict[str, tuple[Callable[[Path, str], list[str]], Callable[[str], bool]]] = {
@@ -392,8 +429,7 @@ for _descriptor in (
     clones.ADAPTER,
     source_chars.ADAPTER,
     path_scope.ADAPTER,
-    python_tests.ADAPTER,
-    elisp_tests.ADAPTER,
+    suites.bind(_DRIVER_REGISTRY),
     test_cost.ADAPTER,
     fails_first.ADAPTER,
     api_shape.ADAPTER,

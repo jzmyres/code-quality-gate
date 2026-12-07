@@ -5,9 +5,8 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
-from functools import partial
 from pathlib import Path
-from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Callable, ClassVar, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from . import ratchet
 from .files import (
@@ -30,6 +29,7 @@ from .policy import (
     PolicyParser,
     RawTable,
     SubjectPathRule,
+    SuiteSpec,
     baseline_path,
     config_error,
     read_scalar,
@@ -117,10 +117,13 @@ class AdapterDescriptor:
     default_direction: str | None = None
     extras: tuple[str, ...] = ()
     requires_adapter: str | None = None
+    requires_suite_coverage: str | None = None
+    suite_coverage_runners: Mapping[str, str] = field(default_factory=dict)
     requires_tests: bool = False
     budget: Callable[[AdapterSpec], int] | None = None
     entry_direction: Callable[[str, str], str] | None = None
     parse_candidate_inputs: bool = False
+    parser_validates_keys: bool = False
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
@@ -129,7 +132,6 @@ class AdapterDescriptor:
     map_fields: tuple[str, ...] = ()
     change_check: bool = False
     sampled: bool = False
-    run_alone: Callable[[AdapterContext, str], CheckResult] | None = None
     run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None = None
     subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
     full_measurement_reason: str | None = None
@@ -148,7 +150,6 @@ class AdapterDescriptor:
     enforces_module_contracts: bool = False
     reports_clone_groups: bool = False
     selects_spec_classes: bool = False
-    missing_test_cpu_reason: str | None = None
     file_local: bool = False
     metric_version: Callable[[CheckDef], str] | None = None
 
@@ -412,14 +413,12 @@ def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[st
 
 
 @dataclass(frozen=True)
-class ElispTestsSpec:
+class ElispTestsSpec(SuiteSpec):
     """Keep the suite file, load directories and execution budget from policy."""
+    runner_language: ClassVar[str] = "lisp"
     suite: str
     load_path: tuple[str, ...]
     budget_seconds: int
-
-
-suite_spec = partial(ParsedSpec, metric_version="test-count/1", evidence=("tests",))
 
 
 def occurrence_spec(

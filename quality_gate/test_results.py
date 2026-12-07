@@ -7,13 +7,13 @@ import shutil
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Protocol, TypedDict, runtime_checkable
 
-from .adapter_core import AdapterContext
+from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun
 from .files import MeasurementUnavailableError
 from .gate_result import (
     NAME_FIELD,
@@ -40,7 +40,7 @@ from .gate_result import (
 from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
-from .policy import AdapterSpec, CheckDef, UsageError
+from .policy import AdapterSpec, CheckDef, RawTable, SuiteSpec, UsageError, suite_language
 from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
@@ -168,6 +168,10 @@ class SuiteEvidence:
     assertions: dict[str, str] = field(default_factory=dict)
     failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
     collection_failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
+    input_missing: bool = False
+
+
+MISSING_SUITE_INPUT = SuiteEvidence({}, {}, {}, {}, input_missing=True)
 
 
 def _suite_probe_error(child: RunResult) -> str:
@@ -232,6 +236,7 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
             _suite_text_fields(document.get("assertions", {}), "assertions"),
             _suite_failures(document, "failures"),
             _suite_failures(document, "collection_failures"),
+            input_missing=json_field(document.get("input_missing", False), bool, "input_missing"),
         )
     except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
         raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error
@@ -422,8 +427,8 @@ def report_resources(
     rows = reported_test_rows(result)
     cpu_reason = None
     if not any(row.get("cpu_seconds") is not None for row in rows):
-        descriptor = context.check.descriptor
-        cpu_reason = descriptor.missing_test_cpu_reason if descriptor is not None else None
+        runner = suite_driver(context.language_drivers, suite_language(context.check))
+        cpu_reason = runner.missing_test_cpu_reason if runner is not None else None
         if cpu_reason is None:
             cpu_reason = "suite driver provided no per-test CPU evidence"
     summary: TestResourceReport = {
@@ -578,8 +583,47 @@ def finish_ert(
 
 type PythonSummary = tuple[int | None, int | None, str | None, CheckResult | None]
 type UnittestEvidence = tuple[list[TestRecord] | None, str | None]
-type SuiteProbe = Callable[[Path, AdapterSpec, Path, dict[str, str] | None], SuiteEvidence]
 type SuiteTranslation = Callable[..., list[TestRecord] | UnittestEvidence]
+
+
+class _SuiteProbe(Protocol):
+    """Discover or replay native tests in the requested tree."""
+
+    def __call__(
+        self, root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
+        *, historical: bool = False,
+    ) -> SuiteEvidence:
+        """Collect or replay test IDs, allowing missing suite inputs in historical trees."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class SuiteDriver:
+    """Supply policy parsing, execution and discovery for one native suite runner."""
+    keys: tuple[str, ...]
+    parse: Callable[[RawTable, Path | None, Path, str], SuiteSpec]
+    run: Callable[[AdapterContext], CheckResult]
+    run_alone: Callable[[AdapterContext, str], CheckResult] | None
+    run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None
+    instrumented_languages: frozenset[str]
+    missing_test_cpu_reason: str
+    probe: _SuiteProbe
+    definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[tuple[str, str]]] | None = None
+    location_coverage: str = "none"
+    full_measurement_reason: str | None = None
+
+
+@runtime_checkable
+class _SuiteProvider(Protocol):
+    @property
+    def suite(self) -> SuiteDriver | None:
+        ...
+
+
+def suite_driver(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
+    """Look up the runner for a configured suite language."""
+    record = registry.get(language) if language is not None else None
+    return record.suite if isinstance(record, _SuiteProvider) else None
 
 
 def _python_summary_reason(

@@ -9,7 +9,7 @@ from . import languages
 from .adapter_core import ADAPTERS, ProfileRule, adapter_for, detected_languages
 from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
-from .policy import CheckDef, Config, ConfigError
+from .policy import CheckDef, Config, ConfigError, suite_language
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -111,12 +111,13 @@ def _validate_measurement_cutoffs(config: Config, check: CheckDef, rule: Profile
             raise _threshold_error(config, check, key, value, standard)
 
 
-def _enforced_checks(config: Config) -> dict[str, set[str]]:
-    enforced: dict[str, set[str]] = {}
+def _configured_coverage(config: Config) -> dict[str, dict[str | None, set[str]]]:
+    adapters: dict[str, dict[str | None, set[str]]] = {}
     for check in config.checks.values():
+        selections = adapters.setdefault(check.adapter, {})
         if check.enforcement == "enforced":
-            enforced.setdefault(check.adapter, set()).update(selection_classes(config, check))
-    return enforced
+            selections.setdefault(suite_language(check), set()).update(selection_classes(config, check))
+    return adapters
 
 
 def _detector_has_evidence(adapter: str) -> bool:
@@ -130,12 +131,12 @@ def _detector_has_evidence(adapter: str) -> bool:
     return len(repositories) >= 2
 
 
-def _requires_enforced_check(config: Config, adapter: str, rule: ProfileRule, configured: set[str]) -> bool:
+def _requires_enforced_check(config: Config, adapter: str, rule: ProfileRule, *, configured: bool) -> bool:
     if not rule.required:
         return False
     if not rule.detector or _detector_has_evidence(adapter):
         return True
-    if adapter not in configured:
+    if not configured:
         raise ConfigError(f"{config.path}: standard profile requires a {adapter} check")
     return False
 
@@ -144,21 +145,21 @@ def _require_coverage(
     config: Config, inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
 ) -> None:
     groups = detected_languages(inventory)
-    enforced = _enforced_checks(config)
-    configured = {check.adapter for check in config.checks.values()}
+    coverage = _configured_coverage(config)
     for descriptor in sorted(ADAPTERS.values(), key=lambda item: item.profile_rule.coverage_priority):
         adapter, rule = descriptor.name, descriptor.profile_rule
-        if not _requires_enforced_check(config, adapter, rule, configured):
+        if not _requires_enforced_check(config, adapter, rule, configured=adapter in coverage):
             continue
         requirement = f"{config.path}: standard profile requires an enforced {adapter} check"
+        selected = coverage.get(adapter, {})
         if rule.is_language_specific():
             _require_language_coverage(
                 requirement,
                 rule,
-                enforced.get(adapter),
+                selected,
                 drivers,
                 inventory_sources=_LanguageFiles(inventory=inventory, groups=groups))
-        elif adapter not in enforced:
+        elif None not in selected:
             raise ConfigError(f"{requirement} for the repository ({len(inventory)} files detected)")
 
 
@@ -171,14 +172,15 @@ class _LanguageFiles:
 def _require_language_coverage(
     requirement: str,
     rule: ProfileRule,
-    selected: set[str] | None,
+    selected: Mapping[str | None, set[str]],
     drivers: Mapping[str, languages.Language],
     *,
     inventory_sources: _LanguageFiles,
 ) -> None:
+    shared = selected.get(None)
     for language, paths in inventory_sources.groups.items():
         if rule.supports(language, drivers) and not _selects_language(
-            rule, selected, inventory_sources.inventory, paths
+            rule, selected.get(language, shared), inventory_sources.inventory, paths
         ):
             raise ConfigError(f"{requirement} selecting {language} ({len(paths)} files detected)")
 
