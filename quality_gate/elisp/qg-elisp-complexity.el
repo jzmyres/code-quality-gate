@@ -60,10 +60,20 @@
                   args)
      (qg-elisp-complexity--in args)))
 
+(defconst qg-elisp-complexity--counters
+  `((branch . ,#'qg-elisp-complexity--branch)
+    (operands . ,#'qg-elisp-complexity--operands)
+    (cond . ,#'qg-elisp-complexity--cond)
+    (bindings . ,#'qg-elisp-complexity--bindings)
+    (handlers . ,#'qg-elisp-complexity--handlers)
+    (case . ,#'qg-elisp-complexity--case)
+    (loop . ,#'qg-elisp-complexity--loop))
+  "Map decision families to their complexity counters.")
+
 (defun qg-elisp-complexity-rule (head)
   "Return the counter for HEAD from the effective decision families."
   (cl-loop for (family . forms) in qg-elisp-complexity--rules
-           for counter = (intern-soft (format "qg-elisp-complexity--%s" family))
+           for counter = (alist-get family qg-elisp-complexity--counters)
            when (and (fboundp counter) (memq head forms))
            return counter))
 

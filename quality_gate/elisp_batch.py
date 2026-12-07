@@ -888,6 +888,18 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                    sites)))))
       (vconcat (nreverse sites))))
 
+  (defun qg-shape-strings ()
+    (save-excursion
+      (goto-char (point-min))
+      (let (sites)
+        (while (search-forward "\"" nil t)
+          (let* ((start (1- (point)))
+                 (state (save-excursion (syntax-ppss))))
+            (when (and (nth 3 state) (eq (nth 8 state) start))
+              (goto-char start)
+              (push (vector (read (current-buffer)) (line-number-at-pos start)) sites))))
+        (vconcat (nreverse sites)))))
+
   (defun qg-shape-file (entry)
     (condition-case failure
         (let* ((path (car entry))
@@ -907,9 +919,10 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                    (vector path (vconcat (nreverse qg-shape-functions))
                            (vconcat (nreverse qg-shape-calls))
                            (vconcat (hash-table-keys qg-shape-tests)) nil
-                           (qg-shape-symbol-sites (cadr input))))))
-            (vector path nil nil nil (nth 3 (car input)) [])))
-      (error (vector (car entry) nil nil nil (error-message-string failure) []))))
+                           (qg-shape-symbol-sites (cadr input))
+                           (qg-shape-strings)))))
+            (vector path nil nil nil (nth 3 (car input)) [] [])))
+      (error (vector (car entry) nil nil nil (error-message-string failure) [] []))))
 
   (let* ((manifest (qg-reader-manifest))
          (qg-elisp-complexity--rules

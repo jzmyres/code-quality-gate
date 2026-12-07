@@ -2438,7 +2438,7 @@ class ContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             context = fixture_context(root=Path(directory))
             source = "def empty():\n    0\n\ndef other():\n    0\n"
-            index = python_lang.file_index("pkg/parallel.py", source)
+            index = python_lang._file_index("pkg/parallel.py", source)
             functions: list[FunctionShape] = list(index.functions)
             tests: dict[str, tuple[str, ...]] = {
                 function.identity: ("tests/test_app.py",) for function in functions

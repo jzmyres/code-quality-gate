@@ -30,6 +30,15 @@ class = "python"
 reason = "Native source"
 """
         self.write_config(config + """
+[checks.suite]
+adapter = "tests"
+tier = 1
+enforcement = "enforced"
+
+[checks.suite.python]
+run = ["{python}", "-m", "unittest", "discover", "-s", "b", "-p", "verify*.py"]
+tests_pattern = '^Ran ([0-9]+) tests? in'
+
 [modules.a]
 files = ["a.py", "a/*"]
 entry_points = []
@@ -62,15 +71,26 @@ enforcement = "advisory"
 
     def test_interface_counts_definitions_used_from_other_modules(self) -> None:
         source = "def shared():\n    pass\n\ndef tested():\n    pass\n\ndef internal():\n    internal()\n"
-        check = self._measure({
+        files = {
             "a/defs.py": source,
             "b/user.py": "from a.defs import shared\nshared()\n",
-            "b/test_user.py": "from a.defs import tested\n\ndef test_helper():\n    tested()\n",
-        })
+            "b/verify_user.py": "from a.defs import tested\n\ndef test_helper():\n    tested()\n",
+        }
+        producer = {"module": "a", "interface": 1, "definitions": 3, "lines": 8, "files": 2, "depth": 8}
+        check = self._measure(files)
         self.assertEqual(report_rows(check, "measurement", "modules"), [
-            {"module": "a", "interface": 1, "definitions": 3, "lines": 8, "files": 2, "depth": 8},
+            producer,
             {"module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1, "depth": None},
         ])
+
+        files["b/unread.js"] = "function unread() {}\n"
+        check = self._measure(files)
+        producer_row, consumer_row = report_rows(check, "measurement", "modules")
+        self.assertEqual(producer_row, producer)
+        self.assertIsNone(consumer_row["interface"])
+        self.assertIn(
+            "javascript: module depth not measured", report_strings(check, "measurement", "not_measured"),
+        )
 
     def test_every_language_reader_is_measured(self) -> None:
         files = {

@@ -609,6 +609,7 @@ class SuiteDriver:
     missing_test_cpu_reason: str
     probe: _SuiteProbe
     definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[tuple[str, str]]] | None = None
+    files: Callable[[AdapterContext], Iterable[str]] | None = None
     location_coverage: str = "none"
     full_measurement_reason: str | None = None
 

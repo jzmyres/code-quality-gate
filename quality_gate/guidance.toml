@@ -151,6 +151,11 @@ principle = "Run the designated suite and require executed cases that prove real
 fixes = ["Delete redundant cases whose guarantee is already demonstrated.", "Repair failing behavior, test discovery or fixture setup so required cases execute.", "Assert the observable guarantee and exercise its failure paths."]
 refused = ["Counting skipped or undiscovered tests as evidence.", "Swallowing runner failures or supplying fabricated totals."]
 
+[adapters.test_only]
+principle = "Keep a definition when it has a production consumer."
+fixes = ["Remove the unused definition and tests that exist only to exercise it."]
+refused = ["Adding a production call solely to silence the finding."]
+
 [adapters.types]
 principle = "Use precise types to make the actual contract and possible failures visible."
 fixes = ["Remove unnecessary variants or type conversions.", "Align declarations, returned values and callers with the real contract.", "Narrow external values with validation before passing them to typed code."]

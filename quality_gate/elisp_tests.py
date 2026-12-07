@@ -151,7 +151,7 @@ def parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispT
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
     directories = [item for directory in spec.load_path for item in ("-L", directory)]
     paths = " ".join(lisp_string(name) for name in files)
-    form = (f"(qg-elisp-stage-run {lisp_string(str(root) + os.sep)} '({paths}) "
+    form = (f"(qg-elisp-child-run {lisp_string(str(root) + os.sep)} '({paths}) "
             f"{lisp_string(spec.suite)} {lisp_string(str(result))})")
     return [*BATCH_PREFIX, *directories, "-l", str(stage), "--eval", form]
 
@@ -569,6 +569,13 @@ def _same_file(first: Path, second: Path) -> bool:
         return os.path.samefile(first, second)
     except OSError:
         return False
+
+
+def suite_files(context: AdapterContext) -> tuple[str, ...]:
+    """Name the file the ERT runner loads as its suite."""
+    spec = context.check.spec
+    assert isinstance(spec, ElispTestsSpec)
+    return (spec.suite,)
 
 
 def _suite_collision(context: AdapterContext, selected: list[str], start: float) -> CheckResult | None:

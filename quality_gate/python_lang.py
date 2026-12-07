@@ -59,7 +59,6 @@ from .languages import (
     Trial,
     VariantShapes,
     Wrapper,
-    is_test_path,
     is_vocabulary_literal,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
@@ -776,7 +775,7 @@ def _ordinary_dict_builtin(nodes: list[ast.AST], table: symtable.SymbolTable) ->
     return not (imports["dict"] or imports["*"] or any(_loader_assignments(table, {"dict"})))
 
 
-def _syntax_parents(nodes: list[ast.AST]) -> dict[ast.AST, ast.AST]:
+def _syntax_parents(nodes: Iterable[ast.AST]) -> dict[ast.AST, ast.AST]:
     return {child: node for node in nodes for child in ast.iter_child_nodes(node)}
 
 
@@ -1624,9 +1623,19 @@ def _generality_literal(node: ast.expr) -> str | None:
         return None
 
 
+class _PythonBindingSource(Protocol):
+    @property
+    def root(self) -> Path:
+        ...
+
+    @property
+    def python_import_roots(self) -> tuple[str, ...]:
+        ...
+
+
 class _GeneralityPython(ast.NodeVisitor):
-    def __init__(self, context: generality.Source) -> None:
-        self.imports = PythonImports(context.root, context.python_import_roots)
+    def __init__(self, source: _PythonBindingSource) -> None:
+        self.imports = PythonImports(source.root, source.python_import_roots)
         self.discovery = _PythonDiscovery(self.imports, _repository_finder())
         self.modules: dict[str, _GeneralityScope] = {}
         self.scopes: dict[_Function | ast.ClassDef, _GeneralityScope] = {}
@@ -1748,9 +1757,10 @@ class _GeneralityPython(ast.NodeVisitor):
         directories = tuple(self.imports.directories(Path(self.scope.path)))
         for item in node.names:
             first = item.name.partition(".")[0]
-            self.scope.bindings[item.asname or first].append(
-                _GeneralityImport(item.name if item.asname else first, directories),
-            )
+            imports = self.scope.bindings[item.asname or first]
+            binding = _GeneralityImport(item.name if item.asname else first, directories)
+            if binding not in imports:
+                imports.append(binding)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         base = _from_base(self.imports, Path(self.scope.path), node)
@@ -1784,9 +1794,12 @@ class _GeneralityPython(ast.NodeVisitor):
     def definition(scope: _GeneralityScope, node: ast.stmt | ast.expr, name: str) -> generality.Definition:
         return generality.Definition(scope.path, node.lineno, scope.qualified(name))
 
-    def _imported(self, binding: _GeneralityImport, seen: frozenset[_SeenBinding]) -> _GeneralityTarget:
+    def _import_scope(self, binding: _GeneralityImport) -> _GeneralityScope | None:
         origin = self.discovery.origin(binding.module, binding.directories)
-        scope = self.modules.get(origin) if origin is not None else None
+        return self.modules.get(origin) if origin is not None else None
+
+    def _imported(self, binding: _GeneralityImport, seen: frozenset[_SeenBinding]) -> _GeneralityTarget:
+        scope = self._import_scope(binding)
         if scope is None or not binding.name:
             return binding
         _, value = scope.lookup(binding.name)
@@ -1809,15 +1822,21 @@ class _GeneralityPython(ast.NodeVisitor):
 
     def _parameter_type(
         self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset[_SeenBinding],
-    ) -> _GeneralityInstance | None:
+    ) -> _GeneralityTarget:
         function = scope.owner
         parent = scope.parent
-        assert parent is not None and isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        assert parent is not None
+        assert isinstance(function, _Function)
         owner = parent.owner
         args = [*function.args.posonlyargs, *function.args.args]
-        if isinstance(owner, ast.ClassDef) and args and arg is args[0] and not self._static(function):
-            return _GeneralityInstance(owner)
+        if isinstance(owner, ast.ClassDef) and arg in args[:1] and not self._static(function):
+            return self._receiver(function, owner)
         return self._instance(parent, arg.annotation, seen)
+
+    @staticmethod
+    def _receiver(function: _Function, owner: ast.ClassDef) -> ast.ClassDef | _GeneralityInstance:
+        decorators = {callee_parts(decorator)[-1:] for decorator in function.decorator_list}
+        return owner if ("classmethod",) in decorators else _GeneralityInstance(owner)
 
     def _instance(
         self, scope: _GeneralityScope, expression: ast.expr | None, seen: frozenset[_SeenBinding],
@@ -3005,6 +3024,7 @@ class ShapeFunction:
     cc: int
     final_name: str
     is_method: bool = False
+    has_external_base: bool = False
 
     @property
     def signature_line(self) -> int:
@@ -3013,9 +3033,11 @@ class ShapeFunction:
 
     @property
     def protocol_method(self) -> bool:
-        """Recognize a data-model method, which Python calls through its protocol, never by name."""
+        """Recognize data-model methods and methods reachable through an external base."""
         name = self.final_name
-        return self.is_method and len(name) > 4 and name.startswith("__") and name.endswith("__")
+        return self.has_external_base or (
+            self.is_method and len(name) > 4 and name.startswith("__") and name.endswith("__")
+        )
 
     @property
     def definition(self) -> str:
@@ -3098,6 +3120,18 @@ def _shape_value_location(node: ast.AST, parent: ast.AST) -> tuple[str, int] | N
     return None
 
 
+_REGISTER_ATTRIBUTES = frozenset({"register"})
+
+
+def _registration_decorators(function: _Function) -> Iterator[ast.expr]:
+    """Find decorators that hand the definition to a dispatcher."""
+    for decorator in function.decorator_list:
+        expression = decorator.func if isinstance(decorator, ast.Call) else decorator
+        match expression:
+            case ast.Attribute(value=ast.Name(), attr=attribute) if attribute in _REGISTER_ATTRIBUTES:
+                yield decorator
+
+
 @dataclass
 class _PythonShapeSites:
     """Collect calls and function value references with their lexical owners."""
@@ -3106,6 +3140,7 @@ class _PythonShapeSites:
     identities: dict[int, str]
     calls: list[CallSite] = field(default_factory=list)
     references: list[CallSite] = field(default_factory=list)
+    strings: list[tuple[str, int]] = field(default_factory=list)
 
     def walk(
         self, node: ast.AST, caller: str | None = None, enclosing: tuple[str, ...] = (),
@@ -3117,7 +3152,21 @@ class _PythonShapeSites:
             if (value := _shape_value_location(child, node)) is not None:
                 name, line = value
                 self.references.append(CallSite(name, name, self.path, line, owner, body_owners))
+            self.record_literal_or_registration(child, owner, body_owners)
             self.walk(child, owner, body_owners)
+
+    def record_literal_or_registration(
+        self, node: ast.AST, caller: str | None, enclosing: tuple[str, ...],
+    ) -> None:
+        match node:
+            case ast.Constant(value=str(value)):
+                self.strings.append((value, node.lineno))
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                self.references.extend(
+                    CallSite(node.name, node.name, self.path, decorator.lineno, caller, enclosing,
+                             definition=self.identities[id(node)])
+                    for decorator in _registration_decorators(node)
+                )
 
 
 def _references(node: ast.AST) -> set[str]:
@@ -3166,22 +3215,24 @@ def _parse_tree(relative: str, source: str | bytes) -> ast.Module:
         raise GateError(f"cannot parse {relative}: {error}") from error
 
 
-def file_index(relative: str, source: str) -> FileIndex[ShapeFunction]:
+def _file_index(
+    relative: str, source: str | ast.Module, *, is_test: bool = False,
+) -> FileIndex[ShapeFunction]:
     """Index definitions, calls, callable references and direct tests in one Python source."""
-    tree = _parse_tree(relative, source)
+    tree = _parse_tree(relative, source) if isinstance(source, str) else source
     functions: list[ShapeFunction] = []
     tests: set[str] = set()
     try:
         _collect_definitions(tree.body, "", relative, functions)
         sites = _PythonShapeSites(relative, {id(item.node): item.identity for item in functions})
         sites.walk(tree)
-        if is_test_path(relative):
+        if is_test:
             _test_functions(tree.body, in_test=False, found=tests)
     except RecursionError as error:
         raise GateError(f"cannot index {relative}: {error}") from error
     return FileIndex(
-        tuple(functions), tuple(sites.calls), frozenset(tests), is_test_path(relative),
-        references=tuple(sites.references),
+        tuple(functions), tuple(sites.calls), frozenset(tests), is_test,
+        references=tuple(sites.references), strings=tuple(sites.strings),
     )
 
 
@@ -3301,14 +3352,114 @@ def _shape_source(root: Path, path: str, content: bytes | None) -> str:
         raise GateError(f"cannot decode {path}: {error}") from error
 
 
-def measure_shape_facts(
-    sources: ShapeSources, *, index_file: Callable[[str, str], FileIndex[ShapeFunction]] = file_index,
-) -> ShapeIndexes[ShapeFunction]:
+_INSTANCE_VALUE_PARENTS = (ast.Call, ast.keyword, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Starred)
+
+
+def _shape_class_value(
+    bindings: _GeneralityPython, scope: _GeneralityScope, node: ast.expr, parent: ast.AST,
+) -> ast.ClassDef | None:
+    """Resolve a class or instance passed as a value, excluding receivers and callees."""
+    match parent:
+        case ast.Attribute() | ast.ClassDef() | ast.Subscript():
+            return None
+        case ast.Call(func=callee) if callee is node:
+            return None
+    match bindings.resolve(scope, node):
+        case ast.ClassDef() as cls:
+            return cls
+        case _GeneralityInstance(cls) if isinstance(parent, _INSTANCE_VALUE_PARENTS):
+            return cls
+    return None
+
+
+def _external_base(bindings: _GeneralityPython, cls: ast.ClassDef) -> bool:
+    """Recognize inheritance whose class is outside the indexed repository."""
+    scope = bindings.positions[cls]
+    bases = (base.value if isinstance(base, ast.Subscript) else base for base in cls.bases)
+    return any(not isinstance(bindings.resolve(scope, base), ast.ClassDef) for base in bases)
+
+
+def _shape_definitions(
+    bindings: _GeneralityPython, indexes: Mapping[str, FileIndex[ShapeFunction]],
+) -> tuple[dict[_Function, str], dict[ast.ClassDef, list[ShapeFunction]]]:
+    identities: dict[_Function, str] = {}
+    methods: dict[ast.ClassDef, list[ShapeFunction]] = defaultdict(list)
+    for index in indexes.values():
+        for function in index.functions:
+            identities[function.node] = function.identity
+            owner = bindings.positions[function.node].owner
+            if isinstance(owner, ast.ClassDef):
+                methods[owner].append(function)
+    return identities, methods
+
+
+def _shape_owners(scope: _GeneralityScope, identities: Mapping[_Function, str]) -> Iterator[str]:
+    while scope.parent is not None:
+        if isinstance(scope.owner, _Function):
+            yield identities[scope.owner]
+        scope = scope.parent
+
+
+def _shape_class_references(
+    bindings: _GeneralityPython, parents: Mapping[ast.AST, ast.AST],
+    identities: Mapping[_Function, str], methods: Mapping[ast.ClassDef, Sequence[ShapeFunction]],
+) -> dict[str, list[CallSite]]:
+    references: dict[str, list[CallSite]] = defaultdict(list)
+    for scope, expression in itertools.chain(bindings.value_references, bindings.expressions):
+        cls = _shape_class_value(bindings, scope, expression, parents[expression])
+        if cls is not None:
+            enclosing = tuple(_shape_owners(scope, identities))
+            caller = next(iter(enclosing), None)
+            references[scope.path].extend(
+                CallSite(function.final_name, function.name, scope.path, expression.lineno,
+                         caller, enclosing, definition=function.identity)
+                for function in methods.get(cls, ())
+            )
+    return references
+
+
+def _shape_protocol_methods(
+    bindings: _GeneralityPython, methods: Mapping[ast.ClassDef, Sequence[ShapeFunction]],
+) -> set[_Function]:
+    return {
+        function.node for cls, functions in methods.items() if _external_base(bindings, cls)
+        for function in functions
+    }
+
+
+def _shape_bindings(
+    sources: ShapeSources, indexes: dict[str, FileIndex[ShapeFunction]], trees: Mapping[str, ast.Module],
+) -> None:
+    bindings = _GeneralityPython(sources)
+    for path, tree in trees.items():
+        bindings.register_module(path, tree)
+    identities, methods = _shape_definitions(bindings, indexes)
+    external = _shape_protocol_methods(bindings, methods)
+    nodes = itertools.chain.from_iterable(ast.walk(tree) for tree in trees.values())
+    references = _shape_class_references(bindings, _syntax_parents(nodes), identities, methods)
+    modules = bindings.imports.identities(trees)
+    for path, index in indexes.items():
+        indexes[path] = replace(
+            index,
+            functions=tuple(
+                replace(function, has_external_base=function.node in external)
+                for function in index.functions
+            ),
+            references=index.references + tuple(references.get(path, ())),
+            module_names=modules[path],
+        )
+
+
+def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
     """Index each live or historical Python file using the supplied revision bytes."""
-    indexes = {
-        path: index_file(path, _shape_source(sources.root, path, content))
+    trees = {
+        path: _parse_tree(path, _shape_source(sources.root, path, content))
         for path, content in sources.contents.items()
     }
+    indexes = {
+        path: _file_index(path, tree, is_test=path in sources.suites) for path, tree in trees.items()
+    }
+    _shape_bindings(sources, indexes, trees)
     references = tuple(site for index in indexes.values() for site in index.references)
     return ShapeIndexes(indexes, references)
 

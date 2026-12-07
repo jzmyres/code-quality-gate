@@ -3,11 +3,25 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from unittest import mock
 
-from support import FixtureCase, output, report_field, report_rows, report_text
+from support import (
+    FixtureCase,
+    _FixtureSources,
+    fixture_check,
+    fixture_config,
+    fixture_context,
+    output,
+    report_field,
+    report_rows,
+    report_text,
+    shape_function,
+)
 
 from quality_gate import adapters, elisp_crap, elisp_lang, languages, runner, shape
+from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes
+from quality_gate.policy import ClassDef
 
 __all__ = ()
 
@@ -120,6 +134,9 @@ class Resource:
     def close(self):
         return None
 
+    def release(self):
+        return None
+
 
 Names("a").label()
 Resource().close()
@@ -138,6 +155,18 @@ PYTHON_PROTOCOL_CASES = {
         "    def close(self):\n",
         "    def _helper(self):\n        return self\n\n    def close(self):\n",
     )),
+    "external base": ("clean", PYTHON_PROTOCOL_BASE + """
+from ast import NodeVisitor
+
+class Visitor(NodeVisitor):
+    def visit_Constant(self, node):
+        return node.value
+"""),
+    "repository base override": ("UNCALLED", PYTHON_PROTOCOL_BASE + """
+class SpecialResource(Resource):
+    def release(self):
+        return 1
+"""),
     "module-level __x__": ("UNCALLED", PYTHON_PROTOCOL_BASE + "\n\ndef __x__():\n    return 1\n"),
 }
 
@@ -173,6 +202,48 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
 
 
 class SharedShapeTests(FixtureCase):
+    def test_test_only_definitions_filter_by_subject_and_outside_uses(self) -> None:
+        source = "sample.py"
+        suite = "suite.py"
+        helper = shape_function("def helper():\n    helper()\n", path=source)
+        used = shape_function("def used():\n    pass\n", path=source)
+        unused = shape_function("def unused():\n    pass\n", path=source)
+        indexes: ShapeIndexes[FunctionShape] = ShapeIndexes({
+            source: FileIndex((helper, used, unused), (
+                CallSite("helper", "helper", source, 2, helper.identity),
+            ), frozenset()),
+            suite: FileIndex((), (), frozenset({"helper", "used"}), is_test=True),
+            "consumer.py": FileIndex((), (), frozenset()),
+        }, (CallSite("used", "used", "consumer.py", 1, None, definition=used.identity),))
+
+        self.assertEqual(list(shape.test_only_definitions({source, suite}, indexes)), [(helper, suite)])
+        self.assertEqual(list(shape.test_only_definitions({suite}, indexes)), [])
+
+    def test_current_indexes_include_references_from_other_classes(self) -> None:
+        self.add_file("sample.py", "def helper():\n    return 1\n")
+        self.add_file("consumer.py", "from sample import helper\ncallbacks = [helper]\n")
+        check = fixture_check("shape", "shape")
+        classes = {
+            "selected": ClassDef("selected", "Selected", ("shape",), code=True),
+            "consumer": ClassDef("consumer", "Consumer", (), code=True),
+        }
+        context = fixture_context(
+            root=self.repo,
+            check=check,
+            config=replace(fixture_config(self.repo), classes=classes),
+            sources=_FixtureSources(
+                files=["sample.py"],
+                inventory_files=["sample.py", "consumer.py"],
+                classes={"sample.py": "selected", "consumer.py": "consumer"},
+            ),
+        )
+
+        (subjects, indexes), = shape.current_shape_indexes(context)
+        self.assertEqual(subjects, {"sample.py"})
+        self.assertEqual(set(indexes), {"sample.py", "consumer.py"})
+        self.assertEqual([function.name for function in indexes["sample.py"].functions], ["helper"])
+        self.assertIn(("consumer.py", "helper"), {(site.path, site.name) for site in indexes.references})
+
     def test_diff_lines_handles_unquoted_path_with_spaces(self) -> None:
         path = "src/local settings.py"
         self.add_file(path, "keep\nold\n")
@@ -198,8 +269,13 @@ reason = "Native source"
 
 [[rule]]
 pattern = "tests/*.{suffix}"
-class = "native"
+class = "native-suite"
 reason = "Native suite"
+
+[classes.native-suite]
+code = true
+description = "Native suite"
+checks = ["fixture-tests"]
 """ + shape_checks(adapter))
 
     def assert_rules(self, cases: dict[str, tuple[str, str]]) -> None:
@@ -322,19 +398,28 @@ reason = "Native suite"
                                      :visible (sample-server-project-p)))
 """)
 
-    def test_elisp_comments_strings_and_self_references_leave_function_uncalled(self) -> None:
+    def test_elisp_string_reference_reaches_function_outside_its_body(self) -> None:
         source = """\
 (defun sample-forgotten ()
   "Return sample-forgotten as a symbol."
   'sample-forgotten)
 ;; sample-forgotten
-(message "sample-forgotten")
 """
         self.add_file("tests/shape-suite.el", "")
         self.assert_rules({
             "UNCALLED": ("", source),
-            "clean": ("", source + "'(sample-forgotten)\n"),
+            "clean": ("", source + '(message "Run sample-forgotten now")\n'),
         })
+
+    def test_removing_a_python_string_reference_orphans_an_elisp_definition(self) -> None:
+        self.configure_shape("el")
+        self.add_file("src/sample.el", "(defun sample-helper () 1)\n")
+        self.add_file("tests/shape-suite.el", "")
+        self.add_file("consumer.py", 'command = "(sample-helper)"\n')
+        self.commit_all("fixture base")
+        self.add_file("consumer.py", 'command = ""\n')
+
+        self.assert_single_shape_run({"src/sample.el": "UNCALLED"}, 1)
 
     def test_python_protocol_method_is_not_uncalled(self) -> None:
         code = self.read_file("quality-gate.toml")
@@ -345,7 +430,7 @@ reason = "Native suite"
         })
 
     def test_shell_rules(self) -> None:
-        self.add_file("tests/shape-suite.sh", "#!/bin/bash\nforgotten\n")
+        self.add_file("tests/shape-suite.sh", "#!/bin/bash\nsuite_setup\n")
         self.configure_shape("sh")
         for rule, (before, _) in SHELL_CASES.items():
             self.add_file(f"src/{rule.lower()}.sh", before)
@@ -401,7 +486,7 @@ reason = "Native suite"
 
     def test_elisp_shape_reader_rejects_failed_and_malformed_reports(self) -> None:
         cases: tuple[tuple[list[object], str], ...] = (
-            (["sample.el", None, None, None, "cannot read file", []], "sample.el: cannot read file"),
+            (["sample.el", None, None, None, "cannot read file", [], []], "sample.el: cannot read file"),
             (["sample.el", [], [], []], "invalid Emacs function shape file report"),
         )
         for report, message in cases:
@@ -411,7 +496,7 @@ reason = "Native suite"
     def test_elisp_shape_reader_requires_one_report_per_source(self) -> None:
         path = "sample.el"
         driver = shape._shape_driver(adapters.language_drivers())(languages.LISP)
-        row: list[object] = [path, [], [], [], None, []]
+        row: list[object] = [path, [], [], [], None, [], []]
         reports: tuple[list[list[object]], ...] = ([], [row, row], [["unrequested.el", *row[1:]]])
         for rows in reports:
             child = runner.RunResult(

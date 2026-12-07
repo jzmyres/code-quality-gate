@@ -21,7 +21,7 @@ from .json_input import JsonObject
 from .languages import (
     BASH, KIND_FUNCTION, KIND_TABLE, CallSite, EnvironmentFinding, FileIndex, FunctionShape,
     LiteralUse, Mutation, Mutants, NativeFunction, Owner,
-    ShapeSources, TableReader, VariantShapes, Wrapper, has_letter, is_native_test_path,
+    ShapeSources, TableReader, VariantShapes, Wrapper, has_letter,
     is_vocabulary_literal, source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
@@ -1436,10 +1436,12 @@ class _ShellShape:
     callbacks: Mapping[bytes, int]
     functions: list[NativeFunction] = field(default_factory=list)
     calls: list[CallSite] = field(default_factory=list)
+    strings: list[tuple[str, int]] = field(default_factory=list)
     invocations: dict[int, _ShellInvocation] = field(default_factory=dict)
 
     def walk(self, node: JsonObject, kind: str, enclosing: tuple[str, ...] = ()) -> _ShellBody:
         syntax = _shell_shape_syntax(node, kind, self.fields)
+        self.strings.extend(self.literals(node, syntax))
         if syntax.kind == "FuncDecl":
             function = self.function(node, enclosing)
             return _ShellBody(0, (*syntax.prefix, *function.tokens))
@@ -1458,6 +1460,19 @@ class _ShellShape:
             tokens.extend(part.tokens)
         tokens.extend(syntax.suffix)
         return _ShellBody(decisions, tuple(tokens))
+
+    def literals(self, node: JsonObject, syntax: _ShellShapeSyntax) -> Iterator[tuple[str, int]]:
+        """Read the literal portions of shell quotes from the parsed syntax."""
+        if syntax.kind == _SHELL_SINGLE_QUOTE:
+            yield (
+                self.fields.read(node, "Value", str, _SHELL_SINGLE_QUOTE),
+                self.fields.read(node, "Pos.Line", int),
+            )
+        elif syntax.kind == _SHELL_DOUBLE_QUOTE:
+            yield from (
+                (self.fields.read(part, "Value", str), self.fields.read(part, "Pos.Line", int))
+                for part, _ in syntax.children if self.fields.read(part, "Type", str) == _SHELL_LITERAL
+            )
 
     def function(self, node: JsonObject, enclosing: tuple[str, ...]) -> NativeFunction:
         name = self.fields.read(node, "Name.Value", str)
@@ -1489,7 +1504,8 @@ def measure_shape_facts(
         shell.walk(parse_shell(content, path), _SHELL_FILE)
         tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
         indexes[path] = FileIndex(
-            tuple(shell.functions), tuple(shell.calls), tests, is_native_test_path(path, sources.suites),
+            tuple(shell.functions), tuple(shell.calls), tests, is_suite,
+            strings=tuple(shell.strings),
         )
     return indexes
 

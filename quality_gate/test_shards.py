@@ -504,6 +504,20 @@ def discovery_start(kind: str, arguments: Sequence[str]) -> str | None:
     return options.start or next(iter(_positional_arguments(kind, unknown)), ".")
 
 
+def discovery_files(
+    root: Path, kind: str, arguments: Sequence[str], files: Sequence[str],
+) -> list[str] | None:
+    """Select inventory files named by an explicit unittest discovery command."""
+    if kind not in _DISCOVERY_PREFIXES:
+        return None
+    reading = _discovery_reading(kind, arguments)
+    if isinstance(reading, str):
+        return None
+    scope = _scope(root, reading.start, reading.top, reading.pattern)
+    loaded = set(scope.loaded(files))
+    return [path for path in files if (scope.root / path).resolve() in loaded]
+
+
 def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: Sequence[str]) -> str | None:
     """Name why loading FILES by name may run other tests than the KIND command's discovery, or None."""
     reading = _discovery_reading(kind, arguments)

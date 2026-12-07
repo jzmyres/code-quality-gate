@@ -43,6 +43,7 @@ import subprocess
 import tokenize
 import tomllib
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -66,7 +67,7 @@ from support import (
     syntax_node,
 )
 
-from quality_gate import languages, policy, python_lang, shape
+from quality_gate import policy, python_lang, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
@@ -85,7 +86,6 @@ from quality_gate.python_lang import (
     _token_text,
     _wrapper,
     _wrapper_call,
-    file_index,
 )
 from quality_gate.ratchet import Finding
 from quality_gate.shape import (
@@ -107,7 +107,6 @@ from quality_gate.shape import (
     _ptw_findings,
     _scc_findings,
     _shape_inputs,
-    _ShapeDrivers,
     _ShapeInput,
     _ShapeSpec,
     _source_kinds,
@@ -1063,7 +1062,7 @@ class UncalledTests(ShapeCase):
         surviving_caller = "pkg/commands-still"
         moved_caller = "pkg/commands-moved"
         normalized_caller = "pkg/normalized.py"
-        test_path = "tests/test_notes"
+        test_path = "tests/test_notes.py"
         definitions = {
             f"{archive}:Archive.archive_note": True,
             f"{notes}:from_policy": True,
@@ -1105,7 +1104,7 @@ class UncalledTests(ShapeCase):
 
         self.write_config(shape_config(extra="".join(
             f'\n[[rule]]\npattern = "{pattern}"\nclass = "python"\nreason = "suffixless Python"\n'
-            for pattern in (f"{deleted_caller}*", "pkg/commands-*", archive, test_path)
+            for pattern in (f"{deleted_caller}*", "pkg/commands-*", archive)
         )))
         sources: dict[str, str] = {}
         for identity in definitions:
@@ -1173,41 +1172,13 @@ class UncalledTests(ShapeCase):
                         base["source"] = "--diff-base"
                     self.assertEqual(report_value(check, "measurement", "base"), base)
 
-    def test_a_dispatch_table_of_uncalled_functions_is_refused(self) -> None:
+    def test_a_dispatch_table_with_literal_names_is_accepted(self) -> None:
         self.base_commit({"pkg/app.py": DISPATCH_BASE})
         source = DISPATCH_TABLE
         for name in ("_run_files", "_run_tool", "_run_check"):
             source = source.replace(f": {name}", f': globals()["{name}"]')
         self.commit({"pkg/app.py": source})
-        result, _document, check = self.run_shape()
-        self.assertEqual(result.returncode, 1, output(result))
-        subjects = self.uncalled_subjects(check)
-        self.assertEqual(len(subjects), 3, subjects)
-        for name in ("_run_check", "_run_files", "_run_tool"):
-            self.assertEqual(
-                sum(
-                    subject.startswith(f"UNCALLED pkg/app.py:{name} ")
-                    for subject in subjects
-                ),
-                1,
-                subjects,
-            )
-        finding = report_array(check, "findings")[0]
-        self.assertEqual(
-            report_value(finding, "measurement"),
-            {
-                "rule": "UNCALLED",
-                "file": "pkg/app.py",
-                "name": "_run_check",
-                "call_sites": 0,
-                "direct_test": False,
-            },
-        )
-        self.assertIn(
-            "expected a direct test, an outside call or value reference, or the decision kept as "
-            "data in its one owner",
-            report_text(finding, "subject"),
-        )
+        self.accepted()
 
     def test_a_direct_test_naming_each_table_entry_passes(self) -> None:
         self.base_commit({"pkg/app.py": DISPATCH_BASE})
@@ -1277,13 +1248,13 @@ class UncalledTests(ShapeCase):
         })
         self.accepted()
 
-    def test_a_singledispatch_handler_is_uncalled(self) -> None:
+    def test_a_singledispatch_handler_is_reached_by_registration(self) -> None:
         self.base_commit({"pkg/driver.py": SINGLEDISPATCH_BASE})
         self.commit({
             "pkg/app.py": SINGLEDISPATCH,
             "tests/test_app.py": SINGLEDISPATCH_RENDER_TEST,
         })
-        self.assert_uncalled("_render_int")
+        self.accepted()
 
     def test_a_direct_test_naming_a_singledispatch_handler_passes(self) -> None:
         self.base_commit({"pkg/driver.py": SINGLEDISPATCH_BASE})
@@ -1293,10 +1264,10 @@ class UncalledTests(ShapeCase):
         })
         self.accepted()
 
-    def test_a_getattr_only_method_is_uncalled(self) -> None:
+    def test_a_getattr_string_reaches_the_method(self) -> None:
         self.base_commit({"pkg/driver.py": GETATTR_BASE})
         self.commit({"pkg/app.py": GETATTR_ONLY})
-        self.assert_uncalled("Handler.handle")
+        self.accepted()
 
     def test_a_direct_test_naming_a_getattr_only_method_passes(self) -> None:
         self.base_commit({"pkg/driver.py": GETATTR_BASE})
@@ -1782,7 +1753,7 @@ class ProductionCallerTests(unittest.TestCase):
 
     def helper(self, *, method: bool) -> ShapeFunction:
         source = CPF_HELPER_SOURCE[method]
-        return file_index("pkg/app.py", source).functions[-1]
+        return python_lang._file_index("pkg/app.py", source).functions[-1]
 
     def caller_source(self, *, method: bool, count: int) -> str:
         call = CPF_CALL[method]
@@ -1825,7 +1796,9 @@ class ProductionCallerTests(unittest.TestCase):
             sources["tests/test_app.py"] = self.direct_test(method=method).encode()
         elif test_kind == "indirect":
             sources["tests/test_app.py"] = self.indirect_test(method=method).encode()
-        indexes = python_lang.measure_shape_facts(ShapeSources(Path.cwd(), sources))
+        indexes = python_lang.measure_shape_facts(
+            ShapeSources(Path.cwd(), sources, suites=frozenset({"tests/test_app.py"})),
+        )
         uses = _uses(indexes, {helper.final_name})
         shape = _ShapeInput(
             (helper,), {}, (helper,), (helper,), (), uses, SHAPE_SPEC, 6,
@@ -1852,6 +1825,21 @@ class ProductionCallerTests(unittest.TestCase):
 
 class HelperTests(unittest.TestCase):
     """Direct tests of the adapter's small parsing steps."""
+
+    def test_literal_and_registration_evidence_keeps_its_owner_and_location(self) -> None:
+        function = function_node("@dispatcher.register(str)\ndef callback(value):\n    return value\n")
+        literal = ast.Constant(value="callback", lineno=3)
+        identity = "sample.py:outer.callback"
+        owner = "sample.py:outer"
+        sites = python_lang._PythonShapeSites("sample.py", {id(function): identity})
+
+        sites.record_literal_or_registration(function, owner, (owner,))
+        sites.record_literal_or_registration(literal, identity, (identity, owner))
+
+        self.assertEqual(sites.references, [
+            CallSite("callback", "callback", "sample.py", 1, owner, (owner,), definition=identity),
+        ])
+        self.assertEqual(sites.strings, [("callback", 3)])
 
     def test_a_methods_receiver_is_not_an_own_parameter(self) -> None:
         node = function_node("def method(self, data, flag=1):\n    return data\n")
@@ -2190,7 +2178,7 @@ class HelperInputTests(ShapeCase):
         )
 
     def test_tree_selection_reads_every_and_added_function(self) -> None:
-        index = file_index(
+        index = python_lang._file_index(
             "pkg/app.py",
             "def first():\n    return 1\n\n\ndef second():\n    return 2\n",
         )
@@ -2242,6 +2230,18 @@ class HelperInputTests(ShapeCase):
             ),
         )
 
+    def test_shape_inputs_can_have_no_selected_or_historical_source(self) -> None:
+        self.base_commit()
+        self.commit({"notes.txt": "No code in scope\n"})
+        context = self.shape_context([])
+        checks = mock.MagicMock(wraps=context.config.checks)
+        checks.__getitem__.side_effect = context.config.checks.__getitem__
+        result = shape._run_shape(replace(context, config=replace(context.config, checks=checks)))
+
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(report_value(result.measurement, "functions"), 0)
+        checks.__getitem__.assert_not_called()
+
     def test_orphan_shape_input_reuses_each_revision_index(self) -> None:
         path = "pkg/app.py"
         other = "pkg/other.py"
@@ -2259,9 +2259,7 @@ class HelperInputTests(ShapeCase):
                 SHAPE_SPEC,
                 6,
                 base,
-                drivers=_ShapeDrivers(
-                    driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites,
-                ),
+                driver_for=shape._shape_driver(language_drivers()),
             )
         self.assertCountEqual(
             parse.call_args_list, [
@@ -2290,9 +2288,7 @@ class HelperInputTests(ShapeCase):
                 SHAPE_SPEC,
                 6,
                 base,
-                drivers=_ShapeDrivers(
-                    driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites,
-                ),
+                driver_for=shape._shape_driver(language_drivers()),
             )
 
     def test_orphan_deleted_base_source_exhausts_index_recursion(self) -> None:
@@ -2308,9 +2304,7 @@ class HelperInputTests(ShapeCase):
                 SHAPE_SPEC,
                 6,
                 base,
-                drivers=_ShapeDrivers(
-                    driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites,
-                ),
+                driver_for=shape._shape_driver(language_drivers()),
             )
 
     def test_orphan_definition_comparison_recursion_names_the_path(self) -> None:
@@ -2325,9 +2319,7 @@ class HelperInputTests(ShapeCase):
                     SHAPE_SPEC,
                     6,
                     base,
-                    drivers=_ShapeDrivers(
-                        driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites
-                    ),
+                    driver_for=shape._shape_driver(language_drivers()),
                 )
 
     def test_orphan_base_blob_classification_uses_the_bounded_shebang(self) -> None:

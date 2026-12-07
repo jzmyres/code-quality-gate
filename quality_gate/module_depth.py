@@ -97,6 +97,7 @@ def _measure(context: AdapterContext, owners: Mapping[str, str]) -> tuple[list[_
     driver_for = languages.driver_lookup(
         context.language_drivers, "module_depth", lambda record: record.shape_facts,
     )
+    suites = languages.shape_test_paths(context)
     for language, paths in partition_languages(classified).items():
         try:
             reader = driver_for(language)
@@ -106,9 +107,7 @@ def _measure(context: AdapterContext, owners: Mapping[str, str]) -> tuple[list[_
             continue
         assert language is not None
         sources = {path: (context.root / path).read_bytes() for path in paths}
-        request = languages.ShapeSources(
-            context.root, sources, suites=languages.shape_suites(context, language),
-        )
+        request = languages.ShapeSources(context.root, sources, suites=suites)
         _count_language(reader(request), sources, owners, sizes)
     rows = [sizes[name].report(name, measured=name not in unavailable) for name in context.config.modules]
     return rows, sorted(notices)

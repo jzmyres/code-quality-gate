@@ -122,6 +122,7 @@ enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"   # required; one capture group
+test_classes = ["test"]       # optional test-input classes, including suite support files
 skipped_pattern = "skipped=(\\d+)"        # optional; one capture group
 budget_seconds = 900          # optional
 reasons.budget_seconds = "allow up to 15 minutes for the configured command"
@@ -563,7 +564,12 @@ pre-write measurement. Run the second command to verify the resulting baselines.
 ### Fixed debt burn-down order
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
-Each adapter declares its layer and measurement source.
+Each adapter declares its layer and measurement source. The `test_only` adapter belongs to
+`elimination` and checks the current tree. Configure it as `[checks.test-only]` and assign it to
+the production classes it should measure. It uses the common tier and enforcement keys and has
+a fixed threshold of zero. Each finding reports the definition's location and a test file that
+uses it. [Test-only check](checks/test_only.md)
+
 The `tests` and `secrets` adapters are correctness checks, and either a
 baseline or advisory enforcement on one of them is a configuration error. A `command` check with a
 baseline or advisory enforcement requires a `layer` key set to one of the five layer names.

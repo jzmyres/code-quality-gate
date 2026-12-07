@@ -287,26 +287,6 @@ def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | N
     return timing, reason
 
 
-def _record_alone(
-    context: AdapterContext, row: _Cost, median_cpu: float, confirmation: _ConfirmedCosts,
-) -> None:
-    try:
-        timing, reason = _alone(context, row)
-    except (MeasurementUnavailableError, OSError) as error:
-        confirmation.unavailable(row, f"alone run of {row['subject']}: {error}")
-        return
-    confirmation.counts["rerun"] += 1
-    if timing is None:
-        confirmation.unavailable(row, f"alone run of {row['subject']}: {reason}")
-        return
-    calculated = timing.cpu_seconds / median_cpu
-    row["cpu_seconds"] = timing.cpu_seconds
-    row["wall_seconds"] = timing.wall_seconds
-    row["cost_medians"] = calculated
-    row["alone_cost_medians"] = calculated
-    row["reading"] = "alone"
-
-
 @dataclass(frozen=True)
 class _CostLimits:
     median_cpu: float | None
@@ -336,8 +316,22 @@ def _rerun_candidates(
         if time.monotonic() >= deadline:
             reason = f"alone run of {row['subject']}: {context.check.id} budget exhausted"
             confirmation.unavailable(row, reason)
-        else:
-            _record_alone(context, row, median_cpu, confirmation)
+            continue
+        try:
+            timing, alone_reason = _alone(context, row)
+        except (MeasurementUnavailableError, OSError) as error:
+            confirmation.unavailable(row, f"alone run of {row['subject']}: {error}")
+            continue
+        confirmation.counts["rerun"] += 1
+        if timing is None:
+            confirmation.unavailable(row, f"alone run of {row['subject']}: {alone_reason}")
+            continue
+        calculated = timing.cpu_seconds / median_cpu
+        row["cpu_seconds"] = timing.cpu_seconds
+        row["wall_seconds"] = timing.wall_seconds
+        row["cost_medians"] = calculated
+        row["alone_cost_medians"] = calculated
+        row["reading"] = "alone"
     return confirmation
 
 

@@ -54,34 +54,33 @@ threshold of `0`. The adapter accepts no `baseline` key.
   reference in production or test code counts as a use. A Python name or attribute used as an
   argument (including a keyword argument), registry or mapping entry, assignment, or return value
   counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
-  counts, including quoted data, `pcase` patterns, and property lists. Comments and strings supply
-  no use evidence. In changed scope, UNCALLED checks added
+  counts, including quoted data, `pcase` patterns, and property lists. A production string literal
+  can name a definition or its module, including from another language. For example,
+  `getattr(obj, "handle")` references the method named `handle`. In changed scope, UNCALLED checks added
   definitions and surviving definitions that lost their last outside call or function value
   reference. A finding points to the current definition. Matching uses the callable's name, so an
-  unrelated name with the same spelling can count as a use. A string such as `"handle"` in
-  `getattr(obj, "handle")` supplies no use evidence by itself. Private functions that call only
-  each other are not reported. Python data-model methods, methods named `__x__` such as
-  `__post_init__` or `__enter__`, are not judged, because Python calls them through the protocol.
+  unrelated name with the same spelling can count as a use. Private functions that call only
+  each other are not reported. Python data-model methods such as `__post_init__` and
+  `__enter__`, and methods of classes with a base outside the repository, are protocol methods.
 
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
-* Python uses `ast` and the Python CRAP complexity counter. Test evidence comes from paths with
-  a `tests/` component, a name starting with `test_` or a name ending with `_test.py`. A direct
+* Python uses `ast` and the Python CRAP complexity counter. In a selected test file, a direct
   test reference is a name or attribute in a `test*` function or a method in a `Test*`, `*Test`
   or `*Tests` class.
 * Emacs Lisp uses the batch Emacs reader for `defun`, `cl-defun` and `defmacro` and the Elisp CRAP
   decision counter. The reader tracks symbol occurrences through data and evaluated forms.
   A symbol named by the body of an `ert-deftest` is a direct test reference.
-  Configured ERT suites and conventional test paths supply test evidence, and calls inside
-  `ert-deftest` are excluded from production call counts. A wrapper consists of one call after
+  Calls inside `ert-deftest` are excluded from production call counts. A wrapper consists of one call after
   an optional docstring, forwards each parameter once, and may pass constants as well.
 * Shell uses the pinned shfmt Bash parser for function declarations, calls, and token runs.
   Complexity counts branches, loops, conditional command operators and non-default case arms.
   A one-command wrapper can forward `"$@"` or consecutive quoted positional parameters.
-  Shell has no function values. Shell direct-test references come from suites declared by the
-  policy's shell test class.
-  With no registered shell test-suite driver, shell functions have no direct test.
+  Shell direct-test references come from shell files selected as suite inputs.
 
+The policy's `python_tests` and `elisp_tests` checks identify test files for all readers.
+Python suites can declare `test_classes` to include suite support files. Otherwise the gate uses
+explicit unittest discovery or the check's assigned classes. ERT uses its declared `suite`.
 Test files contribute no candidate definitions or production calls. Calls and test references are
 matched by name within one language. The native readers track which definitions enclose each call,
 including when a call and a definition share a line. They normalise body tokens using their own
@@ -162,8 +161,8 @@ tree or blob is a configuration error that names the flag and its value.
   evidence. Python value references include non-callee names or attributes in arguments,
   registry or mapping entries, assignments and return values. In Emacs Lisp, every occurrence
   of a function's symbol outside its own definition counts, including occurrences in quoted
-  data, `pcase` patterns and property lists. Comments and strings supply no use evidence.
-  Shell has no function values. CPF skips a helper with a value reference outside its own
+  data, `pcase` patterns and property lists. Production string literals can reference
+  definitions across Python, Emacs Lisp and shell. CPF skips a helper with a value reference outside its own
   definition because the reference can introduce another caller. A direct callee occurrence
   counts once as a call. PTW-SU and SCC use call-site counts.
   With `scope = "changed"`, a policy base that resolves to HEAD on a clean tree leaves

@@ -13,9 +13,11 @@ clone detector's 50-token minimum.
 from __future__ import annotations
 
 import itertools
+import re
 import time
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Protocol
 
@@ -53,6 +55,7 @@ from .gate_result import (
 )
 from .languages import (
     BASH,
+    LISP,
     PYTHON,
     CallSite,
     ElispCrapSpec,
@@ -61,13 +64,12 @@ from .languages import (
     ShapeDriver,
     ShapeIndexes,
     ShapeSources,
-    is_native_test_path,
-    is_test_path,
+    shape_test_paths,
 )
 from .languages import driver_lookup
-from .languages import shape_suites as _shape_suites
 from .policy import (
     RULE_FIELD,
+    DEFAULT_PYTHON_IMPORT_ROOTS,
     Config,
     ConfigError,
     GateError,
@@ -468,8 +470,9 @@ def _added_functions(
 
 
 def _sites_by_name(
-    sites: Iterable[CallSite], names: set[str] | None,
+    sites: Iterable[CallSite], names: set[str] | None = None,
 ) -> dict[str, tuple[CallSite, ...]]:
+    """Group callable occurrences by their unqualified names."""
     grouped: dict[str, list[CallSite]] = {}
     for site in sites:
         if names is None or site.name in names:
@@ -546,11 +549,18 @@ class _ShapeReader:
     driver: ShapeDriver
     settings: ElispCrapSpec | None
     suites: frozenset[str]
+    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> ShapeIndexes[FunctionShape]:
-        request = ShapeSources(root, sources, suites=self.suites, complexity=self.settings)
+        request = ShapeSources(
+            root, sources, suites=self.suites, complexity=self.settings,
+            python_import_roots=self.python_import_roots,
+        )
         files = self.driver(request) if sources else {}
-        references = files.references if isinstance(files, ShapeIndexes) else ()
+        references = (
+            files.references if isinstance(files, ShapeIndexes)
+            else tuple(site for index in files.values() for site in index.references)
+        )
         return ShapeIndexes(files, references)
 
 
@@ -565,18 +575,12 @@ def _source_kinds(context: AdapterContext, selected: set[str]) -> dict[str, str]
     return kinds
 
 
-def _test_file(path: str, language: str, suites: frozenset[str]) -> bool:
-    if language == PYTHON:
-        return is_test_path(path)
-    return is_native_test_path(path, suites)
-
-
 @dataclass(frozen=True, kw_only=True)
 class _ShapeCorpus:
     production: list[str]
     inputs: set[str]
-    current: list[str]
-    historical: dict[str, bytes]
+    current: ShapeIndexes[FunctionShape]
+    historical: ShapeIndexes[FunctionShape]
     sources: _ShapeReader
 
 
@@ -593,19 +597,12 @@ class _ShapeTrees:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _ShapeDrivers:
-    driver_for: Callable[[str], ShapeDriver]
-    suites_for: Callable[[AdapterContext, str], frozenset[str]]
-
-
-@dataclass(frozen=True, kw_only=True)
 class _ShapeBaseline:
     diff: Diff
     base: BaseSources
 
 
 def _shape_input(
-    root: Path,
     spec: _ShapeSpec,
     limit: float,
     *,
@@ -616,13 +613,14 @@ def _shape_input(
     diff = baseline.diff
     sources = corpus.sources
     scoped = scoped_paths([path for path in corpus.production if path in corpus.inputs], spec, diff)
-    indexes = sources.read(root, dict.fromkeys(scoped))
-    previous = sources.read(root, corpus.historical)
+    previous = corpus.historical
     prior = _prior_uses(previous, spec)
+    indexes = corpus.current
+    selected = {path: indexes[path] for path in scoped if not indexes[path].is_test}
     base_functions = index_definitions(previous, sorted(diff.paths.intersection(scoped)))
-    functions, added, candidates = _shape_functions(spec, diff, indexes, base_functions)
+    functions, added, candidates = _shape_functions(spec, diff, selected, base_functions)
     names = {function.final_name for function in candidates} | prior.keys()
-    current = _current_uses(root, sources, indexes, corpus.current, names)
+    current = _uses(indexes, names)
     orphans = _shape_orphans(
                   baseline.base,
                   sources,
@@ -631,17 +629,6 @@ def _shape_input(
                   indexes_by_tree=_ShapeTrees(indexes=indexes, previous=previous))
     return _ShapeInput(functions, _base_complexities(base_functions), added, candidates,
                       orphans, current, spec, limit, tuple(scoped))
-
-
-def _current_uses(
-    root: Path, sources: _ShapeReader, indexes: ShapeIndexes[FunctionShape],
-    current: list[str], names: set[str],
-) -> _ShapeUses:
-    if names:
-        remaining = sources.read(root, dict.fromkeys(path for path in current if path not in indexes))
-        indexes.update(remaining)
-        indexes.references += remaining.references
-    return _uses(indexes, names)
 
 
 def _prior_uses(
@@ -671,31 +658,151 @@ def _shape_orphans(
     historical_paths = indexes_by_tree.indexes.keys() & production & (base.regular_paths | previous.keys())
     candidates = {}
     for path in sorted(historical_paths):
-        if matches := _orphan_candidates(indexes_by_tree.indexes[path], reference_evidence):
+        index = indexes_by_tree.indexes[path]
+        if not index.is_test and (matches := _orphan_candidates(index, reference_evidence)):
             candidates[path] = matches
     missing = {path: base.blob(path) for path in sorted(candidates.keys() - previous.keys())}
     previous.update(sources.read(base.root, missing))
     return _orphaned_functions(candidates, previous, prior)
 
 
-@dataclass(frozen=True)
-class _ShapePaths:
-    selected: dict[str | None, list[str]]
-    current: dict[str | None, list[str]]
-    historical: dict[str, dict[str, bytes]]
+_STRING_NAME = re.compile(r"[\w-]+(?:\.[\w-]+)*")
 
 
-def _language_paths(
-    paths: _ShapePaths, language: str, suites: frozenset[str],
-) -> tuple[list[str], list[str], dict[str, bytes]]:
-    selected = paths.selected.get(language, ())
-    production = [path for path in selected if not _test_file(path, language, suites)]
-    current = list(dict.fromkeys([*paths.current.get(language, ()), *sorted(suites)]))
-    previous = {
-        path: content for path, content in paths.historical.get(language, {}).items()
-        if language != BASH or not _test_file(path, language, suites)
+def _dotted_names(text: str) -> Iterator[str]:
+    """Find whole names and contiguous parts of dotted names in a string."""
+    for match in _STRING_NAME.finditer(text):
+        parts = match[0].split(".")
+        for start in range(len(parts)):
+            for end in range(start + 1, len(parts) + 1):
+                yield ".".join(parts[start:end])
+
+
+def _production_indexes[Function: FunctionShape](
+    indexes: Mapping[str, FileIndex[Function]],
+) -> Iterator[tuple[str, FileIndex[Function]]]:
+    return ((path, index) for path, index in indexes.items() if not index.is_test)
+
+
+def _string_targets(
+    targets: Mapping[str, FileIndex[FunctionShape]],
+) -> dict[str, dict[str, str]]:
+    names: dict[str, dict[str, str]] = defaultdict(dict)
+    for _, index in _production_indexes(targets):
+        for function in index.functions:
+            qualified = (f"{module}.{function.name}" for module in index.module_names)
+            for name in (function.final_name, function.name, *index.module_names, *qualified):
+                names[name][function.identity] = function.final_name
+    return names
+
+
+def _punctuated_names(names: Iterable[str]) -> dict[str, re.Pattern[str]]:
+    return {
+        name: re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])")
+        for name in names if not _STRING_NAME.fullmatch(name)
     }
-    return production, current, previous
+
+
+def _literal_targets(
+    value: str, names: Mapping[str, dict[str, str]], punctuated: Mapping[str, re.Pattern[str]],
+) -> dict[str, str]:
+    spellings = names.keys() & set(_dotted_names(value))
+    spellings.update(name for name, pattern in punctuated.items() if pattern.search(value))
+    definitions: dict[str, str] = {}
+    for spelling in spellings:
+        definitions.update(names[spelling])
+    return definitions
+
+
+def _string_references(
+    targets: Mapping[str, FileIndex[FunctionShape]],
+    corpus: Mapping[str, FileIndex[FunctionShape]],
+) -> Iterator[CallSite]:
+    """Resolve literal text from any reader against this language's definitions."""
+    names = _string_targets(targets)
+    punctuated = _punctuated_names(names)
+    for path, index in _production_indexes(corpus):
+        for value, line in index.strings:
+            matches = _literal_targets(value, names, punctuated)
+            for identity, name in sorted(matches.items()):
+                yield CallSite(name, name, path, line, None, definition=identity)
+
+
+def _with_string_references(
+    indexes: ShapeIndexes[FunctionShape],
+    corpus: Mapping[str, ShapeIndexes[FunctionShape]],
+    *, fallback: Mapping[str, FileIndex[FunctionShape]] | None = None,
+) -> ShapeIndexes[FunctionShape]:
+    targets = indexes if fallback is None else {**fallback, **indexes}
+    files = dict(itertools.chain.from_iterable(group.items() for group in corpus.values()))
+    return ShapeIndexes(indexes, indexes.references + tuple(_string_references(targets, files)))
+
+
+def _current_paths(kinds: Mapping[str, str]) -> dict[str, list[str]]:
+    return {
+        language: paths
+        for language, paths in partition_languages(kinds).items()
+        if language is not None and language in (PYTHON, LISP, BASH)
+    }
+
+
+def current_shape_indexes(
+    context: AdapterContext,
+) -> Iterator[tuple[set[str], ShapeIndexes[FunctionShape]]]:
+    """Read the selected languages across the current source and test corpus."""
+    selected_paths, _ = select_files(context.config, context.check, context.files, context.classes)
+    selected = set(selected_paths)
+    kinds = _source_kinds(context, selected)
+    paths = _current_paths(kinds)
+    if not selected.intersection(kinds):
+        return
+    readers = _shape_readers(context, paths, _shape_driver(context.language_drivers))
+    current = _read_current_shape(context.root, readers, paths)
+    for _language, indexes in sorted(current.items()):
+        if subjects := selected.intersection(indexes):
+            yield subjects, _with_string_references(indexes, current)
+
+
+def _shape_readers(
+    context: AdapterContext, languages: Iterable[str], driver_for: Callable[[str], ShapeDriver],
+    settings: ElispCrapSpec | None = None,
+) -> dict[str, _ShapeReader]:
+    suites = shape_test_paths(context)
+    return {
+        language: _ShapeReader(
+            driver_for(language), settings, suites,
+            context.config.python_import_roots,
+        )
+        for language in sorted(languages)
+    }
+
+
+def _read_shape_revision(
+    root: Path, readers: Mapping[str, _ShapeReader],
+    sources: Mapping[str, Mapping[str, bytes | None]],
+) -> dict[str, ShapeIndexes[FunctionShape]]:
+    return {language: reader.read(root, sources.get(language, {})) for language, reader in readers.items()}
+
+
+def _read_current_shape(
+    root: Path, readers: Mapping[str, _ShapeReader], paths: Mapping[str, list[str]],
+) -> dict[str, ShapeIndexes[FunctionShape]]:
+    sources = {language: dict.fromkeys(files) for language, files in paths.items()}
+    return _read_shape_revision(root, readers, sources)
+
+
+def _include_historical_paths(
+    context: AdapterContext, historical: Mapping[str, Mapping[str, bytes]],
+) -> AdapterContext:
+    """Apply the same inventory rules to sources that only exist in the base."""
+    paths = set(itertools.chain.from_iterable(historical.values()))
+    added = sorted(paths.difference(context.inventory_files))
+    classes = dict(context.classes)
+    for path in added:
+        rules = matching_rules(path, context.config.rules)
+        if len(rules) == 1:
+            classes[path] = rules[0][1].class_name
+    return replace(context, inventory_files=[*context.inventory_files, *added], classes=classes)
 
 
 def _shape_inputs(
@@ -704,7 +811,7 @@ def _shape_inputs(
     limit: float,
     base: DiffBase,
     *,
-    drivers: _ShapeDrivers,
+    driver_for: Callable[[str], ShapeDriver],
 ) -> list[_ShapeInput]:
     diff = diff_lines(context.root, base.commit)
     selected, classes = select_files(context.config, context.check, context.inventory_files, context.classes)
@@ -713,28 +820,35 @@ def _shape_inputs(
     sources = BaseSources(context.root, base.commit)
     before_paths = _base_caller_paths(sources, spec, selected_kinds, diff)
     historical = _base_inputs(sources, before_paths, context, set(classes), selected_kinds)
-    paths = _ShapePaths(partition_languages(selected_kinds), partition_languages(kinds), historical)
-    active = set(selected_kinds.values()) or historical.keys() & {PYTHON}
-    inputs = set(context.files)
+    selected_paths = _current_paths(selected_kinds)
+    active = selected_paths.keys() or historical.keys() & {PYTHON}
+    if not active:
+        return []
     settings_spec = context.config.checks[spec.crap_check].spec
     settings = settings_spec if isinstance(settings_spec, ElispCrapSpec) else None
-    shapes = []
-    for language in sorted(active):
-        suites = drivers.suites_for(context, language)
-        production, current, previous = _language_paths(paths, language, suites)
-        reader = _ShapeReader(drivers.driver_for(language), settings, suites)
-        shapes.append(
-            _shape_input(
-                context.root,
-                spec,
-                limit,
-                corpus=_ShapeCorpus(
-                    production=production, inputs=inputs, current=current, historical=previous, sources=reader
+    current_paths = _current_paths(kinds)
+    used_languages = current_paths.keys() | (historical.keys() & {PYTHON, LISP, BASH}) | active
+    readers = _shape_readers(
+        _include_historical_paths(context, historical), used_languages, driver_for, settings,
+    )
+    current = _read_current_shape(context.root, readers, current_paths)
+    previous = _read_shape_revision(context.root, readers, historical)
+    return [
+        _shape_input(
+            spec, limit,
+            corpus=_ShapeCorpus(
+                production=selected_paths.get(language, []),
+                inputs=set(context.files),
+                current=_with_string_references(current[language], current),
+                historical=_with_string_references(
+                    previous[language], previous, fallback=current[language],
                 ),
-                baseline=_ShapeBaseline(diff=diff, base=sources),
-            )
+                sources=readers[language],
+            ),
+            baseline=_ShapeBaseline(diff=diff, base=sources),
         )
-    return shapes
+        for language in sorted(active)
+    ]
 
 
 def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
@@ -766,6 +880,8 @@ def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite |
 
 
 def _outside(site: CallSite, function: FunctionShape) -> bool:
+    if site.definition is not None and site.definition != function.identity:
+        return False
     if site.enclosing is not None:
         return function.identity not in site.enclosing
     return site.path != function.path or not function.start_line <= site.line <= function.end_line
@@ -783,13 +899,59 @@ def _outside_sites(sites: Iterable[CallSite], function: FunctionShape) -> Iterat
     return (site for site in sites if _outside(site, function))
 
 
-def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
+def _test_consumers(indexes: ShapeIndexes[FunctionShape], paths: set[str]) -> dict[str, set[str]]:
+    consumers: dict[str, set[str]] = defaultdict(set)
+    for path in paths:
+        index = indexes[path]
+        for name in index.tests:
+            consumers[name].add(path)
+        for site in index.calls:
+            consumers[site.name].add(path)
+    for site in indexes.references:
+        if site.path in paths:
+            consumers[site.use_key].add(site.path)
+    return consumers
+
+
+def _production_uses(
+    indexes: ShapeIndexes[FunctionShape], production: dict[str, FileIndex[FunctionShape]],
+) -> _ShapeUses:
+    tests = indexes.keys() - production.keys()
+    references = tuple(site for site in indexes.references if site.path not in tests)
+    return _uses(ShapeIndexes(production, references), None)
+
+
+def test_only_definitions(
+    subjects: set[str], indexes: ShapeIndexes[FunctionShape],
+) -> Iterator[tuple[FunctionShape, str]]:
+    """Identify production definitions reached from a test file alone."""
+    production = dict(_production_indexes(indexes))
+    test_paths = indexes.keys() - production.keys()
+    consumers = _test_consumers(indexes, test_paths)
+    uses = _production_uses(indexes, production)
+    files = (production[path].functions for path in sorted(subjects & production.keys()))
+    functions = itertools.chain.from_iterable(files)
+    for function in functions:
+        if function.protocol_method or not _has_no_use(function, uses):
+            continue
+        tests = consumers[function.final_name] | consumers[function.identity]
+        if tests:
+            yield function, min(tests)
+
+
+def _has_use(
+    function: FunctionShape, calls: Mapping[str, tuple[CallSite, ...]],
+    references: Mapping[str, tuple[CallSite, ...]],
+) -> bool:
+    """Recognize outside calls and value references to a definition."""
     name = function.final_name
-    return not (
-        name in uses.tests
-        or any(_outside_sites(uses.calls.get(name, ()), function))
-        or any(_outside_sites(uses.references.get(name, ()), function))
+    return any(_outside_sites(calls.get(name, ()), function)) or any(
+        _outside_sites(references.get(name, ()), function)
     )
+
+
+def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
+    return function.final_name not in uses.tests and not _has_use(function, uses.calls, uses.references)
 
 
 def _span(function: FunctionShape) -> str:
@@ -1149,7 +1311,7 @@ def _run_shape(
                      spec,
                      limit,
                      base,
-                     drivers=_ShapeDrivers(driver_for=driver_for, suites_for=_shape_suites))
+                     driver_for=driver_for)
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return configuration_error(check, start, context.prefix, error)
     return _finish_shape(context, start, shapes, base, spec)

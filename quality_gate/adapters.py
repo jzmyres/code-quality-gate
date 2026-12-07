@@ -50,6 +50,7 @@ from . import (
     suites,
     swallowed_errors,
     test_cost,
+    test_only,
     test_results,
     type_check,
     untyped_interior,
@@ -226,7 +227,7 @@ def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, 
 
 
 def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndexes[python_lang.ShapeFunction]:
-    return python_lang.measure_shape_facts(sources, index_file=python_lang.file_index)
+    return python_lang.measure_shape_facts(sources)
 
 
 def _python_suite_definitions(
@@ -276,6 +277,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
             ),
             probe=elisp_tests.probe_suite,
             definitions=_elisp_suite_definitions,
+            files=elisp_tests.suite_files,
             full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
         ),
         names=elisp_lang.measure_names,
@@ -318,7 +320,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         ),
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=test_results.SuiteDriver(
-            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
+            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage", "test_classes"),
             parse=lambda raw, _root, path, key: python_tests.parse_spec(raw, path, key),
             run=python_tests.run_python_tests,
             run_alone=python_tests.run_alone,
@@ -327,6 +329,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
             missing_test_cpu_reason="suite driver provided no per-test CPU evidence",
             probe=python_tests.probe_suite,
             definitions=_python_suite_definitions,
+            files=python_tests.suite_files,
             location_coverage="partial",
             full_measurement_reason="Python suite runtime dependencies have no measurement contract",
         ),
@@ -437,6 +440,7 @@ for _descriptor in (
     type_check.ADAPTER,
     python_crap.ADAPTER,
     shape.ADAPTER,
+    test_only.ADAPTER,
     mutation.ADAPTER,
     variant_dispatch.ADAPTER,
     elisp_crap.ADAPTER,

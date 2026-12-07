@@ -38,6 +38,7 @@ def stage_worker(directory: Path, index: int, workers: int, ready: Path, only: s
     source = Path(__file__).with_name("elisp") / "qg-elisp-child.el"
     stage = directory / STAGE_FILENAME
     text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
+    text = text.replace("qg-elisp-stage-run", "qg-elisp-child-run")
     if workers > 1:
         text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {lisp_string(str(ready))}))\n"
     if only is not None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -44,7 +44,6 @@ from .languages import (
     TableReader,
     VariantShapes,
     Wrapper,
-    is_native_test_path,
     is_vocabulary_literal,
     source_mutation,
 )
@@ -1039,21 +1038,37 @@ def _elisp_shape_call(path: str, row: object) -> CallSite:
     raise ValueError(f"{path}: invalid Emacs call site")
 
 
+def _elisp_shape_rows[Item](
+    path: str, rows: list[object], read: Callable[[str, object], Item],
+) -> tuple[Item, ...]:
+    return tuple(read(path, row) for row in rows)
+
+
 def _elisp_shape_index(
     report: object, suites: frozenset[str],
 ) -> tuple[str, FileIndex[FunctionShape], tuple[CallSite, ...]]:
     match report:
-        case [str(path), list(rows), list(calls), list(tests), None | "", list(references)]:
+        case [str(path), list(rows), list(calls), list(tests), None | "", list(references), list(strings)]:
+            is_test = path in suites
+            names = _elisp_text_list(tests, "test reference")
             index = FileIndex(
-                tuple(_elisp_shape_function(path, row) for row in rows),
-                tuple(_elisp_shape_call(path, call) for call in calls),
-                frozenset(_elisp_text_list(tests, "test reference")),
-                is_native_test_path(path, suites),
+                _elisp_shape_rows(path, rows, _elisp_shape_function),
+                _elisp_shape_rows(path, calls, _elisp_shape_call),
+                frozenset(names if is_test else ()),
+                is_test,
+                strings=_elisp_shape_rows(path, strings, _elisp_shape_string),
             )
-            return path, index, tuple(_elisp_shape_call(path, reference) for reference in references)
-        case [str(path), _, _, _, str(error), _]:
+            return path, index, _elisp_shape_rows(path, references, _elisp_shape_call)
+        case [str(path), _, _, _, str(error), _, _]:
             raise ValueError(f"{path}: {error}")
     raise ValueError("invalid Emacs function shape file report")
+
+
+def _elisp_shape_string(path: str, row: object) -> tuple[str, int]:
+    match row:
+        case [str(value), int(line)]:
+            return value, line
+    raise ValueError(f"{path}: invalid Emacs string literal")
 
 
 def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:

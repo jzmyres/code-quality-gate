@@ -68,6 +68,7 @@ class _PythonTestsSpec(SuiteSpec):
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
     coverage: CoverageMode
+    test_classes: tuple[str, ...] = ()
 
 
 def _coverage_mode(raw: RawTable, path: Path, full_key: str) -> CoverageMode:
@@ -114,6 +115,7 @@ def parse_spec(
         skipped_pattern,
         budget,
         _coverage_mode(raw, path, full_key),
+        policy.optional_string_list(raw, "test_classes", path, f"{full_key}.test_classes"),
     )
 
 
@@ -670,6 +672,37 @@ def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | 
     return f"{' '.join(spec.run)!r} ({kind})"
 
 
+def _discovered_suite_files(context: AdapterContext) -> list[str] | None:
+    try:
+        runner = _selection_runner(context)
+    except MeasurementUnavailableError:
+        return None
+    if isinstance(runner, str):
+        return None
+    kind, arguments = runner
+    return test_shards.discovery_files(context.root, kind, arguments, context.inventory_files)
+
+
+def suite_files(context: AdapterContext) -> list[str]:
+    """Use the declared test classes or the runner's explicit discovery."""
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    if not spec.test_classes and (discovered := _discovered_suite_files(context)) is not None:
+        return discovered
+    return _suite_policy_files(context, context.inventory_files)
+
+
+def _suite_policy_files(context: AdapterContext, files: list[str]) -> list[str]:
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    test_classes = spec.test_classes
+    if not test_classes:
+        return select_files(context.config, context.check, files, context.classes)[0]
+    if unknown := set(test_classes) - context.config.classes.keys():
+        raise GateError(f"checks.{context.check.id}.test_classes: unknown classes {sorted(unknown)}")
+    return [path for path in files if context.classes.get(path) in test_classes]
+
+
 def run_alone(context: AdapterContext, name: str) -> CheckResult:
     """Measure one native Python test with the configured suite runner."""
     runner = _selection_runner(context)
@@ -691,8 +724,7 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     if isinstance(runner, str):
         return f"the suite command {runner} cannot select files"
     kind, arguments = runner
-    selected, _ = select_files(context.config, context.check, context.files, context.classes)
-    chosen = sorted(reached.intersection(selected))
+    chosen = sorted(reached.intersection(_suite_policy_files(context, context.files)))
     reason = (
         None if kind == suite_probe.PYTEST
         else test_shards.selection_widening(context.root, kind, arguments, chosen)

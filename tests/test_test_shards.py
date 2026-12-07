@@ -68,6 +68,14 @@ class UnittestSelectionTests(unittest.TestCase):
         self.test_id = "test_b.Target.test_selected"
         self.report = self.root / "results.json"
 
+    def test_discovery_files_follow_start_and_pattern(self) -> None:
+        inventory = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "other/test_b.py"]
+        self.assertEqual(shards.discovery_files(
+            self.root, "unittest", ("discover", "-s", "tests", "-p", "test_b.py"), inventory,
+        ), ["tests/test_b.py"])
+        self.assertIsNone(shards.discovery_files(self.root, "unittest", ("tests.test_b",), inventory))
+        self.assertIsNone(shards.discovery_files(self.root, "pytest", ("tests",), inventory))
+
     def run_selection(self, *arguments: str) -> tuple[int, str, int]:
         with subprocess.Popen(
             [sys.executable, "-B", str(SCRIPT), *arguments],

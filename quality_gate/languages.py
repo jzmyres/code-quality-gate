@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -25,7 +25,7 @@ from .files import select_files
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef, suite_language
+from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, CheckDef, suite_language
 from .test_results import SuiteDriver, SuiteTranslation, suite_driver
 from .type_check import TypesSpec
 
@@ -317,6 +317,12 @@ class CallSite:
     caller: str | None
     enclosing: tuple[str, ...] | None = None
     direct_callee: bool = False
+    definition: str | None = None
+
+    @property
+    def use_key(self) -> str:
+        """Use a resolved definition identity when the reader supplies one."""
+        return self.definition or self.name
 
 
 _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)
@@ -330,6 +336,8 @@ class FileIndex(Generic[_ShapeFunction]):
     tests: frozenset[str]
     is_test: bool = False
     references: tuple[CallSite, ...] = ()
+    strings: tuple[tuple[str, int], ...] = ()
+    module_names: frozenset[str] = frozenset()
 
 
 class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
@@ -366,6 +374,7 @@ class ShapeSources:
     contents: Mapping[str, bytes | None]
     suites: frozenset[str] = frozenset()
     complexity: ElispCrapSpec | None = None
+    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]
@@ -415,12 +424,9 @@ def source_mutation(
 
 def is_test_path(relative: str) -> bool:
     """Identify the test directory and Python naming conventions used for explicit test references."""
-    parts = PurePosixPath(relative).parts
-    if _TEST_DIRECTORY in parts:
-        return True
-    name = parts[-1] if parts else relative
-    return name.startswith("test_") or name.endswith("_test.py")
-
+    path = PurePosixPath(relative)
+    name = path.name
+    return _TEST_DIRECTORY in path.parts or name.startswith("test_") or name.endswith("_test.py")
 
 
 def is_native_test_path(path: str, suites: frozenset[str]) -> bool:
@@ -452,6 +458,19 @@ def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:
         for name, record in language_records(registry).items()
         if record.suite is not None
     }
+
+
+def shape_test_paths(context: AdapterContext) -> frozenset[str]:
+    """Take test files from each tests check's configured runner."""
+    selectors = {
+        language: runner.files for language, runner in suite_drivers(context.language_drivers).items()
+    }
+    return frozenset(
+        path
+        for check in context.config.checks.values()
+        if (select := selectors.get(suite_language(check) or "")) is not None
+        for path in select(replace(context, check=check))
+    )
 
 
 SHAPE_SUITE_PATHS: dict[str, Callable[[AdapterContext, CheckDef], Iterable[str]]] = {
