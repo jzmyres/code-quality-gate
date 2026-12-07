@@ -345,7 +345,7 @@ allowed_dependencies = ["policy", "runner"]
 [modules.crap]
 files = ["quality_gate/crap.py"]
 entry_points = ["quality_gate/crap.py"]
-allowed_dependencies = ["policy", "core", "ratchet"]
+allowed_dependencies = ["policy", "runner", "core", "ratchet"]
 
 [modules.python-crap]
 files = ["quality_gate/coverage_tool.py", "quality_gate/python_crap.py"]

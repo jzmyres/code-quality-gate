@@ -10,7 +10,7 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core
 from .adapter_core import AdapterContext
-from .gate_result import ERROR, CheckResult, check_result
+from .gate_result import CheckResult, check_result
 from .policy import (
     AdapterSpec,
     BaselineEntry,
@@ -24,6 +24,7 @@ from .policy import (
 from .ratchet import Domain as Domain
 from .ratchet import Finding as Finding
 from .ratchet import Location
+from .runner import EXECUTION_ERROR
 
 DEFAULT_CRAP_THRESHOLD = 6.0
 STATEMENTS = "statements"
@@ -103,8 +104,10 @@ def instrumentation_failure(
                 f"check {context.check.id}: {path} must also be instrumented by required check {requires}"
             )
             print(f"{context.prefix}: {message}", file=sys.stderr)
-            return check_result(context.check, start, ERROR, execution=ERROR, reason=message,
-                                configuration_error=True)
+            return check_result(
+                context.check, start, EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=message,
+                configuration_error=True,
+            )
     return None
 
 

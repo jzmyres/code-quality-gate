@@ -16,7 +16,6 @@ from typing import Literal, Protocol, TypedDict, runtime_checkable
 from .adapter_core import AdapterContext
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    ERROR,
     NAME_FIELD,
     OUTCOME_FIELD,
     PASS,
@@ -47,6 +46,7 @@ from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
 from .runner import (
     COMPLETED,
+    EXECUTION_ERROR,
     Diagnostics,
     RunResult,
     execution_outcome,
@@ -758,7 +758,7 @@ def _python_execution_failure(
         return tests_result(
             reason,
             evidence=TestEvidence(
-                outcome=ERROR, execution=outcome.name, diagnostics=diagnostics, report=False
+                outcome=EXECUTION_ERROR, execution=outcome.name, diagnostics=diagnostics, report=False
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )

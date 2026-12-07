@@ -22,7 +22,7 @@ from .files import (
     split_nul,
 )
 from .guidance import load_guidance, run_guidance
-from .runner import COMPLETED, scratch_run, temporary_directory
+from .runner import COMPLETED, EXECUTION_ERROR, scratch_run, temporary_directory
 
 _GRAPH = "module-graph"
 _OTHER = "other"
@@ -196,7 +196,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
             )
         gate_result.write_repository_map(map_path, projection)
     except policy.GateError:
-        events.end(gate_result.ERROR)
+        events.end(EXECUTION_ERROR)
         raise
     events.end(document["decision"])
     return 0

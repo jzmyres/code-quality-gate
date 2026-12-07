@@ -108,8 +108,10 @@ from .ratchet import (
     write_baseline as write_baseline,
 )
 from .runner import (
+    BLOCKED,
     COMPLETED,
     EXECUTION_ERROR,
+    REJECTED,
     CheckDeadline,
     RunTimeoutError,
     check_deadline,
@@ -561,7 +563,7 @@ def _check_budget(check: CheckDef) -> int:
 def _skipped(check: CheckDef) -> CheckResult:
     budget = _check_budget(check)
     return check_result(
-        check, None, "unsupported", execution=gate_result.ERROR, budget_seconds=budget,
+        check, None, "unsupported", execution=EXECUTION_ERROR, budget_seconds=budget,
         reason="skipped because inventory failed",
     )
 
@@ -1404,13 +1406,13 @@ def _print_check_report(
     obligations = document["obligations"]
     _print_unevaluated_obligations(obligations)
     layer_failed = _print_layer_order(document)
-    if decision == "rejected":
+    if decision == REJECTED:
         _print_failing_layers(document)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
-    elif decision == gate_result.ERROR:
-        print(f"check: error: {document.get(gate_result.ERROR)}", file=sys.stderr)
-    elif decision == "rejected":
+    elif decision == EXECUTION_ERROR:
+        print(f"check: error: {document.get(EXECUTION_ERROR)}", file=sys.stderr)
+    elif decision == REJECTED:
         print(
             *_rejection_lines(results, obligations, document["guidance"], layer_failed=layer_failed),
             sep="\n", file=sys.stderr,
@@ -1420,7 +1422,7 @@ def _print_check_report(
 
 
 def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.PruneReport) -> int:
-    if decision == gate_result.ERROR:
+    if decision == EXECUTION_ERROR:
         return 2
     if decision not in DECISION_MESSAGES:
         return 1
@@ -1434,9 +1436,9 @@ def _check_decision(
 ) -> tuple[str, str | None]:
     for result in results:
         if result.configuration_error:
-            return "error", result.reason
+            return EXECUTION_ERROR, result.reason
     if any(result.execution == "not_run" for result in results):
-        return "rejected", None
+        return REJECTED, None
     return gate_result.decision(results, obligations, unevaluated=unevaluated), None
 
 
@@ -1924,11 +1926,11 @@ def _finish_check_layers(
     if code == 2:
         return code
     if selection.scope.judged.error is not None and order["reason"] is not None:
-        document["decision"] = "error"
+        document["decision"] = EXECUTION_ERROR
         document["error"] = order["reason"]
         return 2
     if _layer_comparison_failed(order):
-        document["decision"] = "rejected"
+        document["decision"] = REJECTED
         return 1
     return code
 
@@ -1995,7 +1997,7 @@ def _finish_prune(
     if code == 2:
         document["prune"]["reason"] = document.get(_RUN_ERROR_FIELD, "check failed")
         return code
-    if document["decision"] == "blocked":
+    if document["decision"] == BLOCKED:
         document["prune"]["reason"] = "protected inputs were not authorized"
         return code
     order = document["layer_order"]
@@ -2203,7 +2205,7 @@ def command_check(
             code = _finish_record(config, record, results, document, code=code)
         _publish_check_map(document, options.map_path)
     except GateError:
-        progress.end(gate_result.ERROR)
+        progress.end(EXECUTION_ERROR)
         raise
     progress.end(document["decision"])
     _publish_check(document, results, notices, json_output=json_output)

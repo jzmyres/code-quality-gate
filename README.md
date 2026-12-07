@@ -940,7 +940,7 @@ the graph reports findings.
 `survey --map PATH --progress` also streams progress events for `inventory` and
 `module-graph` to stderr. See the [progress event schema](docs/SCHEMA.md#progress-events).
 
-The `repo-map/2` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
+The `repo-map/3` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
 global layer debt, clone groups, and the baseline entries reported by the result. Its
 module → file → function tree includes the full check inventory with file classes and line counts.
@@ -949,6 +949,13 @@ complexity and coverage. The map reads measurement fields declared by each adapt
 messages are literal JSON strings.
 
 `outline` prints the Repository Map rows saved in the snapshot as plain text.
+The Status section shows which revision and files were checked, the result, and
+which layer to fix first, with up to three ranked items to start with. It names
+checks that were skipped or otherwise unmeasured and summarizes checks, problems,
+and limits. Expand **How to read this map** for explanations of each layer and
+module board column. The snapshot also provides the board labels and meanings
+in `board_columns`.
+
 For example, from this repository:
 
 ```sh

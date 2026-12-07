@@ -551,6 +551,8 @@ class ExecutionOutcome:
 
 COMPLETED = "completed"
 EXECUTION_ERROR = "error"
+REJECTED = "rejected"
+BLOCKED = "blocked"
 BUDGET_EXCEEDED = "budget"
 _SIGNAL_EXECUTION = "signal"
 

@@ -37,7 +37,6 @@ from .files import (
     type_name,
 )
 from .gate_result import (
-    ERROR,
     GateFileIdentity,
     ProtectedInputReport,
     RunDocument,
@@ -48,14 +47,13 @@ from .gate_result import (
 from .policy import CheckDef, Config, GateError, PolicyValidation
 from .policy import UsageError as UsageError
 from .ratchet import BaselineEntry, BaselineMetric, baseline_bytes, load_baseline, tighter_bound
-from .runner import RunLimits, temporary_directory
+from .runner import BLOCKED, EXECUTION_ERROR, RunLimits, temporary_directory
 from .tools import ResolvedTool, Tool, default_lock_path, load_tools
 
 POLICY_NAME = "quality-gate.toml"
 LOCK_NAME = "tools.lock.toml"
 RESULT_SCHEMA = 4
 REVISION_GIT_BUDGET_SECONDS = 60.0
-_BLOCKED = "blocked"
 _GATE_FILES_FIELD: Final = "files"
 _TOOL_PIN_KEYS = ("name", "version", "url", "sha256", "payload_sha256", "binary", "format")
 
@@ -83,7 +81,7 @@ class _ProtectedInput:
 
 
 def _blocked_paths(protected: list[_ProtectedInput]) -> list[str]:
-    return [item.path for item in protected if item.status == _BLOCKED]
+    return [item.path for item in protected if item.status == BLOCKED]
 
 
 def _file_description(sha256: str | None) -> str:
@@ -148,7 +146,7 @@ class Trust:
         if not blocked:
             return []
         return [
-            *(_blocked_detail(item) for item in self.protected if item.status == _BLOCKED),
+            *(_blocked_detail(item) for item in self.protected if item.status == BLOCKED),
             f"check: blocked: protected input changed without "
             f"--allow-protected: {', '.join(blocked)}",
         ]
@@ -177,13 +175,13 @@ class Trust:
         if problems:
             message = "; ".join(problems)
             self._report([f"check: error: {message}"], notices)
-            document["decision"] = ERROR
+            document["decision"] = EXECUTION_ERROR
             document["error"] = message
             return 2, document
         blocked = self.blocked_notices()
         if blocked:
             self._report(blocked, notices)
-            document["decision"] = _BLOCKED
+            document["decision"] = BLOCKED
             return 1, document
         return code, document
 
@@ -464,7 +462,7 @@ def _declared_status(item: _Input, allowed: set[str]) -> str:
         return "unchanged"
     if item.path in allowed:
         return "authorized"
-    return _BLOCKED
+    return BLOCKED
 
 
 def _safe_join(root: Path, relative: str) -> Path | None:
@@ -511,7 +509,7 @@ def _policy_config(
         if config.policy_sha256 != item.candidate_sha256:
             raise UsageError(f"{item.path}: protected input changed during preparation")
         return config, "authorized"
-    return rev_config, _BLOCKED
+    return rev_config, BLOCKED
 
 
 def _entries_from_bytes(
@@ -619,7 +617,7 @@ def _baseline_status(
         return "unchanged"
     if tightened and not ignored and not invalid:
         return "tightened"
-    return _BLOCKED
+    return BLOCKED
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -723,7 +721,7 @@ def _apply_baselines(
         if relative not in rev_names or relative in authorization.allowed:
             status = _declared_status(item, authorization.allowed)
             entries = (
-                [] if status == _BLOCKED else _required_candidate_entries(temporary, raw, relative, check)
+                [] if status == BLOCKED else _required_candidate_entries(temporary, raw, relative, check)
             )
             statuses[relative] = status
         else:

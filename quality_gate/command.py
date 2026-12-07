@@ -11,7 +11,6 @@ from . import output_patterns, policy, ratchet
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
 from .files import format_class_names
 from .gate_result import (
-    ERROR,
     FAIL,
     NAME_FIELD,
     CheckResult,
@@ -41,6 +40,7 @@ from .policy import (
 )
 from .runner import (
     COMPLETED,
+    EXECUTION_ERROR,
     Diagnostics,
     RunLimits,
     RunResult,
@@ -218,8 +218,8 @@ def _expanded_or_failure(
             start,
             prefix,
             str(error),
-            outcome=ERROR,
-            execution=ERROR,
+            outcome=EXECUTION_ERROR,
+            execution=EXECUTION_ERROR,
             diagnostics=Diagnostics(error=str(error)),
         )
     if unsupported is not None:
@@ -230,7 +230,7 @@ def _expanded_or_failure(
             prefix,
             unsupported,
             outcome="unsupported",
-            execution=ERROR,
+            execution=EXECUTION_ERROR,
             diagnostics=Diagnostics(error=unsupported),
         )
     return expanded, None
@@ -263,7 +263,7 @@ def _termination_failure(
             start,
             prefix,
             result.error or "cannot run command",
-            outcome=ERROR,
+            outcome=EXECUTION_ERROR,
             execution=outcome.name,
             diagnostics=diagnostics,
         )
@@ -325,8 +325,8 @@ def _pattern_failure(
         status.start,
         status.prefix,
         "output matching failed",
-        outcome=ERROR,
-        execution=ERROR,
+        outcome=EXECUTION_ERROR,
+        execution=EXECUTION_ERROR,
         diagnostics=diagnostics,
     )
 

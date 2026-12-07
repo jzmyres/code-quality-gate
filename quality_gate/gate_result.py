@@ -27,7 +27,7 @@ from typing import (
     runtime_checkable,
 )
 
-from . import guidance
+from . import guidance, runner
 from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
@@ -49,7 +49,7 @@ from .map_derived import (
     PlanCheck, PlanLayer, PlanReason, RankedMapRow, derive_map,
     finding_counts, located_row, locations_by, node_finding_counts,
 )
-from .map_rows import build_map_rows
+from .map_rows import board_column_definitions, build_map_rows
 from .policy import (
     HYGIENE,
     INVENTORY,
@@ -97,8 +97,6 @@ from .runner import (
 PASS = "pass"
 FAIL = "fail"
 NOT_APPLICABLE = "not_applicable"
-REJECTED = "rejected"
-ERROR = "error"
 SCHEMA_FIELD = TOP_LEVEL_KEYS[0]
 CHECKS_FIELD = TOP_LEVEL_KEYS[7]
 _GUIDANCE_FIELD = "guidance"
@@ -887,7 +885,9 @@ def finish_ratchet(
         record.findings, record.entries, check, prefix, record.domain
     )
     if ratchet is None:
-        return ratchet_result(check, start, failure or ERROR, evidence=RatchetEvidence(reason=failure))
+        return ratchet_result(
+            check, start, failure or runner.EXECUTION_ERROR, evidence=RatchetEvidence(reason=failure),
+        )
     result = ratchet_result(
         check,
         start,
@@ -939,8 +939,10 @@ def ratchet_error(
     return ratchet_result(
         check,
         start,
-        ERROR,
-        evidence=RatchetEvidence(execution=ERROR, diagnostics=Diagnostics(error=message), reason=message),
+        runner.EXECUTION_ERROR,
+        evidence=RatchetEvidence(
+            execution=runner.EXECUTION_ERROR, diagnostics=Diagnostics(error=message), reason=message,
+        ),
     )
 
 
@@ -1357,7 +1359,7 @@ def decision(
     """Derive the publication decision from available check outcomes and required obligations."""
     results = list(results)
     if not _run_passes(results, [] if unevaluated is not None else obligations):
-        return REJECTED
+        return runner.REJECTED
     if unevaluated is not None:
         return unevaluated
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
@@ -1584,8 +1586,8 @@ def error_document(
         policy_sha256=loaded_digest if loaded_digest is not None else (
             _policy_sha256(policy) if policy is not None else None
         ),
-        decision=ERROR,
-        state=ERROR,
+        decision=runner.EXECUTION_ERROR,
+        state=runner.EXECUTION_ERROR,
         checks=[],
         obligations=[],
         history=HistoryUnavailable(status="not measured", reason=message),
@@ -1720,7 +1722,7 @@ def _map_validate_check(row: JsonObject) -> None:
         field="checks.execution",
     )
     _require(
-        condition=row["outcome"] in (PASS, FAIL, NOT_APPLICABLE, "unsupported", ERROR),
+        condition=row["outcome"] in (PASS, FAIL, NOT_APPLICABLE, "unsupported", runner.EXECUTION_ERROR),
         field="checks.outcome",
     )
     _map_list(row.get("findings"), dict, "checks.findings")
@@ -1777,7 +1779,7 @@ def _map_validate(
     checks = [_with_map_adapter(row, adapters) for row in rows if _map_check_shape(row)]
     identifiers = {row["id"] for row in checks}
     _require(condition=len(identifiers) == len(checks), field="unique check IDs")
-    if document["decision"] != ERROR:
+    if document["decision"] != runner.EXECUTION_ERROR:
         builtins = {INVENTORY} if survey else {INVENTORY, HYGIENE}
         _require(condition=builtins <= identifiers, field="built-in checks")
     return checks
@@ -1968,7 +1970,7 @@ def _rankable_finding[Value](finding: Mapping[str, Value], kind: str, direction:
     if not isinstance(finding.get(SUBJECT_FIELD), str) or type(finding.get("value")) not in (int, float):
         return False
     if kind == _BLOCKING:
-        return ERROR not in finding
+        return runner.EXECUTION_ERROR not in finding
     return kind == _BASELINED and _rankable_baseline(finding, direction)
 
 
@@ -2852,8 +2854,8 @@ def _change_check_bases(source: _MapInput) -> dict[str, str]:
 
 def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]) -> None:
     """Refuse a run document whose decision or state is not a known verdict."""
-    verdicts = {*success_decisions, ERROR, REJECTED}
-    if _map_text(document, "decision") not in {*verdicts, "blocked"}:
+    verdicts = {*success_decisions, runner.EXECUTION_ERROR, runner.REJECTED}
+    if _map_text(document, "decision") not in {*verdicts, runner.BLOCKED}:
         raise ValueError("invalid decision")
     state = document.get("state")
     _require(condition=isinstance(state, str) and state in verdicts, field="state")
@@ -2874,7 +2876,8 @@ def _project_map(
     reports = _map_check_reports(checks, layers)
     plan = _map_plan(parsed, findings)
     snapshot: _Record = {
-        SCHEMA_FIELD: "repo-map/2",
+        SCHEMA_FIELD: "repo-map/3",
+        "board_columns": board_column_definitions(),
         "survey": survey_definitions is not None,
         **parsed.run,
         "classes": _map_class_overlay(parsed),

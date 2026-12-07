@@ -390,7 +390,7 @@ def _problem_count(counts: dict[str, int]) -> _Metric:
     return _measured(sum(counts[kind] for kind in _PROBLEM_KINDS))
 
 
-_NEAR_FRACTION = 0.8
+NEAR_FRACTION = 0.8
 
 
 def _finding_direction(finding: JsonObject) -> str:
@@ -413,9 +413,9 @@ def _headroom_band(finding: JsonObject) -> str | None:
     if value == threshold:
         return "at"
     if direction == "min":
-        near = threshold < value <= threshold / _NEAR_FRACTION
+        near = threshold < value <= threshold / NEAR_FRACTION
     else:
-        near = _NEAR_FRACTION * threshold <= value < threshold
+        near = NEAR_FRACTION * threshold <= value < threshold
     return "near" if near else None
 
 

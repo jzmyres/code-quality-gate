@@ -1599,7 +1599,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 
 | Field | Contents |
 | --- | --- |
-| `schema` | The string `repo-map/2`. |
+| `schema` | The string `repo-map/3`. |
 | `survey` | Boolean. True for `survey --map` and false for `check --map`. |
 | `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
 | `repository` | The consumer root's directory basename from the run document, or null when absent in the result. |
@@ -1630,6 +1630,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code-class obligations and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
+| `board_columns` | Ordered descriptions of the board's 12 columns. Each entry has a `key` matching a module board cell, a display `label`, and a plain-language `meaning` also shown in the Status glossary. |
 | `rows` | The five ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
 | `row_layouts` | Layout names mapped to the ordered arrays of column roles used by `rows`. |
 
@@ -1827,10 +1828,14 @@ includes the recorded history coupling measurements.
 
 | Section | Rows and snapshot fields |
 | --- | --- |
-| 1 Status | `Repository`, `Checks`, `Debt`, and `Pass` are row names. Each group has its own `value` column. Repository gives the repository name, decision, `tree <state>`, `<scope> scope`, `dirty` or `clean`, and the first 12 characters of `revision`. Missing values display `not measured`. A survey shows `survey (no project policy)` as its decision. |
-| | Checks gives one group per `LAYER_ORDER` layer in the form `<layer> <passed>/<n>`. It appends `, <k> not measured` when any layer member has a state other than `pass` or `fail`. An empty check list displays `no check`. An absent check list displays `not measured`. |
-| | If any check is unmeasured, `Not measured` follows Checks using the `nv` layout. Its single value is `<k> of <n> checks, most often: <reason>`. The reason is the first line of the most frequent reason, with ties broken by check order. |
-| | Debt gives each layer's `blocking` plus `baselined` count from `finding_totals`. The layer letters `E`, `A`, `I`, `S`, and `D` stand for elimination, architecture, interface, shape, and detail, in gate order. The next groups are `at`, `near`, and `untested` totals over `modules[].headroom`. `at` and `near` require a count from every module. `untested` sums the modules that measure it. Each count is unmeasured when any contributing check has a state other than `pass` or `fail`. Unmeasured counts and layers with no checks display `–`. Pass has one value, `a pass means no measured violation`. |
+| 1 Status | `Repository` gives the repository name, `revision <first 12 characters>`, `clean` or `uncommitted changes`, and `whole repository` or `changed files only`. Missing values display `not measured`. Each summary group has its own `value` column. |
+| | `Result` gives `failed` for `rejected`, `blocked`, and `error`, `not measured` when there is no decision, and `passed` for every other decision. For decisions other than `accepted`, the second group names the decision with underscores replaced by spaces. A failed result then gives `<f> of <n> checks failed`. An `accepted` result gives `all <n> checks passed` in its second group. The row appends `<k> not measured` when applicable. A survey gives `survey only (no project policy)`. |
+| | `Next` gives `fix <layer> first` for `plan.active_layer`, followed by up to three of its `top_items` across checks in descending churn × current value order, breaking ties by check and subject. Each item displays `<check> at <location>` and uses its subject when no location is available. With no active layer the value is `nothing measured to fix`. |
+| | If any check is unmeasured, `Not measured` follows Next using the `nv` layout. Its single value is `<k> of <n> checks, most often: <reason>`. The reason is the first line of the most frequent reason, with ties broken by check order. |
+| | `Checks by layer` gives one group per `LAYER_ORDER` layer as `<layer> <passed> of <n> passed`. A layer that lists zero checks displays `<layer> no checks`. A missing layer or missing check list displays `<layer> not measured`. It appends `, <k> not measured` when any layer member has a state other than `pass` or `fail`. |
+| | `Problems by layer` gives `<layer> <count>` in the same order. The count adds the layer's `blocking` and `baselined` counts from `finding_totals`. A layer with no checks or an unmeasured count displays `–`. |
+| | `Limits` gives `<a> at a limit`, `<n> near a limit`, and `<u> untested functions` from `modules[].headroom`. The first two totals require a count from every module and every contributing check to have a state of `pass` or `fail`. The untested total sums modules that measure it. Unmeasured counts display `–`. |
+| | `Meaning` reads `a pass means no measured violation; it does not prove the design is good`. The final row, `How to read this map`, folds by default. It explains what checks look for in each layer and why higher layers come first. It then explains each board column in `board_columns` order (`Lines`, `API`, `Uses`, `By`, `E`, `A`, `I`, `S`, `D`, `At`, `Near`, `Unt`) and the `–` marker. |
 | 2 Modules | One ranked row per assigned module. The name and file count are followed by `size.lines`, `API` as `public_definitions.count` over the module's function rows, `uses` and `used by` counts, one count of `blocking` plus `baselined` findings per layer, and `at`, `near`, and `untested` from `headroom`. The seven metric values from `metrics` follow. The fallback bucket appears after the ranked rows under `Not in a module (N files, L lines)`, with the same type of subtree as an assigned module. |
 | | Board order compares, most significant first: the layer counts in gate order, more first; the API share, public over function rows, higher first; uses plus used-by modules, more first; lines, more first; `at`, `untested`, then `near`, more first; then name ascending. Unmeasured values rank as 0. A layer with an empty `checks` list has a null `value` and displays `no check`. Missing values from sources other than check states display `not measured`. |
 | | Module bodies show `uses`, `used_by`, the tree, and `findings`. File bodies show `imports`, `imported_by`, `changes_with`, functions, the class's checks from `classes.items` and `check_states`, and `findings`. Function bodies show their `findings`. Node evidence shows saved structural and measurement fields, and Details shows remaining module and file fields. |
@@ -1859,7 +1864,7 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
   schema number.
 * Worklist result: `schema = 1`.
 * Debt result: `schema = 1`.
-* Repository map: `schema = "repo-map/2"`.
+* Repository map: `schema = "repo-map/3"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
   `jscpd-clone-occurrences/1`, `python-lines/1`, `python-lines-branches/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,

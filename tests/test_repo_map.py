@@ -32,7 +32,7 @@ from support import (
 
 __all__ = ()
 
-MAP_STRUCTURE = ("repo-map/2", "7293a06222ef3eb8f620d0d25c4f43b00b56ce69aaa16227f75b1d6b5a9c0c9f")
+MAP_STRUCTURE = ("repo-map/3", "2a33fde481e0de69c10b1c75cef6748ad93a374fa374e539185bdd5ceb0de848")
 
 MAP_CONFIG = """\
 schema = 2
@@ -160,25 +160,126 @@ def located_span(path: str) -> list[dict[str, object]]:
 
 
 class MapRowTests(TestCase):
+    def test_map_status_reads_as_sentences(self) -> None:
+        snapshot: JsonObject = {
+            "repository": "example", "revision": "123456789abcdef", "dirty": True,
+            "scope": "targeted", "decision": "rejected", "state": "rejected",
+            "check_states": {"dependencies": {"state": "fail"}},
+            "layers": [{"name": name, "checks": ["dependencies"] if name == "architecture" else []}
+                       for name in LAYER_ORDER],
+            "plan": {"active_layer": "architecture", "layers": [{
+                "name": "architecture", "status": "active", "checks": [{
+                    "check": "dependencies", "top_items": [
+                        {"check": "dependencies", "subject": "fourth", "churn_x_value": 2},
+                        {"check": "dependencies", "subject": "first", "location": "pkg/a.py:1",
+                         "churn_x_value": 8},
+                        {"check": "dependencies", "subject": "second", "churn_x_value": 6},
+                        {"check": "dependencies", "subject": "third", "location": "pkg/c.py:3",
+                         "churn_x_value": 4},
+                    ],
+                }],
+            }]},
+        }
+        status, *_ = build_map_rows(snapshot)
+        rows = report_rows(status, "children")
+        columns = [report_strings(row, "columns") for row in rows]
+        self.assertEqual([row[0] for row in columns], [
+            "Repository", "Result", "Next", "Checks by layer", "Problems by layer", "Limits",
+            "Meaning", "How to read this map",
+        ])
+        self.assertEqual(columns[0][1:], [
+            "example", "revision 123456789abc", "uncommitted changes", "changed files only",
+        ])
+        self.assertEqual(columns[1][1:], ["failed", "rejected", "1 of 1 checks failed"])
+        self.assertEqual(columns[2][1:], [
+            "fix architecture first", "dependencies at pkg/a.py:1", "dependencies at second",
+            "dependencies at pkg/c.py:3",
+        ])
+        for row in _walk_rows(rows):
+            for group in report_strings(row, "columns"):
+                self.assertNotIn("tree ", group)
+                self.assertNotIn("scope", group)
+                self.assertNotIn("·", group)
+
+    def test_map_board_columns_are_explained(self) -> None:
+        from quality_gate import map_derived, map_rows
+
+        labels = ["Lines", "API", "Uses", "By", "E", "A", "I", "S", "D", "At", "Near", "Unt"]
+        self.assertEqual(
+            [report_text(column, "label") for column in map_rows.board_column_definitions()], labels,
+        )
+        document = {
+            "schema": 4, "scope": "full", "decision": "error", "state": "error",
+            "revision": None, "policy_sha256": None, "obligations": [], "checks": [],
+        }
+        projection = gate_result.project_repository_map(json.dumps(document), checks.DECISION_MESSAGES,
+                                                        adapters=ADAPTERS)
+        snapshot = gate_result._repository_map_with_rows(projection)
+        columns = report_rows(snapshot, "board_columns")
+        self.assertEqual([column["label"] for column in columns], labels)
+        self.assertEqual([column["key"] for column in columns],
+                         ["lines", "api", "uses", "used_by", *LAYER_ORDER, "at", "near", "untested"])
+        status, *_ = report_rows(snapshot, "rows")
+        *_, glossary = report_rows(status, "children")
+        self.assertEqual(report_strings(glossary, "columns"), ["How to read this map"])
+        self.assertIs(glossary["open"], expr2=False)
+        entries = [report_strings(row, "columns")[0] for row in report_rows(glossary, "children")]
+        self.assertEqual([entry.partition(": ")[0] for entry in entries],
+                         [*LAYER_ORDER, *(column["label"] for column in columns), "–"])
+        for column in columns:
+            meaning = report_text(column, "meaning")
+            self.assertTrue(meaning)
+            self.assertIn(f"{column['label']}: {meaning}", entries)
+        below_maximum = round((1 - map_derived.NEAR_FRACTION) * 100)
+        above_minimum = round((1 / map_derived.NEAR_FRACTION - 1) * 100)
+        self.assertIn(
+            f"Near: Number of measurements below a maximum by at most {below_maximum}% "
+            f"or above a minimum by at most {above_minimum}%.",
+            entries,
+        )
+
+    def test_map_result_uses_the_decision(self) -> None:
+        cases = (
+            ("accepted", ["passed", "all 1 checks passed"]),
+            ("accepted_with_exceptions", ["passed", "accepted with exceptions"]),
+            ("rejected", ["failed", "rejected", "0 of 1 checks failed"]),
+            ("blocked", ["failed", "blocked", "0 of 1 checks failed"]),
+            ("error", ["failed", "error", "0 of 1 checks failed"]),
+        )
+        for decision, groups in cases:
+            with self.subTest(decision=decision):
+                status, *_ = build_map_rows({
+                    "decision": decision, "check_states": {"inventory": {"state": "pass"}},
+                })
+                _, result, *_ = report_rows(status, "children")
+                self.assertEqual(report_strings(result, "columns"), ["Result", *groups])
+
     def test_map_status_lines_are_groups(self) -> None:
-        snapshot: JsonObject = {"repository": "example"}
+        snapshot: JsonObject = {
+            "repository": "example", "scope": "full", "dirty": False,
+            "check_states": {"inventory": {"state": "pass"}},
+        }
         status, *_ = build_map_rows(snapshot)
         layouts = report_object(snapshot, "row_layouts")
-        rows = report_rows(status, "children")
+        *rows, _ = report_rows(status, "children")
         for row in rows:
             columns = report_strings(row, "columns")
             self.assertEqual(report_strings(layouts, report_text(row, "layout")),
                              ["name"] + ["value"] * (len(columns) - 1))
             self.assertGreaterEqual(len(columns), 2)
             self.assertTrue(all("·" not in column for column in columns))
-        repository, checks_row, debt, pass_row = [report_strings(row, "columns") for row in rows]
-        self.assertEqual([repository[0], checks_row[0], debt[0], pass_row[0]],
-                         ["Repository", "Checks", "Debt", "Pass"])
-        self.assertEqual(repository[1], "example")
+        repository, result, next_row, checks_row, problems, limits, meaning = [
+            report_strings(row, "columns") for row in rows
+        ]
+        self.assertEqual(repository[1:], ["example", "not measured", "clean", "whole repository"])
+        self.assertEqual(result, ["Result", "not measured"])
+        self.assertEqual(next_row[1:], ["nothing measured to fix"])
         self.assertEqual([group.split()[0] for group in checks_row[1:]], list(LAYER_ORDER))
-        self.assertEqual([group[0] for group in debt[1:6]], list("EAISD"))
-        self.assertEqual(debt[6:], ["at 0", "near 0", "untested –"])
-        self.assertEqual(pass_row[1:], ["a pass means no measured violation"])
+        self.assertEqual(problems[1:], [f"{name} –" for name in LAYER_ORDER])
+        self.assertEqual(limits[1:], ["0 at a limit", "0 near a limit", "– untested functions"])
+        self.assertEqual(
+            meaning[1:], ["a pass means no measured violation; it does not prove the design is good"],
+        )
 
     def test_map_unassigned_is_a_footer_not_a_ranked_module(self) -> None:
         document = {
@@ -244,6 +345,7 @@ class RepoMapTests(FixtureCase):
 
     def test_map_schema_names_its_structure(self) -> None:
         document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        document.update(decision="rejected", state="rejected")
         tree = self.check_by_id(document, "tree")
         tree.update(outcome="fail", satisfied=False, findings=[{
             "subject": "fixture finding", "blocking": True, "locations": located_span("pkg/loader.py"),
@@ -525,10 +627,10 @@ class RepoMapTests(FixtureCase):
         self.assertEqual([line for line in lines if not line.startswith(" ")], [
             "1 Status", "2 Modules", "3 Design", "4 Checks", "5 Records",
         ])
-        dirty = "dirty" if snapshot["dirty"] else "clean"
+        dirty = "uncommitted changes" if snapshot["dirty"] else "clean"
         revision = report_text(snapshot, "revision")[:12]
-        self.assertIn(f"  Repository  {self.repo.name}  {snapshot['decision']}  tree {snapshot['state']}  "
-                      f"{snapshot['scope']} scope  {dirty}  {revision}", lines)
+        extent = "whole repository" if snapshot["scope"] == "full" else "changed files only"
+        self.assertIn(f"  Repository  {self.repo.name}  revision {revision}  {dirty}  {extent}", lines)
         checks_lines = self.outline_lines(path, "--section", "4")
         for group in report_rows(snapshot, "check_groups"):
             heading = "Not layered"
@@ -643,8 +745,7 @@ class RepoMapTests(FixtureCase):
         _, repository, *_ = self.outline_lines(path, "--section", "1")
         groups = repository.removeprefix("  ").split("  ")
         self.assertEqual(groups[0], "Repository")
-        self.assertEqual(groups[3], "tree not measured")
-        self.assertEqual(groups[-1], "not measured")
+        self.assertEqual(groups[2], "not measured")
         checks_lines = self.outline_lines(path, "--section", "4")
         self.assertTrue(any(line.startswith("    not measured  ") for line in checks_lines))
         self.assertIn("  Order: not measured", checks_lines)
@@ -712,6 +813,16 @@ class RepoMapTests(FixtureCase):
         states = report_object(snapshot, "check_states")
         states["arch"] = {"state": "pass"}
         states["crap"] = {"state": "fail"}
+        snapshot["decision"] = "rejected"
+        snapshot["active_layer"] = "detail"
+        snapshot["plan"] = {
+            "active_layer": "detail",
+            "layers": [{"name": "detail", "status": "active", "checks": [{
+                "check": "crap", "top_items": [{
+                    "check": "crap", "subject": "crap 0", "location": "pkg/a:literal.py:1",
+                }],
+            }]}],
+        }
         gate_result.write_repository_map(str(path), snapshot)
         return path, snapshot
 
@@ -782,12 +893,11 @@ def default():
         self.assertIn({"file": "notes.md"},
                       [row.get("node") for row in _walk_rows(report_rows(footer, "children"))])
 
-        _, _, debt, _ = report_rows(status, "children")
-        name, *groups = report_strings(debt, "columns")
-        self.assertEqual(name, "Debt")
-        self.assertIn("E –", groups)
-        label, count = groups[-1].split()
-        self.assertEqual(label, "untested")
+        rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
+        self.assertIn("elimination –", report_strings(rows["Problems by layer"], "columns"))
+        untested = report_strings(rows["Limits"], "columns")[-1]
+        count, label = untested.split(maxsplit=1)
+        self.assertEqual(label, "untested functions")
         self.assertGreaterEqual(int(count), 1)
 
     def test_map_status_names_the_repository(self) -> None:
@@ -810,10 +920,15 @@ run = ["true"]
         _, snapshot = self.outline_snapshot("--only", "tree", "crap", *(check for check, _ in layer_checks))
         status, modules, *_ = report_rows(snapshot, "rows")
         rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
-        debt = report_strings(rows["Debt"], "columns")
-        self.assertEqual(debt[2:8], ["A –", "I –", "S –", "D –", "at –", "near –"])
-        self.assertIn("architecture 0/2, 2 not measured", report_strings(rows["Checks"], "columns"))
-        self.assertEqual(list(rows), ["Repository", "Checks", "Not measured", "Debt", "Pass"])
+        problems = report_strings(rows["Problems by layer"], "columns")
+        self.assertEqual(problems[1:], [f"{name} –" for name in LAYER_ORDER])
+        self.assertEqual(report_strings(rows["Limits"], "columns")[1:3], ["– at a limit", "– near a limit"])
+        self.assertIn("architecture 0 of 2 passed, 2 not measured",
+                      report_strings(rows["Checks by layer"], "columns"))
+        self.assertEqual(list(rows), ["Repository", "Result", "Next", "Not measured", "Checks by layer",
+                                      "Problems by layer", "Limits", "Meaning", "How to read this map"])
+        self.assertEqual(report_strings(rows["Result"], "columns"),
+                         ["Result", "failed", "rejected", "1 of 8 checks failed", "6 not measured"])
         self.assertEqual(rows["Not measured"]["layout"], "nv")
         _, summary = report_strings(rows["Not measured"], "columns")
         self.assertEqual(summary, "6 of 8 checks, most often: skipped because inventory failed")
@@ -840,9 +955,9 @@ run = ["true"]
 
     def test_map_layer_without_checks_is_no_check(self) -> None:
         path, _ = self.layered_outline()
-        _, _, checks_line, debt, _ = self.outline_lines(path, "--section", "1")
-        self.assertTrue(debt.startswith("  Debt  E –  "), debt)
-        self.assertIn("elimination no check", checks_line)
+        _, _, _, _, checks_line, problems, *_ = self.outline_lines(path, "--section", "1")
+        self.assertTrue(problems.startswith("  Problems by layer  elimination –  "), problems)
+        self.assertIn("elimination no checks", checks_line)
         snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
         module, *_ = report_rows(report_rows(snapshot, "rows")[1], "children")
         cell = report_object(module, "cells", "elimination")
@@ -868,20 +983,24 @@ run = ["true"]
             self.assertIn("public", report_object(cells, "api"))
             self.assertIn("functions", report_object(cells, "api"))
 
-    def test_map_status_names_repository_and_debt_by_layer(self) -> None:
+    def test_map_status_names_repository_and_problems_by_layer(self) -> None:
         path, snapshot = self.layered_outline()
         lines = self.outline_lines(path)
         self.assertIn("1 Status", lines)
         status = lines[lines.index("1 Status") + 1:lines.index("2 Modules")]
         revision = report_text(snapshot, "revision")[:12]
-        dirty = "dirty" if snapshot["dirty"] else "clean"
-        self.assertEqual(status, [
-            f"  Repository  {self.repo.name}  {snapshot['decision']}  tree {snapshot['state']}  "
-            f"{snapshot['scope']} scope  {dirty}  {revision}",
-            "  Checks  elimination no check  architecture 1/1  interface no check"
-            "  shape no check  detail 0/1",
-            "  Debt  E –  A 1  I –  S –  D 10  at 10  near 0  untested 0",
-            "  Pass  a pass means no measured violation",
+        dirty = "uncommitted changes" if snapshot["dirty"] else "clean"
+        self.assertEqual(status[0], f"  Repository  {self.repo.name}  revision {revision}  "
+                         f"{dirty}  changed files only")
+        self.assertTrue(status[1].startswith("  Result  failed  rejected  1 of "), status[1])
+        self.assertEqual(status[2:], [
+            "  Next  fix detail first  crap at pkg/a:literal.py:1",
+            "  Checks by layer  elimination no checks  architecture 1 of 1 passed  interface no checks"
+            "  shape no checks  detail 0 of 1 passed",
+            "  Problems by layer  elimination –  architecture 1  interface –  shape –  detail 10",
+            "  Limits  10 at a limit  0 near a limit  0 untested functions",
+            "  Meaning  a pass means no measured violation; it does not prove the design is good",
+            "  How to read this map",
         ])
         with self.subTest(layers="absent"):
             del snapshot["layers"]
@@ -889,8 +1008,9 @@ run = ["true"]
             lines = self.outline_lines(path)
             status = lines[lines.index("1 Status") + 1:lines.index("2 Modules")]
             missing_checks = "  ".join(f"{name} not measured" for name in LAYER_ORDER)
-            self.assertEqual(status[1], f"  Checks  {missing_checks}")
-            self.assertTrue(status[2].startswith("  Debt  E –  A –  I –  S –  D –  "), status[2])
+            missing_problems = "  ".join(f"{name} –" for name in LAYER_ORDER)
+            self.assertEqual(status[3], f"  Checks by layer  {missing_checks}")
+            self.assertEqual(status[4], f"  Problems by layer  {missing_problems}")
 
     def test_layer_check_texts_count_passes_and_mark_layers_without_checks(self) -> None:
         from quality_gate.map_rows import _Data, _layer_check_texts
@@ -898,20 +1018,20 @@ run = ["true"]
                        "check_states")
         self.assertEqual(
             _layer_check_texts(states, {"architecture": ["arch", "crap"], "detail": [], "shape": ["lint"]}),
-            ["elimination not measured", "architecture 1/2", "interface not measured", "shape 1/1",
-             "detail no check"],
+            ["elimination not measured", "architecture 1 of 2 passed", "interface not measured",
+             "shape 1 of 1 passed", "detail no checks"],
         )
 
     def test_layer_check_texts_mark_a_layer_with_an_unmeasured_check_not_measured(self) -> None:
         from quality_gate.map_rows import _Data, _layer_check_texts
         self.assertEqual(_layer_check_texts(_Data({}, "check_states"), {"architecture": ["arch"]}),
-                         ["elimination not measured", "architecture 0/1, 1 not measured",
+                         ["elimination not measured", "architecture 0 of 1 passed, 1 not measured",
                           "interface not measured", "shape not measured", "detail not measured"])
         states = _Data({"arch": {"state": "pass"}, "crap": {"reason": "no state recorded"}}, "check_states")
         self.assertEqual(
             _layer_check_texts(states, {"architecture": ["arch", "crap"], "shape": ["arch"]}),
-            ["elimination not measured", "architecture 1/2, 1 not measured", "interface not measured",
-             "shape 1/1", "detail not measured"],
+            ["elimination not measured", "architecture 1 of 2 passed, 1 not measured",
+             "interface not measured", "shape 1 of 1 passed", "detail not measured"],
         )
 
     def test_headroom_texts_total_known_values_and_mark_unmeasured_totals(self) -> None:
@@ -922,9 +1042,9 @@ run = ["true"]
                           unchecked_layers=frozenset(), at=at, near=near, untested=untested, unmeasured={})
 
         self.assertEqual(_headroom_texts([board(1, 2, 3), board(4, 5, None)], {}),
-                         ["at 5", "near 7", "untested 3"])
+                         ["5 at a limit", "7 near a limit", "3 untested functions"])
         self.assertEqual(_headroom_texts([board(1, None, None)], {}),
-                         ["at 1", "near –", "untested –"])
+                         ["1 at a limit", "– near a limit", "– untested functions"])
 
     def _map_saved(self, source: Path) -> dict[str, object]:
         destination = self.base / "snapshot.json"
@@ -1337,7 +1457,7 @@ run = ["true"]
 
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
         document, snapshot = self.snapshot("--full")
-        self.assertEqual(snapshot["schema"], "repo-map/2")
+        self.assertEqual(snapshot["schema"], "repo-map/3")
         self.assertEqual(snapshot["scope"], "full")
         self.assertEqual(snapshot["revision"], document["revision"])
         self.assertEqual(snapshot["policy_sha256"], document["policy_sha256"])

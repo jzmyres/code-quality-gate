@@ -21,7 +21,6 @@ from .adapter_core import (
 from .digest_fields import RecordValue, is_record_value
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, format_class_names, read_regular, source_languages
 from .gate_result import (
-    ERROR,
     NAME_FIELD,
     PATH_FIELD,
     CheckResult,
@@ -50,6 +49,7 @@ from .policy import (
 from .ratchet import Domain, Finding, Location, RatchetResult
 from .runner import (
     COMPLETED,
+    EXECUTION_ERROR,
     Diagnostics,
     RunLimits,
     RunResult,
@@ -761,9 +761,9 @@ def _prepare_clones(
         mark_step("clone source scan")
         _refuse_directives(root, files)
     except UnsupportedError as error:
-        return None, _CloneMeasurement([], Diagnostics(), ERROR, str(error), unsupported=True)
+        return None, _CloneMeasurement([], Diagnostics(), EXECUTION_ERROR, str(error), unsupported=True)
     except GateError as error:
-        return None, _CloneMeasurement([], Diagnostics(), ERROR, str(error), unsupported=False)
+        return None, _CloneMeasurement([], Diagnostics(), EXECUTION_ERROR, str(error), unsupported=False)
     return binary, None
 
 
@@ -802,7 +802,7 @@ def _measure_clones(
             unsupported=True,
         )
     except GateError as error:
-        return _CloneMeasurement([], Diagnostics(), ERROR, str(error), unsupported=False)
+        return _CloneMeasurement([], Diagnostics(), EXECUTION_ERROR, str(error), unsupported=False)
     mark_step("clone findings")
     return _CloneMeasurement(
         _clone_findings(clones, files), diagnostics, execution
@@ -916,7 +916,8 @@ def _finish_clones(
             check,
             start,
             completion=_CloneCompletion(
-                outcome=ERROR, execution=ERROR, diagnostics=measurement.diagnostics, reason=str(error)
+                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR,
+                diagnostics=measurement.diagnostics, reason=str(error),
             ),
         )
     return _clone_ratchet(
@@ -955,7 +956,7 @@ def _clone_ratchet(
             check,
             output.start,
             completion=_CloneCompletion(
-                outcome=failure or ERROR,
+                outcome=failure or EXECUTION_ERROR,
                 execution=COMPLETED,
                 diagnostics=measurement.diagnostics,
                 reason=failure,

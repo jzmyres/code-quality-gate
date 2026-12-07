@@ -8,13 +8,13 @@ from os.path import abspath
 from pathlib import Path
 
 from .env_surface import PythonImports
-from .gate_result import ERROR, LINE_FIELD
+from .gate_result import LINE_FIELD
 from .json_input import field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
 from .python_crap import TYPING_MODULES
 from .python_lang import DIAGNOSTIC_CODE_FIELD
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .runner import COMPLETED, EXECUTION_ERROR, RunLimits, RunResult, mark_step, run
 from .tools import installed_tool
 from .type_check import TypesSpec
 
@@ -129,7 +129,9 @@ def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
     if row.get("severity") == "note":
         return None
     rule = field(row.get(DIAGNOSTIC_CODE_FIELD), str, label)
-    valid = (row.get("severity") == ERROR, filename, type(position) is int, position > 0, message, rule)
+    valid = (
+        row.get("severity") == EXECUTION_ERROR, filename, type(position) is int, position > 0, message, rule,
+    )
     if not all(valid):
         raise ValueError(label)
     return Diagnostic(Path(abspath(root / filename)).relative_to(root).as_posix(), position, rule, message)

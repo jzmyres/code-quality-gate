@@ -35,7 +35,7 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError, select_files
-from .gate_result import ERROR, TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
+from .gate_result import TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -53,7 +53,9 @@ from .policy import (
     GateError as GateError,
 )
 from .run_state import RunState
-from .runner import Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step
+from .runner import (
+    EXECUTION_ERROR, Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step,
+)
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_tool_args, tool_cache_dir
@@ -286,12 +288,12 @@ def _validate_result_document(document: JsonObject, *, only: str | None = None) 
 
 
 def _unittest_outcome(native: str) -> test_results.Outcome:
-    if native == ERROR:
+    if native == EXECUTION_ERROR:
         return test_results.Outcome.ERRORED
     if native in test_shards.FAILED_OUTCOMES:
         return test_results.Outcome.FAILED
     fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
-    if fixture == ERROR:
+    if fixture == EXECUTION_ERROR:
         return test_results.Outcome.NOT_RUN
     if fixture == test_results.Outcome.SKIPPED.value:
         return test_results.Outcome.SKIPPED
@@ -532,7 +534,7 @@ def _tests_summary(
             tests_result(
                 reason,
                 evidence=TestEvidence(
-                    outcome=ERROR, execution=ERROR, diagnostics=diagnostics, report=False
+                    outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=diagnostics, report=False
                 ),
                 source=TimedCheck(check=status.check, spec=spec, start=status.start, prefix=status.prefix),
             ),
@@ -581,7 +583,7 @@ def _tests_setup(
         return tests_result(
             str(error),
             evidence=TestEvidence(
-                outcome="unsupported", execution=ERROR, diagnostics=Diagnostics(error=str(error))
+                outcome="unsupported", execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error))
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
@@ -590,7 +592,7 @@ def _tests_setup(
             str(error),
             configuration_error=True,
             evidence=TestEvidence(
-                outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=str(error))
+                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error))
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
@@ -598,7 +600,9 @@ def _tests_setup(
         message = f"cannot {operation}: {error}"
         return tests_result(
             message,
-            evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=message)),
+            evidence=TestEvidence(
+                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=message),
+            ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     return data_dir, python_prefix
@@ -622,7 +626,8 @@ def _tests_evidence(
             problem,
             configuration_error=True,
             evidence=TestEvidence(
-                outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=problem), report=False
+                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR,
+                diagnostics=Diagnostics(error=problem), report=False,
             ),
             source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
         )
@@ -727,7 +732,9 @@ def _run_suite(
         return tests_result(
             reason,
             configuration_error=True,
-            evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=reason)),
+            evidence=TestEvidence(
+                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
+            ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     shards = result_report == evidence_dir / "data" / "test-results.json"

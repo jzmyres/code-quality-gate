@@ -17,6 +17,7 @@ from .policy import (
     string,
     string_list,
 )
+from .runner import EXECUTION_ERROR
 
 _GUIDANCE_PATH = Path(__file__).with_suffix(".toml")
 _GENERAL = "general"
@@ -149,7 +150,7 @@ def fix_lines(guidance: Guidance, failures: Iterable[_Check]) -> list[str]:
 
 def validate_field(document: JsonObject) -> None:
     """Require valid guidance in results, allowing omission in error documents."""
-    if _FIELD not in document and document.get("decision") == "error":
+    if _FIELD not in document and document.get("decision") == EXECUTION_ERROR:
         return
     path = Path("check result")
     try:

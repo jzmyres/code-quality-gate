@@ -30,7 +30,6 @@ from .files import (
     source_languages as source_languages,
 )
 from .gate_result import (
-    ERROR,
     FAIL,
     LINE_FIELD,
     budget_detail,
@@ -93,7 +92,7 @@ from .policy import (
     optional_string_list,
     string_list,
 )
-from .runner import BUDGET_EXCEEDED, mark_step, remaining_budget
+from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budget
 from .json_input import JsonObject
 from .shell_syntax import GRAPH_SHELL_PARSER
 
@@ -1321,13 +1320,13 @@ def _reader_findings(evidence: DependencyEvidence) -> list[_ContractRow]:
 def _contract_graph_error(
     context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence, stage: str,
 ) -> CheckResult:
-    execution = ERROR
+    execution = EXECUTION_ERROR
     message = str(error)
     if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
         execution = BUDGET_EXCEEDED
         message = budget_detail(f"{stage}: {error}", start, RATCHET_BUDGET_SECONDS)
     result = check_result(
-        context.check, start, ERROR, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
+        context.check, start, EXECUTION_ERROR, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
         measurement=measurement_payload(partial.report()) if partial.reader_refusals else None,
     )
     _record_contracts(result, context.check.id, [

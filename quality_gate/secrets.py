@@ -30,7 +30,6 @@ from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .digest_fields import RecordValue, is_record_value
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
 from .gate_result import (
-    ERROR,
     PATH_FIELD,
     CheckResult,
     check_result,
@@ -57,6 +56,7 @@ from .policy import (
 )
 from .runner import (
     COMPLETED,
+    EXECUTION_ERROR,
     Diagnostics,
     RunLimits,
     RunResult,
@@ -1491,7 +1491,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
         binary = tool_binary("betterleaks").resolve(strict=True)
     except (OSError, UnsupportedError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
-        return check_result(context.check, start, "unsupported", execution=ERROR, reason=str(error))
+        return check_result(context.check, start, "unsupported", execution=EXECUTION_ERROR, reason=str(error))
 
     try:
         with temporary_directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
@@ -1519,7 +1519,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_result(
-            context.check, start, ERROR, execution=ERROR, reason=str(error),
+            context.check, start, EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=str(error),
             diagnostics=Diagnostics(error=str(error)),
         )
 
