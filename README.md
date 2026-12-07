@@ -545,6 +545,9 @@ is a usage error. `--full` excludes `--only` and `--base`. `--only` also exclude
 Pruning uses complete measurements and reports `scope: prune`, including when combined with
 `--full`.
 
+`make preflight DIFF_BASE=<sha>` runs a quick subset of the gate that can fail fast and never passes
+a change by itself.
+
 `check --preflight --diff-base REV` runs inventory and hygiene, then every configured check that
 needs no test suite, in policy order, and reports `scope: preflight`. A check needs a suite when its
 adapter runs one or requires test or suite evidence, or when any check it requires needs one. A

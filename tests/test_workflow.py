@@ -202,7 +202,7 @@ def _tracked_full_entries() -> dict[str, str]:
         if path == "Makefile":
             text = (GATE / path).read_text(encoding="utf-8")
             for name, recipe in _make_recipes(text).items():
-                if _GATE_CHECK.search(recipe):
+                if name != "preflight" and _GATE_CHECK.search(recipe):
                     entries[f"{path}:{name}"] = recipe
         elif path.endswith((".yml", ".yaml")):
             for job in report_object(load_workflow(GATE / path), "jobs").values():
@@ -236,7 +236,10 @@ class FullVerificationEntryTests(FixtureCase):
         gate.chmod(0o700)
         self.add_file("Makefile", (GATE / "Makefile").read_bytes())
         if entry.startswith("Makefile:"):
-            command = ["make", "--no-print-directory", "check", f"PYTHON={gate}", *make_args]
+            target = entry.removeprefix("Makefile:")
+            command = [
+                "make", "-C", str(self.repo), "--no-print-directory", target, f"PYTHON={gate}", *make_args,
+            ]
         else:
             wrapper = (
                 'runuser() { test "$1" = -u && test "$3" = -- || return 91; '
@@ -270,6 +273,11 @@ class FullVerificationEntryTests(FixtureCase):
         self.assertEqual(explicit["argv"], [*argv, "--diff-base", "HEAD^{commit}", *map_args])
         self.assertFalse(default["diff_base_exported"])
         self.assertFalse(explicit["diff_base_exported"])
+
+    def test_make_preflight_passes_the_diff_base(self) -> None:
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        [invocation] = self._capture_invocation("Makefile:preflight", "", f"DIFF_BASE={sha}")
+        self.assertEqual(invocation["argv"], ["-I", "qg.py", "check", "--preflight", "--diff-base", sha])
 
     def test_push_invokes_candidate_check_with_the_judged_base(self) -> None:
         workflow_steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
