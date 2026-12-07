@@ -79,6 +79,13 @@ class RatchetTests(unittest.TestCase):
         self.assertIn("threshold 0", errors)
         self.assertIn("file:1", errors)
 
+    def test_an_excess_below_the_display_step_is_printed_exactly(self) -> None:
+        _result, _out, errors = self.decide(
+            [("example.py:f", 6.0004)], [],
+            criteria=_RatchetFixtureCriteria(threshold=6, adapter=adapters.ADAPTERS["crap"]),
+        )
+        self.assertIn("value 6.0004 exceeds threshold 6.0", errors)
+
     def test_renamed_clone_descriptor_preserves_failure_wording(self) -> None:
         original = adapters.ADAPTERS["clones"]
         renamed = dataclasses.replace(original, name="repeated-code")

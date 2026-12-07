@@ -822,10 +822,11 @@ def _metric_detail(
         return _min_detail(
             finding, entry, expired=expired, threshold=severity.threshold, descriptor=descriptor
         )
-    detail = (
-        f"value {_display_number(finding.value, descriptor)} exceeds "
-        f"threshold {_display_number(severity.threshold, descriptor)}"
-    )
+    value = _display_number(finding.value, descriptor)
+    threshold = _display_number(severity.threshold, descriptor)
+    if value == threshold:
+        value = repr(float(finding.value))
+    detail = f"value {value} exceeds threshold {threshold}"
     if entry is not None and not expired:
         detail += (
             " and baseline bound "

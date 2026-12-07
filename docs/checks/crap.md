@@ -31,9 +31,9 @@ Coverage is points hit divided by measurable points. When the measurement also c
 (branch exits in the span) and `covered_branches` (exits taken), coverage is the smaller of that
 fraction and `covered_branches / branches`; a span without branches uses the statement fraction. CRAP is
 `CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
-reason. Findings go through the generic
-ratchet with the identity as `subject` and the unrounded CRAP as `value`; the human report rounds to one
-decimal, comparisons do not. An untested CC-3 function has value `3^2 * 1^3 + 3 = 12`.
+reason. Findings go through the generic ratchet with the identity as `subject` and the unrounded
+CRAP as `value` for comparisons. The human report rounds to one decimal, except that a value that
+rounds to its threshold is printed exactly. An untested CC-3 function has value `3^2 * 1^3 + 3 = 12`.
 
 ## Python
 
