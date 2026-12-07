@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import is_dataclass, replace
+from dataclasses import fields, is_dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -435,6 +435,19 @@ def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.
     """Compare the named commits using the registered source readers and report where edits land."""
     return change_cost.measure(root, base, head, driver_for=_source_driver)
 
+
+_PROFILE_DRIVER_FIELDS = tuple(field.name for field in fields(languages.Language))
+
+
+def _validate_profile_driver(label: str, driver: str) -> None:
+    if driver not in _PROFILE_DRIVER_FIELDS:
+        raise ValueError(
+            f"{label}: unknown profile_rule.driver {driver!r}, "
+            f"expected one of {', '.join(_PROFILE_DRIVER_FIELDS)}",
+        )
+
+
+adapter_core.PROFILE_DRIVER_VALIDATOR = _validate_profile_driver
 
 for _descriptor in (
     command.ADAPTER,

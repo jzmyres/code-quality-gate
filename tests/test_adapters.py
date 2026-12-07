@@ -1022,6 +1022,19 @@ class AdapterRegistrationTests(unittest.TestCase):
         with mock.patch.dict(adapters.ADAPTERS):
             self.assert_rejected(descriptor, "profile_rule")
 
+    def test_a_rule_driver_must_be_a_language_field(self) -> None:
+        descriptor = dataclasses.replace(
+            STUB,
+            name="unknown-driver-fixture",
+            profile_rule=dataclasses.replace(
+                STUB_PROFILE_RULE, driver="no_such_field", repository_wide=False,
+            ),
+        )
+        with mock.patch.dict(adapters.ADAPTERS):
+            with self.assertRaisesRegex(ValueError, r"unknown-driver-fixture.*no_such_field.*comments"):
+                adapters._register_adapter(descriptor)
+            self.assertNotIn(descriptor.name, adapters.ADAPTERS)
+
     def test_invalid_metadata_is_rejected(self) -> None:
         descriptor = dataclasses.replace(STUB, name="unregistered-fixture")
         cases = [

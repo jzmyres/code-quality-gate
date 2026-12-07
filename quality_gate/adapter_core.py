@@ -216,6 +216,7 @@ def spec_budget(spec: AdapterSpec) -> int:
 
 OCCURRENCE_FAILURE_WORDING = "occurrences"
 ADAPTERS: dict[str, AdapterDescriptor] = {}
+PROFILE_DRIVER_VALIDATOR: Callable[[str, str], None] | None = None
 
 
 def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
@@ -225,6 +226,10 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     if name in ADAPTERS:
         raise ValueError(f"{label}: duplicate name")
     _validate_descriptor(descriptor, label)
+    if (driver := descriptor.profile_rule.driver) is not None:
+        if PROFILE_DRIVER_VALIDATOR is None:
+            raise ValueError(f"{label}: no language fields configured for profile_rule.driver {driver!r}")
+        PROFILE_DRIVER_VALIDATOR(label, driver)
     ADAPTERS[name] = descriptor
     return descriptor
 
