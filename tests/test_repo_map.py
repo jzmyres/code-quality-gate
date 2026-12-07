@@ -706,6 +706,64 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(names[-2:], ["tests", "pkg"])
         self.assertNotIn("unassigned", names)
 
+    def test_map_of_a_poor_repository_leads_with_design_debt(self) -> None:
+        self.write_config(MAP_CONFIG.replace("[checks.tree]", "[checks.module-graph]") + """
+[modules.application]
+files = ["pkg/application.py", "tests/test_sample.py"]
+entry_points = ["pkg/application.py"]
+allowed_dependencies = []
+
+[modules.library]
+files = ["pkg/loader.py"]
+entry_points = ["pkg/loader.py"]
+allowed_dependencies = []
+
+[modules.api]
+files = ["pkg/a:literal.py"]
+entry_points = ["pkg/a:literal.py"]
+allowed_dependencies = []
+""")
+        self.add_file("pkg/application.py", "import pkg.loader\n")
+        self.add_file("pkg/loader.py", "import pkg.application\n")
+        self.add_file("pkg/a:literal.py", """\
+def choose(value):
+    if value > 0:
+        return 1
+    return 0
+
+
+def default():
+    return 0
+""")
+        self.add_file("notes.md", "# Fixture notes\n")
+        self.commit_all()
+
+        destination = self.base / "poor-map.json"
+        result = self.run_qg("check", "--full", "--map", str(destination), env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        snapshot = report_object(json.loads(destination.read_text(encoding="utf-8")))
+        status, modules, *_ = report_rows(snapshot, "rows")
+
+        first, second, api, footer = report_rows(modules, "children")
+        self.assertCountEqual([row["node"] for row in (first, second)],
+                              [{"module": "application"}, {"module": "library"}])
+        for row in (first, second):
+            self.assertGreater(report_field(row, int, "cells", "architecture", "value"), 0)
+        self.assertEqual(api["node"], {"module": "api"})
+        self.assertEqual(report_value(api, "cells", "architecture", "value"), 0)
+        self.assertEqual(report_value(api, "cells", "detail", "value"), 1)
+        self.assertTrue(report_text(footer, "label").startswith("Not in a module ("))
+        self.assertIn({"file": "notes.md"},
+                      [row.get("node") for row in _walk_rows(report_rows(footer, "children"))])
+
+        _, _, debt, _ = report_rows(status, "children")
+        name, *groups = report_strings(debt, "columns")
+        self.assertEqual(name, "Debt")
+        self.assertIn("E –", groups)
+        label, count = groups[-1].split()
+        self.assertEqual(label, "untested")
+        self.assertGreaterEqual(int(count), 1)
+
     def test_map_status_names_the_repository(self) -> None:
         path, snapshot = self.outline_snapshot("--only", "tree")
         _, repository, *_ = self.outline_lines(path, "--section", "1")
