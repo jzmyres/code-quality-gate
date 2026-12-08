@@ -32,6 +32,7 @@ class PathScopeTests(FixtureCase):
         self.write_config(_add_check_to_class(BASE_CONFIG, "doc", CHECK) + """
 [classes.test-data]
 code = false
+test = true
 description = "Paths used to exercise the check"
 checks = ["path-scope"]
 
@@ -44,7 +45,6 @@ reason = "test fixtures"
 adapter = "path_scope"
 tier = 1
 enforcement = "enforced"
-test_classes = ["test-data"]
 """)
 
     def assert_paths(self, expected: list[tuple[str, int, str]], *args: str) -> list[dict[str, object]]:
@@ -100,7 +100,7 @@ test_classes = ["test-data"]
         self.commit_all()
         self.assert_paths([])
 
-    def test_test_class_allows_home_and_escaping_paths(self) -> None:
+    def test_test_flagged_class_allows_home_paths(self) -> None:
         self.add_file(TEST_DATA, "remote = /home/alice\nescape = ../../settings\n")
         self.commit_all()
         self.assert_paths([])
@@ -118,7 +118,7 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
         self.assert_paths([])
 
     def test_measurement_errors_mark_configuration_errors_by_kind(self) -> None:
-        check = fixture_check(CHECK, "path_scope", path_scope._PathScopeSpec(frozenset()))
+        check = fixture_check(CHECK, "path_scope", None)
         context = fixture_context(check=check)
         cases = (
             (ConfigError("bad policy field"), True),

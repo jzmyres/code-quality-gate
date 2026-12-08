@@ -45,9 +45,9 @@ from .policy import (
     optional_string_list,
     parse_rules,
     read_policy,
-    string_list,
     suite_language,
     test_check_dependencies,
+    test_class_names,
 )
 from .policy import GateError as GateError
 from .runner import mark_step, temporary_directory
@@ -55,7 +55,6 @@ from .run_state import Failure, FailureKind
 from .test_results import Outcome, SuiteDriver, SuiteEvidence
 
 
-_TEST_CLASSES_EXPECTED = "a non-empty list of declared class names"
 _TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 _BLOCKING_LABELS = {("altered",): "altered", ("new",): "new", ("altered", "new"): "new and altered"}
 _PASSED_ON_BASE: Final = "passed_on_base"
@@ -76,15 +75,7 @@ _FINDING_TEXT = {
 
 @dataclass(frozen=True)
 class _FailsFirstSpec:
-    test_classes: frozenset[str]
     preserving_subjects: tuple[str, ...]
-
-    def require_classes(self, config: Config, check_id: str) -> None:
-        if unknown := self.test_classes.difference(config.classes):
-            raise config_error(
-                config.path, f"checks.{check_id}.test_classes",
-                _TEST_CLASSES_EXPECTED, f"unknown classes {sorted(unknown)!r}",
-            )
 
 
 @dataclass(frozen=True)
@@ -238,13 +229,12 @@ def _deleted_tests(
 
 
 def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
-    spec = context.check.spec
-    assert isinstance(spec, _FailsFirstSpec)
+    test_classes = test_class_names(context.config)
     historic_rules = parse_rules(_base_policy(policy_path), policy_path)
-    for path in _deleted_tests(context, base, historic_rules, spec.test_classes):
+    for path in _deleted_tests(context, base, historic_rules, test_classes):
         _test_destination(base, path).unlink()
     for path, name in sorted(context.classes.items()):
-        if name in spec.test_classes:
+        if name in test_classes:
             _install_test_file(context.root, base, path)
 
 
@@ -759,13 +749,14 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             operation = "fails-first changed files"
             paths = changed_paths(context.root, sha, operation)
             paths.update(untracked_files(context.root, operation))
-            evidence.test_only = _test_only_change(context, paths, spec.test_classes, historic_rules)
+            test_classes = test_class_names(context.config)
+            evidence.test_only = _test_only_change(context, paths, test_classes, historic_rules)
             historic = _discover_base(base, raw, suites)
             evidence.errors.extend(historic.errors)
             groups = _discover_changed(context.root, suites.values(), historic, evidence).groups
             if evidence.requires_replay():
                 if evidence.preserving:
-                    tests = _classified_test_paths(context, paths, historic_rules, spec.test_classes)
+                    tests = _classified_test_paths(context, paths, historic_rules, test_classes)
                     sources = paths - tests
                     groups = _with_definitions(context.root, base, groups, sources)
                 _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
@@ -821,9 +812,11 @@ def _run(
 ) -> CheckResult:
     """Compare changed tests with their executions on a disposable checkout of the judged base."""
     start = time.monotonic()
-    spec = context.check.spec
-    assert isinstance(spec, _FailsFirstSpec)
-    spec.require_classes(context.config, context.check.id)
+    if not test_class_names(context.config):
+        raise config_error(
+            context.config.path, "classes",
+            f"at least one class with test = true for check {context.check.id}", "none",
+        )
     choice = context.base_override or DiffBaseOverride()
     if choice.error is not None:
         return not_measured(context.check, start, context.prefix, str(choice.error))
@@ -841,23 +834,17 @@ def _run(
 
 
 def _fails_first_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
-    field = f"{key}.test_classes"
-    value = raw.get("test_classes")
-    if not isinstance(value, list) or not value:
-        actual = repr(value) if "test_classes" in raw else "missing"
-        raise config_error(path, field, _TEST_CLASSES_EXPECTED, actual)
-    names = frozenset(string_list(raw, "test_classes", path, field))
     field = f"{key}.preserving_subjects"
     prefixes = optional_string_list(raw, "preserving_subjects", path, field)
     if "" in prefixes:
         raise config_error(path, field, "a list of non-empty commit subject prefixes", repr(list(prefixes)))
-    return ParsedSpec(_FailsFirstSpec(names, prefixes), "fails-first/1", ("static",), threshold=0)
+    return ParsedSpec(_FailsFirstSpec(prefixes), "fails-first/1", ("static",), threshold=0)
 
 
 
 ADAPTER = AdapterDescriptor(
     "fails_first",
-    ("test_classes", "preserving_subjects"),
+    ("preserving_subjects",),
     _fails_first_spec,
     _run,
     runs_suite=True,

@@ -22,12 +22,8 @@ unmatched summary leaves the counts unmeasured and makes verification
 unsupported, regardless of the source file selection.
 
 Every test file the suite defines must have run. For each native suite check,
-verification takes the suite's test files from its runner: the files of the
-check's `test_classes` in the runner's language. Python falls back to the files
-the runner discovers when it declares no classes. ERT without `test_classes`
-reports `CHECK: not measured (no declared test classes)` with the verification
-prefix and adds a `measurement.missing_readers` row with `language: "lisp"`,
-`driver: "declared test classes"` and an empty `paths` list. A file is
+verification takes the suite's test files: the files of test-flagged classes
+(`test = true`) in the runner's language. A file is
 satisfied when:
 
 * an executed test, neither skipped nor not run, was defined in it;
@@ -48,8 +44,8 @@ the verification prefix and adds a row to `measurement.missing_readers`. The
 row has the suite's `language`, `driver: "test source"` and the suite's test
 files.
 
-A passing test check whose recorded sources name no suite file (its declared test
-classes match no file in the runner's language) is not measured either: the runner
+A passing test check whose recorded sources name no suite file (no test-flagged file
+is in the runner's language) is not measured either: the runner
 prints `CHECK: not measured (no suite file)` with the verification prefix and adds a
 row with `driver: "suite file"` and no files. A missing input is not a value, so the
 not-run rule never reports such a suite as passing.

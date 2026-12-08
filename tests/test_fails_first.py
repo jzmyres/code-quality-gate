@@ -39,7 +39,6 @@ CHECK = """
 adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
-test_classes = ["test"]
 """
 SHARDS = GATE / "quality_gate" / "test_shards.py"
 SUITE = r"""
@@ -68,6 +67,7 @@ tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\.$'
 DOCTEST_TEXT_RULE = """
 [classes.fixture]
 code = false
+test = true
 description = "Test inputs"
 
 [[rule]]
@@ -78,6 +78,7 @@ reason = "Doctest fixtures"
 TEST_RULE = """
 [classes.test]
 code = true
+test = true
 description = "Python test sources and support"
 checks = ["unit"]
 
@@ -109,6 +110,7 @@ suite = "tests/suite.el"
 
 [classes.suites]
 code = true
+test = true
 description = "ERT suites and runners"
 checks = ["ert"]
 
@@ -131,10 +133,6 @@ ERT_LAUNCHER = """\
 PRESERVING_KEY = 'preserving_subjects = ["refactor ("]\n'
 REFACTOR_SUBJECT = "refactor (move the answer)"
 FIX_SUBJECT = "fix (adjust the answer)"
-
-
-def _check_with_classes(*classes: str) -> str:
-    return CHECK.replace('["test"]', json.dumps(classes))
 
 
 class FailsFirstTests(FixtureCase):
@@ -178,8 +176,7 @@ class FailsFirstTests(FixtureCase):
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
 
-        key = 'test_classes = ["test", "suites"]' if ert else 'test_classes = ["test"]'
-        config = self.read_file("quality-gate.toml").replace(key + "\n", key + "\n" + PRESERVING_KEY)
+        config = self.read_file("quality-gate.toml").replace(CHECK, CHECK + PRESERVING_KEY)
         self.write_config(config)
         answer = 2 if assertion == "failing" else 1
         source = (
@@ -270,8 +267,7 @@ class FailsFirstTests(FixtureCase):
         self, source: str, before: str, after: str, test_file: str, test: str,
     ) -> dict[str, object]:
         self.add_file(source, before)
-        key = 'test_classes = ["test", "suites"]' if source.endswith(".el") else 'test_classes = ["test"]'
-        config = self.read_file("quality-gate.toml").replace(key + "\n", key + "\n" + PRESERVING_KEY)
+        config = self.read_file("quality-gate.toml").replace(CHECK, CHECK + PRESERVING_KEY)
         self.write_config(config)
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
@@ -531,12 +527,13 @@ class Feature(unittest.TestCase):
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
 
-    def test_harness_class_replays_support_files(self) -> None:
-        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "harness"))
+    def test_replay_installs_files_of_test_flagged_classes(self) -> None:
+        config = self.read_file("quality-gate.toml")
         config = config.replace('pattern = "tests/*.py"', 'pattern = "tests/test_*.py"')
         self.write_config(config + """
 [classes.harness]
 code = true
+test = true
 description = "Support for the test suite"
 checks = ["unit"]
 
@@ -563,7 +560,7 @@ reason = "Test support"
         from quality_gate import suite_probe
 
         source = DOCTEST_FILE
-        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "fixture"))
+        config = self.read_file("quality-gate.toml")
         self.write_config(config.replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE))
         setup = ">>> from a import answer\n"
         self.add_file(source, setup)
@@ -824,7 +821,7 @@ reason = "Test support"
     def test_altered_shell_doctest_and_new_example_are_reported(self) -> None:
         from quality_gate import suite_probe
 
-        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "fixture"))
+        config = self.read_file("quality-gate.toml")
         self.write_config(config.replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE))
         setup = ">>> from a import answer\n"
         self.add_file(DOCTEST_FILE, setup + ">>> answer\n1\n")
@@ -1091,9 +1088,7 @@ reason = "Test support"
         self.add_file("tests/support.py", "def new_helper():\n    return 2\n")
 
     def test_python_replays_candidate_importers_support_and_fixture_deletion(self) -> None:
-        config = self.read_file("quality-gate.toml").replace(
-            CHECK, _check_with_classes("test", "harness-data"),
-        )
+        config = self.read_file("quality-gate.toml")
         fixture_rule = DOCTEST_TEXT_RULE.replace('"fixture"', '"harness-data"').replace(
             "[classes.fixture]", "[classes.harness-data]",
         )
@@ -1146,13 +1141,13 @@ new_value = 2
 
     def test_legacy_base_uses_current_rules_for_fixture_deletions(self) -> None:
         config = self.read_file("quality-gate.toml")
-        base_config = config.replace('test_classes = ["test"]\n', "")
+        base_config = config.replace("test = true\n", "")
         self.write_config(base_config + DOCTEST_TEXT_RULE.replace('class = "fixture"', 'class = "doc"'))
         self.add_file("tests/obsolete.txt", "obsolete fixture\n")
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
 
-        self.write_config(config.replace(CHECK, _check_with_classes("test", "fixture")) + DOCTEST_TEXT_RULE)
+        self.write_config(config + DOCTEST_TEXT_RULE)
         (self.repo / "tests/obsolete.txt").unlink()
         self.add_file("tests/current.txt", "current fixture\n")
         self.add_file("a.py", "answer = 2\n")
@@ -1290,13 +1285,16 @@ new_value = 2
         self.assertIn("base helper is missing", "".join(discovery.errors))
 
     def test_shell_summary_is_reported_as_not_measured(self) -> None:
-        self.write_config(BASE_CONFIG + _check_with_classes("python"))
+        flagged = BASE_CONFIG.replace(
+            "[classes.python]\ncode = true\n", "[classes.python]\ncode = true\ntest = true\n",
+        )
+        self.write_config(flagged + CHECK)
         result = self.check()
         self.assertEqual(result["outcome"], "unsupported", result)
         self.assertEqual(report_value(result, "measurement", "unmeasured_suites"), ["smoke"])
 
     def use_ert(self) -> None:
-        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "suites"))
+        config = self.read_file("quality-gate.toml")
         self.write_config(config + ERT_SUITE)
         self.add_file("a.el", "(setq gpw-answer 1)\n")
         self.add_file("tests/suite.el", ERT_LAUNCHER)
@@ -1534,40 +1532,14 @@ new_value = 2
         with self.assertRaisesRegex(ConfigError, r"checks\.fails-first\.enforcement:.*without debt"):
             load_config(self.repo)
 
-    def test_fails_first_policy_validates_test_classes(self) -> None:
-        from quality_gate.adapters import ConfigError, load_config
-        from quality_gate.fails_first import _FailsFirstSpec
-
-        config = self.read_file("quality-gate.toml")
-        cases = (
-            ('', "missing"),
-            ('test_classes = []', "[]"),
-            ('test_classes = "test"', "'test'"),
-            ('test_classes = { selected = "test" }', "{'selected': 'test'}"),
-            ('test_classes = [42]', "42"),
-        )
-        for declaration, value in cases:
-            with self.subTest(declaration=declaration):
-                self.write_config(config.replace('test_classes = ["test"]', declaration))
-                with self.assertRaises(ConfigError) as raised:
-                    load_config(self.repo)
-                self.assertIn("checks.fails-first.test_classes", str(raised.exception))
-                self.assertIn(value, str(raised.exception))
-
-        self.write_config(config.replace(CHECK, _check_with_classes("test", "unknown")))
-        parsed = load_config(self.repo)
-        spec = parsed.checks["fails-first"].spec
-        assert isinstance(spec, _FailsFirstSpec)
-        expected = (
-            "checks.fails-first.test_classes: expected a non-empty list of declared class names, "
-            "got unknown classes ['unknown']"
-        )
-        with self.assertRaises(ConfigError) as raised:
-            spec.require_classes(parsed, "fails-first")
-        self.assertIn(expected, str(raised.exception))
+    def test_no_test_class_is_a_configuration_error(self) -> None:
+        self.write_config(self.read_file("quality-gate.toml").replace("test = true\n", ""))
 
         result = self.run_qg("check", "--only", "fails-first", "--diff-base", self.base_sha)
         self.assertEqual(result.returncode, 2, result.stderr)
+        expected = (
+            "classes: expected at least one class with test = true for check fails-first, got none"
+        )
         self.assertIn(expected, result.stderr)
 
     def test_python_assertion_digest_preserves_literals_and_normalizes_formatting(self) -> None:

@@ -336,6 +336,7 @@ reason = "Native suite"
 
 [classes.native-suite]
 code = true
+test = true
 description = "Native suite"
 checks = ["fixture-tests"]
 """ + shape_checks(adapter))
@@ -403,6 +404,61 @@ checks = ["fixture-tests"]
             "src/ltc.el": "LTC",
             "src/uncalled.el": "UNCALLED",
         }, 10)
+
+    def test_lisp_suite_files_are_test_flagged_lisp_files(self) -> None:
+        self.write_config(self.read_file("quality-gate.toml") + """
+[classes.native]
+code = true
+description = "Native shape fixtures"
+checks = ["shape"]
+
+[[rule]]
+pattern = "src/*.el"
+class = "native"
+reason = "Native source"
+
+[[rule]]
+pattern = "tests/*.el"
+class = "native-suite"
+reason = "Native suite"
+
+[classes.native-suite]
+code = true
+test = true
+checks = ["shape"]
+description = "Native suite flagged as tests, naming no tests check"
+""" + shape_checks("shape"))
+        self.commit_all("fixture base")
+        self.add_file("src/wrap.el", '(defun wrap-value (item) (format "%s" item))\n')
+        self.add_file("tests/one.el", "(wrap-value 1)\n")
+        self.add_file("tests/two.el", "(ert-deftest two-suite () (should t))\n")
+
+        config = adapters.load_config(self.repo)
+        context = fixture_context(
+            root=self.repo,
+            check=config.checks["shape"],
+            config=config,
+            sources=_FixtureSources(
+                files=["src/wrap.el"],
+                inventory_files=["src/wrap.el", "tests/one.el", "tests/two.el"],
+                classes={
+                    "src/wrap.el": "native",
+                    "tests/one.el": "native-suite",
+                    "tests/two.el": "native-suite",
+                },
+            ),
+        )
+        self.assertEqual(
+            languages.shape_test_paths(context), frozenset({"tests/one.el", "tests/two.el"}),
+        )
+
+        result, document = self.run_json("--only", "shape", env=self.default_tool_env())
+
+        check = self.check_by_id(document, "shape")
+        self.assertEqual(check["execution"], "completed", output(result))
+        self.assertEqual(report_field(check, int, "measurement", "functions"), 1, output(result))
+        rules = {report_text(item, "measurement", "rule") for item in report_rows(check, "findings")}
+        self.assertEqual(rules, set(), output(result))
 
     def test_elisp_cpf_counts_value_references(self) -> None:
         self.assert_elisp_cpf_reference("#'my-tabs-update-tab-line")

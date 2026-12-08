@@ -278,7 +278,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         },
         lint=elisp_lint.measure,
         suite=test_results.SuiteDriver(
-            keys=("suite", "load_path", "budget_seconds", "test_classes"),
+            keys=("suite", "load_path", "budget_seconds"),
             parse=elisp_tests.parse_spec,
             run=elisp_tests.run_tests,
             run_alone=elisp_tests.run_alone,
@@ -289,7 +289,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
             ),
             probe=elisp_tests.probe_suite,
             definitions=_elisp_suite_definitions,
-            files=elisp_tests.suite_files,
             full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
         ),
         names=elisp_lang.measure_names,
@@ -350,7 +349,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         },
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=test_results.SuiteDriver(
-            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage", "test_classes"),
+            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
             parse=lambda raw, _root, path, key: python_tests.parse_spec(raw, path, key),
             run=python_tests.run_python_tests,
             run_alone=python_tests.run_alone,
@@ -359,7 +358,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
             missing_test_cpu_reason="suite driver provided no per-test CPU evidence",
             probe=python_tests.probe_suite,
             definitions=_python_suite_definitions,
-            files=python_tests.suite_files,
             location_coverage="partial",
             full_measurement_reason="Python suite runtime dependencies have no measurement contract",
         ),

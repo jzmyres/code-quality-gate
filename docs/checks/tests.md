@@ -175,8 +175,8 @@ dataset fails the check, naming the worker and the data directory.
 
 In `check --preflight` the gate passes the adapter the changed paths and every module that
 transitively imports one through the `module_graph` edges. The adapter intersects them with the
-files in the declared `test_classes`, or with all files the check selects when it declares no
-`test_classes`. It hands the resulting paths to the runner and reports them in `preflight.selected`.
+test-flagged Python files (`test = true` classes) among the reached files. It hands the
+resulting paths to the runner and reports them in `preflight.selected`.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
 discovery would load: the file under the command's `-s` start directory whose base name matches its
 `-p` pattern and whose stem is a Python identifier, the module name discovery requires, so

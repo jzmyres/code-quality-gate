@@ -266,3 +266,36 @@ class LanguageRegistryTests(unittest.TestCase):
         parse.assert_called_once_with(fields, root, path, f"{key}.lisp")
         self.assertIs(result.spec, spec)
         self.assertEqual(result.metric_version, "test-count/1")
+
+
+class TestFilesTests(unittest.TestCase):
+    def test_base_only_test_path_is_a_test_by_its_class_flag(self) -> None:
+        from support import _FixtureSources, fixture_config
+
+        from quality_gate.policy import ClassDef, Rule
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tests").mkdir()
+            (root / "tests" / "live_test.py").write_text("", encoding="utf-8")
+            config = replace(
+                fixture_config(root),
+                classes={
+                    "suite": ClassDef("suite", "Suite inputs", (), code=True, test=True),
+                    "python": ClassDef("python", "Source", (), code=True),
+                },
+                rules=(Rule(0, "tests/*", "suite", "suite"),),
+            )
+            inventory = ["tests/live_test.py"]
+            classes = {"tests/live_test.py": "suite"}
+            live = fixture_context(
+                root=root, config=config,
+                sources=_FixtureSources(files=inventory, inventory_files=inventory, classes=classes),
+            )
+            historical ={"lisp": {"tests/gone.el": b"(ert-deftest gone () t)\n"}}
+            with_history = shape._include_historical_paths(live, historical)
+
+            self.assertEqual(
+                languages.shape_test_paths(with_history), frozenset({"tests/gone.el", "tests/live_test.py"}),
+            )
+            self.assertEqual(languages.test_files(live, "python"), ["tests/live_test.py"])

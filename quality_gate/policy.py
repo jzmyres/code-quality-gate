@@ -100,9 +100,10 @@ class Rule:
 
 @dataclass(frozen=True)
 class ClassDef:
-    """Associate an inventory class with its configured checks and code classification."""
+    """Associate an inventory class with its configured checks, code and test classification."""
     name: str
     code: bool = dataclass_field(kw_only=True)
+    test: bool = dataclass_field(kw_only=True, default=False)
     description: str
     checks: tuple[str, ...]
 
@@ -1030,7 +1031,7 @@ def _parse_classes(
         full_key = f"classes.{name}"
         if not isinstance(raw, dict):
             raise config_error(path, full_key, "a table", describe(raw))
-        check_keys(raw, ("code", "description", "checks"), path, full_key)
+        check_keys(raw, ("code", "description", "checks", "test"), path, full_key)
         checks = optional_string_list(raw, CHECKS_KEY, path, f"{full_key}.checks")
         classes[name] = ClassDef(
             name=name,
@@ -1039,10 +1040,16 @@ def _parse_classes(
                      "code",
                      _BOOLEAN,
                      location=_PolicyLocation(path=path, full_key=f"{full_key}.code")),
+            test=optional_boolean(raw, "test", default=False, path=path, full_key=full_key),
             description=string(raw, "description", path, f"{full_key}.description"),
             checks=checks,
         )
     return classes
+
+
+def test_class_names(config: Config) -> frozenset[str]:
+    """Name the classes whose files are tests, the one fact every check reads to select test files."""
+    return frozenset(name for name, definition in config.classes.items() if definition.test)
 
 
 def parse_rules(document: dict[str, object], path: Path) -> tuple[Rule, ...]:

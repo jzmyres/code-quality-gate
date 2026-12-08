@@ -7,14 +7,13 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 
 from . import policy, shape, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import DiffBaseOverride, read_regular
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
-from .policy import ConfigError, GateError, ParsedSpec, RawTable, optional_string_list
+from .policy import ConfigError, GateError, ParsedSpec, RawTable
 from .ratchet import FindingResult
 
 _HOME_PATH = re.compile(r"^/(?:home/[^/]+|Users/[^/]+|root)(?:/|$)")
@@ -27,14 +26,8 @@ _TOKEN = re.compile(
 _EXPECTED = "a path relative to the checkout, or a location from $HOME, XDG or a named variable"
 
 
-@dataclass(frozen=True)
-class _PathScopeSpec:
-    test_classes: frozenset[str]
-
-
-def _parse_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
-    classes = optional_string_list(raw, "test_classes", path, f"{key}.test_classes")
-    return ParsedSpec(_PathScopeSpec(frozenset(classes)), "path-scope/1", ("static",), threshold=0)
+def _parse_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
+    return ParsedSpec(None, "path-scope/1", ("static",), threshold=0)
 
 
 def _literals(text: str) -> Iterator[str]:
@@ -94,27 +87,19 @@ def _occurrences(
         )
 
 
-def _measure(
-    context: AdapterContext, selected: list[str], test_classes: frozenset[str],
-) -> list[static_findings.Occurrence]:
-    if unknown := test_classes.difference(context.config.classes):
-        raise policy.config_error(
-            context.config.path, f"checks.{context.check.id}.test_classes",
-            "a list of declared class names", f"unknown classes {sorted(unknown)!r}",
-        )
+def _measure(context: AdapterContext, selected: list[str]) -> list[static_findings.Occurrence]:
     choice = context.base_override or DiffBaseOverride()
     if choice.error is not None:
         raise choice.error
     diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)
-    return list(_occurrences(context, selected, test_classes, diff))
+    return list(_occurrences(context, selected, policy.test_class_names(context.config), diff))
 
 
 def _run_path_scope(context: AdapterContext) -> CheckResult:
-    spec, start, selected, _classes = adapter_selection(context)
-    assert isinstance(spec, _PathScopeSpec)
+    _spec, start, selected, _classes = adapter_selection(context)
     check = context.check
     try:
-        occurrences = _measure(context, selected, spec.test_classes)
+        occurrences = _measure(context, selected)
     except GateError as error:
         if isinstance(error, ConfigError):
             return configuration_error(check, start, context.prefix, error)
@@ -138,7 +123,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "path_scope",
-    ("test_classes",),
+    (),
     _parse_spec,
     _run_path_scope,
     location_coverage="complete",

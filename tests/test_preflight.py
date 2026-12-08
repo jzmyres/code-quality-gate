@@ -319,7 +319,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
                 self.assertEqual(self._ran(document), [THROUGH])
                 self.assertEqual(report_value(document, "preflight", "selected"), [
-                    {"id": "tests", "files": ["pkg/a.py", "pkg/b.py", "tests/test_through.py"]},
+                    {"id": "tests", "files": ["tests/test_through.py"]},
                 ])
                 self.assertEqual(report_value(document, "preflight", "widened"), [])
                 self.assertEqual(report_value(document, "preflight", "not_covered"), [
@@ -337,7 +337,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         self.assertIn(EMPTY, result.stderr)
         self.assertNotIn("zero tests is not a pass", result.stderr)
         selected = report_value(document, "preflight", "selected")
-        self.assertEqual(selected, [{"id": "tests", "files": ["pkg/d.py"]}])
+        self.assertEqual(selected, [{"id": "tests", "files": []}])
 
     def test_preflight_suite_widens_with_reason(self) -> None:
         gate = self.repo / "gate"

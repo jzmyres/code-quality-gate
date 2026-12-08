@@ -927,8 +927,8 @@ enforcement = "enforced"
         _result, check = self.assert_outcome("pass")
         self.assertEqual(report_rows(check, "definitions")[0]["file"], 'src/module "one".el')
 
-    def verify_ert(self, options: str = "", *, suite: str = "tests/suite.el") -> _ErtRun:
-        text = config(options).replace(
+    def verify_ert(self, *, suite: str = "tests/suite.el", test: bool = True) -> _ErtRun:
+        text = config(test=test).replace(
             'suite = "tests/suite.el"', f'suite = "{suite}"',
         ).replace(
             'checks = ["legacy-tests"]',
@@ -943,7 +943,7 @@ enforcement = "enforced"
         return result, self.check_by_id(document, "verification")
 
     def test_verification_consumes_ert_counts_and_test_files(self) -> None:
-        result, check = self.verify_ert('test_classes = ["suite"]')
+        result, check = self.verify_ert()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(
@@ -953,34 +953,36 @@ enforcement = "enforced"
         self.assertNotIn("not measured (no test source)", result.stderr)
         self.assertNotIn("test source", json.dumps(check.get("measurement")))
 
-    def test_verification_reports_unrun_ert_files_only_with_declared_test_classes(self) -> None:
+    def test_verification_reports_unrun_test_flagged_ert_files(self) -> None:
         self.add_file(
             "tests/runner.el",
             '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
         )
         self.add_file("tests/missed.el", "(require 'ert)\n(ert-deftest missed () (should t))\n")
-        for options in ('test_classes = ["suite"]', ""):
-            with self.subTest(options=options):
-                result, check = self.verify_ert(options, suite="tests/runner.el")
-                findings = [
-                    (item["subject"], item["value"]) for item in report_rows(check, "findings")
-                ]
-                gap = "check: verification: legacy-tests: not measured (no declared test classes)"
-                if options:
-                    self.assertEqual(result.returncode, 1, output(result))
-                    self.assertEqual(findings, [
-                        ("tests:legacy-tests:not-run:tests/missed.el", 1),
-                        ("tests:legacy-tests:skipped", 0),
-                    ])
-                    self.assertNotIn(gap, result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 0, output(result))
-                    self.assertEqual(findings, [("tests:legacy-tests:skipped", 0)])
-                    self.assertIn(gap, result.stderr)
-                    self.assertIn(
-                        {"language": "lisp", "driver": "declared test classes", "paths": []},
-                        report_rows(check, "measurement", "missing_readers"),
-                    )
+        result, check = self.verify_ert(suite="tests/runner.el")
+        findings = [(item["subject"], item["value"]) for item in report_rows(check, "findings")]
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(findings, [
+            ("tests:legacy-tests:not-run:tests/missed.el", 1),
+            ("tests:legacy-tests:skipped", 0),
+        ])
+        self.assertNotIn("no suite file", result.stderr)
+
+    def test_lisp_suite_files_are_test_flagged_lisp_files(self) -> None:
+        self.add_file(
+            "tests/runner.el",
+            '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
+        )
+        self.add_file("tests/one.el", "(require 'ert)\n(ert-deftest one () (should t))\n")
+        self.add_file("tests/two.el", "(require 'ert)\n(ert-deftest two () (should t))\n")
+        result, check = self.verify_ert(suite="tests/runner.el")
+        findings = [item["subject"] for item in report_rows(check, "findings")]
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertCountEqual(findings, [
+            "tests:legacy-tests:not-run:tests/one.el",
+            "tests:legacy-tests:not-run:tests/two.el",
+            "tests:legacy-tests:skipped",
+        ])
 
     def test_an_ert_test_class_matching_no_suite_file_is_not_measured(self) -> None:
         self.add_file(
@@ -988,7 +990,7 @@ enforcement = "enforced"
             '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
         )
         self.add_file("tests/missed.el", "(require 'ert)\n(ert-deftest missed () (should t))\n")
-        result, check = self.verify_ert('test_classes = ["doc"]', suite="tests/runner.el")
+        result, check = self.verify_ert(suite="tests/runner.el", test=False)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn(":not-run:", json.dumps(check["findings"]))
         self.assertIn("check: verification: legacy-tests: not measured (no suite file)", result.stderr)
@@ -997,16 +999,12 @@ enforcement = "enforced"
             report_rows(check, "measurement", "missing_readers"),
         )
 
-    def test_an_unknown_ert_test_class_is_a_configuration_error(self) -> None:
-        self.write_config(config('test_classes = ["suite", "misspelled"]'))
+    def test_an_ert_test_classes_key_is_an_unknown_key(self) -> None:
+        self.write_config(config('test_classes = ["suite"]'))
         result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn(
-            "checks.legacy-tests.lisp.test_classes: expected declared classes, "
-            "got unknown classes ['misspelled']",
-            result.stderr,
-        )
+        self.assertIn("checks.legacy-tests.lisp.test_classes: unknown key", result.stderr)
 
     def test_ert_rows_name_the_defining_file_or_null(self) -> None:
         self.assertEqual(collector._ert_record(PASSING_RESULT).source, ("tests/suite.el", None))

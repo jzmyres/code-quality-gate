@@ -8,7 +8,6 @@ Standard profile: optional; threshold 0.
     adapter = "path_scope"
     tier = 1
     enforcement = "enforced"
-    test_classes = ["test", "fixture"]
 
 Add `path-scope` to `[classes.NAME].checks` for the code, documentation, and configuration
 you want to scan. The check reports absolute paths under the conventional Linux and macOS
@@ -17,8 +16,8 @@ whose parent-directory segments resolve outside the checkout from the containing
 Standard system paths such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp` are allowed, as
 are URLs with a scheme.
 
-The optional `test_classes` list defaults to empty. In listed classes, only absolute checkout
-paths fail. Fixtures may use home-root paths and escaping relative paths.
+In test-flagged classes (`test = true`), only absolute checkout paths fail. Fixtures may
+use home-root paths and escaping relative paths.
 With `--diff-base REV`, the check judges added lines. Without a diff base, it scans the whole
 selected tree. The standard profile leaves this check optional.
 
@@ -39,9 +38,8 @@ with a parent segment fails if it resolves outside the checkout from the directo
 file that contains it. The standard system paths `/dev/null`, `/bin/sh`, `/usr/bin/env`,
 and `/tmp`, and URLs of the form `scheme://…`, are allowed.
 
-`test_classes` is an optional array of declared class names and defaults to empty.
-In those classes, only absolute checkout paths fail. Home-root paths and escaping relative
-paths are allowed.
+In test-flagged classes (`[classes.NAME].test = true`), only absolute checkout paths fail.
+Home-root paths and escaping relative paths are allowed.
 With `--diff-base REV`, the adapter judges only added lines, including all lines in new files.
 With no diff base, it scans the whole selected tree.
 

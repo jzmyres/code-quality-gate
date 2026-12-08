@@ -76,11 +76,11 @@ Each language supplies function spans, complexity, calls, bodies and direct-test
 * Shell uses the pinned shfmt Bash parser for function declarations, calls, and token runs.
   Complexity counts branches, loops, conditional command operators and non-default case arms.
   A one-command wrapper can forward `"$@"` or consecutive quoted positional parameters.
-  Shell direct-test references come from shell files selected as suite inputs.
+  Shell direct-test references come from test-flagged shell files (Bash has no suite runner).
 
-The policy's `python_tests` and `elisp_tests` checks identify test files for all readers.
-Python suites can declare `test_classes` to include suite support files. Otherwise the gate uses
-explicit unittest discovery or the check's assigned classes. ERT uses its declared `suite`.
+A file is a test for shape when its class has `test = true`, in any language, whether or not a
+tests check is configured. The Python and ERT suites, and verification's not-run rule, use only the
+test-flagged files of their own language.
 Test files contribute no candidate definitions or production calls. Calls and test references are
 matched by name within one language. The native readers track which definitions enclose each call,
 including when a call and a definition share a line. They normalise body tokens using their own
@@ -152,9 +152,8 @@ tree or blob is a configuration error that names the flag and its value.
   configuration error, never a skipped rule.
   The registry provides Python facts through `ast`, Emacs Lisp facts through the batch Emacs
   reader and shell facts through pinned shfmt. Python test functions and Emacs Lisp
-  `ert-deftest` bodies supply direct-test references. Shell uses the suites declared by the
-  policy's shell test class. With no registered shell test-suite driver, shell functions have
-  no direct test. The metric version is `python-shape/1`.
+  `ert-deftest` bodies supply direct-test references, and shell functions take theirs from
+  test-flagged shell files. The metric version is `python-shape/1`.
   UNCALLED accepts an outside production call, a direct test, or a function value reference
   in production or test code. A definition and references inside it supply no use
   evidence. Python value references include non-callee names or attributes in arguments,

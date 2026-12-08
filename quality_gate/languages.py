@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -23,7 +23,14 @@ from .files import select_files, source_languages
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, CheckDef, RawTable, SubjectPathRule, suite_language
+from .policy import (
+    DEFAULT_PYTHON_IMPORT_ROOTS,
+    CheckDef,
+    RawTable,
+    SubjectPathRule,
+    suite_language,
+    test_class_names,
+)
 from .test_results import SuiteDriver, SuiteTranslation, suite_driver
 from .type_check import TypesSpec
 
@@ -503,17 +510,19 @@ def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:
     }
 
 
+def test_files(context: AdapterContext, language: str | None) -> list[str]:
+    """List the inventory files a test-flagged class holds: of LANGUAGE, or of every language when None."""
+    test_classes = test_class_names(context.config)
+    paths = sorted(path for path in context.inventory_files if context.classes.get(path) in test_classes)
+    if language is None:
+        return paths
+    kinds = source_languages(context.root, paths, context.config, context.classes)
+    return [path for path in paths if kinds[path] == language]
+
+
 def shape_test_paths(context: AdapterContext) -> frozenset[str]:
-    """Take test files from each tests check's configured runner."""
-    selectors = {
-        language: runner.files for language, runner in suite_drivers(context.language_drivers).items()
-    }
-    return frozenset(
-        path
-        for check in context.config.checks.values()
-        if (select := selectors.get(suite_language(check) or "")) is not None
-        for path in select(replace(context, check=check))
-    )
+    """Take every test-flagged file, whatever its language: which names a test references needs no runner."""
+    return frozenset(test_files(context, None))
 
 
 SHAPE_SUITE_PATHS: dict[str, Callable[[AdapterContext, CheckDef], Iterable[str]]] = {

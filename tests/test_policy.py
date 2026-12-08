@@ -579,6 +579,19 @@ allowed_dependencies = []
             "a string",
         )
 
+    def test_class_test_flag_must_be_boolean(self) -> None:
+        self.config_error(
+            BASE_CONFIG.replace("[classes.python]\n", '[classes.python]\ntest = "yes"\n'),
+            "classes.python.test: expected a boolean",
+        )
+
+    def test_test_classes_key_is_unknown(self) -> None:
+        self.config_error(
+            BASE_CONFIG + '\n[checks.path-scope]\nadapter = "path_scope"\ntier = 1\n'
+            'enforcement = "enforced"\ntest_classes = ["python"]\n',
+            "checks.path-scope.test_classes: unknown key",
+        )
+
     def test_python_tests_rejects_workers_as_an_unknown_key(self) -> None:
         self.config_error(
             BASE_CONFIG

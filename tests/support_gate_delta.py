@@ -44,6 +44,7 @@ checks = ["lint", "tests", "chars"]
 
 [classes.test]
 code = true
+test = true
 description = "Test sources"
 checks = ["tests"]
 

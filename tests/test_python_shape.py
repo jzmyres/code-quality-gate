@@ -162,6 +162,18 @@ def shape_config(*, extra: str = "", table: str = SHAPE_TABLE) -> str:
     return text + TEST_CHECK + CRAP_CHECK + table + extra
 
 
+TEST_CLASS = (
+    "\n[classes.test]\ncode = true\ntest = true\n"
+    'description = "Python tests"\nchecks = ["shape", "crap", "tests"]\n'
+    '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "Python tests"\n'
+)
+
+
+def tested_shape_config(*, extra: str = "") -> str:
+    """shape_config with tests/*.py classified as test files; the config needs a tests/ file to match."""
+    return shape_config(extra=extra).replace('pattern = "*.py"', 'pattern = "[!t]*.py"') + TEST_CLASS
+
+
 COMPLEX_BASE = """\
 def process(items, flag):
     total = 0
@@ -759,7 +771,8 @@ class ShapeCase(FixtureCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(shape_config())
+        self.write_config(tested_shape_config())
+        self.add_file("tests/test_placeholder.py", "")
 
     def base_commit(self, files: dict[str, str] | None = None) -> None:
         for relative, content in (files or {}).items():
@@ -1107,7 +1120,7 @@ class UncalledTests(ShapeCase):
                 and name not in direct_tests
             })
 
-        self.write_config(shape_config(extra="".join(
+        self.write_config(tested_shape_config(extra="".join(
             f'\n[[rule]]\npattern = "{pattern}"\nclass = "python"\nreason = "suffixless Python"\n'
             for pattern in (f"{deleted_caller}*", "pkg/commands-*", archive)
         )))

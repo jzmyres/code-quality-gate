@@ -74,6 +74,12 @@ code = true
 description = "Python programs"
 checks = ["lint", "types", "api-shape", "clones", "tests", "crap"]
 
+[classes.test]
+code = true
+test = true                   # optional boolean; true when the class holds test files
+description = "Python tests"
+checks = ["tests", "fails-first"]
+
 [classes.config]
 code = false
 description = "Configuration"
@@ -122,7 +128,6 @@ enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"   # required; one capture group
-test_classes = ["test"]       # optional test-input classes, including suite support files
 skipped_pattern = "skipped=(\\d+)"        # optional; one capture group
 budget_seconds = 900          # optional
 reasons.budget_seconds = "allow up to 15 minutes for the configured command"
@@ -136,7 +141,6 @@ enforcement = "enforced"
 [checks.legacy-tests.lisp]
 suite = "tests/config-tests.el"     # required repository-relative regular file
 load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
-test_classes = ["suite"]           # optional classes of Lisp test and support files
 budget_seconds = 900                # optional
 reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
@@ -254,7 +258,15 @@ The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py
 coverage requirement means a check for the adapter must select files of each applicable detected
 language with enforcement set to `enforced`.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
-`[checks.ID].classes`.
+`[checks.ID].classes`. Whether a file is a test is the boolean `test` flag of its class
+(`[classes.NAME].test`, default `false`); path-scope, fails-first, the native test runners
+and verification all read that one flag.
+Consumer behaviour changes from this flag, taking effect at each consumer's pin bump:
+safe-agent-harness's Python suite files are its test-flagged files instead of unittest discovery
+(this adds `tests/support.py`), and its preflight `--files` selection is the reached test-flagged
+files; emacs-config's two Lisp test checks each see every test-flagged Lisp file instead of their
+one declared suite; emacs-config's doctest `shell-tests` check has no test-flagged Python file, so
+its `scripts/*.sh` count as production files for shape and module depth.
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.
 The adapter descriptor determines which languages a check reads. By default, these are
@@ -1077,8 +1089,9 @@ Baseline errors carry `error`.
 #### Failing-first test evidence
 
 `fails_first` is an enforced adapter with no layer or baseline. Its metric
-version is `fails-first/1`. Its check table requires `test_classes`, a non-empty
-list of names declared in `[classes]`. The optional `preserving_subjects`
+version is `fails-first/1`. Its test classes are the classes whose `test` flag is
+`true`; the policy must declare at least one, or the check is a configuration
+error. The optional `preserving_subjects`
 array contains non-empty commit-subject prefixes, for example
 `["refactor ("]`. The rule is preserving when the resolved `BASE..HEAD`
 range contains at least one commit, every subject starts with a listed prefix,
@@ -1107,8 +1120,8 @@ definition with the same assertion digest yields a non-blocking
 A missing test definition or assertion digest for a shared ID leaves the
 check unmeasured.
 
-If the diff from the base changes at least one file in `test_classes` and every
-class matched by a changed path is in `test_classes`, the result records
+If the diff from the base changes at least one file in a test-flagged class and every
+class matched by a changed path is test-flagged, the result records
 `test_only = true`. Unclassified paths count as neither side.
 Classification uses the current rules with the base rules as a fallback.
 For a strict change, after successful discovery, the check skips replay and passes with the reason
@@ -1119,7 +1132,7 @@ exemptions. Preserving changes replay new and altered IDs regardless of
 `test_only`.
 
 The replay checkout combines base production files with the candidate's inventory
-files from `test_classes`. Declare classes containing defining files, support
+files of test-flagged classes. Declare classes containing defining files, support
 files, suite runners, and fixtures so all test dependencies come from the same
 revision. Replay removes deleted files in those classes. It classifies deleted
 paths with the current inventory rules and falls back to the base rules when
@@ -1209,13 +1222,10 @@ prints `<language>: not measured (no suppressions reader)` with the check prefix
 When a test check's executed tests do not all name their defining file, the runner records the
 suite's `language`, `driver: "test source"` and test files in `measurement.missing_readers` and
 prints `<check>: not measured (no test source)` with the check prefix.
-For an ERT check without `test_classes`, the runner prints
-`<check>: not measured (no declared test classes)` and records `language: "lisp"`,
-`driver: "declared test classes"` and an empty `paths` list. An unknown
-`test_classes` name is a configuration error. A passing test check whose recorded
+A passing test check whose recorded
 sources name no suite file prints `<check>: not measured (no suite file)` and records
-`driver: "suite file"` with an empty `paths` list. The three gaps are decided in this
-order: declared test classes, test source, suite file.
+`driver: "suite file"` with an empty `paths` list. The two gaps are decided in this
+order: test source, suite file.
 
 #### Module contract evidence
 

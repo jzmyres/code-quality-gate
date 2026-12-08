@@ -11,7 +11,7 @@ from support import (
 
 from quality_gate import python_tests
 from quality_gate.adapter_core import SelectedRun
-from quality_gate.policy import ClassDef, GateError
+from quality_gate.policy import ClassDef
 
 __all__ = ()
 
@@ -28,6 +28,7 @@ enforcement = "advisory"
 
 [classes.suite]
 code = true
+test = true
 description = "Test runner inputs"
 checks = ["suite"]
 
@@ -45,14 +46,22 @@ enforcement = "enforced"
 run = ["{python}", "-m", "unittest"]
 tests_pattern = '^Ran ([0-9]+) tests? in'
 """
-        if not discovery:
-            config += 'test_classes = ["suite"]\n'
         self.add_file("tests/suite_setup.py", "")
         if discovery:
             config = config.replace(
                 '"-m", "unittest"]',
                 '"-m", "unittest", "discover", "--start-directory", "cases", "--pattern", "verify*.py"]',
-            )
+            ).replace('pattern = "[!t]*.py"', 'pattern = "[!tc]*.py"') + """
+[[rule]]
+pattern = "cases/verify*.py"
+class = "suite"
+reason = "Discovered suite files"
+
+[[rule]]
+pattern = "cases/test_*.py"
+class = "python"
+reason = "Production helper beside the discovered suite"
+"""
         if native:
             config = config.replace('pattern = "tests/*"', 'pattern = "tests/*.py"')
             config += """
@@ -71,8 +80,8 @@ reason = "Elisp fixture"
 
 [[rule]]
 pattern = "suite.el"
-class = "python"
-reason = "Only the declared ERT suite is a test"
+class = "suite"
+reason = "The declared ERT suite is a test"
 
 [[rule]]
 pattern = "sample.sh"
@@ -142,13 +151,12 @@ class BehaviorTests(unittest.TestCase):
             {
                 "run": ["{python}", "-m", "unittest", "discover", "-s", "tests"],
                 "tests_pattern": "^Ran ([0-9]+) tests? in",
-                "test_classes": ["suite"],
             },
             self.repo / "quality-gate.toml", "checks.suite",
         )
         check = fixture_check("suite", "tests", spec)
         config = replace(fixture_config(self.repo), classes={
-            "suite": ClassDef("suite", "Suite inputs", ("suite",), code=True),
+            "suite": ClassDef("suite", "Suite inputs", ("suite",), code=True, test=True),
             "python": ClassDef("python", "Production measured by the suite", ("suite",), code=True),
         })
         context = fixture_context(
@@ -179,10 +187,6 @@ class BehaviorTests(unittest.TestCase):
                 self.assertIsInstance(diagnostic, str)
                 assert isinstance(diagnostic, str)
                 self.assertIn(reason, diagnostic)
-
-        invalid = replace(context, check=replace(check, spec=replace(spec, test_classes=("typo",))))
-        with self.assertRaisesRegex(GateError, "test_classes: unknown classes .*typo"):
-            python_tests.suite_files(invalid)
 
     def test_dispatch_registration_counts_as_a_use(self) -> None:
         self.add_file("sample.py", """\

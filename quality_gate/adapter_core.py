@@ -429,12 +429,11 @@ def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[st
 
 @dataclass(frozen=True)
 class ElispTestsSpec(SuiteSpec):
-    """Keep the suite, load directories, execution budget and test classes from policy."""
+    """Keep the suite, load directories and execution budget from policy."""
     runner_language: ClassVar[str] = "lisp"
     suite: str
     load_path: tuple[str, ...]
     budget_seconds: int
-    test_classes: tuple[str, ...] = ()
 
     @property
     def declared_paths(self) -> tuple[str, ...]:

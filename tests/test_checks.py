@@ -68,7 +68,6 @@ enforcement = "advisory"
 adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
-test_classes = ["test"]
 
 [[rule]]
 pattern = "tests/*.sh"

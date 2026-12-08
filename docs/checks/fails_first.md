@@ -8,8 +8,10 @@ Standard profile: required; threshold 0.
     adapter = "fails_first"
     tier = 1
     enforcement = "enforced"
-    test_classes = ["test", "elisp-suite", "fixture"]
     preserving_subjects = ["refactor ("]
+
+The test classes are the classes with `test = true` in `[classes.NAME]`; the policy must
+declare at least one.
 
 The standard profile requires this check for Python and Emacs Lisp. List it
 in the relevant code classes and supply the judged base with `--diff-base REV`.
@@ -44,9 +46,9 @@ If a configured suite file, load directory, or test discovery root is absent on 
 the check has no base tests.
 
 Replay starts from a temporary checkout of the base's production code and
-applies the candidate's entire test side. The required `test_classes` list names
-the inventory classes that contain test sources, support files, suite runners,
-and fixtures. Declare every class that supplies these files so each suite starts
+applies the candidate's entire test side. The test-flagged classes (`test = true`)
+are the inventory classes that contain test sources, support files, suite runners,
+and fixtures. Flag every class that supplies these files so each suite starts
 with all of its candidate test dependencies. Replay copies files in the listed
 classes and removes test-side files deleted by the candidate. Doctest replay
 also runs earlier examples in the same doctest to preserve shared state.

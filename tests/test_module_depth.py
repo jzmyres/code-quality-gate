@@ -31,12 +31,14 @@ class ModuleDepthTests(FixtureCase):
 
     def _measure(
         self, files: dict[str, str], modules: str = MODULES, outcome: str = "pass",
-        diagnostics: tuple[str, ...] = (),
+        diagnostics: tuple[str, ...] = (), *, verifier_is_test: bool = False,
     ) -> dict[str, object]:
         (self.repo / "a.py").unlink(missing_ok=True)
         for path, content in files.items():
             self.add_file(path, content)
         config = BASE_CONFIG
+        if verifier_is_test:
+            config = config.replace('pattern = "*.py"', 'pattern = "*/[!v]*.py"')
         if any(path.endswith(".js") for path in files):
             config = config.replace('patterns = ["*.py", "*.sh", "*.el"]',
                                     'patterns = ["*.py", "*.sh", "*.el", "*.js"]')
@@ -48,6 +50,19 @@ pattern = "*.{suffix}"
 class = "python"
 reason = "Native source"
 """
+        suite = """
+[classes.suite]
+code = true
+test = true
+description = "Test sources"
+checks = ["suite"]
+
+[[rule]]
+pattern = "b/verify_*.py"
+class = "suite"
+reason = "test sources"
+""" if verifier_is_test else ""
+        graph_classes = '["python", "suite"]' if verifier_is_test else '["python"]'
         self.write_config(config + """
 [checks.suite]
 adapter = "tests"
@@ -55,14 +70,16 @@ tier = 1
 enforcement = "enforced"
 
 [checks.suite.python]
-run = ["{python}", "-m", "unittest", "discover", "-s", "b", "-p", "verify*.py"]
+run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = '^Ran ([0-9]+) tests? in'
+
+""" + suite + """
 
 [checks.module-graph]
 adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
-classes = ["python"]
+classes = """ + graph_classes + """
 
 [checks.module-depth]
 adapter = "module_depth"
@@ -107,7 +124,7 @@ enforcement = "advisory"
             "module": "a", "interface": 1, "definitions": 3, "lines": 8, "files": 1, "depth": 8,
             "parts": 1, "values": 0,
         }
-        check = self._measure(files)
+        check = self._measure(files, verifier_is_test=True)
         self.assertEqual(report_rows(check, "measurement", "modules"), [
             producer,
             {
@@ -117,7 +134,7 @@ enforcement = "advisory"
         ])
 
         files["b/unread.js"] = "function unread() {}\n"
-        check = self._measure(files)
+        check = self._measure(files, verifier_is_test=True)
         producer_row, consumer_row = report_rows(check, "measurement", "modules")
         self.assertEqual(producer_row, producer)
         self.assertIsNone(consumer_row["interface"])

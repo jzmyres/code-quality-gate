@@ -37,7 +37,9 @@ COST_CASES = """\
 """
 
 
-def config(extra: str = "", *, extra_rules: str = "", instrument_suite: bool = False) -> str:
+def config(
+    extra: str = "", *, extra_rules: str = "", instrument_suite: bool = False, test: bool = True,
+) -> str:
     suite_class = "module" if instrument_suite else "suite"
     return f'''\
 schema = 2
@@ -52,6 +54,7 @@ description = "Measured modules"
 checks = ["legacy-tests"]
 [classes.suite]
 code = true
+test = {"true" if test else "false"}
 description = "Suite and supporting files"
 checks = ["smoke"]
 [classes.config]

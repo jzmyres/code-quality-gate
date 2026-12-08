@@ -118,7 +118,7 @@ PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
     '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", '
     '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner"]',
-) + r'''
+).replace("[classes.python]\ncode = true\n", "[classes.python]\ncode = true\ntest = true\n") + r'''
 [names]
 banned = ["data"]
 min_length = 2
@@ -219,7 +219,6 @@ tests_pattern = '(\d+)'
 adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
-test_classes = ["python"]
 
 [checks.crap]
 adapter = "crap"

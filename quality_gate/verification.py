@@ -4,12 +4,12 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from . import module_graph, policy
-from .adapter_core import AdapterContext, AdapterDescriptor, ElispTestsSpec, ProfileRule, SourceGap
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap
 from .files import read_utf8, select_files, source_languages
 from .gate_result import (
     PASS,
@@ -21,7 +21,7 @@ from .gate_result import (
     ratchet_error,
     ratchet_result,
 )
-from .languages import Suppressions, SuppressionsReader, language_records, registered_languages
+from .languages import Suppressions, SuppressionsReader, language_records, registered_languages, test_files
 from .policy import (
     CheckDef,
     Config,
@@ -118,14 +118,11 @@ class _DeclaredSuite(Protocol):
 
 
 def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
-    """List the test check's suite files in the language its runner runs."""
+    """List the test-flagged files in the language the test check's runner runs."""
     language = suite_language(test_check)
-    runner = suite_driver(context.language_drivers, language)
-    if runner is None or runner.files is None:
+    if language is None or suite_driver(context.language_drivers, language) is None:
         return []
-    listed = sorted(set(runner.files(replace(context, check=test_check))))
-    kinds = source_languages(context.root, listed, context.config, context.classes)
-    return [path for path in listed if kinds[path] == language]
+    return test_files(context, language)
 
 
 def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[str]:
@@ -174,13 +171,8 @@ def _suite_sources(context: AdapterContext) -> dict[str, frozenset[str] | None]:
     return sources
 
 
-def _missing_suite_evidence(
-    test_check: CheckDef, sources: frozenset[str] | None, files: list[str],
-) -> str | None:
+def _missing_suite_evidence(sources: frozenset[str] | None, files: list[str]) -> str | None:
     """Identify the evidence missing from the unrun-test rule for this check, first match wins."""
-    spec = test_check.spec
-    if isinstance(spec, ElispTestsSpec) and not spec.test_classes:
-        return "declared test classes"
     if sources is None:
         return "test source"
     return None if files else "suite file"
@@ -192,7 +184,7 @@ def _source_gaps(context: AdapterContext) -> list[SourceGap]:
     for identifier, sources in _suite_sources(context).items():
         test_check = context.config.checks[identifier]
         files = _suite_files(context, test_check)
-        if driver := _missing_suite_evidence(test_check, sources, files):
+        if driver := _missing_suite_evidence(sources, files):
             paths = tuple(files) if driver == "test source" else ()
             gaps.append(SourceGap(identifier, suite_language(test_check), paths, driver))
     return gaps
@@ -335,7 +327,7 @@ def _verification_findings(
     for identifier, sources in _suite_sources(context).items():
         test_check = context.config.checks[identifier]
         suite_files = _suite_files(context, test_check)
-        if sources is not None and _missing_suite_evidence(test_check, sources, suite_files) is None:
+        if sources is not None and _missing_suite_evidence(sources, suite_files) is None:
             findings.extend(_not_run_findings(context, test_check, sources))
     findings.sort(key=lambda item: item.subject)
     return findings

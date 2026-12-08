@@ -353,10 +353,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("test counts unreliable: tests did not pass", _field(check["reason"], str))
 
     def test_a_defined_test_that_did_not_run_is_a_finding(self) -> None:
-        config_text = verification_config().replace(
-            "[checks.tests.python]\n", '[checks.tests.python]\ntest_classes = ["test"]\n',
-        ).replace(f'baseline = "{BASELINE}"\n', "")
-        self.write_config(config_text)
+        self.write_config(verification_config().replace(f'baseline = "{BASELINE}"\n', ""))
         self.add_file("tests/helper.py", "VALUE = True\n")
         self.add_file(
             "tests/test_sample.py",
@@ -376,9 +373,9 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual((not_run[0]["value"], not_run[0]["bound"]), (1, None))
         self.assertIn("tests:tests:not-run:tests/check_missed.py: value 1 exceeds threshold 0", result.stderr)
 
-    def test_a_test_check_whose_classes_match_no_suite_file_is_not_measured(self) -> None:
+    def test_a_test_check_without_test_flagged_files_is_not_measured(self) -> None:
         self.write_config(verification_config().replace(
-            "[checks.tests.python]\n", '[checks.tests.python]\ntest_classes = ["doc"]\n',
+            "test = true\n", "",
         ).replace(f'baseline = "{BASELINE}"\n', ""))
         self.add_test()
         result, _document, check = self.run_verification()
@@ -400,10 +397,19 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertNotIn("tests:tests:executed", json.dumps(check["findings"]))
         self.assertEqual(check["unmeasured_baseline_entries"], ["tests:tests:executed"])
 
+    def test_python_suite_files_come_from_test_flagged_classes(self) -> None:
+        self.write_config(verification_config().replace(f'baseline = "{BASELINE}"\n', ""))
+        self.add_test()
+        self.add_file("tests/support_helper.py", "VALUE = 1\n")
+        result, _document, check = self.run_verification()
+        not_run = [
+            row["subject"] for row in _rows(check["findings"], dict)
+            if ":not-run:" in _field(row["subject"], str)
+        ]
+        self.assertEqual(not_run, ["tests:tests:not-run:tests/support_helper.py"], output(result))
+
     def test_a_baseline_entry_cannot_cover_an_unrun_test_file(self) -> None:
-        self.write_config(verification_config().replace(
-            "[checks.tests.python]\n", '[checks.tests.python]\ntest_classes = ["test"]\n',
-        ))
+        self.write_config(verification_config())
         self.add_test()
         self.add_file(
             "tests/check_missed.py",
