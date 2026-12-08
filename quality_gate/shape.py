@@ -49,7 +49,6 @@ from .gate_result import (
 )
 from .languages import (
     CallSite,
-    ElispCrapSpec,
     FileIndex,
     FunctionShape,
     ShapeDriver,
@@ -518,14 +517,12 @@ def _shape_functions(
 @dataclass(frozen=True)
 class _ShapeReader:
     driver: ShapeDriver
-    settings: ElispCrapSpec | None
     suites: frozenset[str]
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> ShapeIndexes[FunctionShape]:
         request = ShapeSources(
-            root, sources, suites=self.suites, complexity=self.settings,
-            python_import_roots=self.python_import_roots,
+            root, sources, suites=self.suites, python_import_roots=self.python_import_roots,
         )
         files = self.driver(request) if sources else {}
         references = (
@@ -736,12 +733,10 @@ def _shape_drivers(
     return drivers
 
 
-def _shape_readers(
-    context: AdapterContext, drivers: Mapping[str, ShapeDriver], settings: ElispCrapSpec | None = None,
-) -> dict[str, _ShapeReader]:
+def _shape_readers(context: AdapterContext, drivers: Mapping[str, ShapeDriver]) -> dict[str, _ShapeReader]:
     suites = shape_test_paths(context)
     roots = context.config.python_import_roots
-    return {language: _ShapeReader(driver, settings, suites, roots) for language, driver in drivers.items()}
+    return {language: _ShapeReader(driver, suites, roots) for language, driver in drivers.items()}
 
 
 def _read_shape_revision(
@@ -792,9 +787,7 @@ def _shape_inputs(
     active = selected_paths.keys() or historical.keys() & drivers.keys()
     if not active:
         return []
-    settings_spec = context.config.checks[spec.crap_check].spec
-    settings = settings_spec if isinstance(settings_spec, ElispCrapSpec) else None
-    readers = _shape_readers(_include_historical_paths(context, historical), drivers, settings)
+    readers = _shape_readers(_include_historical_paths(context, historical), drivers)
     current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     previous = _read_shape_revision(context.root, readers, historical)
     return [

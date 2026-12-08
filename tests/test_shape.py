@@ -19,7 +19,7 @@ from support import (
     shape_function,
 )
 
-from quality_gate import adapters, elisp_crap, elisp_lang, languages, runner, shape
+from quality_gate import adapters, elisp_lang, languages, runner, shape
 from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes
 from quality_gate.policy import ClassDef
 from quality_gate.ratchet import FindingResult
@@ -587,17 +587,6 @@ description = "Native suite flagged as tests, naming no tests check"
             index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
         function, = index.functions
         self.assertEqual(function.cc, 6)
-
-    def test_elisp_shape_uses_configured_decision_rules(self) -> None:
-        driver = shape._shape_driver(adapters.language_drivers())(languages.LISP)
-        path = "src/sample.el"
-        content = {path: b"(defun sample (value) (custom-branch value 1 2))\n"}
-        settings = elisp_crap.ElispCrapSpec(
-            "tests", {"branch": ("custom-branch",)},
-        )
-        self.assertIn("custom-branch", settings.decision_rules["branch"])
-        indexes = driver(languages.ShapeSources(self.repo, content, complexity=settings))
-        self.assertEqual(indexes[path].functions[0].cc, 2)
 
     def test_elisp_shape_reader_rejects_failed_and_malformed_reports(self) -> None:
         cases: tuple[tuple[list[object], str], ...] = (

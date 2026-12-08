@@ -129,11 +129,11 @@ with both lines reported. Emacs Lisp checks run the `emacs` found on PATH, and o
 contains Emacs Lisp files. The complexity reader reads the source without evaluating or instrumenting
 it. An unreadable form fails the check and names the file and error.
 
-Complexity is 1 plus decisions in the body after the argument list. The table below is the
-Emacs Lisp default; nested functions and lambdas contribute to their enclosing subject.
+Complexity is 1 plus decisions in the body after the argument list. The table below gives the
+Emacs Lisp decision rules; nested functions and lambdas contribute to their enclosing subject.
 Quoted data is skipped. Each family uses the listed forms and counting algorithm.
 
-| Family | Default forms | Decisions added |
+| Family | Forms | Decisions added |
 |---|---|---|
 | `branch` | `if`, `when`, `unless`, `while`, `dolist`, `dotimes`, `cl-dolist`, `cl-dotimes`, `cl-do`, `cl-do*`, `dolist-with-progress-reporter`, `ignore-errors`, `bound-and-true-p` | One per form. |
 | `operands` | `and`, `or` | One per operand after the first. |
@@ -142,29 +142,6 @@ Quoted data is skipped. Each family uses the listed forms and counting algorithm
 | `handlers` | `condition-case`, `condition-case-unless-debug` | One per handler. |
 | `case` | `pcase`, `pcase-exhaustive`, `cl-case`, `cl-ecase`, `cl-typecase` | One per clause, except a final `t`, `_` or `otherwise` clause; patterns are data and are not counted. |
 | `loop` | `cl-loop` | One for the loop and one for each top-level conditional clause keyword: `when`, `if`, `unless`, `while`, `until`, `always`, `never`, `thereis`. |
-
-The Lisp sub-table accepts `decision_rules`, a table of
-symbol-name arrays. A supplied family **replaces** its default list; omitted families keep the
-Emacs Lisp default. An empty array disables that family. The additional `loop_clauses` and
-`catch_all` lists replace the default loop keywords above and the catch-all symbols
-`["t", "_", "otherwise"]`, respectively. Catch-all exemption applies only to the final clause
-of the `cond` and `case` families. An empty `catch_all` array counts every clause.
-
-For example, this adds `my-branch` to the branching family while retaining its default forms:
-
-```toml
-[checks.legacy-crap.lisp.decision_rules]
-branch = ["if", "when", "unless", "while", "dolist", "dotimes", "cl-dolist", "cl-dotimes",
-          "cl-do", "cl-do*", "dolist-with-progress-reporter", "ignore-errors", "bound-and-true-p",
-          "my-branch"]
-```
-
-Only the nine documented family/list keys are accepted. Entries must be non-empty, printable
-symbol names without whitespace, and unique within each list. A form may belong to only one
-of the seven counting families; move it by replacing both affected lists. Loop keywords and
-catch-all symbols may overlap form lists. Invalid rules are configuration errors naming the
-policy key and offending entry. The helper receives these effective rules as data and never
-evaluates symbol names. Omitting `decision_rules` preserves all existing default scores.
 
 Edebug entries are attributed to the first subject in the same physical file whose character span
 contains the entry's position, including the start and excluding the end; symlinks and hard links

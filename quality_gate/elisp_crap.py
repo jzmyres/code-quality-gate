@@ -1,4 +1,4 @@
-"""Join Emacs Lisp default or policy decision rules with earlier Edebug evidence."""
+"""Join Emacs Lisp decision rules with earlier Edebug evidence."""
 from __future__ import annotations
 
 import os
@@ -13,6 +13,7 @@ from .adapter_core import (
     AdapterContext,
     adapter_selection,
 )
+from .elisp_rules import DEFAULT_RULES
 from .elisp_tests import BATCH_PREFIX, ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
@@ -26,17 +27,10 @@ from .gate_result import (
     tail_diagnostics,
 )
 from .json_input import JsonObject, load_json
-from .languages import LISP, CrapDriver
-from .languages import ElispCrapSpec as ElispCrapSpec
-from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, RawTable, SubjectPathRule
+from .languages import LISP, CrapDriver, CrapSpec
+from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, SubjectPathRule
 from .run_state import RunState, read_result
 from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
-
-
-def _parse_settings(raw: RawTable, path: Path, key: str, requires: str) -> ElispCrapSpec:
-    from .elisp_rules import parse_rules
-
-    return ElispCrapSpec(requires, parse_rules(raw, path, f"{key}.decision_rules"))
 
 
 def _command(
@@ -276,11 +270,11 @@ def _complexity(
     context: AdapterContext, selected: list[str], start: float,
 ) -> tuple[list[_Definition] | None, CheckResult | None]:
     spec = context.check.spec
-    assert isinstance(spec, ElispCrapSpec)
+    assert isinstance(spec, CrapSpec)
     with ert_temporary_directory() as temporary:
         result = RunState(Path(temporary)).result
         mark_step("Emacs complexity command")
-        child = run(_command(context.root, selected, result, spec.decision_rules),
+        child = run(_command(context.root, selected, result, DEFAULT_RULES),
                     cwd=context.root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if child.execution != COMPLETED:
             return None, _child_failure(context, start, child)
@@ -317,7 +311,7 @@ def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
 
 def _has_edebug_evidence(context: AdapterContext) -> bool:
     spec = context.check.spec
-    assert isinstance(spec, ElispCrapSpec)
+    assert isinstance(spec, CrapSpec)
     suite = context.prior.get(spec.requires)
     return suite is not None and suite.outcome == gate_result.PASS and suite.adapter_data is not None
 
@@ -326,7 +320,7 @@ def _required(
     context: AdapterContext, start: float,
 ) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
     spec = context.check.spec
-    assert isinstance(spec, ElispCrapSpec)
+    assert isinstance(spec, CrapSpec)
     name = spec.requires
     required = context.prior.get(name)
     if required is None or required.outcome != "pass":
@@ -379,7 +373,7 @@ def _run_elisp_crap(context: AdapterContext) -> CheckResult:
 
 def _run_crap(context: AdapterContext) -> CheckResult:
     spec, start, selected, names = adapter_selection(context)
-    assert isinstance(spec, ElispCrapSpec)
+    assert isinstance(spec, CrapSpec)
     mark_step("Elisp coverage selection")
     if failure := crap.instrumentation_failure(context, start, selected, spec.requires):
         return failure
@@ -407,8 +401,6 @@ DRIVER = CrapDriver(
     requires_suite_coverage=LISP,
     metric_version="elisp-edebug/1",
     measure=_run_elisp_crap,
-    keys=("decision_rules",),
-    parse=_parse_settings,
     subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
     coverage_scored_functions=True,
     can_skip_empty_selection=_has_edebug_evidence,

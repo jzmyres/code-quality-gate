@@ -170,7 +170,7 @@ with complexity from shfmt, `crap.py` defines the score for all three languages,
 `variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
-`elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp default or policy decision rules,
+`elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp decision rules,
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc,
 `verification.py` measures test counts and source exclusions,
 `source_chars.py` rejects invisible control characters in selected source,
@@ -1228,8 +1228,7 @@ Notes:
   `budget_seconds` settings are optional. Its measured files come from the classes that list it.
 * `lint` selects files from the classes that list it. It accepts `baseline`, `budget_seconds`,
   and the Emacs Lisp setting `load_path`.
-* Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner, and
-  its `lisp` sub-table may set `decision_rules`. For Lisp and Bash, every selected file's class
+* Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner. For Lisp and Bash, every selected file's class
   must also list the required test check.
 * A `shape` check takes no `baseline` key: every finding is enforced. It requires `base`
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`

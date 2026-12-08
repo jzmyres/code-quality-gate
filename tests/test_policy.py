@@ -739,24 +739,14 @@ allowed_dependencies = []
         value = object()
         self.assertIs(policy._identity(value), value)
 
-    def test_elisp_decision_rules_refuse_invalid_entries(self) -> None:
-        prefix = (BASE_CONFIG + '\n[checks.crap]\nadapter = "crap"\n'
-                  'enforcement = "enforced"\nrequires = "smoke"\n'
+    def test_elisp_decision_rules_are_an_unknown_key(self) -> None:
+        prefix = (BASE_CONFIG + '\n[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\n'
+                  '[checks.legacy-tests.lisp]\nsuite = "tests/suite.el"\n'
+                  '[checks.crap]\nadapter = "crap"\nenforcement = "enforced"\nrequires = "legacy-tests"\n'
                   'baseline = "crap.toml"\n[checks.crap.lisp]\n')
-        cases = (
-            ('decision_rules = "bad-table"', "decision_rules", "bad-table"),
-            ('decision_rules = { mystery = ["x"] }', "decision_rules.mystery", "mystery"),
-            ('decision_rules = { branch = "bad-list" }', "decision_rules.branch", "bad-list"),
-            ('decision_rules = { branch = [42] }', "decision_rules.branch[0]", "42"),
-            ('decision_rules = { branch = [""] }', "decision_rules.branch[0]", "''"),
-            ('decision_rules = { branch = ["bad name"] }', "decision_rules.branch[0]", "bad name"),
-            ('decision_rules = { branch = ["bad\\u0000name"] }', "decision_rules.branch[0]", "bad"),
-            ('decision_rules = { branch = ["custom", "custom"] }', "decision_rules.branch[1]", "custom"),
-            ('decision_rules = { branch = ["and"] }', "decision_rules.operands[0]", "and"),
-        )
-        for rules, key, entry in cases:
-            with self.subTest(rules=rules):
-                self.config_error(prefix + rules + "\n", f"checks.crap.lisp.{key}", entry)
+        self.add_file("tests/suite.el", "")
+        self.config_error(prefix + 'decision_rules = { branch = ["if"] }\n',
+                          "checks.crap.lisp.decision_rules: unknown key")
 
     def test_baseline_check_header_must_match_the_policy(self) -> None:
         self.write_config(

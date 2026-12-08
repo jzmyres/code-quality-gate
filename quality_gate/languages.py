@@ -101,7 +101,7 @@ class CrapDriver:
     metric_version: str | Callable[[CheckDef | None], str]
     measure: Callable[[AdapterContext], CheckResult]
     keys: tuple[str, ...] = ()
-    parse: Callable[[RawTable, Path, str, str], CrapSpec | ElispCrapSpec] | None = None
+    parse: Callable[[RawTable, Path, str, str], CrapSpec] | None = None
     subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
     coverage_scored_functions: bool = False
     provides_suite_coverage: bool = False
@@ -397,21 +397,12 @@ class Wrapper:
 
 
 @dataclass(frozen=True)
-class ElispCrapSpec:
-    """Emacs Lisp coverage and function shape use the same decision rules."""
-
-    requires: str
-    decision_rules: dict[str, tuple[str, ...]]
-
-
-@dataclass(frozen=True)
 class ShapeSources:
-    """Supply live paths or historical bytes together with a reader's suite and decision rules."""
+    """Supply live paths or historical bytes together with a reader's suite."""
 
     root: Path
     contents: Mapping[str, bytes | None]
     suites: frozenset[str] = frozenset()
-    complexity: ElispCrapSpec | None = None
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
 

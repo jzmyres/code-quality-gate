@@ -1077,9 +1077,8 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
     with temporary_directory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
         entries = _elisp_shape_manifest(sources.root, sources.contents, directory)
-        rules = sources.complexity.decision_rules if sources.complexity is not None else DEFAULT_RULES
         manifest = RunState(directory).write_source_manifest(
-            {"sources": entries, "rules": list(rules.items())}, ensure_ascii=True,
+            {"sources": entries, "rules": list(DEFAULT_RULES.items())}, ensure_ascii=True,
         )
         mark_step("Emacs Lisp function shapes")
         helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
