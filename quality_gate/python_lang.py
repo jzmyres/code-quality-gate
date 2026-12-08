@@ -3262,10 +3262,33 @@ def _parse_tree(relative: str, source: str | bytes) -> ast.Module:
         raise GateError(f"cannot parse {relative}: {error}") from error
 
 
+def _value_bindings(targets: Sequence[ast.expr], line: int) -> Iterator[tuple[str, int]]:
+    """Pair each bound name in the assignment targets with the statement line."""
+    for target in targets:
+        for name in assignment_names(target):
+            yield name, line
+
+
+def _module_values(node: ast.AST) -> Iterator[tuple[str, int]]:
+    """Read classes and assignment bindings in module scope."""
+    match node:
+        case ast.ClassDef(name=name):
+            yield name, node.lineno
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            return
+        case ast.Assign(targets=targets):
+            yield from _value_bindings(targets, node.lineno)
+        case ast.AnnAssign(target=target):
+            yield from _value_bindings((target,), node.lineno)
+        case _:
+            for child in ast.iter_child_nodes(node):
+                yield from _module_values(child)
+
+
 def _file_index(
     relative: str, source: str | ast.Module, *, is_test: bool = False,
 ) -> FileIndex[ShapeFunction]:
-    """Index definitions, calls, callable references and direct tests in one Python source."""
+    """Index definitions, calls, value references and direct tests in one Python source."""
     tree = _parse_tree(relative, source) if isinstance(source, str) else source
     functions: list[ShapeFunction] = []
     tests: set[str] = set()
@@ -3273,13 +3296,14 @@ def _file_index(
         _collect_definitions(tree.body, "", relative, functions)
         sites = _PythonShapeSites(relative, {id(item.node): item.identity for item in functions})
         sites.walk(tree)
+        values = tuple(_module_values(tree))
         if is_test:
             _test_functions(tree.body, in_test=False, found=tests)
     except RecursionError as error:
         raise GateError(f"cannot index {relative}: {error}") from error
     return FileIndex(
         tuple(functions), tuple(sites.calls), frozenset(tests), is_test,
-        references=tuple(sites.references), strings=tuple(sites.strings),
+        references=tuple(sites.references), strings=tuple(sites.strings), values=values,
     )
 
 

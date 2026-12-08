@@ -1057,6 +1057,7 @@ def _elisp_shape_index(
                 frozenset(names if is_test else ()),
                 is_test,
                 strings=_elisp_shape_rows(path, strings, _elisp_shape_string),
+                values=None,
             )
             return path, index, _elisp_shape_rows(path, references, _elisp_shape_call)
         case [str(path), _, _, _, str(error), _, _]:

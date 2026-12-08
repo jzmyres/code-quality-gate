@@ -1172,14 +1172,21 @@ descending interface width and then module name. Unmeasured modules appear last.
 | `module` | Declared module name. |
 | `files` | Number of owned production source files. |
 | `lines` | Total physical lines across those files. |
-| `definitions` | Number of callable definitions in those files. |
-| `interface` | Number of those definitions with at least one call or value reference from production source in another declared module, using the shape check's name matching within each language. |
+| `definitions` | Number of callable definitions plus value definitions where measured. |
+| `interface` | Number of those definitions with at least one call or value reference from production source in another declared module that has a resolved dependency edge to the defining file. Matches names within each language. |
+| `values` | Number of value definitions, or null when any production file lacks value-use evidence. |
 | `depth` | `lines / interface`, or null for an interface of zero. |
 | `parts` | Number of connected groups of those files, joined by resolved dependency edges between two files of the module in either direction. |
 
+The Python reader supplies classes and names bound by assignment or annotated assignment in
+module scope. Emacs Lisp and Bash supply callable evidence only. When any production file lacks
+value-use evidence, `definitions` and `interface` count only functions across the module, and
+the check prints `module <name>: values not measured: <language> reads no value uses` once for
+the module.
+
 The runner records languages without a `shape_facts` reader in `measurement.missing_readers`.
-A module with source in an unmeasured language has null values for all six measurements.
-A module has null values for all six measurements and yields no split finding if the graph
+A module with source in an unmeasured language has null values for all seven measurements.
+A module has null values for all seven measurements and yields no split finding if the graph
 extraction lists one of its files in its reader refusals, the `shape_facts` reader refuses a file,
 or loading a file for that reader raises a filesystem error. Other modules are still measured.
 A file in the graph reader refusals contributes no

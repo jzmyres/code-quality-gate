@@ -1502,6 +1502,7 @@ def measure_shape_facts(
         indexes[path] = FileIndex(
             tuple(shell.functions), tuple(shell.calls), tests, is_suite,
             strings=tuple(shell.strings),
+            values=None,
         )
     return indexes
 

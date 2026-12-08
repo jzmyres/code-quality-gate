@@ -357,7 +357,10 @@ _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)
 
 @dataclass(frozen=True)
 class FileIndex(Generic[_ShapeFunction]):
-    """Group a file's definitions, caller evidence and references made by its tests."""
+    """Group a file's definitions, caller evidence and references made by its tests.
+
+    Value definitions carry names and lines. Readers without value-use evidence supply None.
+    """
     functions: tuple[_ShapeFunction, ...]
     calls: tuple[CallSite, ...]
     tests: frozenset[str]
@@ -365,6 +368,7 @@ class FileIndex(Generic[_ShapeFunction]):
     references: tuple[CallSite, ...] = ()
     strings: tuple[tuple[str, int], ...] = ()
     module_names: frozenset[str] = frozenset()
+    values: tuple[tuple[str, int], ...] | None = None
 
 
 class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):

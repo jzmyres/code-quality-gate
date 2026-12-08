@@ -17,10 +17,17 @@ Limitations:
 - A use matches a definition by its name plus a dependency edge to the defining file; the
   name itself is not resolved. If a file in module B depends on a file in module A and calls
   B's own `_run`, A's `_run` in that file still counts toward A's interface.
-- Only callables count as definitions. Classes and constants are not measured yet.
 
-The report gives the interface width, total callable definitions, physical lines, source
-files and parts for each module. Depth divides production lines by interface width. This measures how
+The report gives the interface width, total definitions, value definitions, physical lines, source
+files and parts for each module. Python value definitions include classes and names bound by
+assignment or annotated assignment in module scope. The report counts them in `definitions` and
+applies the same cross-module use rule to count them in `interface`.
+Emacs Lisp and Bash supply callable evidence only. If any production file lacks value-use evidence,
+`values` is `null`, and `definitions` and `interface` count only functions across the whole
+module. The check prints `module <name>: values not measured: <language> reads no value uses`
+once per such module.
+
+Depth divides production lines by interface width. This measures how
 much implementation a module keeps behind each definition other modules use. A module with
 a measured interface of zero has a depth of `null`.
 
@@ -37,7 +44,7 @@ through a real dependency.
 
 When the graph reader or the shape reader refuses a file, or loading it for the shape reader
 raises a filesystem error, that file's evidence is unknown. The module's files, lines,
-definitions, interface, depth and parts are then all reported
+definitions, interface, values, depth and parts are then all reported
 as not measured, and it yields no split finding. The refused file is not read further; every other
 module is still measured. A file the graph reader refuses contributes no dependency edge in either
 direction, so it neither makes another module's file used, nor joins two parts, nor counts toward an

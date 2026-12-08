@@ -13,11 +13,24 @@ from quality_gate import adapters, checks, languages, shell_syntax, tools
 __all__ = ()
 
 
+MODULES = """
+[modules.a]
+files = ["a.py", "a/*"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.b]
+files = ["b/*"]
+entry_points = []
+allowed_dependencies = ["a"]
+"""
+
+
 class ModuleDepthTests(FixtureCase):
     """Exercise cross-module calls and references with disposable repositories."""
 
     def _measure(
-        self, files: dict[str, str], modules: str = "", outcome: str = "pass",
+        self, files: dict[str, str], modules: str = MODULES, outcome: str = "pass",
         diagnostics: tuple[str, ...] = (),
     ) -> dict[str, object]:
         (self.repo / "a.py").unlink(missing_ok=True)
@@ -44,16 +57,6 @@ enforcement = "enforced"
 [checks.suite.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "b", "-p", "verify*.py"]
 tests_pattern = '^Ran ([0-9]+) tests? in'
-
-[modules.a]
-files = ["a.py", "a/*"]
-entry_points = []
-allowed_dependencies = []
-
-[modules.b]
-files = ["b/*"]
-entry_points = []
-allowed_dependencies = ["a"]
 
 [checks.module-graph]
 adapter = "module_graph"
@@ -84,14 +87,15 @@ enforcement = "advisory"
             "b/verify_user.py": "from a.defs import tested\n\ndef test_helper():\n    tested()\n",
         }
         producer = {
-            "module": "a", "interface": 1, "definitions": 3, "lines": 8, "files": 1, "depth": 8, "parts": 1,
+            "module": "a", "interface": 1, "definitions": 3, "lines": 8, "files": 1, "depth": 8,
+            "parts": 1, "values": 0,
         }
         check = self._measure(files)
         self.assertEqual(report_rows(check, "measurement", "modules"), [
             producer,
             {
                 "module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1, "depth": None,
-                "parts": 1,
+                "parts": 1, "values": 0,
             },
         ])
 
@@ -110,7 +114,7 @@ enforcement = "advisory"
             "a/run.py": own_run + "\ndef f():\n    pass\n",
             "b/run.py": own_run,
             "c/use.py": "from a import run\nrun.f()\n",
-        }, modules="""
+        }, modules=MODULES + """
 [modules.c]
 files = ["c/*"]
 entry_points = []
@@ -135,7 +139,7 @@ allowed_dependencies = ["a"]
 
     def test_every_language_reader_is_measured(self) -> None:
         files = {
-            "a/__init__.py": "",
+            "a/__init__.py": "LIMIT = 10\n",
             "a/defs.el": (
                 "(defun shared () nil)\n(defun private () nil)\n(defun local-only () nil) (provide 'defs)\n"
             ),
@@ -147,9 +151,73 @@ allowed_dependencies = ["a"]
         with mock.patch.object(shell_syntax, "tool_binary", return_value=pinned_shfmt):
             check = self._measure(files)
         self.assertEqual(report_rows(check, "measurement", "modules"), [
-            {"module": "a", "interface": 1, "definitions": 3, "lines": 4, "files": 3, "depth": 4, "parts": 3},
-            {"module": "b", "interface": 1, "definitions": 3, "lines": 4, "files": 2, "depth": 4, "parts": 2},
+            {
+                "module": "a", "interface": 1, "definitions": 3, "lines": 5, "files": 3, "depth": 5,
+                "parts": 3, "values": None,
+            },
+            {
+                "module": "b", "interface": 1, "definitions": 3, "lines": 4, "files": 2, "depth": 4,
+                "parts": 2, "values": None,
+            },
         ])
+
+    def test_classes_and_module_values_count_as_definitions_and_interface(self) -> None:
+        check = self._measure({
+            "lib/models.py": (
+                "LIMIT = 10\n\nclass Account:\n    def balance(self):\n        return LIMIT\n\n"
+                "def helper():\n    return LIMIT\n"
+            ),
+            "app/main.py": (
+                "from lib.models import Account, LIMIT, helper\n\n"
+                "print(Account().balance(), LIMIT, helper())\n"
+            ),
+        }, modules="""
+[modules.lib]
+files = ["lib/*"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.app]
+files = ["app/*"]
+entry_points = []
+allowed_dependencies = ["lib"]
+""")
+        producer, _ = report_rows(check, "measurement", "modules")
+        self.assertEqual(producer["module"], "lib")
+        self.assertEqual(producer["definitions"], 4)
+        self.assertEqual(producer["interface"], 4)
+        self.assertEqual(producer["values"], 2)
+
+    def test_a_language_without_value_uses_reports_values_not_measured(self) -> None:
+        check = self._measure({
+            "a/defs.el": "(defvar limit 10)\n(defun shared () limit)\n",
+            "b/verify_user.py": "",
+        }, modules="""
+[modules.a]
+files = ["a/*"]
+entry_points = []
+allowed_dependencies = []
+""", diagnostics=("module a: values not measured: lisp reads no value uses",))
+        row, = report_rows(check, "measurement", "modules")
+        self.assertIsNone(row["values"])
+        self.assertEqual(row["definitions"], 1)
+        self.assertEqual(row["interface"], 0)
+
+    def test_module_values_follow_python_assignment_targets_and_scopes(self) -> None:
+        check = self._measure({
+            "a/defs.py": (
+                "if True:\n    limit: int = 10\n"
+                "low, *rest = items = (1, 2, 3)\n"
+                "class Account:\n    internal = 1\n"
+                "def helper():\n    local = 1\n    class Local: pass\n"
+                "Account.internal = 2\n"
+            ),
+            "b/user.py": "from a.defs import limit, rest\nprint(limit, rest)\n",
+        })
+        producer, _ = report_rows(check, "measurement", "modules")
+        self.assertEqual(producer["definitions"], 6)
+        self.assertEqual(producer["interface"], 2)
+        self.assertEqual(producer["values"], 5)
 
     def test_module_depth_is_advisory_measurement_only(self) -> None:
         names = [f"entry_{index}" for index in range(80)]
@@ -163,7 +231,7 @@ allowed_dependencies = ["a"]
         self.assertEqual(rows[0]["interface"], len(names))
         self.assertEqual(rows[1], {
             "module": "b", "interface": None, "definitions": None,
-            "lines": None, "files": None, "depth": None, "parts": None,
+            "lines": None, "files": None, "depth": None, "parts": None, "values": None,
         })
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
             {"language": "javascript", "driver": "shape_facts", "paths": ["b/unread.js"]},
@@ -212,11 +280,11 @@ allowed_dependencies = ["a"]
         self.assertEqual(report_rows(check, "measurement", "modules"), [
             {
                 "module": "b", "interface": 0, "definitions": 0, "lines": 4, "files": 1, "depth": None,
-                "parts": 1,
+                "parts": 1, "values": 0,
             },
             {
                 "module": "a", "interface": None, "definitions": None, "lines": None, "files": None,
-                "depth": None, "parts": None,
+                "depth": None, "parts": None, "values": None,
             },
         ])
 
@@ -235,11 +303,11 @@ allowed_dependencies = ["a"]
         self.assertEqual(report_rows(check, "measurement", "modules"), [
             {
                 "module": "a", "interface": 0, "definitions": 2, "lines": 4, "files": 2, "depth": None,
-                "parts": 2,
+                "parts": 2, "values": 0,
             },
             {
                 "module": "b", "interface": None, "definitions": None, "lines": None, "files": None,
-                "depth": None, "parts": None,
+                "depth": None, "parts": None, "values": None,
             },
         ])
 
@@ -250,16 +318,12 @@ allowed_dependencies = ["a"]
             "b/user.py": "from a.one import one\none()\n",
         }
         check = self._measure(files, diagnostics=("module a not measured: a/bad.el:",))
-        self.assertEqual(report_rows(check, "measurement", "modules"), [
-            {
-                "module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1, "depth": None,
-                "parts": 1,
-            },
-            {
-                "module": "a", "interface": None, "definitions": None, "lines": None, "files": None,
-                "depth": None, "parts": None,
-            },
-        ])
+        usable, refused = report_rows(check, "measurement", "modules")
+        self.assertEqual(usable, {
+            "module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1,
+            "depth": None, "parts": 1, "values": 0,
+        })
+        self.assertEqual(refused, dict.fromkeys(usable) | {"module": "a"})
 
     def test_an_unreadable_file_leaves_only_its_module_unmeasured(self) -> None:
         unreadable = self.repo / "a/unreadable.py"
@@ -278,7 +342,7 @@ allowed_dependencies = ["a"]
         measured, refused = report_rows(check, "measurement", "modules")
         self.assertEqual(measured, {
             "module": "b", "interface": 0, "definitions": 1, "lines": 2, "files": 1,
-            "depth": None, "parts": 1,
+            "depth": None, "parts": 1, "values": 0,
         })
         self.assertEqual(refused, dict.fromkeys(measured) | {"module": "a"})
 

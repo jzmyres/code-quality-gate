@@ -1,4 +1,4 @@
-"""Measure the production size, cross-module callable use and connected parts of declared modules."""
+"""Measure the production size, cross-module use and connected parts of declared modules."""
 from __future__ import annotations
 
 import sys
@@ -29,6 +29,7 @@ class _ModuleDepth(TypedDict):
     lines: int | None
     definitions: int | None
     interface: int | None
+    values: int | None
     depth: float | None
     parts: int | None
 
@@ -84,19 +85,45 @@ class _ModuleSize:
     definitions: int = 0
     interface: int = 0
     measured: bool = True
+    values: int = 0
+    value_interface: int = 0
+    values_missing: str | None = None
+
+    def count_values(
+        self, language: str, path: str, index: languages.FileIndex[languages.FunctionShape],
+        reached: AbstractSet[tuple[str, str]],
+    ) -> None:
+        """Tally value definitions and uses while recording a reader that lacks value evidence."""
+        if index.values is None:
+            self.values_missing = self.values_missing or language
+            return
+        self.values += len(index.values)
+        self.value_interface += sum((name, path) in reached for name, _ in index.values)
 
     def report(
-        self, name: str, dependencies: _Dependencies,
+        self, name: str, dependencies: _Dependencies, prefix: str,
     ) -> tuple[_ModuleDepth, FindingDocument | None]:
         """Report the module's row and split finding, with nulls where sources or edges are unmeasured."""
+        if self.values_missing is not None:
+            print(
+                f"{prefix}: module {name}: values not measured: {self.values_missing} reads no value uses",
+                file=sys.stderr,
+            )
         if not self.measured:
             return _ModuleDepth(
-                module=name, files=None, lines=None, definitions=None, interface=None, depth=None, parts=None,
+                module=name, files=None, lines=None, definitions=None, interface=None, values=None,
+                depth=None, parts=None,
             ), None
+        definitions, interface = self.definitions, self.interface
+        values = None
+        if self.values_missing is None:
+            values = self.values
+            definitions += values
+            interface += self.value_interface
         parts = dependencies.parts(self.paths)
         return _ModuleDepth(
-            module=name, files=len(self.paths), lines=self.lines, definitions=self.definitions,
-            interface=self.interface, depth=self.lines / self.interface if self.interface else None,
+            module=name, files=len(self.paths), lines=self.lines, definitions=definitions,
+            interface=interface, values=values, depth=self.lines / interface if interface else None,
             parts=len(parts),
         ), _split_finding(name, parts)
 
@@ -111,10 +138,10 @@ def _split_finding(name: str, parts: list[_Part]) -> FindingDocument | None:
 
 
 def _report(
-    names: Iterable[str], sizes: Mapping[str, _ModuleSize], dependencies: _Dependencies,
+    names: Iterable[str], sizes: Mapping[str, _ModuleSize], dependencies: _Dependencies, prefix: str,
 ) -> tuple[list[_ModuleDepth], list[FindingDocument]]:
     """Turn each declared module's measured size into its row and collect the split findings."""
-    reports = [sizes[name].report(name, dependencies) for name in names]
+    reports = [sizes[name].report(name, dependencies, prefix) for name in names]
     return [row for row, _ in reports], [finding for _, finding in reports if finding is not None]
 
 
@@ -142,18 +169,19 @@ def _reached_definitions(
 
 def _count_language(
     indexes: Mapping[str, languages.FileIndex[languages.FunctionShape]], sources: Mapping[str, bytes],
-    owners: Mapping[str, str], sizes: Mapping[str, _ModuleSize], reach: Mapping[str, AbstractSet[str]],
+    file_sizes: Mapping[str, _ModuleSize], reach: Mapping[str, AbstractSet[str]], language: str,
 ) -> None:
     """Count production source and definitions another module's file reaches through a dependency."""
     production = {path: index for path, index in indexes.items() if not index.is_test}
     references = indexes.references if isinstance(indexes, languages.ShapeIndexes) else ()
     reached = _reached_definitions(production, references, reach)
     for path, index in production.items():
-        size = sizes[owners[path]]
+        size = file_sizes[path]
         size.paths.append(path)
         size.lines += len(sources[path].splitlines())
         size.definitions += len(index.functions)
         size.interface += sum((function.final_name, path) in reached for function in index.functions)
+        size.count_values(language, path, index, reached)
 
 
 def _owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
@@ -236,6 +264,7 @@ def _measure(
     context: AdapterContext, owners: Mapping[str, str],
 ) -> tuple[list[_ModuleDepth], list[FindingDocument]]:
     sizes: defaultdict[str, _ModuleSize] = defaultdict(_ModuleSize)
+    file_sizes = {path: sizes[name] for path, name in owners.items()}
     classified = source_languages(context.root, sorted(owners), context.config, context.classes)
     driver_for = languages.driver_lookup(
         context.language_drivers, "shape_facts", lambda record: record.shape_facts,
@@ -250,16 +279,17 @@ def _measure(
             edge_driver_for(language)
         except MeasurementUnavailableError:
             for path in paths:
-                sizes[owners[path]].measured = False
+                file_sizes[path].measured = False
             continue
         assert language is not None
         sources = _read_sources(context.root, paths, refusals)
         request = languages.ShapeSources(context.root, sources, suites=suites)
-        _count_language(_read_shapes(reader, request, refusals), sources, owners, sizes, dependencies.reach)
+        indexes = _read_shapes(reader, request, refusals)
+        _count_language(indexes, sources, file_sizes, dependencies.reach, language)
     for path, reason in sorted(refusals.items()):
         print(f"{context.prefix}: module {owners[path]} not measured: {reason}", file=sys.stderr)
-        sizes[owners[path]].measured = False
-    return _report(context.config.modules, sizes, dependencies)
+        file_sizes[path].measured = False
+    return _report(context.config.modules, sizes, dependencies, context.prefix)
 
 
 def _print_rows(rows: list[_ModuleDepth]) -> None:
