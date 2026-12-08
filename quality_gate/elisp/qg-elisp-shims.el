@@ -4,6 +4,7 @@
 
 (require 'json)
 (declare-function qg-elisp-swallowed-children "qg-elisp-swallowed")
+(declare-function qg-elisp-swallowed-read-forms "qg-elisp-swallowed")
 
 (defvar qg-elisp-swallowed-definition-forms)
 
@@ -63,20 +64,13 @@
 
 (defun qg-elisp-shims--read (path definitions)
   "Read PATH as data and collect its DEFINITIONS and aliases."
-  (let ((read-circle nil)
-        (symbols-with-pos-enabled t)
-        (local (make-hash-table :test #'equal))
+  (let ((local (make-hash-table :test #'equal))
         rows)
-    (load-with-code-conversion
-     (expand-file-name path) path nil t
-     (lambda (buffer filename)
-       (with-current-buffer buffer
-         (let ((load-read-function
-                (lambda (stream)
-                  (let ((load-read-function nil))
-                    (setq rows (nconc (qg-elisp-shims--forms (read-positioning-symbols stream) local) rows)))
-                  nil)))
-           (eval-buffer buffer nil filename)))))
+    (qg-elisp-swallowed-read-forms
+     path
+     (lambda (forms)
+       (dolist (form forms)
+         (setq rows (nconc (qg-elisp-shims--forms form local) rows)))))
     (maphash (lambda (key value) (puthash key value definitions)) local)
     (nreverse rows)))
 

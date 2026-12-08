@@ -247,6 +247,14 @@ outer()
         self.assert_finding("sample.el", "\n(defun sample-render (width) width)\n(sample-render 3)\n",
                             "constant_argument", "sample-render", "width")
 
+    def test_elisp_call_head_positions_are_per_file(self) -> None:
+        self.add_file("first.el", "(render 3)\n")
+        self.add_file("second.el", " width\n")
+        source = generality.Source(self.repo, lambda budget: budget, 30, (), generality.Policy())
+        reports = elisp_lang._generality_elisp_reports(source, ["first.el", "second.el"])
+        self.assertEqual(elisp_lang._form_rows(reports, "first.el"), [[1, "call", "render", ["3"], [None]]])
+        self.assertEqual(elisp_lang._form_rows(reports, "second.el"), [[1, "reference", "width"]])
+
     def test_elisp_direct_call_constant_survives_comments_and_strings(self) -> None:
         source = """
 (defun sample-render (width) width)

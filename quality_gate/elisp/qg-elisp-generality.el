@@ -10,6 +10,7 @@
 (declare-function qg-elisp-swallowed-list-body "qg-elisp-swallowed")
 (declare-function qg-elisp-swallowed-body-reader "qg-elisp-swallowed")
 (declare-function qg-elisp-swallowed-binding-order "qg-elisp-swallowed")
+(declare-function qg-elisp-swallowed-read-manifest "qg-elisp-swallowed")
 (defvar qg-elisp-swallowed-definition-forms)
 
 (defvar qg-elisp-generality--locals nil
@@ -356,41 +357,21 @@
                          (vector 1 "reference" name))
                   references))))))
 
-(defun qg-elisp-generality--read (path)
-  "Collect definition and use events from PATH with the positioned reader."
-  (let ((read-circle nil)
-        (symbols-with-pos-enabled t)
-        (qg-elisp-generality--definitions (make-hash-table :test 'eq))
+(defun qg-elisp-generality--report-forms (forms)
+  "Collect definition and use events from the read FORMS of one file."
+  (let ((qg-elisp-generality--definitions (make-hash-table :test 'eq))
         (qg-elisp-generality--call-heads (make-hash-table :test 'eql))
         (references (make-hash-table :test 'equal))
         rows)
-    (load-with-code-conversion
-     (expand-file-name path) path nil t
-     (lambda (buffer filename)
-       (with-current-buffer buffer
-         (let ((load-read-function
-                (lambda (stream)
-                  (let* ((load-read-function nil)
-                         (form (read-positioning-symbols stream)))
-                    (setq rows (nconc (qg-elisp-generality--forms form) rows))
-                    (qg-elisp-generality--value-sites form references))
-                  nil)))
-           (eval-buffer buffer nil filename)))))
+    (dolist (form forms)
+      (setq rows (nconc (qg-elisp-generality--forms form) rows))
+      (qg-elisp-generality--value-sites form references))
     (vconcat (nreverse rows) (hash-table-values references))))
 
 (defun qg-elisp-generality-main ()
   "Write one reader report for every file in the batch manifest."
   (require 'qg-elisp-swallowed)
-  (let* ((manifest (pop command-line-args-left))
-         (paths (with-temp-buffer
-                  (insert-file-contents manifest)
-                  (json-parse-buffer :array-type 'list))))
-    (princ (json-encode
-            (vconcat (mapcar (lambda (path)
-                               (condition-case failure
-                                   (vector path (qg-elisp-generality--read path) nil)
-                                 (error (vector path nil (error-message-string failure)))))
-                             paths))))))
+  (qg-elisp-swallowed-read-manifest #'qg-elisp-generality--report-forms))
 
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 

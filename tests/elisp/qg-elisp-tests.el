@@ -140,26 +140,34 @@
             (should (> (alist-get 'line first) 0))))
       (qg-elisp-tests--delete directory))))
 
-(ert-deftest qg-elisp-tests-complexity-error-document ()
-  "Write the complexity error document when a file cannot be read."
+(defun qg-elisp-tests--error-document (writer)
+  "Call WRITER with a fresh directory and its result path.
+Stub `kill-emacs' during the call.  Return the exit code WRITER
+requested, with the report left in the result file."
   (let ((directory (qg-elisp-tests--temporary-directory))
         (killed nil))
     (unwind-protect
         (progn
-          (qg-elisp-tests--write directory "broken.el"
-                                 "(defun unfinished (\n")
           (cl-letf (((symbol-function 'kill-emacs)
                      (lambda (&optional code) (setq killed code))))
-            (qg-elisp-complexity-run
-             (file-name-as-directory directory) '("broken.el")
-             (expand-file-name "result.json" directory)))
-          (let ((report (qg-elisp-tests--read
-                         (expand-file-name "result.json" directory))))
-            (should (= killed 1))
-            (should (stringp (alist-get 'error report)))
-            (should (string-match-p "broken.el" (alist-get 'error report)))
-            (should-not (alist-get 'definitions report))))
+            (funcall writer directory (expand-file-name "result.json" directory)))
+          (cons killed (qg-elisp-tests--read (expand-file-name "result.json" directory))))
       (qg-elisp-tests--delete directory))))
+
+(ert-deftest qg-elisp-tests-complexity-error-document ()
+  "Write the complexity error document when a file cannot be read."
+  (let* ((outcome (qg-elisp-tests--error-document
+                   (lambda (directory result)
+                     (qg-elisp-tests--write directory "broken.el"
+                                            "(defun unfinished (\n")
+                     (qg-elisp-complexity-run
+                      (file-name-as-directory directory) '("broken.el") result))))
+         (killed (car outcome))
+         (report (cdr outcome)))
+    (should (= killed 1))
+    (should (stringp (alist-get 'error report)))
+    (should (string-match-p "broken.el" (alist-get 'error report)))
+    (should-not (alist-get 'definitions report))))
 
 (defun qg-elisp-tests--enter-fixture (name args body)
   "Run NAME with ARGS and keep its Edebug hooks active in BODY.
@@ -344,26 +352,21 @@ gate's instrumentation."
 
 (ert-deftest qg-elisp-tests-child-error-document ()
   "Write the child error document when a fixture module fails."
-  (let ((directory (qg-elisp-tests--temporary-directory))
-        (killed nil))
-    (unwind-protect
-        (progn
-          (qg-elisp-tests--write
-           directory "broken.el"
-           (concat ";;; broken.el -*- lexical-binding: t -*-\n"
-                   "(error \"fixture module failed\")\n"))
-          (cl-letf (((symbol-function 'kill-emacs)
-                     (lambda (&optional code) (setq killed code))))
-            (qg-elisp-child-run
-             (file-name-as-directory directory) '("broken.el") "suite.el"
-             (expand-file-name "result.json" directory)))
-          (let ((report (qg-elisp-tests--read
-                         (expand-file-name "result.json" directory))))
-            (should (= killed 1))
-            (should (stringp (alist-get 'error report)))
-            (should (string-match-p "fixture module failed"
-                                    (alist-get 'error report)))))
-      (qg-elisp-tests--delete directory))))
+  (let* ((outcome (qg-elisp-tests--error-document
+                   (lambda (directory result)
+                     (qg-elisp-tests--write
+                      directory "broken.el"
+                      (concat ";;; broken.el -*- lexical-binding: t -*-\n"
+                              "(error \"fixture module failed\")\n"))
+                     (qg-elisp-child-run
+                      (file-name-as-directory directory) '("broken.el") "suite.el"
+                      result))))
+         (killed (car outcome))
+         (report (cdr outcome)))
+    (should (= killed 1))
+    (should (stringp (alist-get 'error report)))
+    (should (string-match-p "fixture module failed"
+                            (alist-get 'error report)))))
 
 (ert-deftest qg-elisp-tests-lint-compile ()
   "Compile a clean and a warning fixture into a temporary directory."
