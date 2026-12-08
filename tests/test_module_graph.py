@@ -419,6 +419,19 @@ class ModuleGraphTests(_GraphFixture):
         self.assertEqual((refusal["file"], refusal["line"]), (bad, 2))
         self.assertIn("invalid syntax", report_text(refusal, "message"))
 
+    def test_a_python_file_that_symtable_refuses_is_a_reader_refusal(self) -> None:
+        self.add_file("pkg/nested.py", "def f():\n    nonlocal x\n")
+        self.add_file("pkg/caller.py", "from pkg import target\n")
+        self.add_file("pkg/target.py", "")
+        graph = self.dependency_report(["pkg/nested.py", "pkg/caller.py", "pkg/target.py"])
+        self.assertEqual(graph["edges"], [edge("pkg/caller.py", "pkg/target.py", 1)])
+        refusal, = report_rows(graph, "reader_refusals")
+        self.assertEqual(
+            (refusal["file"], refusal["line"], refusal["kind"], refusal["stage"]),
+            ("pkg/nested.py", 2, "reader-error", "reader"),
+        )
+        self.assertIn("no binding for nonlocal 'x'", report_text(refusal, "message"))
+
     def test_missing_python_and_bash_graph_inputs_are_reader_refusals(self) -> None:
         report = module_graph._dependencies(
             self.repo, {"missing.py": "python", "missing.sh": "bash"},

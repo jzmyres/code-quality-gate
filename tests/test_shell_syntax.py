@@ -8,6 +8,7 @@ from unittest import TestCase, mock
 import support
 
 from quality_gate import runner, shell_syntax
+from quality_gate.graph_evidence import SourceReadError
 from quality_gate.policy import UnsupportedError
 
 __all__ = ()
@@ -57,6 +58,12 @@ class ShellSyntaxTests(TestCase):
         )
         with self.assertRaisesRegex(ValueError, r"broken\.sh: shfmt parse failed: .*if must be followed"):
             self.parse(b"if\n", "broken.sh", lambda node: {})
+
+    def test_exit_one_without_a_position_is_a_plain_error(self) -> None:
+        self.shfmt_run.return_value = runner.RunResult((), "completed", 1, stderr=b"shfmt refused the file\n")
+        with self.assertRaisesRegex(ValueError, r"broken\.sh: shfmt parse failed: shfmt refused") as raised:
+            self.parse(b"if\n", "broken.sh", lambda node: {})
+        self.assertNotIsInstance(raised.exception, SourceReadError)
 
     def test_runner_timeout_names_file(self) -> None:
         self.shfmt_run.return_value = runner.RunResult((), "budget", None)

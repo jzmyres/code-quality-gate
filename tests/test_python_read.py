@@ -130,3 +130,19 @@ class PythonReadTests(FixtureCase):
         self.add_file(_BROKEN_PATH, "x = " + "-" * _TERMS + "1\n")
         self.git("add", _BROKEN_PATH)
         self.assertIn("Parser stack overflowed", self.assert_read_error("comments"))
+
+    def test_types_refuses_the_file_its_escape_pass_cannot_read(self) -> None:
+        self.write_config(
+            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["types"]')
+            + '\n[checks.types]\nadapter = "types"\ntier = 1\nenforcement = "enforced"\n'
+        )
+        self.commit_all("base")
+        self.add_file("a.py", "def a(:\n")
+        self.add_file("b.py", "def b(:\n")
+        self.git("add", "a.py", "b.py")
+        result, report = self.run_json("--only", "types", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertNotIn("Traceback", result.stderr)
+        check = self.check_by_id(report, "types")
+        self.assertEqual(check["outcome"], "error")
+        self.assertRegex(report_text(check, "diagnostics", "error"), r"^cannot read (a\.py|b\.py): ")
