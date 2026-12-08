@@ -13,6 +13,7 @@
 (require 'qg-elisp-lint)
 (require 'qg-elisp-mutation)
 (require 'qg-elisp-swallowed)
+(require 'qg-elisp-variant)
 (require 'qg-env-surface)
 
 (declare-function qg-elisp-surface-owner-main "qg-elisp-surface-owner" ())
@@ -368,6 +369,92 @@ gate's instrumentation."
     (should (string-match-p "fixture module failed"
                             (alist-get 'error report)))))
 
+(ert-deftest qg-elisp-tests-child-worker-count ()
+  "Publish the shard count from worker zero and write nothing for others."
+  (let* ((directory (qg-elisp-tests--temporary-directory))
+         (ready (expand-file-name "ready.json" directory))
+         (other (expand-file-name "other.json" directory)))
+    (unwind-protect
+        (progn
+          (should (= (qg-elisp-child--worker-count 0 4 '(first second) ready)
+                     2))
+          (should (= (qg-elisp-tests--read ready) 2))
+          (should-not (file-exists-p (concat ready ".tmp")))
+          (should (= (qg-elisp-child--worker-count 1 4 '(first second) other)
+                     4))
+          (should-not (file-exists-p other)))
+      (qg-elisp-tests--delete directory))))
+
+(ert-deftest qg-elisp-tests-child-execution-selector ()
+  "Select the whole selection with one worker and its share with several."
+  (should (equal (qg-elisp-child--execution-selector 'selector '(first second) 1)
+                 '(member first second)))
+  (should (equal (qg-elisp-child--execution-selector 'selector '(first second) 2)
+                 '(and selector (satisfies qg-elisp-child--assigned-p)))))
+
+(ert-deftest qg-elisp-tests-child-run-shard ()
+  "Run worker zero's share of a three-test suite and publish the count."
+  (let* ((directory (qg-elisp-tests--temporary-directory))
+         (root (file-name-as-directory directory))
+         (ready (expand-file-name "ready.json" directory))
+         (qg-elisp-child--shard (list 0 2 ready))
+         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
+    (unwind-protect
+        (progn
+          (qg-elisp-tests--write
+           directory "shard.el"
+           (concat "(require 'ert)\n"
+                   "(ert-deftest qg-elisp-tests-shard-first () (should t))\n"
+                   "(ert-deftest qg-elisp-tests-shard-second () (should t))\n"
+                   "(ert-deftest qg-elisp-tests-shard-third () (should t))\n"
+                   "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-shard-\")\n"))
+          (pcase-let ((`(,stats ,ids ,positions ,sharded)
+                       (qg-elisp-child--suite-report root "shard.el")))
+            (should (equal ids ["qg-elisp-tests-shard-first"
+                                "qg-elisp-tests-shard-second"
+                                "qg-elisp-tests-shard-third"]))
+            (should sharded)
+            (should (= (ert-stats-total stats) 2))
+            (let ((rows (alist-get 'test_results
+                                   (qg-elisp-child--test-results
+                                    stats ids positions))))
+              (should (equal (mapcar (lambda (row) (alist-get 'position row))
+                                     (append rows nil))
+                             '(0 2)))))
+          (should (= (qg-elisp-tests--read ready) 2)))
+      (qg-elisp-tests--delete directory))))
+
+(ert-deftest qg-elisp-tests-child-run-alone ()
+  "Run only the test named by `qg-elisp-child--only' and refuse a missing one."
+  (let* ((directory (qg-elisp-tests--temporary-directory))
+         (root (file-name-as-directory directory))
+         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
+    (unwind-protect
+        (progn
+          (qg-elisp-tests--write
+           directory "alone.el"
+           (concat "(require 'ert)\n"
+                   "(ert-deftest qg-elisp-tests-alone-first () (should t))\n"
+                   "(ert-deftest qg-elisp-tests-alone-second () (should t))\n"
+                   "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-alone-\")\n"))
+          (let* ((qg-elisp-child--only "qg-elisp-tests-alone-second")
+                 (stats (car (qg-elisp-child--suite-report root "alone.el"))))
+            (should (= (ert-stats-total stats) 1))
+            (should (equal (alist-get 'selected_ids
+                                      (qg-elisp-child--test-results stats))
+                           ["qg-elisp-tests-alone-second"])))
+          (qg-elisp-tests--write
+           directory "missing.el"
+           (concat "(require 'ert)\n"
+                   "(ert-deftest qg-elisp-tests-missing-only () (should t))\n"
+                   "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-missing-\")\n"))
+          (let* ((qg-elisp-child--only "qg-elisp-tests-missing-absent")
+                 (failure (should-error
+                           (qg-elisp-child--suite-report root "missing.el"))))
+            (should (string-match-p "Suite selector did not select test"
+                                    (error-message-string failure)))))
+      (qg-elisp-tests--delete directory))))
+
 (ert-deftest qg-elisp-tests-lint-compile ()
   "Compile a clean and a warning fixture into a temporary directory."
   (let ((directory (qg-elisp-tests--temporary-directory))
@@ -570,6 +657,45 @@ gate's instrumentation."
                         [11 "beta" nil] [11 "alpha" nil] [12 "payload" "send"] [12 "recovery" "send"]
                         [13 "scoped" "send"] [14 "alpha" nil] [14 "quasi" "send"] [16 "inline" "send"]
                         ["dispatch" ["kind" "variants"]]]))))))
+
+(ert-deftest qg-elisp-variant-reads-fixed-positions-and-calls ()
+  "Skip fixed-position labels and read the literals of call operands."
+  (should (require 'qg-elisp-variant nil t))
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "(message \"alpha %s\" computed-value)\n"
+            "(message (list \"beta\" computed-value))\n"
+            "(message `(\"gamma\" ,(send \"delta\")))\n"
+            "(make-process :name \"worker\" :command (list \"prog\" \"alpha\"))\n"
+            "(let ((tabulated-list-format (vector [\"Name\" 10 t] [\"Size\" 8 t]))\n"
+            "      (tabulated-list-sort-key (cons \"epsilon\" nil)))\n"
+            "  nil)\n"
+            "(setq first-name \"zeta\" second-name \"eta\")\n"
+            "(member kind '(\"alpha\" \"beta\"))\n")
+    (goto-char (point-min))
+    (let (forms)
+      (while (progn (forward-comment (point-max)) (not (eobp)))
+        (push (read (current-buffer)) forms))
+      (cl-letf (((symbol-function 'qg-variant-atom)
+                 (lambda (form) (and (stringp form) form)))
+                ((symbol-function 'qg-variant-literal)
+                 (lambda (form) (and (stringp form) form)))
+                ((symbol-function 'qg-variant-table)
+                 (lambda (form) (when (consp form) ["alpha" "beta"]))))
+        (let ((qg-elisp-variant--fixed-positions
+               '((arg0 require featurep provide executable-find
+                       call-process process-file)
+                 (arg1 declare-function)
+                 (arg2 start-process start-file-process call-process-region)
+                 (data message error user-error format warn)
+                 (signal-data signal)
+                 (keywords make-process make-network-process start-process)
+                 (argv make-process)
+                 (columns tabulated-list-format)
+                 (sort-key tabulated-list-sort-key))))
+          (should (equal (qg-elisp-variant-rows #'ignore (nreverse forms))
+                         [[3 "delta" "send"] [4 "alpha" "list"]
+                          [9 "alpha" nil] [9 "beta" nil]])))))))
 
 (defun qg-elisp-tests--mutation-edits (reader &rest source)
   "Call READER on a definition composed of SOURCE fragments."
