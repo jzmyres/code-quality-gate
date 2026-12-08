@@ -664,6 +664,8 @@ permits the candidate baselines. A clean tree with debt checks and no supplied b
 reason for skipping comparison. A policy without debt checks passes silently when no base is
 available. Base policy and baseline read errors reject the run, and an invalid explicit base is
 a usage error when the comparison needs a base. These diagnostics appear in `reason`.
+A base policy's keys that the current gate does not read are ignored; the working tree and
+`--policy-from` policies reject them.
 
 The gate reads common historical check fields and stored baselines without parsing adapter specs
 or measuring advisory findings at the base. The baseline header supplies the base metric version.

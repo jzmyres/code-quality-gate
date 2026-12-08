@@ -812,8 +812,8 @@ without running historical advisory checks. `removed_checks` lists historical ch
 unregistered adapters. Base policy and baseline read errors set `status` to `not_measured`,
 appear in `reason`, and reject the run. Otherwise, the status is `pass` when there is no growth.
 An invalid explicit base is a usage error when the comparison needs a base. Authorized protected
-edits also go through the comparison. The working tree and `--policy-from` policies are validated
-in full.
+edits also go through the comparison. A base policy's keys that the current gate does not read
+are ignored. The working tree and `--policy-from` policies are validated in full and reject them.
 
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary

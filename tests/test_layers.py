@@ -127,6 +127,23 @@ layer = "shape"
         self.assertIn("checks.model.baseline: unknown key", result.stderr)
 
 
+class HistoricalPolicyKeysTests(FixtureCase):
+    def test_a_base_policy_key_the_gate_does_not_read_is_ignored(self) -> None:
+        retired = (
+            BASE_CONFIG.replace("schema = 2\n", "schema = 2\nretired = 1\n", 1)
+            .replace("[classes.python]\n", "[classes.python]\nretired = true\n", 1)
+            .replace("[checks.smoke]\n", '[checks.smoke]\nretired = "x"\n', 1)
+        )
+        self.write_config(retired)
+        self.commit_all("Store a policy with keys the gate does not read")
+        self.write_config()
+
+        result, report = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+
+        self.assertEqual(report_object(report, "layer_order")["status"], "pass")
+        self.assertEqual(result.returncode, 0, output(result))
+
+
 class HistoricalBoundsTests(FixtureCase):
     def test_interface_removal_passes_with_tree_debt_and_a_metric_change(self) -> None:
         interface = ADVISORY.replace("[checks.detail]", "[checks.interface]").replace(

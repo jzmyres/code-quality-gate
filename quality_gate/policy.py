@@ -5,6 +5,7 @@ import hashlib
 import math
 import tomllib
 from collections.abc import Collection, Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -609,12 +610,15 @@ def unique(
     seen.add(key)
 
 
+_HISTORICAL_PARSE: ContextVar[bool] = ContextVar("qg_historical_parse", default=False)
+
+
 def check_keys(
     table: dict[str, object], allowed: tuple[str, ...], path: Path, full_key: str
 ) -> None:
-    """Reject any table member outside the accepted policy keys."""
+    """Reject any table member outside the accepted policy keys, unless a historical parse reads it."""
     for key in table:
-        if key in allowed:
+        if key in allowed or _HISTORICAL_PARSE.get():
             continue
         where = f"{full_key}.{key}" if full_key else key
         names = ", ".join(sorted(allowed))
@@ -1847,6 +1851,22 @@ def config_from_data(
     validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
 ) -> Config:
     """Validate a decoded policy against the registry and resolve its paths and dependencies."""
+    token = _HISTORICAL_PARSE.set(validation.historical)
+    try:
+        return _config_from_document(root, path, decoded, adapters=adapters, validation=validation)
+    finally:
+        _HISTORICAL_PARSE.reset(token)
+
+
+def _config_from_document(
+    root: Path,
+    path: Path,
+    decoded: DecodedPolicy,
+    *,
+    adapters: Mapping[str, PolicyAdapter],
+    validation: PolicyValidation,
+) -> Config:
+    """Resolve a decoded policy's sections under the historical setting its caller established."""
     document = decoded.document
     check_keys(document, TOP_LEVEL_KEYS, path, "")
     schema = _declared_schema(document, path)
