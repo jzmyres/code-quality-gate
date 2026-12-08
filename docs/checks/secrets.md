@@ -1,6 +1,6 @@
 # secrets
 
-Standard profile: required; no threshold.
+Standard profile: required; no threshold; judges test files; judges `code = false` files.
 
 ## Secrets
 

@@ -1,6 +1,6 @@
 # clones
 
-Standard profile: required; threshold 0; `min_tokens` at most 50.
+Standard profile: required; threshold 0; `min_tokens` at most 50; judges test files; judges `code = false` files.
 
 ## Clone checks
 

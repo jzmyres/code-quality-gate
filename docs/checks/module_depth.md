@@ -1,6 +1,6 @@
 # module_depth
 
-Standard profile: optional; no threshold.
+Standard profile: optional; no threshold; skips test files; skips `code = false` files.
 
 `module-depth` measures how much of each declared module's production code other modules use.
 It uses the same Python, Emacs Lisp and shell readers as the shape check's `UNCALLED` rule and

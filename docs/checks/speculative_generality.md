@@ -1,6 +1,6 @@
 # speculative_generality
 
-Standard profile: required, detector; threshold 0.
+Standard profile: required, detector; threshold 0; judges test files; skips `code = false` files.
 
 ## Speculative generality
 

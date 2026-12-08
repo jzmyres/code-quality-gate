@@ -1,6 +1,6 @@
 # mutation
 
-Standard profile: optional; threshold 0.
+Standard profile: optional; threshold 0; skips test files; skips `code = false` files.
 
 ## Mutation testing
 

@@ -1,6 +1,6 @@
 # command
 
-Standard profile: optional; no threshold.
+Standard profile: optional; no threshold; judges test files; judges `code = false` files.
 
 ## Policy
 

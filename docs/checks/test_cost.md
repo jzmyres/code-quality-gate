@@ -1,6 +1,6 @@
 # test_cost
 
-Standard profile: optional; no threshold.
+Standard profile: optional; no threshold; judges test files; skips `code = false` files.
 
 ## Per-test CPU budgets
 

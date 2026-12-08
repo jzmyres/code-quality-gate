@@ -1,6 +1,6 @@
 # Test-only definitions
 
-Standard profile: optional, detector; threshold 0.
+Standard profile: optional, detector; threshold 0; skips test files; skips `code = false` files.
 
 The `test_only` adapter belongs to the elimination layer. It reports a definition when test code
 uses it and production code has no call or value reference outside the definition's own body.

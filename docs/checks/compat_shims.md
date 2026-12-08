@@ -1,6 +1,6 @@
 # compat_shims
 
-Standard profile: required, detector; threshold 0.
+Standard profile: required, detector; threshold 0; judges test files; skips `code = false` files.
 
 ## Compatibility shims
 

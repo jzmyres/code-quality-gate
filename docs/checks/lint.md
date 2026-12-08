@@ -1,6 +1,6 @@
 # lint
 
-Standard profile: required; threshold 0.
+Standard profile: required; threshold 0; judges test files; skips `code = false` files.
 
 ## Lint
 

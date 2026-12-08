@@ -1,6 +1,6 @@
 # tests
 
-Standard profile: required; no threshold.
+Standard profile: required; no threshold; skips test files; skips `code = false` files.
 
 The standard profile requires a test check for every detected language with a suite driver.
 A check is enforced and has no threshold or baseline. Each check names exactly one runner

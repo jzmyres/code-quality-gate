@@ -1,6 +1,6 @@
 # untyped_interior
 
-Standard profile: required; threshold 0.
+Standard profile: required; threshold 0; skips test files; skips `code = false` files.
 
 ## Untyped data boundaries
 

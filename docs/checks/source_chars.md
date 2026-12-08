@@ -1,6 +1,6 @@
 # source_chars
 
-Standard profile: required; threshold 0.
+Standard profile: required; threshold 0; judges test files; judges `code = false` files.
 
 ## Source-character checks
 

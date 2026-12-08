@@ -1,6 +1,6 @@
 # path_scope
 
-Standard profile: optional; threshold 0.
+Standard profile: optional; threshold 0; judges test files; judges `code = false` files.
 
 ## Path scope
 

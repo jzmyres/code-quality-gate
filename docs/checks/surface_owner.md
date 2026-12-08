@@ -1,6 +1,6 @@
 # surface_owner
 
-Standard profile: required; threshold 0.
+Standard profile: required; threshold 0; skips test files; skips `code = false` files.
 
 ## External surface ownership
 

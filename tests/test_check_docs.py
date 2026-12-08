@@ -36,6 +36,11 @@ class CheckDocsTests(unittest.TestCase):
                 threshold = "no threshold" if rule.threshold is None else f"threshold {rule.threshold}"
                 parts = [requirement, threshold]
                 parts.extend(f"`{key}` at most {value}" for key, value in rule.limits)
+                parts.append("judges test files" if descriptor.judges_tests else "skips test files")
+                if descriptor.judges_non_code:
+                    parts.append("judges `code = false` files")
+                else:
+                    parts.append("skips `code = false` files")
                 expected = "Standard profile: " + "; ".join(parts) + "."
 
                 doc = _CHECK_DOCS / f"{adapter}.md"
