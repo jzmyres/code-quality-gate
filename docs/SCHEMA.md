@@ -177,7 +177,7 @@ Rules:
 * Optional top-level `python_import_roots` configures Python import analysis. See
   [Python import roots](#python-import-roots).
 * `[modules]` requires `[checks.module-graph]` with `adapter = "module_graph"` and
-  `enforcement = "enforced"`. Its `classes` selection must include each owned code file.
+  `enforcement = "enforced"`. Its selection (see [Ordinary check selection](#standard-profile)) must include each owned code file.
   A `[checks.module-contracts]` table is a configuration error.
 * Each `[modules.NAME]` requires `entry_points` and `allowed_dependencies` arrays of unique
   strings. It also requires a nonempty `files` array of unique patterns unless the module
@@ -230,8 +230,12 @@ language, the file and its class. A code file that no required per-file check me
 profile: a file of a class that is not `code = false`, or whose class is unknown, needs a required
 check whose driver reads its language. The error names the file, its class and its language, or
 `unknown language` when none is detected.
-Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
-`[checks.ID].classes`. Whether a file is a test is the boolean `test` flag of its class
+Ordinary check selection comes from `[classes.NAME].checks`: a check selects the classes that list
+it, intersected with its `[checks.ID].classes` when that optional key is set. The key is an
+array of inventory class names on any check; an empty array or an unknown class name is a
+configuration error. Narrowing can split files between checks but never drops a file the profile
+requires: the per-file profile rule refuses a narrowing that leaves a judged file unselected.
+Whether a file is a test is the boolean `test` flag of its class
 (`[classes.NAME].test`, default `false`); path-scope, fails-first, the native test runners
 and verification all read that one flag.
 Consumer behaviour changes from this flag, taking effect at each consumer's pin bump:
@@ -254,6 +258,15 @@ change that takes this pin: safe-agent-harness its 21 `tier = 1` lines; emacs-co
 fixture's code classes `test` and `text` hold `.txt` files (code pattern `'*/*.txt'`) that no required
 per-file check measures, so the profile refuses the fixture until those classes are `code = false` or hold
 a measured language.
+
+Consumer changes from the narrowing key on any check, taking effect at each consumer's pin bump:
+a consumer that bumps past GFB1C in the same step makes only GFB1C's edits.
+emacs-config: its `module-graph` `classes` names `modules`, `tools`, `suites`, `startup` and `shell`,
+and none of those classes lists `module-graph`. So `module-graph` is added to each class's `checks`,
+or the graph selects nothing. Its fixture policy in `tests/emacs-test-support.el` names `text` in the
+`module-graph` `classes` without listing the check in `[classes.text]`, so it is added there.
+safe-agent-harness: `python` and `test` already list `module-graph`, so nothing changes.
+
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.
 The adapter descriptor determines which languages a check reads. By default, these are
@@ -1263,7 +1276,7 @@ lists sorted strongly connected `component` arrays in component order. Each cycl
 `edges` includes all its internal cross-directory occurrences in file-edge order.
 An empty inventory gives an empty root and no rollups.
 
-Graph `selection` lists the measured supported paths from the configured classes.
+Graph `selection` lists the measured supported paths from the classes that select the check.
 
 An `env_surface` check reports `measurement.findings`, an array sorted by
 repository-relative `path` and one-based `line`. Each row has `name`, `path`,

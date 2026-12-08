@@ -107,6 +107,9 @@ CHAIN_STUB = adapters.AdapterDescriptor(
 )
 
 
+GRAPH_BASE = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
+
+
 def _policy_with(names: tuple[str, ...], blocks: list[str]) -> str:
     """BASE_CONFIG's python class, running exactly NAMES and BLOCKS."""
     listed = ", ".join(json.dumps(name) for name in names)
@@ -661,7 +664,7 @@ reason = "Submodule configuration"
         self.assertIn(status.stderr.strip(), report_text(document, "error"))
 
     def test_clean_full_text_and_json_rerun_with_enabled_builtin(self) -> None:
-        self.write_config(BASE_CONFIG + self.module_policy)
+        self.write_config(GRAPH_BASE + self.module_policy)
         self.commit_all()
         text_result = self.run_qg_process("check", "--full")
         result, _ = self.run_json("--full")
@@ -753,7 +756,7 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         ])
 
     def test_adapter_and_builtin_findings_retain_available_locations(self) -> None:
-        self.write_config(_policy_with(("smoke", "comments"), ["""
+        self.write_config(_policy_with(("smoke", "comments", "module-graph"), ["""
 [checks.comments]
 adapter = "comments"
 enforcement = "enforced"
@@ -820,7 +823,7 @@ enforcement = "enforced"
                     load_config(self.repo)
                 self.assertIn(f"configured check {identifier!r}", str(raised.exception))
                 self.assertIn(f"built-in check {identifier!r}", str(raised.exception))
-        self.write_config(BASE_CONFIG + self.module_policy)
+        self.write_config(GRAPH_BASE + self.module_policy)
         self.commit_all()
         result, _ = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
@@ -914,7 +917,7 @@ enforcement = "enforced"
         self.assertNotEqual((git_dir / "index").read_bytes(), before["index"], "fixture must force a refresh")
 
     def test_configured_and_builtin_rows_follow_fixture_order(self) -> None:
-        text = _policy_with(("smoke", "later", "last", "outside", "comments"), [
+        text = _policy_with(("smoke", "later", "last", "outside", "comments", "module-graph"), [
             _chain_block("later", "smoke"), _chain_block("last", "later"),
             _command_block("outside", "raise SystemExit(1)"),
             '[checks.comments]\nadapter = "comments"\nenforcement = "enforced"',
@@ -927,7 +930,7 @@ enforcement = "enforced"
         self.assertEqual(result.returncode, 1, output(result))
 
     def test_shared_override_is_taken_from_the_scheduler(self) -> None:
-        self.write_config(BASE_CONFIG + self.module_policy)
+        self.write_config(GRAPH_BASE + self.module_policy)
         self.commit_all()
         result, document = self.run_json("--full", "--diff-base", "HEAD")
         self.assertEqual(result.returncode, 0, output(result))

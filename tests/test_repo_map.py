@@ -45,12 +45,12 @@ shebangs = ["python*"]
 [classes.python]
 code = true
 description = "Python source"
-checks = ["tests", "crap"]
+checks = ["tests", "crap", "tree"]
 
 [classes.test]
 code = true
 description = "Python tests"
-checks = ["tests"]
+checks = ["tests", "tree"]
 
 [classes.config]
 code = false
@@ -98,6 +98,7 @@ adapter = "module_graph"
 enforcement = "enforced"
 classes = ["python", "test"]
 """
+GRAPH_MAP_CONFIG = MAP_CONFIG.replace('"tree"]', '"tree", "module-graph"]')
 
 MODULE_MAP = MODULE_GRAPH_CHECK + """
 [modules.application]
@@ -887,7 +888,9 @@ class RepoMapTests(FixtureCase):
         self.assertNotIn("unassigned", names)
 
     def test_map_of_a_poor_repository_leads_with_design_debt(self) -> None:
-        self.write_config(MAP_CONFIG.replace("[checks.tree]", "[checks.module-graph]") + """
+        self.write_config(MAP_CONFIG.replace("[checks.tree]", "[checks.module-graph]").replace(
+            '"tree"]', '"module-graph"]',
+        ) + """
 [modules.application]
 files = ["pkg/application.py", "tests/test_sample.py"]
 entry_points = ["pkg/application.py"]
@@ -1472,8 +1475,8 @@ run = ["true"]
     def test_run_and_snapshot_carry_policy_classes(self) -> None:
         document, snapshot = self.snapshot("--only", "tree")
         classes = {
-            "python": {"code": True, "checks": ["tests", "crap"], "description": "Python source"},
-            "test": {"code": True, "checks": ["tests"], "description": "Python tests"},
+            "python": {"code": True, "checks": ["tests", "crap", "tree"], "description": "Python source"},
+            "test": {"code": True, "checks": ["tests", "tree"], "description": "Python tests"},
             "config": {"code": False, "checks": [], "description": "Configuration"},
             "doc": {"code": False, "checks": [], "description": "Documentation"},
         }
@@ -1536,7 +1539,7 @@ run = ["true"]
                          {"status": "measured", "names": ["choose"], "count": 1})
 
     def test_modules_group_owned_files(self) -> None:
-        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         self.add_file("pkg/loader.py", "def load(flag):\n    if flag:\n        return 1\n    return 0\n")
         self.commit_all()
 
@@ -1565,7 +1568,7 @@ run = ["true"]
         })
 
     def test_module_node_reports_interface_width(self) -> None:
-        self.write_config(MAP_CONFIG + MODULE_GRAPH_CHECK + """
+        self.write_config(GRAPH_MAP_CONFIG + MODULE_GRAPH_CHECK + """
 [modules.application]
 files = ["pkg/*.py", "tests/*.py"]
 entry_points = ["pkg/loader.py"]
@@ -1608,7 +1611,7 @@ allowed_dependencies = []
             gate_result.write_repository_map(str(destination), skipped)
 
     def test_survey_module_interface_is_not_measured(self) -> None:
-        self.write_config(MAP_CONFIG + MODULE_GRAPH_CHECK)
+        self.write_config(GRAPH_MAP_CONFIG + MODULE_GRAPH_CHECK)
         self.commit_all()
         _, check_map = self.snapshot("--only", "module-graph")
 
@@ -1720,7 +1723,7 @@ allowed_dependencies = []
                 self.assertEqual(file.get("changes_with"), history)
 
     def test_map_rolls_up_node_metrics_and_folders(self) -> None:
-        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         self.add_file("pkg/a:literal.py", "def choose():\n    return 1\n\n"
                       "def decide(flag):\n    return 2 if flag else 3\n")
         self.commit_all()
@@ -1791,7 +1794,7 @@ allowed_dependencies = []
                                  if row["path"] in (first_path, second_path)))
 
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
-        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         self.commit_all()
         document, _ = self.snapshot("--only", "module-graph")
         inventory = report_array(self.check_by_id(document, "inventory"), "measurement", "inventory")
@@ -1848,7 +1851,7 @@ allowed_dependencies = []
                 module[field] = original
 
     def test_module_public_definitions_use_the_file_languages(self) -> None:
-        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         self.commit_all()
         document, _ = self.snapshot("--only", "module-graph")
         owners = report_object(self.check_by_id(document, "module-graph"), "measurement", "owners")
@@ -1890,7 +1893,7 @@ allowed_dependencies = []
 
     def application_snapshot(self, *checks: dict[str, object]) -> dict[str, object]:
         """Map the application module from the given function checks."""
-        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         self.commit_all()
         document, _ = self.snapshot("--only", "module-graph")
         owners = report_object(self.check_by_id(document, "module-graph"), "measurement", "owners")

@@ -44,6 +44,7 @@ from quality_gate.policy import CapabilityDef, GateError
 
 __all__ = ()
 
+GRAPH_BASE_CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
 MODULE_GRAPH_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
@@ -70,7 +71,7 @@ entry_points = ["library/z.py", "library/api.py"]
 allowed_dependencies = []
 
 """
-CONTRACT_CONFIG = BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP
+CONTRACT_CONFIG = GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP
 NO_ALLOWANCE = CONTRACT_CONFIG.replace('allowed_dependencies = ["library"]', "allowed_dependencies = []")
 ENTRY_POINTS = ["library/api.py", "library/z.py"]
 RESIDUAL_MAP = """\
@@ -99,6 +100,14 @@ enforcement = "enforced"
 run = ["true", "{files}"]
 
 """
+
+def with_graph_checks(policy_text: str) -> str:
+    """Append the advisory graph checks and list them in the python class, which selects their files."""
+    listed = policy_text.replace(
+        'checks = ["smoke", "module-graph"]', 'checks = ["smoke", "module-graph", "graph", "tree"]',
+    )
+    return listed + GRAPH_CHECKS
+
 
 type _Report = dict[str, object]
 type _Process = subprocess.CompletedProcess[str]
@@ -132,7 +141,7 @@ def contract_rows(check: _Report) -> list[_Report]:
 
 class DeclaredModuleGraphTests(FixtureCase):
     def test_module_cycle_reports_one_finding_with_file_witnesses(self) -> None:
-        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK + """
+        self.write_config(GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + """
 [modules.beta]
 files = ["b.py"]
 entry_points = ["b.py"]
@@ -165,7 +174,7 @@ allowed_dependencies = ["beta"]
         self.assertEqual(report_rows(self.check_by_id(document, "module-graph"), "findings"), [])
 
     def test_open_interface_rule_is_gone(self) -> None:
-        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK + """
+        self.write_config(GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + """
 [modules.public]
 files = ["a.py", "b.py"]
 entry_points = ["a.py", "b.py"]
@@ -179,7 +188,7 @@ allowed_dependencies = []
         self.assertEqual(result.returncode, 0, output(result))
 
     def test_module_graph_lists_declared_structural_rules(self) -> None:
-        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK)
+        self.write_config(GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK)
         result, document = self.run_json("--only", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "module-graph")
@@ -229,7 +238,7 @@ class ShippedCapabilityTests(unittest.TestCase):
 
 class GateModuleContractTests(FixtureCase):
     def configure_driver_boundary(self) -> None:
-        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK + """
+        self.write_config(GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + """
 [modules.core]
 files = ["quality_gate/module_graph.py"]
 entry_points = []
@@ -299,7 +308,7 @@ allowed_dependencies = []
         paths = (*languages, ratchet, shared)
         shipped = tomllib.loads((GATE / "quality-gate.toml").read_text(encoding="utf-8"))["modules"]
         modules = {name: module for name, module in shipped.items() if set(paths) & set(module["files"])}
-        config = BASE_CONFIG + MODULE_GRAPH_CHECK
+        config = GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK
         for name, module in modules.items():
             owned = [path for path in paths if path in module["files"]]
             entry_points = [path for path in owned if path in module["entry_points"]]
@@ -363,7 +372,7 @@ class ModuleContractTests(SharedRepoCase):
         self.git("add", "-A")
 
     def test_module_graph_reports_module_interface_violation(self) -> None:
-        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP)
+        self.write_config(GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP)
         self.add_file("app/main.py", "import library.private\n")
         result, document = self.run_json("--only", "module-graph")
         check = self.check_by_id(document, "module-graph")
@@ -400,7 +409,7 @@ allowed_dependencies = []
         self.assertEqual(result.returncode, 1, output(result))
 
     def test_module_graph_baseline_refuses_module_interface_subject(self) -> None:
-        config = BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP
+        config = GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP
         self.write_config(config)
         metric = load_config(self.repo).checks["module-graph"].metric_version
         self.add_file("graph.toml", f"""check = "module-graph"
@@ -1014,7 +1023,7 @@ enforcement = "enforced"
             self.assertIn(f"invalid-entry-point: {key}: {path}: {reason}", result.stderr)
 
     def test_single_module_still_validates_capability_entry_points(self) -> None:
-        config = BASE_CONFIG + MODULE_GRAPH_CHECK + FIXTURE_MAP
+        config = GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + FIXTURE_MAP
         self.write_config(config + capability("missing.py", owner="fixture"))
         result, findings = self.assert_map_failure()
         finding, = findings
@@ -1052,7 +1061,7 @@ enforcement = "enforced"
         self.assertEqual(check["budget_seconds"], 600)
 
     def test_single_module_has_no_extraction(self) -> None:
-        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK + FIXTURE_MAP)
+        self.write_config(GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + FIXTURE_MAP)
         with (
             mock.patch.object(module_graph, "_extract_graph", wraps=module_graph._extract_graph) as extract,
             mock.patch.object(checks, "_arm_run_limit", wraps=checks._arm_run_limit) as limit,
@@ -1064,7 +1073,7 @@ enforcement = "enforced"
 
     def test_result_records_ownership_with_and_without_extraction(self) -> None:
         paths = ("app/helper.py", "app/main.py", "library/api.py", "library/private.py", "library/z.py")
-        for config in (CONTRACT_CONFIG, BASE_CONFIG + MODULE_GRAPH_CHECK + FIXTURE_MAP):
+        for config in (CONTRACT_CONFIG, GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + FIXTURE_MAP):
             with self.subTest(multiple_modules=config == CONTRACT_CONFIG):
                 self.write_config(config)
                 _, _, check = self.contract(0)
@@ -1377,7 +1386,7 @@ reason = "Lisp source"
 
     def add_scan_check(self) -> None:
         config = self.read_file("quality-gate.toml").replace(
-            'checks = ["smoke"]', 'checks = ["smoke", "scan"]',
+            'checks = ["smoke"', 'checks = ["smoke", "scan"',
         )
         self.write_config(config + SCAN_CHECK)
 
@@ -1431,7 +1440,7 @@ reason = "Lisp source"
 
     def test_refused_or_failed_extraction_is_retried(self) -> None:
         self.configure_elisp("(\n")
-        self.write_config(self.read_file("quality-gate.toml") + GRAPH_CHECKS)
+        self.write_config(with_graph_checks(self.read_file("quality-gate.toml")))
         self.add_scan_check()
         self.commit_all()
         self.add_file("library/api.py", "value = 3\n")
@@ -1492,7 +1501,7 @@ reason = "Lisp source"
 
     def test_complete_extraction_is_shared_by_graph_consumers(self) -> None:
         self.configure_elisp('(load-file "../library/api.py")\n')
-        self.write_config(self.read_file("quality-gate.toml") + GRAPH_CHECKS)
+        self.write_config(with_graph_checks(self.read_file("quality-gate.toml")))
         self.add_scan_check()
         self.commit_all()
         self.add_file("library/api.py", "value = 3\n")
@@ -1515,7 +1524,7 @@ reason = "Lisp source"
 
     def test_validated_refusal_survives_failure_and_next_consumer_retries(self) -> None:
         self.configure_elisp("(\n")
-        self.write_config(self.read_file("quality-gate.toml") + GRAPH_CHECKS)
+        self.write_config(with_graph_checks(self.read_file("quality-gate.toml")))
         self.add_scan_check()
         self.commit_all()
         self.add_file("library/api/__init__.py", "")

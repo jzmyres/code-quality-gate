@@ -16,7 +16,7 @@ class FolderRuleTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").rename(self.repo / "fixture.py")
-        self.policy = BASE_CONFIG + """
+        self.policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]') + """
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python"]

@@ -35,9 +35,9 @@ MODULES_KEY = "modules"
 ADAPTER_FIELD = "adapter"
 ENFORCEMENT_FIELD = "enforcement"
 _REASONS_KEY = "reasons"
-COMMON_CHECK_KEYS = (ADAPTER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY, _REASONS_KEY)
-CODE_KEY = "code"
 CLASSES_KEY = "classes"
+COMMON_CHECK_KEYS = (ADAPTER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY, _REASONS_KEY, CLASSES_KEY)
+CODE_KEY = "code"
 CHECKS_KEY = "checks"
 SCHEMA_KEY = "schema"
 MODULE_DIRS_KEY = "module_dirs"
@@ -137,6 +137,7 @@ class CheckDef:
     descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
+    classes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -358,11 +359,6 @@ class PolicyAdapter(Protocol):
     @property
     def reports_clone_groups(self) -> bool:
         """Indicate whether the repository map treats findings as clone groups."""
-        ...
-
-    @property
-    def selects_spec_classes(self) -> bool:
-        """Indicate whether the check selects classes from its own parsed spec."""
         ...
 
     @property
@@ -1225,6 +1221,25 @@ def _parse_check_inputs(
     return parse(raw, locations.root, path, key)
 
 
+def _narrowed_classes(
+    raw: RawTable, path: Path, full_key: str, classes: Mapping[str, ClassDef],
+) -> tuple[str, ...] | None:
+    """Read a check's optional class narrowing and refuse a list that is empty or names an unknown class."""
+    if CLASSES_KEY not in raw:
+        return None
+    names = string_list(raw, CLASSES_KEY, path, f"{full_key}.{CLASSES_KEY}")
+    if not names:
+        raise config_error(path, f"{full_key}.classes", "at least one inventory class", "an empty list")
+    unknown = sorted(set(names) - classes.keys())
+    if unknown:
+        known = ", ".join(sorted(classes))
+        raise ConfigError(
+            f"{path}: {full_key}.classes: expected inventory classes from [{known}], "
+            f"got unknown classes {unknown}"
+        )
+    return names
+
+
 def _check_definition(
     name: str,
     raw: object,
@@ -1392,6 +1407,20 @@ def _parse_checks(
     _validate_declaration_order(checks, path)
     _validate_baselines(checks, path, validate_headers=validation.validate_headers)
     return checks
+
+
+def _narrow_checks(
+    checks: dict[str, CheckDef], raw_checks: RawTable, path: Path, classes: Mapping[str, ClassDef],
+) -> dict[str, CheckDef]:
+    """Apply each check's classes key once the class table is known."""
+    narrowed: dict[str, CheckDef] = {}
+    for name, check in checks.items():
+        raw = raw_checks[name]
+        assert isinstance(raw, dict)
+        narrowed[name] = replace(
+            check, classes=_narrowed_classes(raw, path, f"checks.{name}", classes),
+        )
+    return narrowed
 
 
 def _header_string(
@@ -1768,12 +1797,12 @@ def _config_from_document(
     max_bytes, publication_trees, forbidden_paths = _parse_hygiene(document, path)
     modules_declared = MODULES_KEY in document
     modules = parse_modules(document, path) if modules_declared else {}
-    checks = _parse_checks(
-        _configured_checks(document, path, adapters=adapters, historical=validation.historical),
-        root,
-        path,
-        adapters=adapters,
-        validation=validation,
+    raw_checks = _configured_checks(
+        document, path, adapters=adapters, historical=validation.historical,
+    )
+    checks = _narrow_checks(
+        _parse_checks(raw_checks, root, path, adapters=adapters, validation=validation),
+        raw_checks, path, classes,
     )
     protect_paths = _parse_protect(document, path)
     module_dirs = _parse_module_dirs(document, path)

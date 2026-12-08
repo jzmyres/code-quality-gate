@@ -36,7 +36,7 @@ class ModuleDepthTests(FixtureCase):
         (self.repo / "a.py").unlink(missing_ok=True)
         for path, content in files.items():
             self.add_file(path, content)
-        config = BASE_CONFIG
+        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
         if verifier_is_test:
             config = config.replace('pattern = "*.py"', 'pattern = "*/[!v]*.py"')
         if any(path.endswith(".js") for path in files):
@@ -55,7 +55,7 @@ reason = "Native source"
 code = true
 test = true
 description = "Test sources"
-checks = ["suite"]
+checks = ["suite", "module-graph"]
 
 [[rule]]
 pattern = "b/verify_*.py"

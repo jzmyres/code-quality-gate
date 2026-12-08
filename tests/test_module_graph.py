@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -69,6 +70,18 @@ def _measure_python_graph(
     )
     return module_graph._measure_graph(extraction, spec, test_sources=frozenset())
 type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str | None]
+
+
+def _list_check(policy_text: str, class_name: str, check: str) -> str:
+    """Add a check to the checks array of one class table, creating the array when the table has none."""
+    header = f"[classes.{class_name}]\n"
+    start = policy_text.index(header) + len(header)
+    end = policy_text.find("\n[", start)
+    end = len(policy_text) if end == -1 else end
+    head, body, tail = policy_text[:start], policy_text[start:end], policy_text[end:]
+    if re.search(r"^checks = \[", body, re.MULTILINE):
+        return head + body.replace("checks = [", f'checks = ["{check}", ', 1) + tail
+    return head + f'checks = ["{check}"]\n' + body + tail
 
 
 class _RunOptions(TypedDict):
@@ -167,7 +180,7 @@ def reachable(pairs: set[tuple[str, str]], start: str, end: str) -> bool:
 
 class _GraphFixture(FixtureCase):
     def configure_graph(self, options: str = "", *, elisp: bool = False, shell: bool = False) -> None:
-        config = BASE_CONFIG + """
+        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]') + """
 [checks.module-graph]
 adapter = "module_graph"
 enforcement = "enforced"
@@ -2501,9 +2514,12 @@ enforcement = "enforced"
         args_file = self.base / "jscpd-args.txt"
         env = self.install_fake_jscpd(args_file=args_file)
 
-        for checks in ('["smoke", "clones", "comments"]', '["smoke", "clones"]'):
+        for checks in (
+            '["smoke", "module-graph", "clones", "comments"]',
+            '["smoke", "module-graph", "clones"]',
+        ):
             with self.subTest(checks=checks):
-                self.write_config(config.replace('checks = ["smoke"]', f"checks = {checks}"))
+                self.write_config(config.replace('checks = ["smoke", "module-graph"]', f"checks = {checks}"))
                 graph = self.shell_graph(0, {"polyglot.py": shell_tree(shell_call(2, ":", script=script))})
                 self.assertEqual(report_value(graph, "measurement", "modules"), ["polyglot.py"])
                 loaded = load_config(self.repo)
@@ -2683,9 +2699,8 @@ enforcement = "enforced"
         self.configure_graph()
         config = self.read_file("quality-gate.toml")
         self.write_config(config.replace('classes = ["python"]', 'classes = ["other"]'))
-        check = self.graph(1)
-        self.assertIn("checks.module-graph.classes", report_text(check, "reason"))
-        self.assertIn("other", report_text(check, "reason"))
+        with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-graph\.classes.*other"):
+            load_config(self.repo)
 
     def test_repository_module_checks_reject_an_import_cycle(self) -> None:
         with (GATE / "quality-gate.toml").open("rb") as stream:
@@ -2746,6 +2761,8 @@ enforcement = "enforced"
         ]
         if classes is not None:
             fields.append(("classes", json.dumps(classes, ensure_ascii=False)))
+            for class_name in classes:
+                fixture_policy = _list_check(fixture_policy, class_name, name)
         table = f"\n[checks.{name}]\n" + "".join(f"{key} = {value}\n" for key, value in fields)
         self.write_config(fixture_policy + table)
 
@@ -2766,7 +2783,7 @@ enforcement = "enforced"
         self.assertEqual(report_value(check, "measurement", "edges"), occurrences)
         direct, *_ = _measure_python_graph(
             self.repo, ["a.py", "caller.py", "pkg/__init__.py", "pkg/program.py"],
-            module_graph._GraphSpec(("python",), ("caller.py", "pkg/program.py"), ("pkg/program.py",)),
+            module_graph._GraphSpec(("caller.py", "pkg/program.py"), ("pkg/program.py",)),
         )
         self.assertEqual(direct["edges"], occurrences)
         expected: list[tuple[str, Sequence[_Row], _Row]] = [
@@ -3199,7 +3216,7 @@ enforcement = "enforced"
 [classes.other]
 description = "Additional tree inputs"
 code = true
-checks = ["smoke"]
+checks = ["smoke", "wide-graph"]
 
 [[rule]]
 pattern = "b.py"

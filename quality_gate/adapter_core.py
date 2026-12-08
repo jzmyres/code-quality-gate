@@ -158,7 +158,6 @@ class AdapterDescriptor:
     required_policy_table: str | None = None
     enforces_module_contracts: bool = False
     reports_clone_groups: bool = False
-    selects_spec_classes: bool = False
     file_local: bool = False
     metric_version: Callable[[CheckDef], str] | None = None
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None

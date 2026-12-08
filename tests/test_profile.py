@@ -114,7 +114,8 @@ PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
     '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", '
-    '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner"]',
+    '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner", '
+    '"module-graph"]',
 ) + r'''
 [names]
 banned = ["data"]
@@ -125,7 +126,7 @@ code = true
 description = "Shell source"
 checks = [
     "smoke", "comments", "swallowed", "shims", "generality", "env", "variants", "shape",
-    "tests", "shell-crap",
+    "tests", "shell-crap", "module-graph",
 ]
 
 [classes.empty]
@@ -284,7 +285,7 @@ def mixed_policy(*, suite_checks: str, data_checks: str) -> str:
     ).replace(
         'classes = ["python", "shell"]', 'classes = ["python", "shell", "suite"]',
     ).replace(
-        'checks = ["fails-first"]', f"checks = [{suite_checks}]",
+        'checks = ["fails-first"]', f'checks = [{suite_checks}, "module-graph"]',
     ) + f'''
 [classes.data]
 code = false
@@ -316,6 +317,17 @@ class ProfileTests(FixtureCase):
         super().setUp()
         self.add_file("entry.sh", "#!/bin/bash\nexit 0\n")
         self.write_config(PROFILE_POLICY)
+
+    def test_a_narrowed_check_must_still_select_every_judged_file(self) -> None:
+        self.add_file("pkg/mod.py", "VALUE = 1\n")
+        self.write_config(PROFILE_POLICY.replace(
+            'adapter = "lint"\nenforcement = "enforced"\n',
+            'adapter = "lint"\nenforcement = "enforced"\nclasses = ["shell"]\n',
+        ))
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced lint check selecting python .* in class 'python' is not selected",
+        ):
+            load_config(self.repo)
 
     def test_missing_python_lint_in_two_language_tree(self) -> None:
         self.write_config(PROFILE_POLICY.replace('"lint", ', ""))

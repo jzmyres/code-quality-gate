@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import fields
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -421,19 +421,16 @@ def public_definition_names(root: Path, path: str, language: str) -> list[str] |
 
 
 def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.CheckDef:
-    """Build a module graph check for the derived classes, including an empty selection."""
+    """Build a module graph check narrowed to the derived classes; an empty list selects no files."""
     descriptor = module_graph.ADAPTER
     assert descriptor.parse is not None
-    graph = descriptor.parse({"classes": classes or ["other"]}, root, path, "checks.module-graph")
-    spec = graph.spec
-    if not classes:
-        assert is_dataclass(spec) and not isinstance(spec, type)
-        spec = replace(spec, classes=())
+    graph = descriptor.parse({}, root, path, "checks.module-graph")
     return policy.CheckDef(
         id="module-graph", adapter=descriptor.name, enforcement="enforced",
         metric_version=graph.metric_version, evidence=graph.evidence,
-        spec=spec,
+        spec=graph.spec,
         threshold=graph.threshold, baseline=None, descriptor=descriptor, layer=descriptor.layer,
+        classes=tuple(classes),
     )
 
 

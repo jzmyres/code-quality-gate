@@ -36,7 +36,7 @@ checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verificatio
 [classes.hooks]
 code = true
 description = "Git hooks and Bash startup code for the Python integration tests"
-checks = ["test-only", "native-shape", "tests", "shell-crap", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "variant-dispatch", "surface-owner"]
+checks = ["test-only", "native-shape", "tests", "shell-crap", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "variant-dispatch", "surface-owner"]
 
 [classes.elisp]
 code = true
@@ -411,7 +411,6 @@ enforcement = "enforced"
 [checks.module-graph]
 adapter = "module_graph"
 enforcement = "enforced"
-classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
 suites = ["tests/test_*.py", "tests/elisp/*-tests.el"]
 baseline = "quality-gate-module-graph.toml"
 

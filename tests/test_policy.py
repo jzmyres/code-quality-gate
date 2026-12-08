@@ -19,6 +19,7 @@ __all__ = ()
 sys.path.insert(0, str(GATE))
 policy = importlib.import_module("quality_gate.policy")
 shards = importlib.import_module("quality_gate.test_shards")
+files = importlib.import_module("quality_gate.files")
 
 MODULE_CHECK = """\
 [checks.module-graph]
@@ -900,6 +901,44 @@ allowed_dependencies = []
             "one of max, min",
             "sideways",
         )
+
+    def test_check_classes_narrow_the_listed_classes(self) -> None:
+        narrowed = BASE_CONFIG.replace(
+            'description = "Documentation"\n',
+            'description = "Documentation"\nchecks = ["smoke"]\n',
+        ).replace(
+            'run = ["python3", "-c", "print(1)"]',
+            'run = ["python3", "-c", "print(1)"]\nclasses = ["python"]',
+        )
+        self.write_config(narrowed)
+        config = load_config(self.repo)
+        check = config.checks["smoke"]
+        self.assertEqual(files.selection_classes(config, check), ["python"])
+        selected, names = files.select_files(
+            config, check, ["tool.py", "README.md"], {"tool.py": "python", "README.md": "doc"},
+        )
+        self.assertEqual((selected, names), (["tool.py"], ["python"]))
+
+    def test_check_classes_must_name_known_classes(self) -> None:
+        with self.subTest("empty list"):
+            self.config_error(
+                BASE_CONFIG.replace(
+                    'run = ["python3", "-c", "print(1)"]',
+                    'run = ["python3", "-c", "print(1)"]\nclasses = []',
+                ),
+                "checks.smoke.classes",
+                "expected at least one inventory class",
+                "an empty list",
+            )
+        with self.subTest("unknown class"):
+            self.write_config(BASE_CONFIG.replace(
+                'run = ["python3", "-c", "print(1)"]',
+                'run = ["python3", "-c", "print(1)"]\nclasses = ["nope"]',
+            ))
+            with self.assertRaisesRegex(
+                policy.ConfigError, r"checks\.smoke\.classes.*got unknown classes \['nope'\]",
+            ):
+                load_config(self.repo)
 
     def test_verification_requires_messages_match_72eb80c(self) -> None:
         cases = (

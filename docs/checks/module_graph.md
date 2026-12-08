@@ -4,8 +4,8 @@ Standard profile: required; threshold 0; judges test files; skips `code = false`
 
 ## Module graph
 
-The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory
-classes, using the inventory's language classification.
+The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the inventory classes
+that list it, using the inventory's language classification.
 Python imports anywhere in a file count, including function bodies and `TYPE_CHECKING` blocks.
 The extractor also resolves direct calls bound to `importlib.import_module`, including
 aliases imported from `importlib` and aliases for the `importlib` module itself.
@@ -120,13 +120,14 @@ The optional `programs` list uses the same repository-relative path matching as 
 Only matching modules are programs. Test files are exempt as sources for this rule.
 
 For a repository with `python`, `test`, and `elisp` inventory classes, add this check and list
-`module-graph` in those classes' `checks` arrays.
+`module-graph` in those classes' `checks` arrays. The graph selects the classes that list it.
+The optional `classes` key narrows that selection to a subset of them.
 
 ```toml
 [checks.module-graph]
 adapter = "module_graph"
 enforcement = "enforced"
-classes = ["python", "test", "elisp"]
+classes = ["python", "test", "elisp"]  # optional: narrows the classes that list the check
 suites = ["tests/test_*.py"]
 programs = ["tools/*.py"]
 ```
@@ -224,9 +225,10 @@ See the [module graph policy](#module-graph-policy) and
 
 ## Module graph policy
 
-The `module_graph` adapter requires `classes`, a nonempty array of inventory class names.
-It reads supported Python, Emacs Lisp, and Bash files in those classes. The optional
-`suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
+The `module_graph` adapter reads supported Python, Emacs Lisp, and Bash files in the classes
+that list `module-graph`. The optional `classes` key is a nonempty array of inventory class
+names that narrows that selection; an empty array or an unknown class name is a configuration
+error. The optional `suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
 repository-relative paths and default to empty arrays. The fixed maximum threshold is zero.
 An optional `baseline` uses metric version `module-graph/4`.
 
@@ -302,7 +304,7 @@ occurrence within that component.
 
 ## Static dependency extraction
 
-The graph uses its policy classes and the inventory's language classification. File, folder
+The graph uses the classes that select it and the inventory's language classification. File, folder
 and contract rules share the same extraction. Configured graph checks can reuse completed
 evidence for matching language partitions and effective Python roots. Dispatching another
 adapter invalidates extraction and diagnostic reuse. Later consumers reread sources from the

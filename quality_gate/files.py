@@ -18,7 +18,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePath, PurePosixPath
-from typing import NotRequired, Protocol, TypedDict, runtime_checkable
+from typing import NotRequired, Protocol, TypedDict
 
 from .policy import (
     STANDALONE_BUILTINS as STANDALONE_BUILTINS,
@@ -492,24 +492,12 @@ class CheckScope:
         }
 
 
-@runtime_checkable
-class _ClassSelection(Protocol):
-    @property
-    def classes(self) -> tuple[str, ...]:
-        ...
-
-
 def selection_classes(config: Config, check: CheckDef) -> list[str]:
-    """Resolve the classes that assign a check, respecting an explicit selection override."""
-    descriptor = check.descriptor
-    if descriptor is not None and descriptor.selects_spec_classes:
-        spec = check.spec
-        assert isinstance(spec, _ClassSelection)
-        return sorted(spec.classes)
+    """Return the classes that list a check, narrowed by its own classes key when it has one."""
     return sorted(
         name
         for name, class_def in config.classes.items()
-        if check.id in class_def.checks
+        if check.id in class_def.checks and (check.classes is None or name in check.classes)
     )
 
 

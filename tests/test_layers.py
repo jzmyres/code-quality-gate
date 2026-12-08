@@ -179,7 +179,6 @@ enforcement = "enforced"
 baseline = "graph.toml"
 """
     graph_classes = 'classes = ["python"]\n'
-    missing_classes = "checks.graph.classes: expected a list of strings, got missing"
 
     def setUp(self) -> None:
         super().setUp()
@@ -316,20 +315,19 @@ enforcement = "advisory"
         self.assertEqual(report_value(document, "layer_order", "status"), "not_measured")
         self.assertEqual(result.returncode, 1, output(result))
 
-    def test_working_tree_and_trusted_policies_still_require_the_missing_key(self) -> None:
+    def test_working_tree_and_trusted_policies_accept_a_graph_without_classes(self) -> None:
         self.commit_all("Record the graph policy without classes for the trusted check")
         trusted = self.trusted_directory("HEAD")
         self.commit_base_and_write_head("Record the old policy before the adapter was removed")
         fixed, document = self.check_after_retirement()
         self.write_config(self.config)
         live = self.run_qg("check", "--only", "smoke", "--diff-base", "HEAD")
-        self.assertEqual(live.returncode, 2, output(live))
-        self.assertIn(self.missing_classes, live.stderr)
+        self.assertEqual(live.returncode, 0, output(live))
 
         self.write_config(self.config + self.graph_classes)
-        from_trust = self.run_qg("check", "--policy-from", str(trusted))
-        self.assertEqual(from_trust.returncode, 2, output(from_trust))
-        self.assertIn(self.missing_classes, from_trust.stderr)
+        from_trust = self.run_qg("check", "--policy-from", str(trusted), "--only", "smoke")
+        self.assertEqual(from_trust.returncode, 1, output(from_trust))
+        self.assertIn("protected input changed", from_trust.stderr)
         self.assertEqual(report_value(document, "layer_order", "status"), "pass", output(fixed))
         self.assertEqual(fixed.returncode, 0, output(fixed))
 

@@ -24,6 +24,7 @@ from .files import (
     MeasurementUnavailableError,
     partition_languages,
     select_files,
+    selection_classes,
 )
 from .gate_result import (
     FAIL,
@@ -77,6 +78,7 @@ from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     RATCHET_BUDGET_SECONDS,
     CapabilityDef,
+    CheckDef,
     Config,
     ConfigError,
     GateError,
@@ -85,9 +87,7 @@ from .policy import (
     ParsedSpec,
     RawTable,
     baseline_path,
-    config_error,
     optional_string_list,
-    string_list,
 )
 from .python_syntax import read_python
 from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budget
@@ -95,8 +95,7 @@ from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budge
 
 @dataclass(frozen=True)
 class _GraphSpec:
-    """Record the source, suite and program classes visible to the graph check."""
-    classes: tuple[str, ...]
+    """Record the suite and program files the graph check reads, beyond the classes it selects."""
     suites: tuple[str, ...]
     programs: tuple[str, ...] = ()
 
@@ -370,9 +369,6 @@ class UnresolvedReference:
 class _DependencyInputs:
     """Supply the Python lookup roots for graph extraction."""
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
-
-
-_CLASSES_KEY = policy.TOP_LEVEL_KEYS[4]
 
 
 _DEFAULT_DEPENDENCY_INPUTS = _DependencyInputs()
@@ -1010,12 +1006,9 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
 
 
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    classes = string_list(raw, _CLASSES_KEY, path, f"{key}.classes")
-    if not classes:
-        raise config_error(path, f"{key}.classes", "at least one inventory class", "an empty list")
     suites = optional_string_list(raw, "suites", path, f"{key}.suites")
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
-    spec = _GraphSpec(classes, suites, programs)
+    spec = _GraphSpec(suites, programs)
     ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/4", allow_min=True)
     return replace(ceiling, spec=spec, baseline=baseline_path(raw, root, path, key))
 
@@ -1072,12 +1065,7 @@ def _graph_findings(
     return findings
 
 
-def _graph_candidates(context: AdapterContext, spec: _GraphSpec) -> list[str]:
-    unknown = sorted(set(spec.classes) - context.config.classes.keys())
-    if unknown:
-        key = f"checks.{context.check.id}.classes"
-        known = ", ".join(sorted(context.config.classes))
-        raise GateError(f"{key}: expected inventory classes from [{known}], got unknown classes {unknown}")
+def _graph_candidates(context: AdapterContext) -> list[str]:
     selected, _ = select_files(context.config, context.check, context.inventory_files, context.classes)
     return selected
 
@@ -1258,12 +1246,12 @@ def validate_contract_selection(config: Config, classes: dict[str, str]) -> None
     check = config.checks.get("module-graph")
     if check is None or not isinstance(check.spec, _GraphSpec):
         return
-    if claimed := _owners_outside_selection(config, classes, check.spec):
+    if claimed := _owners_outside_selection(config, classes, check):
         raise _missing_owners(config, claimed)
 
 
-def _owners_outside_selection(config: Config, classes: InventoryClasses, spec: _GraphSpec) -> set[str]:
-    selected_classes = set(spec.classes)
+def _owners_outside_selection(config: Config, classes: InventoryClasses, check: CheckDef) -> set[str]:
+    selected_classes = set(selection_classes(config, check))
     outside = frozenset(path for path in classes.code_paths if classes.get(path) not in selected_classes)
     if not outside:
         return set()
@@ -1352,7 +1340,7 @@ class _GraphRun:
         context = self.context
         mark_step(self.stage)
         entries = load_check_baseline(context.check)
-        candidates = _graph_candidates(context, spec)
+        candidates = _graph_candidates(context)
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
         test_suites = _native_test_suites(context, source_kinds)
@@ -1418,7 +1406,7 @@ def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver
 
 ADAPTER = AdapterDescriptor(
     "module_graph",
-    (_CLASSES_KEY, "suites", "programs", "baseline"),
+    ("suites", "programs", "baseline"),
     _module_graph_spec,
     _run_module_graph,
     location_coverage="complete",
@@ -1432,5 +1420,4 @@ ADAPTER = AdapterDescriptor(
     map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
     read_only_graph=True,
     enforces_module_contracts=True,
-    selects_spec_classes=True,
 )

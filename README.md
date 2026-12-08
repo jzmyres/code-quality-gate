@@ -1057,7 +1057,7 @@ and the allowed keys. The complete shape is:
     [checks.module-graph]
     adapter = "module_graph"
     enforcement = "enforced"
-    classes = ["python", "test"]
+    classes = ["python", "test"]  # optional: narrows the classes that list the check
 
     [checks.lint]
     adapter = "lint"

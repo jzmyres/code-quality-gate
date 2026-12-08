@@ -14,7 +14,8 @@ __all__ = ()
 
 class LanguageEvidenceTests(FixtureCase):
     def test_module_depth_reports_a_missing_shape_reader_once(self) -> None:
-        self.write_config(BASE_CONFIG.replace('"*.el"]', '"*.el", "*.js"]') + """
+        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
+        self.write_config(config.replace('"*.el"]', '"*.el", "*.js"]') + """
 [[rule]]
 pattern = "*.js"
 class = "python"

@@ -98,7 +98,7 @@ class ChangeCostTests(FixtureCase):
         self.assertEqual(document["change_cost"]["import_edges_added"], 1)
 
     def test_first_and_last_owned_file_and_repin_count_in_both_directions(self) -> None:
-        config = BASE_CONFIG + """
+        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]') + """
 [checks.module-graph]
 adapter = "module_graph"
 enforcement = "enforced"
