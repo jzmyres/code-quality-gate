@@ -672,7 +672,7 @@ class ChildProcessTests(unittest.TestCase):
 
     def test_an_interrupted_cleanup_notes_each_failure(self) -> None:
         process = SimpleNamespace(pid=4242)
-        error = TimeoutError("test timer")
+        error = KeyboardInterrupt("test timer")
         captured = io.StringIO()
         with mock.patch.object(
             runner, "_kill_and_wait", return_value=False
@@ -731,20 +731,20 @@ def _zombie(pid: int) -> bool:
     return state.rpartition(")")[2].split()[0] == "Z"
 
 
-def _interrupt(pid_file: Path, program: str) -> TimeoutError:
+def _interrupt(pid_file: Path, program: str) -> KeyboardInterrupt:
     """Run PROGRAM until PID_FILE exists, then interrupt it and disarm again."""
 
     def interrupt_after_pid(_signum: int, _frame: object) -> None:
         if not pid_file.exists():
             signal.setitimer(signal.ITIMER_REAL, 0.01)
             return
-        raise TimeoutError("test timer")
+        raise KeyboardInterrupt("test timer")
 
     previous = signal.signal(signal.SIGALRM, interrupt_after_pid)
     try:
         signal.setitimer(signal.ITIMER_REAL, 1.0)
         runner.run(["sh", "-c", program], limits=runner.RunLimits(budget_seconds=60))
-    except TimeoutError as error:
+    except KeyboardInterrupt as error:
         return error
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0.0)
@@ -764,6 +764,27 @@ class RunInterruptTests(unittest.TestCase):
             self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
             pid = int(pid_file.read_text(encoding="utf-8"))
             self.assertFalse(runner._group_alive(pid))
+
+    def test_an_interrupt_inside_an_oserror_handler_still_ends_the_run(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pid_file = Path(directory) / "pid"
+            program = (
+                f"echo $$ > {pid_file}.tmp; mv {pid_file}.tmp {pid_file}; "
+                "sleep 30"
+            )
+            real_children: Callable[..., set[int]] = runner._children
+            slept = False
+
+            def children_then_sleep(pid: int, *, strict: bool = True) -> set[int]:
+                nonlocal slept
+                if pid_file.exists() and not slept:
+                    slept = True
+                    time.sleep(2.0)
+                return real_children(pid, strict=strict)
+
+            with mock.patch.object(runner, "_children", side_effect=children_then_sleep):
+                error = _interrupt(pid_file, program)
+        self.assertIsInstance(error, KeyboardInterrupt)
 
 
 class InterruptCleanupTests(unittest.TestCase):

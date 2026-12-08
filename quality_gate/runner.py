@@ -59,6 +59,7 @@ TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
 CHECK_POOL = 1
 CLEANUP_SECONDS = 1.0
+DRAIN_AFTER_KILL_SECONDS = 1.0
 _ADOPTED_CHILD_POLL_INTERVAL_SECONDS = 0.01
 _PROCESS_GROUP_POLL_INTERVAL_SECONDS = 0.01
 CLEANUP_ERROR = (
@@ -1011,7 +1012,7 @@ class _DrainState:
         if self._grace_expired(now):
             _signal_group(pid, signal.SIGKILL)
             self.killed = True
-            self.hard_deadline = now + 1.0
+            self.hard_deadline = now + DRAIN_AFTER_KILL_SECONDS
 
     def _grace_expired(self, now: float) -> bool:
         return (

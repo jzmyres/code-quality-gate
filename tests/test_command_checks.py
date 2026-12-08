@@ -160,14 +160,17 @@ class CommandCheckTests(FixtureCase):
             "    os.write(1, data)\n"
         )
         self.write_config(with_command(json.dumps(["python3", "-c", program]), budget=1))
-        started = time.monotonic()
         result, check = self.failed_lint()
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertGreater(report_field(check, int, "diagnostics", "output_bytes"), 1024 * 1024)
         self.assertIn("deadline:", report_text(check, "reason"))
         self.assertIn("elapsed:", report_text(check, "reason"))
-        self.assertLess(time.monotonic() - started, 3.0, result.stderr[-1000:])
+        self.assertLess(
+            report_field(check, float, "duration_seconds"),
+            check["budget_seconds"] + runner.DRAIN_AFTER_KILL_SECONDS + runner.CLEANUP_SECONDS,
+            result.stderr[-1000:],
+        )
 
     def test_must_match_passes_on_combined_output(self) -> None:
         self.write_config(
