@@ -223,6 +223,8 @@ ADAPTER = AdapterDescriptor(
     _speculative_generality_spec,
     _run_speculative_generality,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
         0, "speculative_generality", required=True, coverage_priority=23, detector=True,

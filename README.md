@@ -93,9 +93,9 @@ The gate's own policy uses the standard thresholds.
 
 Policy loading fails if a required adapter lacks its standard coverage or
 if a check loosens a standard threshold. A coverage error names the adapter and, when applicable,
-the language and file count. A threshold error names the check, configured threshold and standard.
-A reasoned baseline can accept existing debt. Bash requires the available shell checks, and lint
-is required for Python and Emacs Lisp.
+the language and file count, and the first unselected file with its class. A threshold error
+names the check, configured threshold and standard. A reasoned baseline can accept existing debt.
+Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
 
 For `variant_dispatch`, `speculative_generality`, `shape`, `swallowed_errors`, and `compat_shims`,
 an advisory or enforced check satisfies the profile until the detector has reviews on at least two

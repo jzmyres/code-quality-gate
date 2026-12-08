@@ -406,6 +406,8 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     requires_tests=True,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
     layer=policy.DETAIL_LAYER,

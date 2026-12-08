@@ -287,6 +287,8 @@ ADAPTER = AdapterDescriptor(
     requires_adapter="tests",
     parser_validates_keys=True,
     runs_suite=True,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
         6, "crap", required=True, coverage_priority=6,

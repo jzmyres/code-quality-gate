@@ -355,6 +355,8 @@ requires = "legacy-tests"
             "evidence_consumer", ("requires",), _evidence_consumer_parse,
             _evidence_consumer_run, requires_adapter="tests",
             runs_suite=False,
+            judges_tests=True,
+            judges_non_code=True,
             measures="tree",
             profile_rule=STUB_PROFILE_RULE,
         )

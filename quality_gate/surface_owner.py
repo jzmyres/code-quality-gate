@@ -100,6 +100,8 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "surfaces", required=True, coverage_priority=21),
     layer=policy.ARCHITECTURE_LAYER,

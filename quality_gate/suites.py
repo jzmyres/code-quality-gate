@@ -69,6 +69,8 @@ ADAPTER = AdapterDescriptor(
     parse_candidate_inputs=True,
     parser_validates_keys=True,
     runs_suite=True,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(required=True, driver="suite_translation", coverage_priority=7),
     read_languages=_read_languages,

@@ -76,6 +76,8 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     budget=spec_budget,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "types", required=True, coverage_priority=25),
     layer=policy.INTERFACE_LAYER,

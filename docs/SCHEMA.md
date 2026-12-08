@@ -255,8 +255,11 @@ Rules:
 
 The gate validates the effective policy against the languages detected in the tree it measures.
 The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). An enforced
-coverage requirement means a check for the adapter must select files of each applicable detected
-language with enforcement set to `enforced`.
+coverage requirement means a check for the adapter must select, with enforcement set to `enforced`,
+every file of each applicable detected language that the adapter judges. The adapter's descriptor
+states whether it judges test-flagged files and whether it judges files of `code = false` classes;
+a file of a class it does not judge is not required. A coverage error names the adapter, the
+language, the file and its class.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
 `[checks.ID].classes`. Whether a file is a test is the boolean `test` flag of its class
 (`[classes.NAME].test`, default `false`); path-scope, fails-first, the native test runners
@@ -267,6 +270,12 @@ safe-agent-harness's Python suite files are its test-flagged files instead of un
 files; emacs-config's two Lisp test checks each see every test-flagged Lisp file instead of their
 one declared suite; emacs-config's doctest `shell-tests` check has no test-flagged Python file, so
 its `scripts/*.sh` count as production files for shape and module depth.
+The per-file requirement changes two more consumers at their pin bumps: safe-agent-harness (pin
+876acee) loads unchanged; emacs-config (pin 5adb939) fails until `emacs/straight-lockfile.el`
+(Lisp, class `data`, `code = false`) is selected by `comments`, which judges non-code files, and
+`emacs/early-init.el`, `emacs/init.el` and `emacs/local.example.el` (class `startup`) are selected
+by its Lisp tests and CRAP checks (`emacs-tests`, `emacs-crap`). Those class edits and the checks'
+results on those files are emacs-config's work at its pin bump.
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.
 The adapter descriptor determines which languages a check reads. By default, these are

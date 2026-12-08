@@ -607,6 +607,8 @@ ADAPTER = AdapterDescriptor(
     _env_surface_spec,
     _run_env_surface,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "environment_reads", required=True, coverage_priority=8),
     layer=policy.INTERFACE_LAYER,

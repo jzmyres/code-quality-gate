@@ -118,7 +118,7 @@ PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
     '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", '
     '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner"]',
-).replace("[classes.python]\ncode = true\n", "[classes.python]\ncode = true\ntest = true\n") + r'''
+) + r'''
 [names]
 banned = ["data"]
 min_length = 2
@@ -135,6 +135,12 @@ checks = [
 code = true
 description = "A class without files"
 checks = ["unused"]
+
+[classes.suite]
+code = true
+test = true
+description = "Test suites"
+checks = ["fails-first"]
 
 [[rule]]
 pattern = "*.sh"
@@ -254,6 +260,69 @@ adapter = "path_scope"
 tier = 1
 enforcement = "advisory"
 ''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
+
+
+JUDGING_TESTS = (
+    '"fails-first", "lint", "comments", "swallowed", "shims", "generality", "env", "names", "types", '
+    '"verification"'
+)
+
+LEGACY_BLOB = """import sys
+
+try:
+    eval(sys.argv[1])
+except:
+    pass
+"""
+
+
+def legacy_policy() -> str:
+    """Add class legacy, a code class that lists only tests and chars, for the file legacy/blob.py."""
+    return PROFILE_POLICY.replace(
+        'pattern = "*.py"', 'pattern = "[!l]*.py"',
+    ).replace(
+        'files = ["*.py", "*.sh"]', 'files = ["[!l]*.py", "*.sh"]',
+    ) + '''
+[classes.legacy]
+code = true
+description = "Legacy source"
+checks = ["tests", "chars"]
+
+[[rule]]
+pattern = "legacy/*.py"
+class = "legacy"
+reason = "Legacy source"
+'''
+
+
+def mixed_policy(*, suite_checks: str, data_checks: str) -> str:
+    """Add a test file in class suite and a non-code file in class data, each listing the given checks."""
+    return PROFILE_POLICY.replace(
+        'pattern = "*.py"', 'pattern = "[!dt]*.py"',
+    ).replace(
+        'files = ["*.py", "*.sh"]', 'files = ["[!d]*.py", "*.sh"]',
+    ).replace(
+        'patterns = ["*.py", "*.sh", "*.el"]', 'patterns = ["[!d]*.py", "*.sh", "*.el"]',
+    ).replace(
+        'classes = ["python", "shell"]', 'classes = ["python", "shell", "suite"]',
+    ).replace(
+        'checks = ["fails-first"]', f"checks = [{suite_checks}]",
+    ) + f'''
+[classes.data]
+code = false
+description = "Data files"
+checks = [{data_checks}]
+
+[[rule]]
+pattern = "data/*.py"
+class = "data"
+reason = "Data files"
+
+[[rule]]
+pattern = "test_*.py"
+class = "suite"
+reason = "Test files"
+'''
 
 
 ADVISORY_VARIANT_POLICY = PROFILE_POLICY.replace(
@@ -536,6 +605,39 @@ enforcement = "enforced"
                 error = rf"checks\.{table}\.{setting}.*{value}.*standard.*{standard}"
                 with self.assertRaisesRegex(ConfigError, error):
                     load_config(self.repo)
+
+    def add_mixed_files(self) -> None:
+        self.add_file("test_a.py", "print('a')\n")
+        self.add_file("data/seed.py", "SEED = 1\n")
+
+    def test_a_class_that_omits_a_required_check_fails_for_its_file(self) -> None:
+        self.add_file("legacy/blob.py", LEGACY_BLOB)
+        self.write_config(legacy_policy())
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced api_shape check selecting python .*legacy/blob\.py in class 'legacy'",
+        ):
+            load_config(self.repo)
+
+    def test_a_test_class_that_omits_a_check_judging_tests_fails(self) -> None:
+        self.add_mixed_files()
+        self.write_config(mixed_policy(suite_checks='"fails-first"', data_checks='"comments"'))
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced comments check selecting python .*test_a\.py in class 'suite'",
+        ):
+            load_config(self.repo)
+
+    def test_a_non_code_class_that_omits_a_check_judging_non_code_fails(self) -> None:
+        self.add_mixed_files()
+        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks='"chars"'))
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced comments check selecting python .*data/seed\.py in class 'data'",
+        ):
+            load_config(self.repo)
+
+    def test_files_need_only_the_checks_that_judge_them(self) -> None:
+        self.add_mixed_files()
+        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks='"comments"'))
+        load_config(self.repo)
 
     def test_shipped_policy_matches_profile(self) -> None:
         config = load_config(GATE)

@@ -351,6 +351,8 @@ ADAPTER = AdapterDescriptor(
     subject_noun="character",
     failure_wording=OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=True,
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=20),

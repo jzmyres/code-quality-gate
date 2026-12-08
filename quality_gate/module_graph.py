@@ -1424,6 +1424,8 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "module_edges", required=True, coverage_priority=11),
     layer=policy.ARCHITECTURE_LAYER,

@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import languages
-from .adapter_core import ADAPTERS, ProfileRule, adapter_for, detected_languages
+from .adapter_core import ADAPTERS, AdapterDescriptor, ProfileRule, adapter_for, detected_languages
 from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
-from .policy import CheckDef, Config, ConfigError, check_language
+from .policy import CheckDef, Config, ConfigError, check_language, test_class_names
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -156,35 +156,54 @@ def _require_coverage(
         if not rule.repository_wide:
             _require_language_coverage(
                 requirement,
-                rule,
+                descriptor,
                 selected,
                 drivers,
-                inventory_sources=_LanguageFiles(inventory=inventory, groups=groups))
+                inventory_sources=_LanguageFiles(config=config, inventory=inventory, groups=groups))
         elif None not in selected:
             raise ConfigError(f"{requirement} for the repository ({len(inventory)} files detected)")
 
 
 @dataclass(frozen=True, kw_only=True)
 class _LanguageFiles:
+    config: Config
     inventory: InventoryClasses
     groups: dict[str, list[str]]
 
 
+def _unjudged_classes(config: Config, descriptor: AdapterDescriptor) -> frozenset[str]:
+    """Name the classes whose files the check does not judge, so the profile does not require them."""
+    tests = test_class_names(config)
+    return frozenset(
+        name for name, definition in config.classes.items()
+        if (name in tests and not descriptor.judges_tests)
+        or (not definition.code and not descriptor.judges_non_code)
+    )
+
+
 def _require_language_coverage(
     requirement: str,
-    rule: ProfileRule,
+    descriptor: AdapterDescriptor,
     selected: Mapping[str | None, set[str]],
     drivers: Mapping[str, languages.Language],
     *,
     inventory_sources: _LanguageFiles,
 ) -> None:
-    shared = selected.get(None)
+    rule = descriptor.profile_rule
+    inventory = inventory_sources.inventory
+    shared = selected.get(None, set())
+    unjudged = _unjudged_classes(inventory_sources.config, descriptor)
     for language, paths in inventory_sources.groups.items():
         if not rule.supports(language, drivers):
             continue
-        classes = selected.get(language, shared)
-        if classes is None or not any(inventory_sources.inventory.get(path) in classes for path in paths):
-            raise ConfigError(f"{requirement} selecting {language} ({len(paths)} files detected)")
+        allowed = unjudged | selected.get(language, shared)
+        for path in paths:
+            class_name = inventory.get(path)
+            if class_name not in allowed:
+                raise ConfigError(
+                    f"{requirement} selecting {language} ({len(paths)} files detected): "
+                    f"{path} in class {class_name!r} is not selected",
+                )
 
 
 def _validate_check_thresholds(config: Config) -> None:

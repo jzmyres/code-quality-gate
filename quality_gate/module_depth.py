@@ -334,6 +334,8 @@ ADAPTER = AdapterDescriptor(
     _parse_spec,
     _run,
     runs_suite=False,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(required=False, driver="shape_facts"),
     read_languages=_read_languages,

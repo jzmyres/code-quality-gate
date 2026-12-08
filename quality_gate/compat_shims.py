@@ -102,6 +102,8 @@ ADAPTER = AdapterDescriptor(
     _compat_shims_spec,
     _run_compat_shims,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5, detector=True),
     default_direction="max",

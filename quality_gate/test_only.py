@@ -59,6 +59,8 @@ ADAPTER = AdapterDescriptor(
     _run,
     location_coverage="complete",
     runs_suite=False,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     default_direction="max",
     profile_rule=ProfileRule(0, "shape_facts", required=False, detector=True),

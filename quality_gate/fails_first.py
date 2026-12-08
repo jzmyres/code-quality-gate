@@ -848,6 +848,8 @@ ADAPTER = AdapterDescriptor(
     _fails_first_spec,
     _run,
     runs_suite=True,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "suite", required=True, coverage_priority=9),
     read_languages=_read_languages,

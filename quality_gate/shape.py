@@ -1331,6 +1331,8 @@ ADAPTER = AdapterDescriptor(
     _run_shape,
     location_coverage="complete",
     runs_suite=False,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
         0, "shape_facts", required=True, coverage_priority=16, detector=True,

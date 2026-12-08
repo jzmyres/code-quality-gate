@@ -151,6 +151,8 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "api_shape", required=True, coverage_priority=1),
     layer=policy.INTERFACE_LAYER,

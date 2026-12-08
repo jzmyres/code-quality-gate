@@ -1536,6 +1536,8 @@ ADAPTER = AdapterDescriptor(
     _secrets_spec,
     _run_secrets,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=True,
     measures="tree",
     profile_rule=ProfileRule(required=True, coverage_priority=18, repository_wide=True),
     layer="no_debt",

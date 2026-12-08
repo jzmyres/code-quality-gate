@@ -1584,6 +1584,8 @@ ADAPTER = AdapterDescriptor(
     requires_tests=True,
     explicit_suite_only=True,
     runs_suite=True,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "mutants", required=False),
     layer=policy.DETAIL_LAYER,

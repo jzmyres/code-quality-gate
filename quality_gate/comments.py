@@ -497,6 +497,8 @@ ADAPTER = AdapterDescriptor(
     _comments_spec,
     _run_comments,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=True,
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "comments", required=True, coverage_priority=4),

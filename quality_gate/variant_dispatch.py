@@ -564,6 +564,8 @@ ADAPTER = AdapterDescriptor(
     _run_variant_dispatch,
     location_coverage="complete",
     runs_suite=False,
+    judges_tests=False,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27, detector=True),
     layer=policy.INTERFACE_LAYER,

@@ -260,6 +260,8 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     parse_candidate_inputs=True,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "lint", required=True, coverage_priority=10),
     layer=policy.DETAIL_LAYER,

@@ -128,6 +128,8 @@ ADAPTER = AdapterDescriptor(
     _run_path_scope,
     location_coverage="complete",
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=True,
     measures="tree",
     profile_rule=ProfileRule(0, required=False, repository_wide=True),
     can_skip_empty_selection=lambda _context: True,

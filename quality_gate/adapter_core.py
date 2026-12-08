@@ -135,6 +135,8 @@ class AdapterDescriptor:
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
     profile_rule: ProfileRule = field(kw_only=True)
+    judges_tests: bool = field(kw_only=True)
+    judges_non_code: bool = field(kw_only=True)
     layer: str | None = None
     map_fields: tuple[str, ...] = ()
     change_check: bool = False

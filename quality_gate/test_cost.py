@@ -476,6 +476,8 @@ ADAPTER = AdapterDescriptor(
     requires_tests=True,
     depends_on_prior_suite_coverage=False,
     runs_suite=True,
+    judges_tests=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(required=False, repository_wide=True),
     can_skip_empty_selection=lambda _context: True,

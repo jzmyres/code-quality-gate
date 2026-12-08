@@ -86,6 +86,8 @@ STUB = adapters.AdapterDescriptor(
     parse_stub,
     run_stub,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=True,
     measures="tree",
     display=lambda value: f"{value:.2f}",
     budget=lambda spec: 3,
@@ -1089,6 +1091,8 @@ class CheckDependencyTests(unittest.TestCase):
         return adapters.AdapterDescriptor(
             "stub", (), parse_stub, run_stub, requires_tests=requires_tests,
             runs_suite=False,
+            judges_tests=True,
+            judges_non_code=True,
             measures="tree",
             profile_rule=STUB_PROFILE_RULE,
         )

@@ -82,6 +82,8 @@ def _run_requires(context: AdapterContext) -> CheckResult:
 REQUIRES_STUB = adapters.AdapterDescriptor(
     "requires-stub", ("requires",), _parse_requires, _run_requires,
     runs_suite=False,
+    judges_tests=True,
+    judges_non_code=True,
     measures="tree",
     profile_rule=STUB_PROFILE_RULE,
 )
@@ -718,6 +720,7 @@ class ConcurrentCheckTests(TrustCase):
 
         pooled = adapters.AdapterDescriptor(
             "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree",
+            judges_tests=True, judges_non_code=True,
             profile_rule=STUB_PROFILE_RULE,
         )
         self.enterContext(mock.patch.dict(adapters.ADAPTERS, {

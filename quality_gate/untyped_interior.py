@@ -167,6 +167,8 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    judges_tests=False,
+    judges_non_code=False,
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "untyped_interior", required=True, coverage_priority=26),

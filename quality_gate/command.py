@@ -522,6 +522,8 @@ ADAPTER = AdapterDescriptor(
     no_tests_hint=" (no tests_pattern)",
     budget=spec_budget,
     runs_suite=True,
+    judges_tests=True,
+    judges_non_code=True,
     measures="tree",
     profile_rule=ProfileRule(required=False, repository_wide=True),
     layer="configured",
