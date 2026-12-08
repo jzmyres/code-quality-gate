@@ -9,7 +9,6 @@ The `mutation` adapter measures changed Python, Emacs Lisp, and shell functions.
 
     [checks.elisp-mutation]
     adapter = "mutation"
-    tier = 1
     enforcement = "enforced"
     scope = "changed"
     base = "HEAD"
@@ -44,7 +43,6 @@ and exit calls. The adapter swaps `-eq`/`-ne`, `-lt`/`-le`, `=`/`!=`, and
 
     [checks.mutation]
     adapter = "mutation"
-    tier = 1
     enforcement = "enforced"
     scope = "changed"                     # only changed
     base = "HEAD"                         # required; the diff base

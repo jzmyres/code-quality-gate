@@ -73,7 +73,6 @@ reason = "The fixture publisher pins the source bytes."
 PRUNABLE_CHARS = """
 [checks.chars]
 adapter = "source_chars"
-tier = 1
 enforcement = "enforced"
 baseline = "chars.toml"
 """

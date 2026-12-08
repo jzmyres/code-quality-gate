@@ -45,7 +45,7 @@ __all__ = ()
 
 def without_protect(config: str) -> str:
     start = config.index("[protect]")
-    end = config.index("[levels]")
+    end = config.index("[code]")
     return config[:start] + config[end:]
 
 
@@ -54,7 +54,6 @@ class LayerRevisionTests(FixtureCase):
         advisory = """
 [checks.historical-check]
 adapter = "command"
-tier = 1
 enforcement = "advisory"
 layer = "architecture"
 baseline = "historic-command.toml"
@@ -82,7 +81,6 @@ baseline = "historic-command.toml"
         advisory = """
 [checks.historical-check]
 adapter = "command"
-tier = 1
 enforcement = "advisory"
 layer = "architecture"
 """
@@ -109,7 +107,6 @@ layer = "architecture"
         advisory = """
 [checks.existing-debt]
 adapter = "command"
-tier = 1
 enforcement = "advisory"
 layer = "architecture"
 run = ["python3", "-c", "raise SystemExit(1)"]
@@ -117,7 +114,6 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         historical_check = """
 [checks.historical-check]
 adapter = "unavailable_adapter"
-tier = 1
 enforcement = "advisory"
 baseline = "absent-baseline.toml"
 """
@@ -143,10 +139,11 @@ baseline = "absent-baseline.toml"
         removed = """
 [checks.historical-check]
 adapter = "unavailable_adapter"
-tier = 1
 enforcement = "enforced"
 """
-        self.write_config(BASE_CONFIG.replace("tier = 1", "tier = 0") + removed)
+        self.write_config(
+            BASE_CONFIG.replace('enforcement = "enforced"', 'enforcement = "optional"') + removed
+        )
         self.commit_all("Base policy also has an invalid remaining check")
         self.write_config()
         self.commit_all("Candidate policy fixes the remaining check")
@@ -155,7 +152,7 @@ enforcement = "enforced"
         self.assertEqual(result.returncode, 1, output(result))
         comparison = document["layer_order"]
         self.assertEqual(report_value(comparison, "status"), "not_measured")
-        self.assertIn("checks.smoke.tier", report_text(comparison, "reason"))
+        self.assertIn("checks.smoke.enforcement", report_text(comparison, "reason"))
         self.assertEqual(report_value(comparison, "removed_checks"), [
             "historical-check (adapter unavailable_adapter no longer registered)",
         ])
@@ -799,7 +796,7 @@ class EffectiveScopeTrustTests(TrustCase):
     def declare_effective_scope(self) -> None:
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "comments"]')
         checks = (
-            '\n[checks.comments]\nadapter = "comments"\ntier = 1\nenforcement = "enforced"\n'
+            '\n[checks.comments]\nadapter = "comments"\nenforcement = "enforced"\n'
             f'baseline = "{self.baseline}"\n'
         )
         self.write_config(with_protect(config + checks, "runtime/*.toml"))
@@ -1621,7 +1618,6 @@ class IdentityTrustTests(TrustCase):
         self.write_config(_add_check_to_class(BASE_CONFIG, "python", "source-chars") + """
 [checks.source-chars]
 adapter = "source_chars"
-tier = 1
 enforcement = "enforced"
 baseline = "quality-gate-source-chars.toml"
 """)
@@ -1732,9 +1728,9 @@ baseline = "quality-gate-source-chars.toml"
             f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(modify)}]',
         )
         config += (
-            '\n[checks.tool]\nadapter = "command"\ntier = 1\n'
+            '\n[checks.tool]\nadapter = "command"\n'
             'enforcement = "enforced"\nrun = ["{tool:ruff}", "--version"]\n'
-            '\n[checks.restore]\nadapter = "command"\ntier = 1\n'
+            '\n[checks.restore]\nadapter = "command"\n'
             'enforcement = "enforced"\n'
             f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(restore)}]\n'
         )
@@ -1935,7 +1931,7 @@ class RepositoryPolicyTests(TrustCase):
         real = load_config(GATE)
         self.assertEqual(real.checks["lint"].adapter, "lint")
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
-        config += '\n[checks.lint]\nadapter = "lint"\ntier = 1\nenforcement = "enforced"\n'
+        config += '\n[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n'
         return with_protect(config, *real.protect_paths)
 
     def test_candidate_ruff_configuration_is_refused(self) -> None:
@@ -2011,7 +2007,6 @@ class TrustedPartialRunTests(TrustCase):
         ) + (
             '\n[checks.extra]\n'
             'adapter = "command"\n'
-            'tier = 1\n'
             'enforcement = "enforced"\n'
             f'run = {extra_run}\n'
         )
@@ -2037,8 +2032,6 @@ class TrustedPartialRunTests(TrustCase):
             [row["id"] for row in report_rows(document, "checks")],
             ["inventory", "hygiene", "smoke"],
         )
-        for obligation in report_rows(document, "obligations"):
-            self.assertEqual(obligation["status"], "not_evaluated")
 
     def test_trusted_only_run_ignores_a_candidate_policy_that_drops_the_check(self) -> None:
         self.write_config(

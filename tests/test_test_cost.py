@@ -46,7 +46,6 @@ class TestCostTests(FixtureCase):
         self.write_config(config + textwrap.dedent(f"""
             [checks.test-cost]
             adapter = "test_cost"
-            tier = 1
             enforcement = "enforced"
             max_test_cost_medians = {ceiling}
             reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"
@@ -64,7 +63,6 @@ class TestCostTests(FixtureCase):
         self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"
-            tier = 1
             enforcement = "enforced"
             requires = "legacy-tests"
             max_test_cost_medians = 4.0
@@ -523,7 +521,6 @@ class TestCostTests(FixtureCase):
         self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"
-            tier = 1
             enforcement = "enforced"
             max_test_cost_medians = 255.0
             reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"

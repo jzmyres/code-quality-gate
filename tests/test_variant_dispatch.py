@@ -56,7 +56,6 @@ def variant_config(
     table = (
         "\n[checks.variant-dispatch]\n"
         'adapter = "variant_dispatch"\n'
-        "tier = 1\n"
         'enforcement = "enforced"\n'
         f'scope = "{scope}"\n'
     )

@@ -57,10 +57,6 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(document["state"], "preflight")
         self.assertEqual(document["changed_paths"], ["pkg/b.py"])
         self.assertNotIn("selected", document)
-        obligations = report_rows(document, "obligations")
-        self.assertTrue(obligations)
-        for obligation in obligations:
-            self.assertEqual((obligation["status"], obligation["reason"]), ("not_evaluated", "preflight run"))
         self.assertEqual([row["id"] for row in report_rows(document, "checks")], COVERED)
 
     def test_preflight_never_reports_accepted(self) -> None:
@@ -140,7 +136,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         policy = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", '
                                 + ", ".join(f'"local-{name}"' for name in names))
         return policy + "".join(
-            f'\n[checks.local-{name}]\nadapter = "{name}"\ntier = 1\nenforcement = "enforced"\n'
+            f'\n[checks.local-{name}]\nadapter = "{name}"\nenforcement = "enforced"\n'
             + FILE_LOCAL[name][0]
             for name in names
         )
@@ -520,7 +516,7 @@ class GraphReachTests(unittest.TestCase):
 class TrustedPreflightTests(support_trust.TrustCase):
     def test_trusted_preflight_uses_the_trusted_policy_when_the_candidate_weakens_it(self) -> None:
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "chars"]') + (
-            '\n[checks.chars]\nadapter = "source_chars"\ntier = 1\nenforcement = "enforced"\nscope = "all"\n'
+            '\n[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\nscope = "all"\n'
         )
         self.write_config(config)
         revision = self.directory_revision()

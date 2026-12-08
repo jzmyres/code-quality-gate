@@ -79,20 +79,17 @@ reason = "Ignore rules"
 
 [checks.lint]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]
 
 [checks.chars]
 adapter = "source_chars"
-tier = 1
 enforcement = "enforced"
 scope = "changed"
 base = "HEAD"
 
 [checks.tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.tests.python]
 run = @SHARD_COMMAND@
@@ -103,7 +100,6 @@ CRAP = """\
 [checks.crap]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
@@ -113,7 +109,6 @@ reasons.threshold = "exercise CRAP at the standard threshold"
 SHAPE_CONFIG = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "shape"') + CRAP + """\
 [checks.shape]
 adapter = "shape"
-tier = 1
 enforcement = "enforced"
 scope = "changed"
 base = "HEAD"
@@ -123,7 +118,6 @@ crap_check = "crap"
 GRAPH_CHECKS = """
 [checks.graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["source"]
 
@@ -132,7 +126,6 @@ classes = ["source"]
 SUITE_GRAPH = """
 [checks.graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["source", "test"]
 """
@@ -177,7 +170,6 @@ RUFF_CONFIG = CONFIG.replace(
 CHARACTERS = """
 [checks.chars]
 adapter = "source_chars"
-tier = 1
 enforcement = "enforced"
 baseline = "character-baseline.toml"
 """
@@ -199,7 +191,7 @@ EXPECTED_CASES = {
 
 _SCOPE_FIELDS = {"scope", "base", "resolved_base", "changed_paths", "widening_reasons"}
 _CHECK_FIELDS = {
-    "id", "kind", "tier", "enforcement", "adapter", "evidence", "metric_version", "execution", "outcome",
+    "id", "kind", "enforcement", "adapter", "evidence", "metric_version", "execution", "outcome",
     "satisfied", "caused_by", "budget_seconds", "findings", "resolved_baseline_entries",
     "unmeasured_baseline_entries", "reason", "location_coverage", "tool",
 }

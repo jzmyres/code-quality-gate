@@ -92,7 +92,6 @@ class RecordLayerTests(FixtureCase):
             policy += f"""
 [checks.{name}]
 adapter = "command"
-tier = 1
 enforcement = "{enforcement}"
 layer = "{layer}"
 baseline = "{name}.toml"
@@ -370,7 +369,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
 
     def test_named_scope_result_trust_and_workflow_contracts(self) -> None:
         names = (
-            "test_diff_base.OneResolutionTests.test_full_diff_base_wins_and_evaluates_tiers",
+            "test_diff_base.OneResolutionTests.test_full_diff_base_wins",
             "test_diff_base.OneResolutionTests.test_partial_keeps_a_separate_targeted_reference",
             "test_diff_base.OneResolutionTests.test_policy_diff_base_is_pinned_before_dispatch",
             "test_result.GateLedgerTests.test_empty_targeted_diff_keeps_runtime_and_records_real_execution",
@@ -514,7 +513,6 @@ reasons.commits = "include the commits in the fixture history"
                 self.assertEqual(result.returncode, 0, output(result))
                 self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
                 self.assertEqual(report["decision"], "accepted")
-                self.assertEqual(report["obligations"], verification["obligations"])
                 rejected, explicit = self.delta.run_gate("--full")
                 self.assertEqual(rejected.returncode, 1, output(rejected))
                 self.assertEqual(explicit["decision"], "rejected")
@@ -740,7 +738,7 @@ reasons.commits = "include the commits in the fixture history"
         checks_to_add = ("comments", "env_surface", "variants")
         class_checks = '"lint", "tests", "chars", "comments", "env_surface", "variants"'
         adapters = {"comments": "comments", "env_surface": "env_surface", "variants": "variant_dispatch"}
-        blocks = [f'\n[checks.{name}]\nadapter = "{adapters[name]}"\ntier = 1\nenforcement = "enforced"\n'
+        blocks = [f'\n[checks.{name}]\nadapter = "{adapters[name]}"\nenforcement = "enforced"\n'
                   for name in checks_to_add]
         self.write_config(CONFIG.replace('"lint", "tests", "chars"', class_checks) + "".join(blocks))
         peer = ("def choose(kind):\n    if kind == 'alpha':\n        return 1\n"

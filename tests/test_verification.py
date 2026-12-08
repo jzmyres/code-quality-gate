@@ -71,7 +71,6 @@ def verification_with_crap_config() -> str:
     block = (
         "[checks.crap]\n"
         'adapter = "crap"\n'
-        "tier = 1\n"
         'enforcement = "enforced"\n'
         'requires = "tests"\n'
         'baseline = "quality-gate-crap.toml"\n'
@@ -85,7 +84,6 @@ def crap_check_block(identifier: str, baseline: str) -> str:
     return (
         f"[checks.{identifier}]\n"
         'adapter = "crap"\n'
-        "tier = 1\n"
         'enforcement = "enforced"\n'
         'requires = "tests"\n'
         f'baseline = "{baseline}"\n'
@@ -124,7 +122,6 @@ def verification_with_later_tests_and_crap_config() -> str:
     tests2 = (
         "[checks.tests2]\n"
         'adapter = "tests"\n'
-        "tier = 1\n"
         'enforcement = "enforced"\n'
         "[checks.tests2.python]\n"
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
@@ -190,7 +187,6 @@ def rewriting_config(rewrite: str) -> str:
     block = (
         "[checks.rewrite]\n"
         'adapter = "command"\n'
-        "tier = 1\n"
         'enforcement = "enforced"\n'
         f"run = {json.dumps([sys.executable, '-c', rewrite])}\n"
         f"tests_pattern = {json.dumps(r'(\d+)')}\n"
@@ -205,7 +201,7 @@ def rewriting_config(rewrite: str) -> str:
 
 def multi_verification_config() -> str:
     extra = (
-        '[checks.second]\nadapter = "verification"\ntier = 1\n'
+        '[checks.second]\nadapter = "verification"\n'
         'enforcement = "enforced"\nrequires = "tests"\n'
         'baseline = "second.toml"\n\n'
     )
@@ -1125,8 +1121,6 @@ schema = 2
 patterns = ["*.py"]
 shebangs = []
 
-[levels]
-required_tiers = [1]
 
 [classes.python]
 code = true
@@ -1143,7 +1137,6 @@ description = "Documentation"
 
 [checks.verification]
 adapter = "verification"
-tier = 1
 enforcement = "enforced"
 baseline = "quality-gate-verification.toml"
 
@@ -1217,7 +1210,7 @@ class MultiplePruneTests(FixtureCase):
 
     def test_all_refuses_a_failing_check_without_a_baseline(self) -> None:
         self.write_config(multi_verification_config().replace(
-            "[checks.tests]", "[checks.fails]\nadapter = \"command\"\ntier = 1\n"
+            "[checks.tests]", "[checks.fails]\nadapter = \"command\"\n"
             "enforcement = \"enforced\"\nrun = [\"python3\", \"-c\", \"exit(1)\"]\n\n"
             "[checks.tests]", 1,
         ))
@@ -1286,7 +1279,7 @@ class VerificationTrustTests(FindingMixin, TrustCase):
             f"import pathlib; pathlib.Path({BASELINE!r}).write_text({trusted!r})"
         )
         config = verification_config() + (
-            '\n[checks.restore]\nadapter = "command"\ntier = 1\n'
+            '\n[checks.restore]\nadapter = "command"\n'
             'enforcement = "enforced"\n'
             f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(restore)}]\n'
         )

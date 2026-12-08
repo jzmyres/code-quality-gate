@@ -47,7 +47,6 @@ __all__ = ()
 MODULE_GRAPH_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["python"]
 
@@ -85,20 +84,17 @@ allowed_dependencies = ["library"]
 
 GRAPH_CHECKS = """[checks.graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "advisory"
 classes = ["python"]
 
 [checks.tree]
 adapter = "module_graph"
 classes = ["python"]
-tier = 1
 enforcement = "advisory"
 
 """
 SCAN_CHECK = """[checks.scan]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["true", "{files}"]
 
@@ -458,7 +454,6 @@ reason = "Shell source"
         removed = '''
 [checks.module-contracts]
 adapter = "module_contracts"
-tier = 1
 enforcement = "enforced"
 '''
         self.write_config(BASE_CONFIG + removed + CONTRACT_MAP)

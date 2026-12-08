@@ -80,7 +80,7 @@ from .gate_result import (
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
 from .guidance import Guidance, fix_lines, load_guidance, run_guidance
-from .json_input import array, mapping, optional_field
+from .json_input import array, mapping
 from .json_input import field as json_field
 from .policy import (
     HYGIENE,
@@ -378,7 +378,6 @@ _DEFAULT_CHECK_SELECTION_PLAN = CheckSelectionPlan()
 class _ResultEvidence:
     decision: str
     results: list[CheckResult]
-    obligations: list[gate_result.Obligation]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -393,7 +392,7 @@ class _FinalizeSelection:
 
     @property
     def unevaluated(self) -> str | None:
-        """Name the run kind whose obligations stay unevaluated, or None for a complete run."""
+        """Name the partial or preflight run kind, or None for a complete run."""
         if self.preflight is not None:
             return _PREFLIGHT
         return _PARTIAL if self.selected is not None else None
@@ -639,7 +638,6 @@ def _builtin_result(
     return CheckResult(
         id=identifier,
         kind=identifier,
-        tier=None,
         enforcement="enforced",
         adapter=identifier,
         evidence=(),
@@ -1222,32 +1220,21 @@ def _enforced_failures(results: list[CheckResult]) -> list[str]:
     ]
 
 
-def _failure_entries(
-    results: list[CheckResult], obligations: list[gate_result.ObligationReport]
-) -> list[tuple[str, list[str] | None]]:
+def _failure_entries(results: list[CheckResult]) -> list[tuple[str, list[str] | None]]:
     """Every reported failure, with its root checks or null when it is a root."""
     by_id = {result.id: result for result in results}
-    entries = [
+    return [
         (identifier, by_id[identifier].caused_by)
         for identifier in _builtin_failures(results) + _enforced_failures(results)
     ]
-    entries.extend(
-        (
-            f"obligation {item['class']} tier {item['tier']}",
-            optional_field(item["caused_by"], list, "caused_by"),
-        )
-        for item in obligations
-        if item["status"] == "unsatisfied"
-    )
-    return entries
 
 
 def _rejection_lines(
-    results: list[CheckResult], obligations: list[gate_result.ObligationReport], guidance: Guidance, *,
+    results: list[CheckResult], guidance: Guidance, *,
     layer_failed: bool = False,
 ) -> list[str]:
     """Report consequences and fix guidance before the rejection verdict."""
-    entries = _failure_entries(results, obligations)
+    entries = _failure_entries(results)
     roots: list[str] = []
     consequences: list[str] = []
     for name, caused_by in entries:
@@ -1288,7 +1275,6 @@ def _result_document(
             for name, item in config.classes.items()
         },
         checks=[result.to_json() for result in evidence.results],
-        obligations=[item.to_json() for item in evidence.obligations],
         prune=prune,
     ))
     if selection.preflight is not None:
@@ -1418,16 +1404,6 @@ DECISION_MESSAGES = {
 }
 
 
-def _print_unevaluated_obligations(obligations: list[gate_result.ObligationReport]) -> None:
-    unevaluated = [
-        f"{json.dumps(item['class'])} tier {item['tier']}"
-        for item in obligations
-        if item["status"] == "not_evaluated"
-    ]
-    if unevaluated:
-        print(f"check: obligations not evaluated ({', '.join(unevaluated)})", flush=True)
-
-
 def _print_layer_order(document: gate_result.RunDocument) -> bool:
     order = document["layer_order"]
     for removed in order["removed_checks"]:
@@ -1460,8 +1436,6 @@ def _print_check_report(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
-    obligations = document["obligations"]
-    _print_unevaluated_obligations(obligations)
     layer_failed = _print_layer_order(document)
     if decision == REJECTED:
         _print_failing_layers(document)
@@ -1471,7 +1445,7 @@ def _print_check_report(
         print(f"check: error: {document.get(EXECUTION_ERROR)}", file=sys.stderr)
     elif decision == REJECTED:
         print(
-            *_rejection_lines(results, obligations, document["guidance"], layer_failed=layer_failed),
+            *_rejection_lines(results, document["guidance"], layer_failed=layer_failed),
             sep="\n", file=sys.stderr,
         )
     else:
@@ -1487,16 +1461,14 @@ def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.
 
 
 def _check_decision(
-    results: list[CheckResult],
-    obligations: list[gate_result.Obligation],
-    *, unevaluated: str | None,
+    results: list[CheckResult], *, unevaluated: str | None,
 ) -> tuple[str, str | None]:
     for result in results:
         if result.configuration_error:
             return EXECUTION_ERROR, result.reason
     if any(result.execution == "not_run" for result in results):
         return REJECTED, None
-    return gate_result.decision(results, obligations, unevaluated=unevaluated), None
+    return gate_result.decision(results, unevaluated=unevaluated), None
 
 
 def _state_decision(config: Config, results: list[CheckResult], *, unevaluated: str | None) -> str:
@@ -1504,8 +1476,7 @@ def _state_decision(config: Config, results: list[CheckResult], *, unevaluated: 
         result for result in results
         if result.kind != "check" or not check_descriptor(config.checks[result.id]).change_check
     ]
-    obligations = gate_result.obligations(config, state_results, unevaluated=unevaluated)
-    state, _ = _check_decision(state_results, obligations, unevaluated=unevaluated)
+    state, _ = _check_decision(state_results, unevaluated=unevaluated)
     return state
 
 
@@ -1950,13 +1921,12 @@ def _run_check_engine(
             _check_command(root, config, results, selection=finalize_selection, progress=progress)
             _assign_causes(config, results)
             unevaluated = finalize_selection.unevaluated
-            obligations = gate_result.obligations(config, results, unevaluated=unevaluated)
-            decision, configuration_error = _check_decision(results, obligations, unevaluated=unevaluated)
+            decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
             code, document = _finalize_check(
                 root,
                 config,
                 selection=finalize_selection,
-                evidence=_ResultEvidence(decision=decision, results=results, obligations=obligations),
+                evidence=_ResultEvidence(decision=decision, results=results),
                 configuration_error=configuration_error,
             )
             code = _finish_check_layers(

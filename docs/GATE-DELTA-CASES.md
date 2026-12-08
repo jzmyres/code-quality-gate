@@ -2,7 +2,7 @@
 
 The owner decision requires each change below to follow a passing explicit full run on the base.
 The targeted run executes first. The comparison full run uses the same candidate and judged
-diff. Both runs reevaluate tier obligations and ratchet decisions.
+diff. Both runs reevaluate ratchet decisions.
 
 The preflight answer is what `check --preflight --diff-base` gives for the case's candidate under
 the case's policy with a module graph check before the suite, as consuming repositories have.

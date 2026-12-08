@@ -206,6 +206,36 @@ def _require_language_coverage(
                 )
 
 
+def _measured_languages(drivers: Mapping[str, languages.Language]) -> frozenset[str]:
+    """Return the languages that some required per-file check measures."""
+    return frozenset(
+        language
+        for descriptor in ADAPTERS.values()
+        if descriptor.profile_rule.required and not descriptor.profile_rule.repository_wide
+        for language in drivers
+        if descriptor.profile_rule.supports(language, drivers)
+    )
+
+
+def _require_code_is_measured(
+    config: Config,
+    inventory: InventoryClasses,
+    drivers: Mapping[str, languages.Language],
+    non_code: set[str],
+) -> None:
+    """Refuse a code file that no required per-file check can measure, whatever its class declares."""
+    measured = _measured_languages(drivers)
+    for path, language in inventory.languages.items():
+        class_name = inventory.get(path)
+        if class_name in non_code or language in measured:
+            continue
+        described = "unknown language" if language is None else language
+        raise ConfigError(
+            f"{config.path}: standard profile has no required check that measures {described} code: "
+            f"{path} in class {class_name!r} is not measured"
+        )
+
+
 def _validate_check_thresholds(config: Config) -> None:
     for check in config.checks.values():
         descriptor = adapter_for(check.adapter)
@@ -224,5 +254,7 @@ def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.
         _, inventory, _ = validate_inventory(root, config)
         assert isinstance(inventory, InventoryClasses)
         validate_contract_selection(config, inventory)
+        non_code = {name for name, definition in config.classes.items() if not definition.code}
+        _require_code_is_measured(config, inventory, drivers, non_code)
         _require_coverage(config, inventory, drivers)
     return config

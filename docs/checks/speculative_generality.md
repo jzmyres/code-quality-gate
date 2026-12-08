@@ -45,7 +45,6 @@ measures files in the classes that list the check. Its metric version is
 ```toml
 [checks.speculative_generality]
 adapter = "speculative_generality"
-tier = 1
 enforcement = "enforced"
 public_entry_points = ["pkg/cli.py:main", "lisp/tool.el:tool-run"]
 settings_files = ["lisp/site-settings.el"]

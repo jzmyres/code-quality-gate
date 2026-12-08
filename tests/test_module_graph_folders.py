@@ -20,7 +20,6 @@ class FolderRuleTests(FixtureCase):
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python"]
-tier = 1
 enforcement = "enforced"
 """
         self.write_config(self.policy)

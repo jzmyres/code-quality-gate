@@ -13,7 +13,6 @@ error_root = "errors.PackageError"
 
 [checks.api-shape]
 adapter = "api_shape"
-tier = 1
 enforcement = "enforced"
 
 [classes.native]

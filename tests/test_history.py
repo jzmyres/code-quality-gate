@@ -76,7 +76,6 @@ reasons.max_changeset_size = "exclude the larger fixture changeset"
 
 [checks.tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
@@ -85,7 +84,6 @@ tests_pattern = '^Ran (\d+) tests? in'
 [checks.crap]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 2
@@ -313,7 +311,6 @@ class Sample(unittest.TestCase):
         self.write_config(BASE_CONFIG + HISTORY + """
 [checks.secrets]
 adapter = "secrets"
-tier = 1
 enforcement = "advisory"
 """)
         self.commit_all()

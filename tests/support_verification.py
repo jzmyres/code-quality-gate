@@ -29,8 +29,6 @@ def verification_config(
         'patterns = ["*.py"]',
         'shebangs = ["python*"]',
         "",
-        "[levels]",
-        "required_tiers = [1]",
         "",
         "[classes.python]",
         "code = true",
@@ -53,7 +51,6 @@ def verification_config(
         "",
         "[checks.tests]",
         'adapter = "tests"',
-        "tier = 1",
         'enforcement = "enforced"',
         "[checks.tests.python]",
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
@@ -62,7 +59,6 @@ def verification_config(
         "",
         "[checks.verification]",
         'adapter = "verification"',
-        "tier = 1",
         'enforcement = "enforced"',
     ]
     if requires is not None:

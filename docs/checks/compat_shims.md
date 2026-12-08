@@ -36,7 +36,6 @@ and `measurement.findings` lists the individual aliases.
 ```toml
 [checks.compat_shims]
 adapter = "compat_shims"
-tier = 1
 enforcement = "enforced"
 ```
 

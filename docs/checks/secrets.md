@@ -9,7 +9,6 @@ Every consumer policy requires an enforced `secrets` check. A minimal declaratio
 ```toml
 [checks.secrets]
 adapter = "secrets"
-tier = 1
 enforcement = "enforced"
 ```
 
@@ -138,7 +137,6 @@ of a four-byte payload containing `abc` and a newline.
 ```toml
 [checks.secrets]
 adapter = "secrets"
-tier = 1
 enforcement = "enforced"
 
 [[checks.secrets.sha256_provenance]]

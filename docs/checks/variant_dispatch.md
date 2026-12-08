@@ -6,7 +6,6 @@ Standard profile: required, detector; threshold 0; skips test files; skips `code
 
     [checks.variant-dispatch]
     adapter = "variant_dispatch"
-    tier = 1
     enforcement = "enforced"
     scope = "tree"                        # tree or changed
     base = "HEAD"                         # optional; the diff base, used with changed

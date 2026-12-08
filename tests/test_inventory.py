@@ -28,7 +28,7 @@ class InventoryTrustTests(FixtureCase):
         self.add_file("b.py", "print('b')\n")
         self.add_file("ruff.toml", "line-length = 88\n")
         config = BASE_CONFIG.replace(
-            "[levels]", '[protect]\npaths = ["ruff.toml"]\n\n[levels]'
+            "[code]", '[protect]\npaths = ["ruff.toml"]\n\n[code]'
         ).replace(
             "[classes.python]",
             '[classes.alternate]\ncode = true\ndescription = "Other Python"\n'
@@ -1208,22 +1208,10 @@ class InventoryTests(FixtureCase):
                 self.assertIn(key, text)
                 self.assertIn("expected", text)
 
-    def test_check_tier_out_of_range_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[checks.bad]\nadapter = "command"\ntier = 5\n'
-            'enforcement = "enforced"\nrun = ["true"]\n'
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("checks.bad.tier", text)
-        self.assertIn("<= 4", text)
-
     def test_check_min_tokens_zero_exits_2(self) -> None:
         self.write_config(
             BASE_CONFIG
-            + '\n[checks.bad]\nadapter = "clones"\ntier = 1\n'
+            + '\n[checks.bad]\nadapter = "clones"\n'
             'enforcement = "enforced"\nmin_tokens = 0\n'
             'baseline = "quality-gate-clones.toml"\n'
         )
@@ -1236,7 +1224,7 @@ class InventoryTests(FixtureCase):
     def test_check_without_baseline_is_accepted(self) -> None:
         self.write_config(
             BASE_CONFIG
-            + '\n[checks.bad]\nadapter = "clones"\ntier = 1\n'
+            + '\n[checks.bad]\nadapter = "clones"\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'
         )
@@ -1248,7 +1236,7 @@ class InventoryTests(FixtureCase):
     def test_check_unknown_key_exits_2(self) -> None:
         self.write_config(
             BASE_CONFIG
-            + '\n[checks.bad]\nadapter = "command"\ntier = 1\n'
+            + '\n[checks.bad]\nadapter = "command"\n'
             'enforcement = "enforced"\nrun = ["true"]\nextra = 1\n'
         )
         result = self.run_qg("inventory")

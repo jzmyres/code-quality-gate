@@ -22,8 +22,8 @@ CLONES_HEADER = (
 def with_protect(config: str, *paths: str) -> str:
     values = ", ".join(json.dumps(path) for path in paths)
     return config.replace(
-        "[levels]",
-        f'[protect]\npaths = [{values}]\n\n[levels]',
+        "[code]",
+        f'[protect]\npaths = [{values}]\n\n[code]',
     )
 
 

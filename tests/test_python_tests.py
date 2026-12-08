@@ -751,7 +751,6 @@ class PackageOrigin(unittest.TestCase):
         config += (
             "\n[checks.crap]\n"
             'adapter = "crap"\npython = {}\n'
-            "tier = 1\n"
             'enforcement = "enforced"\n'
             'requires = "tests"\n'
             "threshold = 6\n"
@@ -1368,7 +1367,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.check = policy.CheckDef(
             id="tests",
             adapter="tests",
-            tier=1,
             enforcement="enforced",
             metric_version="test-count/1",
             evidence=("tests",),

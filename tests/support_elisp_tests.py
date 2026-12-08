@@ -46,8 +46,6 @@ schema = 2
 [code]
 patterns = ["*.el"]
 shebangs = []
-[levels]
-required_tiers = [1]
 [classes.module]
 code = true
 description = "Measured modules"
@@ -65,14 +63,12 @@ code = false
 description = "Documentation"
 [checks.legacy-tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.legacy-tests.lisp]
 suite = "tests/suite.el"
 {extra}
 [checks.smoke]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'

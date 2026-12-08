@@ -117,7 +117,6 @@ checks = ["stub"]
 
 [checks.stub]
 adapter = "stub"
-tier = 1
 enforcement = "enforced"
 """ + STUB_COUNT
 
@@ -136,12 +135,10 @@ checks = ["stub", "verification"]
 
 [checks.stub]
 adapter = "stub"
-tier = 1
 enforcement = "enforced"
 {STUB_COUNT}
 [checks.verification]
 adapter = "verification"
-tier = 1
 enforcement = "enforced"
 baseline = "verification.toml"
 """
@@ -151,7 +148,6 @@ COVERAGE_CONFIG = STUB_CONFIG.replace(
 ).split("[checks.stub]")[0] + r"""
 [checks.python-suite]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.python-suite.python]
 run = ["python3", "-m", "unittest"]
@@ -160,13 +156,11 @@ tests_pattern = 'Ran (\d+) tests'
 [checks.python-measure]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "python-suite"
 
 [checks.elisp-suite]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.elisp-suite.lisp]
 suite = "suite.el"
@@ -174,19 +168,16 @@ suite = "suite.el"
 [checks.elisp-measure]
 adapter = "crap"
 lisp = {}
-tier = 1
 enforcement = "enforced"
 requires = "elisp-suite"
 
 [checks.bridge]
 adapter = "coverage-bridge"
-tier = 1
 enforcement = "enforced"
 requires = "elisp-measure"
 
 [checks.verify]
 adapter = "verification"
-tier = 1
 enforcement = "enforced"
 requires = "bridge"
 """
@@ -362,7 +353,6 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         self.write_config(BASE_CONFIG + f"""
 [checks.{identifier}]
 adapter = "{adapter}"
-tier = 1
 enforcement = "enforced"
 min_family = 3
 min_nodes = 5
@@ -378,7 +368,6 @@ reasons.min_nodes = "filter out small functions"
         self.write_config(BASE_CONFIG + """
 [checks.domain-model]
 adapter = "domain_model"
-tier = 1
 enforcement = "advisory"
 """)
         with self.assertRaisesRegex(
@@ -391,7 +380,6 @@ enforcement = "advisory"
         self.write_config(BASE_CONFIG + """
 [checks.x]
 adapter = "change_hub"
-tier = 1
 enforcement = "enforced"
 min_cross_module_changes = 1
 reasons.min_cross_module_changes = "configure the retired check on main"
@@ -450,7 +438,6 @@ checks = ["other-measure"]
 
 [checks.other-suite]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.other-suite.python]
 run = ["python3", "-m", "unittest"]
@@ -459,13 +446,11 @@ tests_pattern = 'Ran (\d+) tests'
 [checks.other-measure]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "other-suite"
 
 [checks.verify]
 adapter = "verification"
-tier = 1
 enforcement = "enforced"
 requires = "python-suite"
 """)
@@ -786,7 +771,7 @@ requires = "python-suite"
         raw = self.write_debt_policy("raw declarations", names)
         raw = raw.replace(b"[checks.floor]", b"[checks]\nscalar = false\n\n[checks.floor]")
         raw += (
-            b'\n[checks.invalid]\nadapter = "floor-stub"\ntier = 1\n'
+            b'\n[checks.invalid]\nadapter = "floor-stub"\n'
             b'enforcement = "enforced"\ncount = 4\n'
             b'reasons.count = "report four tests from the invalid baseline fixture"\nbaseline = 42\n'
         )

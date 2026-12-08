@@ -49,7 +49,6 @@ It accepts the common check keys and an optional `baseline`, and uses a fixed ta
 ```toml
 [checks.comments]
 adapter = "comments"
-tier = 1
 enforcement = "enforced"
 ```
 

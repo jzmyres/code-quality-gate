@@ -32,13 +32,11 @@ CHECKS = r"""
 [checks.tree]
 adapter = "module_graph"
 classes = ["python"]
-tier = 1
 enforcement = "enforced"
 baseline = "tree.toml"
 
 [checks.tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "."]
@@ -47,7 +45,6 @@ tests_pattern = 'Ran (\d+) tests?'
 [checks.crap]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
@@ -57,7 +54,6 @@ baseline = "crap.toml"
 ADVISORY = '''
 [checks.detail]
 adapter = "command"
-tier = 1
 enforcement = "advisory"
 layer = "detail"
 run = ["python3", "-c", """
@@ -71,7 +67,6 @@ RETIRED_ADAPTER = "_".join(("shared", "files"))
 RETIRED_CHECK = f"""
 [checks.retired]
 adapter = "{RETIRED_ADAPTER}"
-tier = 1
 enforcement = "enforced"
 window = 20
 modules = 2
@@ -94,7 +89,6 @@ class HistoricalBaselineFieldsTests(FixtureCase):
         self.write_config(BASE_CONFIG + """
 [checks.model]
 adapter = "speculative_generality"
-tier = 1
 enforcement = "enforced"
 baseline = "model.toml"
 layer = "shape"
@@ -154,7 +148,6 @@ class HistoricalBoundsTests(FixtureCase):
 [checks.tree]
 adapter = "module_graph"
 classes = ["python"]
-tier = 1
 enforcement = "enforced"
 baseline = "tree.toml"
 """
@@ -182,7 +175,6 @@ class HistoricalGraphBoundsTests(FixtureCase):
     config = BASE_CONFIG + """
 [checks.graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 baseline = "graph.toml"
 """
@@ -279,7 +271,6 @@ baseline = "graph.toml"
         unavailable = """
 [checks.unavailable]
 adapter = "unavailable_adapter"
-tier = 1
 enforcement = "advisory"
 """
         candidate = config + self.graph_classes + command + tree_advisory

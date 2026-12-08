@@ -37,14 +37,12 @@ __all__ = ()
 CHECK = """
 [checks.fails-first]
 adapter = "fails_first"
-tier = 1
 enforcement = "enforced"
 """
 SHARDS = GATE / "quality_gate" / "test_shards.py"
 SUITE = r"""
 [checks.unit]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.unit.python]
 run = @RUN@
@@ -57,7 +55,6 @@ DOCTEST_FILE = "tests/shell-tests.txt"
 DOCTEST_SUITE = r"""
 [checks.unit]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.unit.python]
 run = @RUN@
@@ -103,7 +100,6 @@ TEST_ONLY_REASON = "test-only change: no production file changed, nothing to pro
 ERT_SUITE = """
 [checks.ert]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.ert.lisp]
 suite = "tests/suite.el"

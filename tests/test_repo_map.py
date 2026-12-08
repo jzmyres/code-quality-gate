@@ -41,8 +41,6 @@ schema = 2
 patterns = ["*.py"]
 shebangs = ["python*"]
 
-[levels]
-required_tiers = [1]
 
 [classes.python]
 code = true
@@ -64,7 +62,6 @@ description = "Documentation"
 
 [checks.tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
@@ -73,7 +70,6 @@ tests_pattern = '^Ran (\\d+) tests? in'
 [checks.crap]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 2
@@ -83,7 +79,6 @@ baseline = "quality-gate-crap.toml"
 [checks.tree]
 adapter = "module_graph"
 classes = ["python", "test"]
-tier = 1
 enforcement = "enforced"
 
 [[rule]]
@@ -100,7 +95,6 @@ reason = "source"
 MODULE_GRAPH_CHECK = """
 [checks.module-graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["python", "test"]
 """
@@ -255,7 +249,7 @@ class MapRowTests(TestCase):
         )
         document = {
             "schema": 4, "scope": "full", "decision": "error", "state": "error",
-            "revision": None, "policy_sha256": None, "obligations": [], "checks": [],
+            "revision": None, "policy_sha256": None, "checks": [],
         }
         projection = gate_result.project_repository_map(json.dumps(document), checks.DECISION_MESSAGES,
                                                         adapters=ADAPTERS)
@@ -329,7 +323,8 @@ class MapRowTests(TestCase):
     def test_map_unassigned_is_a_footer_not_a_ranked_module(self) -> None:
         document = {
             "schema": 4, "scope": "targeted", "decision": "error", "state": "error",
-            "revision": None, "policy_sha256": None, "obligations": [{"class": "code"}],
+            "revision": None, "policy_sha256": None,
+            "classes": {"code": {"code": True, "checks": [], "description": "Code files"}},
             "checks": [{
                 "id": "inventory", "adapter": "inventory", "execution": "completed", "outcome": "pass",
                 "satisfied": True, "reason": None, "findings": [], "measurement": {"inventory": [
@@ -957,7 +952,6 @@ def default():
         self.write_config(MAP_CONFIG + "".join(f"""
 [checks.{check}]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 layer = "{layer}"
 run = ["true"]

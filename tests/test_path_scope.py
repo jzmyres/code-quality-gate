@@ -43,7 +43,6 @@ reason = "test fixtures"
 
 [checks.path-scope]
 adapter = "path_scope"
-tier = 1
 enforcement = "enforced"
 """)
 

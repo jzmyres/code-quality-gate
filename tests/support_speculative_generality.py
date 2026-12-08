@@ -14,6 +14,5 @@ CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').repl
 ) + f"""
 [checks.{CHECK}]
 adapter = "{CHECK}"
-tier = 1
 enforcement = "enforced"
 """

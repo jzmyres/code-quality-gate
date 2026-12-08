@@ -9,7 +9,6 @@ Standard profile: required; threshold 0; skips test files; skips `code = false` 
 
     [checks.api-shape]
     adapter = "api_shape"
-    tier = 1
     enforcement = "enforced"
 
 `api_shape` is an interface-layer static check with a zero threshold and no baseline. The

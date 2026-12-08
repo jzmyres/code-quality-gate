@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; judges test files; skips `code = false`
 
     [checks.fails-first]
     adapter = "fails_first"
-    tier = 1
     enforcement = "enforced"
     preserving_subjects = ["refactor ("]
 

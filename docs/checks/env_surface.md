@@ -60,7 +60,6 @@ beginning with `XDG_`.
 ```toml
 [checks.env_surface]
 adapter = "env_surface"
-tier = 1
 enforcement = "enforced"
 allow = [
   { name = "HOME", owner = "POSIX" },

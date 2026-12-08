@@ -85,7 +85,6 @@ def with_command(
         "",
         "[checks.lint]",
         'adapter = "command"',
-        "tier = 1",
         'enforcement = "enforced"',
         f"run = {run}",
     ]
@@ -204,12 +203,12 @@ class CommandCheckTests(FixtureCase):
             )
         )
         result, document = self.run_json()
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["outcome"], "not_applicable")
-        self.assertEqual(check["measurement"], {"files": 0})
+        self.assertEqual(report_value(check, "measurement", "files"), 0)
         self.assertIn("0 files (no files selected", result.stderr)
-        self.assertIn("check: failed (obligation empty tier 1)", result.stderr)
+        self.assertNotIn("obligation", result.stderr)
 
     def test_command_adapter_rejects_empty_file_input_on_direct_dispatch(self) -> None:
         self.write_config(with_command('["missing-command", "{files}"]'))
@@ -340,8 +339,6 @@ class CommandCheckTests(FixtureCase):
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["evidence"], ["tests"])
         self.assertEqual(check["measurement"], {"tests": 2})
-        obligation = report_array(document, "obligations")[0]
-        self.assertIn("lint", report_array(obligation, "checks"))
 
     def test_command_with_zero_executed_tests_fails(self) -> None:
         run = json.dumps(

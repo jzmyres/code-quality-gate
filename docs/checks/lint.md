@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; judges test files; skips `code = false`
 
     [checks.lint]
     adapter = "lint"
-    tier = 1
     enforcement = "enforced"
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
     budget_seconds = 900                 # optional

@@ -319,14 +319,6 @@ DECISIONS = (
         "Every enforced check must be satisfied.",
     ),
     Decision(
-        "gate_obligation",
-        "quality_gate/gate_result.py",
-        "_run_passes",
-        "comparison",
-        'item.status != "unsatisfied"',
-        "An unsatisfied obligation rejects the gate.",
-    ),
-    Decision(
         "trust_authorization",
         "quality_gate/trust.py",
         "_declared_status",
@@ -1176,7 +1168,7 @@ def _run_native_mutations(root: Path) -> bool:
                 root, config.path, f"checks.{check_id}",
             )
             check = policy.CheckDef(
-                check_id, native.name, 1, "enforced", parsed.metric_version, parsed.evidence,
+                check_id, native.name, "enforced", parsed.metric_version, parsed.evidence,
                 parsed.spec, parsed.threshold, None, required=(suite,), descriptor=native,
             )
             class_def = config.classes[source_class]

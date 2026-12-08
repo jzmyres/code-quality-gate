@@ -9,7 +9,6 @@ __all__ = ()
 _CHECK = """
 [checks.untyped-interior]
 adapter = "untyped_interior"
-tier = 1
 enforcement = "enforced"
 """
 _BOUNDARY = 'boundary = ["boundary.py"]\n'

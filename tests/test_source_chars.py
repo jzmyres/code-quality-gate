@@ -33,7 +33,6 @@ def source_chars_config(*, extra: str = "") -> str:
     return text + (
         "\n[checks.source-chars]\n"
         'adapter = "source_chars"\n'
-        "tier = 1\n"
         'enforcement = "enforced"\n'
         f'baseline = "{BASELINE}"\n'
         f"{extra}"

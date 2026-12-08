@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; judges test files; judges `code = false
 
     [checks.source-chars]
     adapter = "source_chars"
-    tier = 1
     enforcement = "enforced"
     scope = "all"                       # all | changed
     base = "HEAD^"                      # used when scope = "changed"

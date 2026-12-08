@@ -16,7 +16,6 @@ Declare a `test_cost` check after the suite checks it consumes.
 ```toml
 [checks.test-cost]
 adapter = "test_cost"
-tier = 1
 enforcement = "enforced"
 max_test_cost_medians = 2.0
 reasons.max_test_cost_medians = "allow up to twice the check median CPU time"

@@ -32,7 +32,6 @@ matching occurrences, and `measurement.findings` lists the individual constructs
 ```toml
 [checks.swallowed_errors]
 adapter = "swallowed_errors"
-tier = 1
 enforcement = "enforced"
 ```
 

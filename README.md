@@ -13,8 +13,6 @@ See [docs/checks/](docs/checks/) for each check's documentation.
 The gate is deliberately narrow. It owns the orchestration no maintained tool owns end to end:
 
 * **inventory** - every tracked or stageable file matches exactly one class rule, with a reason;
-* **obligations** - every code class is checked against the evidence its required tiers demand, with
-  reasoned exemptions reported rather than hidden;
 * **hygiene** - tracked ignored files require an explicit publication policy, forbidden
   paths and oversized files fail, and enumeration errors fail;
 * **checks** - checks are declared in policy and run in policy order; adapters measure, the core decides;
@@ -23,10 +21,10 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
 * **tools** - external tools are pinned by version, URL, archive SHA-256 and payload SHA-256,
   and fetched explicitly;
 * **result** - `check --json` writes one machine-readable schema-3 result that separates execution,
-  the adapter's raw outcome and policy satisfaction, and carries diagnostics, obligations and prune
+  the adapter's raw outcome and policy satisfaction, and carries diagnostics and prune
   reporting; `--policy-from` adds a `trust` object and result schema 4.
 
-Tier 1 includes test runs and per-function CRAP scores. Each [CRAP check](docs/checks/crap.md)
+Test runs and per-function CRAP scores are measured evidence. Each [CRAP check](docs/checks/crap.md)
 uses `adapter = "crap"` and names one language sub-table.
 
 | Language | CRAP sub-table | Coverage evidence |
@@ -53,7 +51,7 @@ its path.
 
 **Policy.** `quality-gate.toml` declares the classes and rules that classify every file, `[code]`
 detection, an optional `[modules]` ownership and interface map, and one `[checks.ID]` table per
-configured check naming its adapter, tier, enforcement and that
+configured check naming its adapter, enforcement and that
 adapter's keys (for a measuring adapter, its threshold and baseline), while the baseline files hold
 the reasoned exceptions and `[protect]` adds further paths the trust root guards. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
@@ -92,7 +90,8 @@ without that driver.
 The gate's own policy uses the standard thresholds.
 
 Policy loading fails if a required adapter lacks its standard coverage or
-if a check loosens a standard threshold. A coverage error names the adapter and, when applicable,
+if a check loosens a standard threshold. A code file that no required per-file check measures fails with its
+file, class and language (`unknown language` when none is detected). A coverage error names the adapter and, when applicable,
 the language and file count, and the first unselected file with its class. A threshold error
 names the check, configured threshold and standard. A reasoned baseline can accept existing debt.
 Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
@@ -178,7 +177,7 @@ vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` 
 `path_scope.py` detects hard-coded home and checkout paths and escaping relative paths,
 `coverage_tool.py` loads and combines the pinned wheel's data,
 `checks.py` runs every adapter and assembles the
-result, `gate_result.py` computes identity, obligations and the decision, `trust.py` owns
+result, `gate_result.py` computes identity and the decision, `trust.py` owns
 `--policy-from` protected inputs, effective inputs and run identity, and `cli.py` holds the
 argument parser and dispatch. `qg.py` is only the entry point.
 
@@ -324,8 +323,7 @@ than one rule, a rule matches no file, a rule has an empty reason, a rule names 
 exist, or a code file (by pattern or shebang) is placed in a class whose `code` is not true.
 
 Inventory also fails when a code class lists no check or lists an id with no `[checks.ID]` table.
-Whether a class has the evidence a required tier demands is reported by `check` as obligations, so
-`inventory` alone does not decide assurance. A code file is detected by fnmatch against
+A code file is detected by fnmatch against
 `[code].patterns` or by a recognized shebang interpreter matching `[code].shebangs` after
 removing any `env` launcher and options, taking the interpreter basename, and stripping its version.
 
@@ -507,7 +505,7 @@ use their configured bases. `--base` sets the scope reference independently.
 The debt order uses the same override and defaults to HEAD on a dirty tree. With baseline or advisory
 checks and no judged base on a clean tree, the result says the rule was not measured. When findings
 fail in multiple layers, the check summary identifies the first failing layer and names the later
-layers whose findings wait for it. Both complete scopes evaluate every tier obligation. A targeted pass has the same
+layers whose findings wait for it. A targeted pass has the same
 decision as full verification with the same current inputs, judged change, and ratchet
 evaluation date. Trusted full verification requires an explicit `--full` run in the trusted
 runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
@@ -522,11 +520,9 @@ See [change cost in the result schema](docs/SCHEMA.md#change-cost) for base sele
 and counting rules.
 
 A rejected run's stderr summary lists only its **root** failures. A failure is a consequence when the
-gate itself can name its cause: an unsatisfied check whose dependency is unsatisfied, or an
-unsatisfied obligation for which at least one of the class's checks declares the tier's required
-evidence and every such candidate check is unsatisfied. A check's dependency is its `requires`
+gate itself can name its cause: an unsatisfied check whose dependency is unsatisfied. A check's dependency is its `requires`
 check; a test-measuring check without `requires` depends on every earlier check that produces
-`tests` evidence. An obligation with no candidate check is a root, because that is a policy gap.
+`tests` evidence.
 Chains resolve to their roots, and a consequence can name several, deduplicated in summary order:
 the order of the checks in the policy.
 The rule is decided from the policy and the results' satisfied status, never from message text.
@@ -555,7 +551,7 @@ described below.
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
 `--base`, `--full`, `--only`, `--prune` or `--record`; each is a usage error naming both flags
 before any check runs. With `--policy-from DIR` the plan and every check use the trusted policy, or
-the changed policy when `--allow-protected` authorizes it. A preflight evaluates no obligations and
+the changed policy when `--allow-protected` authorizes it. A preflight
 never decides `accepted` or `accepted_with_exceptions`. Its result has `preflight.not_covered`, one
 `{id, reason}` per check its plan leaves out, in policy order, with the reason `runs a test suite`,
 `requires suite evidence` or `requires uncovered check A, B`. A check skipped because inventory
@@ -603,13 +599,13 @@ subprocesses, Git-configured external helpers, partial-clone lazy fetching, and 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
-`checks`, `obligations` and `prune`; a `decision = "error"` document also has `error`, a
+`checks` and `prune`; a `decision = "error"` document also has `error`, a
 `check --only` document has `selected`, and a finalized `check --preflight` document has
 `preflight`.
 
 `checks` contains inventory, hygiene, and the configured
 checks, in that order. Each check has `id`,
-`kind` (`inventory`, `hygiene` or `check`), `tier` (null for built-ins), `enforcement`, `adapter`,
+`kind` (`inventory`, `hygiene` or `check`), `enforcement`, `adapter`,
 `evidence` (the evidence names the adapter produces), `metric_version`, `execution`, `outcome`,
 `satisfied`, `caused_by`, `duration_seconds`, `budget_seconds`, `diagnostics`, `findings`,
 `resolved_baseline_entries`, `unmeasured_baseline_entries`, `location_coverage` and `reason` (a structured explanation of
@@ -624,8 +620,8 @@ the contract has `caused_by = ["inventory"]`.
 
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
 The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.
-Later tier-3 adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
-policy obligation is met after baselines and enforcement: a finding inside a valid baseline keeps
+Later bounded and proof adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
+policy requirement is met after baselines and enforcement: a finding inside a valid baseline keeps
 `outcome = "fail"` and sets `satisfied = true`. Advisory checks do not block the whole-tree
 judgement. Missing evidence is `unsupported`, never `pass`. The policy checks have one wall-clock
 run limit: the sum of every check's configured budget (command, Python test and Emacs Lisp checks use
@@ -666,8 +662,7 @@ output, it captures up to 1 MiB and counts and discards any later bytes. A consu
 has to parse stderr to learn why a check failed.
 
 A `--only` result's `selected` lists the selected check ids in policy order, including
-prerequisites. Every finalized partial run lists all unevaluated class and tier pairs in its
-`obligations` array and text summary, including when a check rejects the run.
+prerequisites.
 
 A finding has `subject`, its raw `value`, `bound` (or null when no baseline entry exists), `threshold`,
 `baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`, `locations` and `expired`; baseline
@@ -771,20 +766,7 @@ Each result's `location_coverage` is `complete`, `partial` or `none`. A finding'
 array of `{path, start_line, end_line}` ranges, or null when its locations are incomplete.
 `covered_by_baseline` describes the whole-tree ratchet.
 
-`obligations` has one entry per effective policy code class and required tier with `class`, `tier`,
-`status`, `required` (the evidence names the tier demands), `checks`, `caused_by`, and `reason`.
-On a full run, the status is `satisfied`, `exempted`, or `unsatisfied`, `checks` lists the checks
-that counted, and `reason` is the exemption's reason or null. On a partial run, every pair including
-configured exemptions has `status: "not_evaluated"`, the tier's `required` evidence names,
-`checks: []`, `caused_by: null`, and `reason: "partial run"`. Preflight error documents have an
-empty `obligations` array.
-Tier 1 needs a satisfied
-enforced check producing `tests` evidence with at least one executed test, so a lint-only class leaves
-tier 1 unsatisfied and rejects. Tier 2 needs `properties` or `fuzzing`; tiers 3 and 4 reserve
-`bounded` and `proof`. No version-2 adapter produces those evidence names yet, so a required tier above
-1 is exempted by a `[[not_applicable]]` entry until its adapter lands.
-
-Every check and every obligation carries `caused_by`: the list of root check ids for a consequence, or
+Every check carries `caused_by`: the list of root check ids for a consequence, or
 null for a root and for a satisfied entry. A satisfied check has null there even when it has a
 `requires` check.
 
@@ -818,12 +800,12 @@ are ignored. The working tree and `--policy-from` policies are validated in full
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
 suite directory, `rejected` (exit 1) when
-inventory, hygiene, any enforced check or any obligation is not satisfied,
+inventory, hygiene or any enforced check is not satisfied,
 `partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
 checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and the enforced
-checks it ran, and `accepted_with_exceptions` (exit 0) when every obligation and enforced check is
+checks it ran, and `accepted_with_exceptions` (exit 0) when every enforced check is
 satisfied but at least one finding passes only through a baseline entry or an advisory check does
-not pass, and `accepted` (exit 0) otherwise. Partial and preflight runs evaluate no obligations. The checks
+not pass, and `accepted` (exit 0) otherwise. The checks
 that ran and the layer-order rule determine its rejection. With `--json`,
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.
@@ -1035,7 +1017,7 @@ a guidance table for the gate to run.
 ### Exit codes
 
 * `0` - the command passed, possibly with exceptions;
-* `1` - a check failed, an obligation was unsatisfied, a missing tool made a check unsupported, a
+* `1` - a check failed, a missing tool made a check unsupported, a
   baseline was malformed, a requested prune was refused or failed, or a trust run is `blocked` by an
   unauthorized protected path;
 * `2` - missing or invalid configuration (including a `baseline` key naming a file that does not
@@ -1066,9 +1048,6 @@ and the allowed keys. The complete shape is:
     [hygiene]
     max_bytes = 10485760                  # optional; this is the default
 
-    [levels]
-    required_tiers = [1]                  # optional; must contain 1; this is the default
-
     [classes.python]
     code = true                           # may hold code files
     description = "Python programs and tests"
@@ -1085,18 +1064,15 @@ and the allowed keys. The complete shape is:
 
     [checks.module-graph]
     adapter = "module_graph"
-    tier = 1
     enforcement = "enforced"
     classes = ["python", "test"]
 
     [checks.lint]
     adapter = "lint"
-    tier = 1                              # 1-4
     enforcement = "enforced"              # enforced or advisory
 
     [checks.clones]
     adapter = "clones"
-    tier = 1
     enforcement = "enforced"
     min_tokens = 50                       # optional; this is the default
     reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
@@ -1104,7 +1080,6 @@ and the allowed keys. The complete shape is:
 
     [checks.source-chars]
     adapter = "source_chars"
-    tier = 1
     enforcement = "enforced"
     scope = "all"                         # optional; all or changed
     base = "HEAD^"                        # optional; used with changed
@@ -1115,7 +1090,6 @@ and the allowed keys. The complete shape is:
 
     [checks.tests]
     adapter = "tests"
-    tier = 1
     enforcement = "enforced"
 
     [checks.tests.python]
@@ -1127,7 +1101,6 @@ and the allowed keys. The complete shape is:
 
     [checks.crap]
     adapter = "crap"
-    tier = 1
     enforcement = "enforced"
     requires = "tests"                    # an earlier tests check with a Python runner id
     threshold = 6                         # optional; finite; this is the default
@@ -1138,7 +1111,6 @@ and the allowed keys. The complete shape is:
 
     [checks.shape]
     adapter = "shape"
-    tier = 1
     enforcement = "enforced"
     scope = "changed"                     # optional; changed or tree
     base = "HEAD"                         # required; the diff base
@@ -1152,7 +1124,6 @@ and the allowed keys. The complete shape is:
 
     [checks.mutation]
     adapter = "mutation"
-    tier = 1
     enforcement = "enforced"
     scope = "changed"                     # only changed
     base = "HEAD"                         # required; the diff base
@@ -1165,25 +1136,18 @@ and the allowed keys. The complete shape is:
 
     [checks.variant-dispatch]
     adapter = "variant_dispatch"
-    tier = 1
     enforcement = "enforced"
     scope = "tree"                        # optional; tree or changed
     base = "HEAD"                         # optional; used with changed
 
     [checks.verification]
     adapter = "verification"
-    tier = 1
     enforcement = "enforced"
     requires = "tests"                    # optional; an earlier test-producing check
     baseline = "quality-gate-verification.toml"  # optional; must name an existing file
 
     [protect]                             # optional; used only with --policy-from
     paths = ["ruff.toml", "Makefile", ".github/workflows/*.yml"]
-
-    [[not_applicable]]
-    class = "python"                      # a configured class
-    tier = 2                              # a required tier it has no evidence for
-    reason = "tier 2 has no adapter yet"  # non-empty
 
     [[rule]]
     pattern = "*.py"                      # fnmatch on the repository-relative path
@@ -1201,7 +1165,7 @@ The configuration file itself is enumerated, so it needs a rule too.
 
 Give each explicitly configured nonzero numeric key in a check or in `[history]`
 a non-empty entry in its `reasons` table, as shown by `reasons.min_tokens` above.
-`tier` sets ordering and needs no reason. A zero threshold allows no findings and
+A zero threshold allows no findings and
 needs no reason. Consumers add these reasons at their next gate pin bump. The
 editor adds them at EHC.
 
@@ -1220,10 +1184,7 @@ Notes:
 * A class with `code = true` may hold code files. A code file may not be placed in a class with
   `code = false`.
 * Every class named by a rule must exist in `[classes]`. A class may exist without any file.
-* Every code class must list at least one check. Every code class has an obligation for each
-  `[levels].required_tiers` entry; tier 1 needs `tests` evidence with at least one executed test. A
-  `[[not_applicable]]` entry with a non-empty reason reports the obligation as `exempted` instead of
-  `unsatisfied`.
+* Every code class must list at least one check.
 * A command check's `run` is an argument list. The token `{files}` expands in place to the sorted files
   of every class that lists this check, as separate arguments. A selected path beginning with `-` is
   passed as `./PATH`, so it cannot become a tool option. The token `{tool:NAME}` expands to the binary
@@ -1467,7 +1428,7 @@ mismatches. Offline check tests seed local installs, verify descriptor-relative 
 handling, and exercise the write-free `-BI` invocation from a fresh copy of the gate.
 Tool-use tests prove that a tampered Ruff or coverage install is `unsupported` before it runs
 and that a full run leaves the coverage install unchanged. Contract tests cover result typing,
-obligations and exemptions, diagnostics, baseline identity and domain rules, prune reporting and
+diagnostics, baseline identity and domain rules, prune reporting and
 round-trips, the bounded runner's group kill and output cap, JSON usage errors, and the trust root's
 baseline, policy, protected-path, prune and identity rules.
 
@@ -1618,10 +1579,10 @@ For a debt-cleanup session, use the same cache and run:
 
 ## Planned later layers
 
-The core gate is deliberately language-agnostic; adapters measure and the core decides. Tier 1
-includes the test and CRAP adapters described above. The policy and baseline contract is fixed
-at policy schema 2 (result schema 3, or 4 with a trust object) so M4 (tier 2 properties/fuzzing) and
-M5 (tiers 3/4 bounded/proof) add adapters without reworking the core.
+The core gate is deliberately language-agnostic; adapters measure and the core decides. The test and
+CRAP adapters described above are the first ones. The policy and baseline contract is fixed
+at policy schema 2 (result schema 3, or 4 with a trust object) so later evidence, such as property,
+fuzzing, bounded or proof evidence, arrives as adapters without reworking the core.
 
 In every layer, a hand-written accepted entry requires a reason. Pruning removes resolved entries
 and tightens surviving bounds.

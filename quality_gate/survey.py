@@ -48,7 +48,7 @@ def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str])
             for index, (name, language) in enumerate(classified.items())
         ),
         max_bytes=policy.DEFAULT_MAX_BYTES, checks={_GRAPH: check},
-        required_tiers=(), not_applicable=(), modules={}, modules_declared=False,
+        modules={}, modules_declared=False,
         capabilities={}, policy_sha256=digest.hexdigest(), history=policy.survey_history(path),
     )
 
@@ -79,7 +79,7 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
 
 def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.CheckResult:
     return gate_result.CheckResult(
-        id=policy.INVENTORY, kind=policy.INVENTORY, tier=None, enforcement="enforced",
+        id=policy.INVENTORY, kind=policy.INVENTORY, enforcement="enforced",
         adapter=policy.INVENTORY, evidence=(), metric_version="inventory/1",
         outcome=gate_result.PASS, execution=COMPLETED, duration_seconds=0, budget_seconds=None,
         measurement=gate_result.measurement_payload({
@@ -167,11 +167,11 @@ def _survey_document(
         progress=progress,
     )
     results = [inventory, graph]
-    decision = gate_result.decision(results, [])
+    decision = gate_result.decision(results)
     document = gate_result.run_document(root, config.policy_sha256)
     document.update(gate_result.RunDocument(
         decision=decision, state=decision, classes={},
-        checks=[result.to_json() for result in results], obligations=[],
+        checks=[result.to_json() for result in results],
         guidance=run_guidance(catalog, (result.adapter for result in results)),
     ))
     gate_result.add_scope(document, CheckScope("full"))

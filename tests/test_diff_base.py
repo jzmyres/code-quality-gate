@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import report_rows, report_value
+from support import report_value
 from support import (
     BASE_CONFIG,
     FixtureCase,
@@ -29,7 +29,6 @@ SOURCE_BASELINE = "quality-gate-source-chars.toml"
 SOURCE_CHECK = (
     "\n[checks.source-chars]\n"
     'adapter = "source_chars"\n'
-    "tier = 1\n"
     'enforcement = "enforced"\n'
     'scope = "changed"\n'
     'base = "HEAD"\n'
@@ -39,21 +38,18 @@ SOURCE_CHECK = (
 SHAPE_CHECKS = (
     "\n[checks.tests]\n"
     'adapter = "tests"\n'
-    "tier = 1\n"
     'enforcement = "enforced"\n'
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
     "\n[checks.crap]\n"
     'adapter = "crap"\npython = {}\n'
-    "tier = 1\n"
     'enforcement = "enforced"\n'
     'requires = "tests"\n'
     "threshold = 6\n"
     'reasons.threshold = "exercise CRAP at the standard threshold"\n'
     "\n[checks.shape]\n"
     'adapter = "shape"\n'
-    "tier = 1\n"
     'enforcement = "enforced"\n'
     'scope = "changed"\n'
     'base = "HEAD"\n'
@@ -150,7 +146,7 @@ class OneResolutionTests(FixtureCase):
             {self.base_commit},
         )
 
-    def test_full_diff_base_wins_and_evaluates_tiers(self) -> None:
+    def test_full_diff_base_wins(self) -> None:
         result, document = self.run_json(
             "--full", "--diff-base", self.base_commit,
             env=self.default_tool_env(),
@@ -161,8 +157,6 @@ class OneResolutionTests(FixtureCase):
         expected = {"commit": self.base_commit, "source": "--diff-base"}
         self.assertEqual(document["diff_base"], expected)
         self.assertEqual(self.measurements(document), [expected, expected])
-        self.assertTrue(document["obligations"])
-        self.assertTrue(all(row["status"] != "not_evaluated" for row in report_rows(document, "obligations")))
 
     def test_partial_keeps_a_separate_targeted_reference(self) -> None:
         result, document = self.run_json(
@@ -172,7 +166,6 @@ class OneResolutionTests(FixtureCase):
         self.assertEqual(document["scope"], "partial")
         self.assertEqual(document["resolved_base"], self.git("rev-parse", "HEAD").stdout.strip())
         self.assertEqual(report_value(document, "diff_base", "commit"), self.base_commit)
-        self.assertTrue(all(row["status"] == "not_evaluated" for row in report_rows(document, "obligations")))
         for options in (("--only", "shape"), ("--base", "HEAD")):
             with self.subTest(options=options):
                 result, document = self.run_json("--full", *options)

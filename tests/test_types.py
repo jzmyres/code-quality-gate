@@ -13,7 +13,6 @@ __all__ = ()
 TYPES_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "types"]') + """
 [checks.types]
 adapter = "types"
-tier = 1
 enforcement = "enforced"
 """
 

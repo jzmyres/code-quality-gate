@@ -169,7 +169,6 @@ checks = ["smoke"]
 
 [checks.legacy-tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.legacy-tests.lisp]
 suite = "tests/suite.el"
@@ -177,7 +176,6 @@ load_path = ["src"]
 
 [checks.smoke]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
@@ -185,7 +183,6 @@ tests_pattern = '(\\d+)'
 [checks.elisp-crap]
 adapter = "crap"
 lisp = {}
-tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"
 threshold = 6
@@ -268,7 +265,7 @@ FLOOR_METRIC = dataclasses.replace(
 
 
 FLOOR_CHECK = (
-    '\n[checks.floor]\nadapter = "floor-metric"\ntier = 1\nenforcement = "enforced"\ncount = 3\n'
+    '\n[checks.floor]\nadapter = "floor-metric"\nenforcement = "enforced"\ncount = 3\n'
     'reasons.count = "measure three from the floor fixture"\nbaseline = "floor.toml"\n'
 )
 
@@ -774,7 +771,7 @@ class WorklistMinimumTests(FixtureCase):
         self.commit_all()
 
     def test_implicit_verification_runs_every_earlier_producer(self) -> None:
-        second = ('[checks.second-tests]\nadapter = "tests"\ntier = 1\n'
+        second = ('[checks.second-tests]\nadapter = "tests"\n'
                   'enforcement = "enforced"\n'
                   '[checks.second-tests.python]\n'
                   'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
@@ -794,7 +791,7 @@ class WorklistMinimumTests(FixtureCase):
         )
 
     def test_explicit_verification_runs_only_its_named_producer(self) -> None:
-        second = ('[checks.second-tests]\nadapter = "tests"\ntier = 1\n'
+        second = ('[checks.second-tests]\nadapter = "tests"\n'
                   'enforcement = "enforced"\n'
                   '[checks.second-tests.python]\n'
                   'run = ["{python}", "-c", "raise SystemExit(1)"]\n'
@@ -816,7 +813,7 @@ class WorklistMinimumTests(FixtureCase):
             requires_adapter="tests",
             profile_rule=STUB_PROFILE_RULE,
         )
-        bridge = ('[checks.bridge]\nadapter = "bridge"\ntier = 1\n'
+        bridge = ('[checks.bridge]\nadapter = "bridge"\n'
                   'enforcement = "enforced"\nrequires = "tests"\n\n')
         self.write_config(verification_config(requires="bridge").replace(
             "[checks.verification]", bridge + "[checks.verification]"))
@@ -878,7 +875,7 @@ class WorklistSchemaTests(FixtureCase):
             '[classes.other]\ncode = true\ndescription = "Outside CRAP"\n'
             'checks = ["tests"]\n\n[classes.config]',
         ).replace('checks = ["tests", "crap"]', 'checks = ["tests", "crap", "verification"]')
-        config += ('\n[checks.verification]\nadapter = "verification"\ntier = 1\n'
+        config += ('\n[checks.verification]\nadapter = "verification"\n'
                    'enforcement = "enforced"\nrequires = "tests"\n'
                    'baseline = "quality-gate-verification.toml"\n'
                    '\n[[rule]]\npattern = "other/*.py"\nclass = "other"\nreason = "outside CRAP"\n')
@@ -1028,7 +1025,7 @@ class DebtMultipleBaselineTests(FixtureCase):
         super().setUp()
         (self.repo / "a.py").unlink()
         config = crap_config(threshold=6) + (
-            '\n[checks.clones]\nadapter = "clones"\ntier = 1\n'
+            '\n[checks.clones]\nadapter = "clones"\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'
             'baseline = "quality-gate-clones.toml"\n'
@@ -1216,7 +1213,7 @@ class DebtStagedBaselineTests(FixtureCase):
     def test_a_baseline_that_cannot_be_staged_exits_two_and_names_it(self) -> None:
         write_crap_fixture(self, [], message="with baseline")
         self.write_config(crap_config() + (
-            '\n[checks.clones]\nadapter = "clones"\ntier = 1\n'
+            '\n[checks.clones]\nadapter = "clones"\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'
             'baseline = "quality-gate-crap.toml/missing.toml"\n'

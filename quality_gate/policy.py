@@ -33,10 +33,9 @@ _HISTORY_KEY = "history"
 _SURVEY_HISTORY_COMMITS = 500
 MODULES_KEY = "modules"
 ADAPTER_FIELD = "adapter"
-TIER_FIELD = "tier"
 ENFORCEMENT_FIELD = "enforcement"
 _REASONS_KEY = "reasons"
-COMMON_CHECK_KEYS = (ADAPTER_FIELD, TIER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY, _REASONS_KEY)
+COMMON_CHECK_KEYS = (ADAPTER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY, _REASONS_KEY)
 CODE_KEY = "code"
 CLASSES_KEY = "classes"
 CHECKS_KEY = "checks"
@@ -46,8 +45,6 @@ _PYTHON_IMPORT_ROOTS_KEY = "python_import_roots"
 RULE_FIELD: Final = "rule"
 NAMES_KEY = "names"
 API_SHAPE_KEY = "api_shape"
-LEVELS_KEY = "levels"
-NOT_APPLICABLE_KEY = "not_applicable"
 PROTECT_KEY = "protect"
 CAPABILITIES_KEY = "capabilities"
 TOP_LEVEL_KEYS = (
@@ -62,8 +59,6 @@ TOP_LEVEL_KEYS = (
     NAMES_KEY,
     API_SHAPE_KEY,
     _HISTORY_KEY,
-    LEVELS_KEY,
-    NOT_APPLICABLE_KEY,
     PROTECT_KEY,
     MODULES_KEY,
     CAPABILITIES_KEY,
@@ -129,7 +124,6 @@ class CheckDef:
     """Represent a validated check entry with its adapter, dependencies and effective limits."""
     id: str
     adapter: str
-    tier: int
     enforcement: str
     metric_version: str
     evidence: tuple[str, ...]
@@ -143,13 +137,6 @@ class CheckDef:
     descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
-
-
-@dataclass(frozen=True)
-class _NotApplicable:
-    class_name: str
-    tier: int
-    reason: str
 
 
 @dataclass(frozen=True)
@@ -204,8 +191,6 @@ class Config:
     rules: tuple[Rule, ...]
     max_bytes: int
     checks: dict[str, CheckDef]
-    required_tiers: tuple[int, ...]
-    not_applicable: tuple[_NotApplicable, ...]
     modules: dict[str, ModuleDef]
     modules_declared: bool = dataclass_field(default=False, kw_only=True)
     capabilities: dict[str, CapabilityDef]
@@ -712,16 +697,6 @@ def _number_value(path: Path | str, key: str, value: object, minimum: float) -> 
     return float(value)
 
 
-def _tier_value(
-    path: Path | str, key: str, value: object, below: str, above: str,
-) -> int:
-    return _integer_value(
-               path,
-               key,
-               value,
-               range_check=_IntegerRange(minimum=1, maximum=4, below=below, above=above))
-
-
 _STRING_ITEM = _ValueRule("strings", lambda path, key, value: _text_value(path, key, value, allow_empty=True))
 REQUIRED_STRING = _ValueRule(
     "a non-empty string", lambda path, key, value: _text_value(path, key, value, allow_empty=False),
@@ -736,19 +711,6 @@ _BOOLEAN = _ValueRule(
 POLICY_TABLE: _ValueRule[dict[str, object]] = _ValueRule(
     "a table", lambda path, key, value: _typed_value(path, key, value, dict, "a table"),
 )
-_TIER = _ValueRule(
-    "an integer",
-    lambda path, key, value: _tier_value(path, key, value, "an integer >= 1", "an integer <= 4"),
-)
-_TIER_RANGE = "an integer from 1 to 4"
-_INTEGER_ITEM = _ValueRule(
-    "integers", lambda path, key, value: _tier_value(path, key, value, _TIER_RANGE, _TIER_RANGE),
-)
-_INTEGER_LIST = _ValueRule(
-    "a list of integers", lambda path, key, value: _typed_list(path, key, value, _INTEGER_ITEM),
-)
-
-
 def read_scalar(
     path: Path | str, full_key: str, value: object, rule: _ValueRule[_Value],
 ) -> _Value:
@@ -1073,7 +1035,7 @@ def parse_rules(document: dict[str, object], path: Path) -> tuple[Rule, ...]:
                 pattern=string(
                     raw, "pattern", path, f"{full_key}.pattern", allow_empty=True
                 ),
-                class_name=string(raw, OBLIGATION_CLASS_FIELD, path, f"{full_key}.class"),
+                class_name=string(raw, CLASS_FIELD, path, f"{full_key}.class"),
                 reason=string(
                     raw, REASON_FIELD, path, f"{full_key}.reason", allow_empty=True
                 ),
@@ -1197,7 +1159,7 @@ def _validate_requires(
 
 def _check_header(
     raw: dict[str, object], path: Path, full_key: str, adapters: Mapping[str, PolicyAdapter],
-) -> tuple[PolicyAdapter, int, str]:
+) -> tuple[PolicyAdapter, str]:
     adapter = string(raw, ADAPTER_FIELD, path, f"{full_key}.adapter")
     descriptor = adapters.get(adapter)
     if descriptor is None or descriptor.parse is None:
@@ -1208,9 +1170,6 @@ def _check_header(
             f"one of {names}",
             describe(adapter),
         )
-    tier = integer(
-        raw, TIER_FIELD, path, f"{full_key}.tier", bounds=IntegerBounds(minimum=1, maximum=4)
-    )
     enforcement = string(raw, ENFORCEMENT_FIELD, path, f"{full_key}.enforcement")
     if enforcement not in ("enforced", "advisory"):
         raise config_error(
@@ -1219,7 +1178,7 @@ def _check_header(
             "one of enforced, advisory",
             describe(enforcement),
         )
-    return descriptor, tier, enforcement
+    return descriptor, enforcement
 
 
 def _command_layer(raw: dict[str, object], path: Path, key: str, enforcement: str) -> str | None:
@@ -1278,10 +1237,10 @@ def _check_definition(
         raise config_error(path, full_key, "a non-empty check id", "an empty key")
     if not isinstance(raw, dict):
         raise config_error(path, full_key, "a table", describe(raw))
-    descriptor, tier, enforcement = _check_header(raw, path, full_key, adapters)
+    descriptor, enforcement = _check_header(raw, path, full_key, adapters)
     layer = _check_layer(raw, path, full_key, descriptor.layer, enforcement)
     return CheckDef(
-        id=name, adapter=descriptor.name, tier=tier, enforcement=enforcement,
+        id=name, adapter=descriptor.name, enforcement=enforcement,
         metric_version="", evidence=(), spec=None, threshold=None, baseline=None,
         direction=_parse_direction(raw, path, full_key), layer=layer, descriptor=descriptor,
     ), raw
@@ -1308,10 +1267,7 @@ def _adapter_spec(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) 
 
 
 def _threshold_keys(raw: RawTable) -> set[str]:
-    return {
-        key for key, value in raw.items()
-        if key != TIER_FIELD and type(value) in (int, float) and value != 0
-    }
+    return {key for key, value in raw.items() if type(value) in (int, float) and value != 0}
 
 
 def validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, historical: bool) -> None:
@@ -1538,80 +1494,8 @@ def _validate_baselines(
             _check_baseline_header(check.baseline, name, check)
 
 
-def _parse_levels(
-    document: dict[str, object], path: Path
-) -> tuple[int, ...]:
-    levels = optional_table(document, LEVELS_KEY, path, LEVELS_KEY)
-    if levels is None:
-        return (1,)
-    check_keys(levels, ("required_tiers",), path, LEVELS_KEY)
-    if "required_tiers" not in levels:
-        return (1,)
-    required = _read_value(
-        levels, "required_tiers", _INTEGER_LIST,
-        location=_PolicyLocation(path=path, full_key="levels.required_tiers"),
-    )
-    if 1 not in required:
-        raise config_error(
-            path,
-            "levels.required_tiers",
-            "a list of tiers containing 1",
-            repr(list(required)),
-        )
-    return required
-
-
-OBLIGATION_CLASS_FIELD = "class"
+CLASS_FIELD = "class"
 REASON_FIELD = "reason"
-_NOT_APPLICABLE_KEYS = (OBLIGATION_CLASS_FIELD, TIER_FIELD, REASON_FIELD)
-_NOT_APPLICABLE_LIST: _ValueRule[list[object]] = _ValueRule(
-    "an array of tables",
-    lambda path, key, value: _typed_value(path, key, value, list, "an array of tables"),
-)
-
-
-def _parse_not_applicable(
-    document: dict[str, object], classes: dict[str, ClassDef], path: Path
-) -> tuple[_NotApplicable, ...]:
-    raw_entries = _read_value(
-        document,
-        NOT_APPLICABLE_KEY,
-        _NOT_APPLICABLE_LIST,
-        default=[],
-        location=_PolicyLocation(path=path, full_key=NOT_APPLICABLE_KEY),
-    )
-    entries: list[_NotApplicable] = []
-    seen: set[tuple[str, int]] = set()
-    for index, row in enumerate(raw_entries):
-        full_key = f"not_applicable[{index}]"
-        raw = read_scalar(path, full_key, row, POLICY_TABLE)
-        check_keys(raw, _NOT_APPLICABLE_KEYS, path, full_key)
-        class_name = string(raw, OBLIGATION_CLASS_FIELD, path, f"{full_key}.class")
-        if class_name not in classes:
-            known = ", ".join(sorted(classes)) or "none"
-            raise config_error(
-                path, f"{full_key}.class", f"a configured class ({known})",
-                f"unknown class {class_name!r}",
-            )
-        tier = _read_value(
-                   raw,
-                   TIER_FIELD,
-                   _TIER,
-                   location=_PolicyLocation(path=path, full_key=f"{full_key}.tier"))
-        reason = string(raw, REASON_FIELD, path, f"{full_key}.reason")
-        unique(
-            seen,
-            (class_name, tier),
-            config_error,
-            problem=DuplicateKey(
-                path=path,
-                where=full_key,
-                expected="one entry per class and tier",
-                actual=f"duplicate {class_name!r} tier {tier}",
-            ),
-        )
-        entries.append(_NotApplicable(class_name, tier, reason))
-    return tuple(entries)
 
 
 def _declared_schema(document: dict[str, object], path: Path) -> int:
@@ -1891,8 +1775,6 @@ def _config_from_document(
         adapters=adapters,
         validation=validation,
     )
-    required_tiers = _parse_levels(document, path)
-    not_applicable = _parse_not_applicable(document, classes, path)
     protect_paths = _parse_protect(document, path)
     module_dirs = _parse_module_dirs(document, path)
     required_tables = {
@@ -1917,8 +1799,6 @@ def _config_from_document(
         history=_parse_history(document, path, layer_order=validation.layer_order),
         names=_parse_names(document, path, required_tables),
         error_root=_parse_error_root(document, path, required_tables),
-        required_tiers=required_tiers,
-        not_applicable=not_applicable,
         protect_paths=protect_paths,
         module_dirs=module_dirs,
         modules=modules,

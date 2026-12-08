@@ -90,7 +90,6 @@ error_root = "errors.PackageError"
 
 [checks.api-shape]
 adapter = "api_shape"
-tier = 1
 enforcement = "enforced"
 """
 
@@ -98,7 +97,6 @@ enforcement = "enforced"
 TYPES_CHECK = """
 [checks.types]
 adapter = "types"
-tier = 1
 enforcement = "enforced"
 """
 
@@ -106,7 +104,6 @@ enforcement = "enforced"
 UNTYPED_INTERIOR_CHECK = """
 [checks.untyped-interior]
 adapter = "untyped_interior"
-tier = 1
 enforcement = "enforced"
 boundary = []
 sources = []
@@ -155,67 +152,54 @@ allowed_dependencies = []
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python", "shell"]
-tier = 1
 enforcement = "enforced"
 
 [checks.lint]
 adapter = "lint"
-tier = 1
 enforcement = "enforced"
 
 [checks.names]
 adapter = "names"
-tier = 1
 enforcement = "enforced"
 
 [checks.clones]
 adapter = "clones"
-tier = 1
 enforcement = "enforced"
 
 [checks.chars]
 adapter = "source_chars"
-tier = 1
 enforcement = "enforced"
 
 [checks.comments]
 adapter = "comments"
-tier = 1
 enforcement = "enforced"
 
 [checks.swallowed]
 adapter = "swallowed_errors"
-tier = 1
 enforcement = "enforced"
 
 [checks.shims]
 adapter = "compat_shims"
-tier = 1
 enforcement = "enforced"
 
 [checks.generality]
 adapter = "speculative_generality"
-tier = 1
 enforcement = "enforced"
 
 [checks.env]
 adapter = "env_surface"
-tier = 1
 enforcement = "enforced"
 
 [checks.variants]
 adapter = "variant_dispatch"
-tier = 1
 enforcement = "enforced"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-tier = 1
 enforcement = "enforced"
 
 [checks.tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.tests.python]
 run = ["python3", "-c", "print(1)"]
@@ -223,13 +207,11 @@ tests_pattern = '(\d+)'
 
 [checks.fails-first]
 adapter = "fails_first"
-tier = 1
 enforcement = "enforced"
 
 [checks.crap]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
@@ -238,26 +220,22 @@ reasons.threshold = "exercise CRAP at the standard threshold"
 [checks.shell-crap]
 adapter = "crap"
 bash = {}
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 
 [checks.shape]
 adapter = "shape"
-tier = 1
 enforcement = "enforced"
 base = "HEAD"
 crap_check = "crap"
 
 [checks.verification]
 adapter = "verification"
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 
 [checks.unused]
 adapter = "path_scope"
-tier = 1
 enforcement = "advisory"
 ''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
 
@@ -326,8 +304,8 @@ reason = "Test files"
 
 
 ADVISORY_VARIANT_POLICY = PROFILE_POLICY.replace(
-    'adapter = "variant_dispatch"\ntier = 1\nenforcement = "enforced"',
-    'adapter = "variant_dispatch"\ntier = 1\nenforcement = "advisory"',
+    'adapter = "variant_dispatch"\nenforcement = "enforced"',
+    'adapter = "variant_dispatch"\nenforcement = "advisory"',
 )
 
 
@@ -372,7 +350,7 @@ class ProfileTests(FixtureCase):
         self.write_config(ADVISORY_VARIANT_POLICY)
         self.assertEqual(load_config(self.repo).checks["variants"].enforcement, "advisory")
         self.write_config(ADVISORY_VARIANT_POLICY.replace(', "variants"', "").replace(
-            '[checks.variants]\nadapter = "variant_dispatch"\ntier = 1\nenforcement = "advisory"\n', "",
+            '[checks.variants]\nadapter = "variant_dispatch"\nenforcement = "advisory"\n', "",
         ))
         with self.assertRaisesRegex(ConfigError, r"requires a variant_dispatch check"):
             load_config(self.repo)
@@ -402,7 +380,6 @@ class ProfileTests(FixtureCase):
         ) + '''
 [checks.empty-variants]
 adapter = "variant_dispatch"
-tier = 1
 enforcement = "enforced"
 ''')
         result, document = self.run_json("--only", "empty-variants")
@@ -433,7 +410,6 @@ enforcement = "enforced"
         self.write_config(text + '''
 [checks.empty-command]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["missing-command", "{files}"]
 ''')
@@ -508,8 +484,8 @@ run = ["missing-command", "{files}"]
         (self.repo / "entry.sh").unlink()
         (self.repo / "README.md").unlink()
         self.write_config(PROFILE_POLICY.replace(
-            '[checks.chars]\nadapter = "source_chars"\ntier = 1\nenforcement = "enforced"',
-            '[checks.chars]\nadapter = "source_chars"\ntier = 1\nenforcement = "advisory"',
+            '[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"',
+            '[checks.chars]\nadapter = "source_chars"\nenforcement = "advisory"',
         ))
         with self.assertRaisesRegex(ConfigError, r"enforced source_chars.*repository.*files detected"):
             load_config(self.repo)
@@ -553,7 +529,6 @@ run = ["missing-command", "{files}"]
         advisory = '''
 [checks.existing-debt]
 adapter = "command"
-tier = 1
 enforcement = "advisory"
 layer = "architecture"
 run = ["python3", "-c", "raise SystemExit(1)"]
@@ -563,7 +538,6 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         ) + advisory + '''
 [checks.retired]
 adapter = "old_adapter"
-tier = 1
 enforcement = "enforced"
 ''')
         self.commit_all("Base policy predates the profile")
@@ -638,6 +612,21 @@ enforcement = "enforced"
         self.add_mixed_files()
         self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks='"comments"'))
         load_config(self.repo)
+
+    def test_a_code_file_no_required_check_measures_fails(self) -> None:
+        for name, reason in (
+            ("main.go", r"measures go code: main\.go in class 'python' is not measured"),
+            ("tool.zig", r"measures unknown language code: tool\.zig in class 'python' is not measured"),
+        ):
+            with self.subTest(file=name):
+                self.add_file(name, "package main\n")
+                self.write_config(PROFILE_POLICY.replace(
+                    'patterns = ["*.py", "*.sh", "*.el"]',
+                    f'patterns = ["*.py", "*.sh", "*.el", "{name}"]',
+                ) + f'\n[[rule]]\npattern = "{name}"\nclass = "python"\nreason = "fixture"\n')
+                with self.assertRaisesRegex(ConfigError, reason):
+                    load_config(self.repo)
+                (self.repo / name).unlink()
 
     def test_shipped_policy_matches_profile(self) -> None:
         config = load_config(GATE)

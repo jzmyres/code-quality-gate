@@ -22,7 +22,6 @@ reason = "shell script"
 
 [checks.shell-crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 [checks.shell-crap.bash]

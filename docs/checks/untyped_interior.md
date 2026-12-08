@@ -10,7 +10,6 @@ to the rest of the program.
 
     [checks.untyped-interior]
     adapter = "untyped_interior"
-    tier = 1
     enforcement = "enforced"
     boundary = ["src/input.py"]
     sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load"]
@@ -41,7 +40,6 @@ threshold of zero.
 ```toml
 [checks.untyped-interior]
 adapter = "untyped_interior"
-tier = 1
 enforcement = "enforced"
 boundary = ["src/input.py"]
 sources = ["json.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]

@@ -50,7 +50,6 @@ class CommentsTests(FixtureCase):
         self.write_config(config + '''
 [checks.comments]
 adapter = "comments"
-tier = 1
 enforcement = "enforced"
 ''')
 

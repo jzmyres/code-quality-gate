@@ -23,7 +23,6 @@ class TestOnlyTests(FixtureCase):
         config = config.replace('pattern = "*.py"', 'pattern = "[!t]*.py"') + """
 [checks.test-only]
 adapter = "test_only"
-tier = 1
 enforcement = "advisory"
 
 [classes.suite]
@@ -39,7 +38,6 @@ reason = "Explicit fixture suite class"
 
 [checks.suite]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 
 [checks.suite.python]
@@ -67,7 +65,6 @@ reason = "Production helper beside the discovered suite"
             config += """
 [checks.ert]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 
 [checks.ert.lisp]

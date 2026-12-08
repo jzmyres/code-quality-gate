@@ -8,7 +8,6 @@ Each check takes its files from the classes that list it and names exactly one l
 ```toml
 [checks.crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6

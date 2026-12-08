@@ -66,7 +66,6 @@ reason = "test sources"
         self.write_config(config + """
 [checks.suite]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 
 [checks.suite.python]
@@ -77,13 +76,11 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.module-graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = """ + graph_classes + """
 
 [checks.module-depth]
 adapter = "module_depth"
-tier = 1
 enforcement = "advisory"
 """ + modules)
         self.git("add", "-A")

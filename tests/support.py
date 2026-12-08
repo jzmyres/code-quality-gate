@@ -63,8 +63,6 @@ schema = 2
 patterns = ["*.py", "*.sh", "*.el"]
 shebangs = ["sh", "bash", "python*"]
 
-[levels]
-required_tiers = [1]
 
 [classes.python]
 code = true
@@ -81,7 +79,6 @@ description = "Configuration"
 
 [checks.smoke]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
@@ -110,7 +107,6 @@ reason = "Ignore rules"
 SECRETS_CHECK = """
 [checks.secrets]
 adapter = "secrets"
-tier = 1
 enforcement = "enforced"
 """
 
@@ -246,7 +242,6 @@ def with_clones(
     return text + (
         "\n[checks.clones]\n"
         'adapter = "clones"\n'
-        "tier = 1\n"
         'enforcement = "enforced"\n'
         f"min_tokens = {min_tokens}\n"
         'reasons.min_tokens = "exercise the configured minimum clone size"\n'
@@ -1052,7 +1047,7 @@ def fixture_check(name: str = "fixture", adapter: str = "command", spec: Adapter
     from quality_gate.adapters import adapter_for
     from quality_gate.policy import CheckDef
 
-    return CheckDef(name, adapter, 1, "enforced", "fixture/1", (), spec, threshold, None,
+    return CheckDef(name, adapter, "enforced", "fixture/1", (), spec, threshold, None,
                     descriptor=adapter_for(adapter))
 
 
@@ -1071,8 +1066,6 @@ def fixture_config(
         (),
         10485760,
         checks or {},
-        (1,),
-        (),
         {},
         {},
         "",
@@ -1120,7 +1113,6 @@ def stub_check_result(
     return CheckResult(
         id=check.id,
         kind="check",
-        tier=check.tier,
         enforcement=check.enforcement,
         adapter=check.adapter,
         evidence=check.evidence,

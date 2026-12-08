@@ -1,4 +1,4 @@
-"""Tests for the policy schema and inventory obligations."""
+"""Tests for the policy schema and inventory."""
 from __future__ import annotations
 
 import importlib
@@ -8,7 +8,6 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 
-from support import report_rows
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
 from quality_gate.adapters import load_config
 from quality_gate.command import CommandSpec
@@ -24,7 +23,6 @@ shards = importlib.import_module("quality_gate.test_shards")
 MODULE_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["python"]
 """
@@ -37,7 +35,6 @@ allowed_dependencies = []
 THRESHOLD_POLICY = BASE_CONFIG + r"""
 [checks.tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest"]
@@ -46,7 +43,6 @@ tests_pattern = 'Ran (\d+) tests'
 [checks.crap]
 adapter = "crap"
 python = {}
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 """
@@ -57,7 +53,6 @@ class PolicyTests(FixtureCase):
         self.write_config(BASE_CONFIG + """
 [checks.numeric-literals]
 adapter = "numeric_literals"
-tier = 1
 enforcement = "advisory"
 """)
         with self.assertRaisesRegex(
@@ -70,7 +65,6 @@ enforcement = "advisory"
         self.write_config(BASE_CONFIG + """
 [checks.legacy-tree]
 adapter = "tree_edges"
-tier = 1
 enforcement = "enforced"
 """)
         with self.assertRaisesRegex(
@@ -82,7 +76,6 @@ enforcement = "enforced"
         fixture = BASE_CONFIG + """
 [checks.clones]
 adapter = "clones"
-tier = 1
 enforcement = "enforced"
 min_tokens = 50
 """
@@ -254,7 +247,7 @@ allowed_dependencies = []
         return message
 
     def test_removed_policy_tables_use_the_unknown_key_error(self) -> None:
-        for name in ("stages", "stage_exceptions"):
+        for name in ("stages", "stage_exceptions", "levels", "not_applicable"):
             with self.subTest(name=name):
                 self.config_error(BASE_CONFIG + f"\n[[{name}]]\n", f"{name}: unknown key")
 
@@ -263,14 +256,14 @@ allowed_dependencies = []
             for enforcement, baseline in (("advisory", ""), ("enforced", '\nbaseline = "debt.toml"')):
                 with self.subTest(adapter=adapter, enforcement=enforcement):
                     check = (
-                        f'\n[checks.correct]\nadapter = "{adapter}"\ntier = 1\n'
+                        f'\n[checks.correct]\nadapter = "{adapter}"\n'
                         f'enforcement = "{enforcement}"{baseline}\n'
                     )
                     self.config_error(BASE_CONFIG + check, "checks.correct", "correctness check without debt")
 
     def test_command_layer_validates_value_and_lists_allowed_layers(self) -> None:
         config = BASE_CONFIG + (
-            '\n[checks.lint]\nadapter = "command"\ntier = 1\nenforcement = "advisory"\n'
+            '\n[checks.lint]\nadapter = "command"\nenforcement = "advisory"\n'
             'run = ["true"]\nlayer = "after"\n'
         )
         self.config_error(config, "checks.lint.layer", "elimination, architecture, interface, shape, detail",
@@ -434,84 +427,6 @@ allowed_dependencies = []
             "unknown check 'mystery'",
         )
 
-    def test_required_tiers_must_contain_one(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace("required_tiers = [1]", "required_tiers = [2]"),
-            "levels.required_tiers",
-            "containing 1",
-        )
-
-    def test_missing_required_tier_without_not_applicable(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                "required_tiers = [1]", "required_tiers = [1, 2]"
-            )
-        )
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        obligation = next(
-            item
-            for item in report_rows(document, "obligations")
-            if item["class"] == "python" and item["tier"] == 2
-        )
-        self.assertEqual(obligation["status"], "unsatisfied")
-        self.assertEqual(obligation["required"], ["properties", "fuzzing"])
-
-    def test_missing_required_tier_with_not_applicable(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                "required_tiers = [1]", "required_tiers = [1, 2]"
-            )
-            + '\n[[not_applicable]]\nclass = "python"\ntier = 2\n'
-            'reason = "tier 2 has no adapter yet"\n'
-        )
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 0, output(result))
-        obligation = next(
-            item
-            for item in report_rows(document, "obligations")
-            if item["class"] == "python" and item["tier"] == 2
-        )
-        self.assertEqual(obligation["status"], "exempted")
-        self.assertEqual(obligation["reason"], "tier 2 has no adapter yet")
-
-    def test_not_applicable_reason_must_be_non_empty(self) -> None:
-        self.config_error(
-            BASE_CONFIG
-            + '\n[[not_applicable]]\nclass = "python"\ntier = 2\n'
-            'reason = "   "\n',
-            "not_applicable[0].reason",
-            "non-empty",
-        )
-
-    def test_not_applicable_entries_are_validated_in_order(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                "[code]",
-                'not_applicable = [{ class = "missing", tier = 2, '
-                'reason = "r" }, 0]\n\n[code]',
-                1,
-            )
-        )
-        with self.assertRaises(policy.ConfigError) as raised:
-            load_config(self.repo)
-        self.assertEqual(
-            str(raised.exception),
-            f"{self.config_path}: not_applicable[0].class: expected a "
-            "configured class (config, doc, python), got unknown class "
-            "'missing'",
-        )
-
-    def test_not_applicable_class_must_exist(self) -> None:
-        self.config_error(
-            BASE_CONFIG
-            + '\n[[not_applicable]]\nclass = "mystery"\ntier = 2\n'
-            'reason = "not a class"\n',
-            "not_applicable[0].class",
-            "unknown class 'mystery'",
-        )
-
     def test_check_adapter_must_be_known(self) -> None:
         self.config_error(
             BASE_CONFIG.replace('adapter = "command"', 'adapter = "mystery"'),
@@ -536,11 +451,10 @@ allowed_dependencies = []
             "enforced, advisory",
         )
 
-    def test_check_tier_must_be_between_one_and_four(self) -> None:
+    def test_check_tier_is_an_unknown_key(self) -> None:
         self.config_error(
-            BASE_CONFIG.replace("tier = 1", "tier = 0"),
-            "checks.smoke.tier",
-            ">= 1",
+            BASE_CONFIG.replace('adapter = "command"', 'adapter = "command"\ntier = 1'),
+            "checks.smoke.tier: unknown key",
         )
 
     def test_completed_check_needs_an_argument_list(self) -> None:
@@ -587,7 +501,7 @@ allowed_dependencies = []
 
     def test_test_classes_key_is_unknown(self) -> None:
         self.config_error(
-            BASE_CONFIG + '\n[checks.path-scope]\nadapter = "path_scope"\ntier = 1\n'
+            BASE_CONFIG + '\n[checks.path-scope]\nadapter = "path_scope"\n'
             'enforcement = "enforced"\ntest_classes = ["python"]\n',
             "checks.path-scope.test_classes: unknown key",
         )
@@ -595,7 +509,7 @@ allowed_dependencies = []
     def test_python_tests_rejects_workers_as_an_unknown_key(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
+            + '\n[checks.tests]\nadapter = "tests"\n'
             'enforcement = "enforced"\n'
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest", "discover"]\n'
@@ -610,7 +524,7 @@ allowed_dependencies = []
             with self.subTest(value=value):
                 self.config_error(
                     BASE_CONFIG
-                    + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
+                    + '\n[checks.tests]\nadapter = "tests"\n'
                     'enforcement = "enforced"\n'
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest", "discover"]\n'
@@ -624,7 +538,7 @@ allowed_dependencies = []
     def test_python_tests_needs_a_tests_pattern(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
+            + '\n[checks.tests]\nadapter = "tests"\n'
             'enforcement = "enforced"\n'
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n',
@@ -635,7 +549,7 @@ allowed_dependencies = []
     def test_python_tests_pattern_needs_one_capture_group(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
+            + '\n[checks.tests]\nadapter = "tests"\n'
             'enforcement = "enforced"\n'
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
@@ -648,7 +562,7 @@ allowed_dependencies = []
     def test_python_crap_requires_a_known_check(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "crap"\npython = {}\ntier = 1\n'
+            + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
             'enforcement = "enforced"\nrequires = "missing"\n'
             'baseline = "crap.toml"\n',
             "checks.crap.requires",
@@ -658,7 +572,7 @@ allowed_dependencies = []
     def test_python_crap_requires_a_python_tests_check(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "crap"\npython = {}\ntier = 1\n'
+            + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
             'enforcement = "enforced"\nrequires = "smoke"\n'
             'baseline = "crap.toml"\n',
             "checks.crap.requires",
@@ -668,10 +582,10 @@ allowed_dependencies = []
     def test_python_crap_requires_an_earlier_check(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "crap"\npython = {}\ntier = 1\n'
+            + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
             'enforcement = "enforced"\nrequires = "tests"\n'
             'baseline = "crap.toml"\n'
-            '\n[checks.tests]\nadapter = "tests"\ntier = 1\n'
+            '\n[checks.tests]\nadapter = "tests"\n'
             'enforcement = "enforced"\n'
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
@@ -687,12 +601,12 @@ allowed_dependencies = []
                 self.config_error(
                     BASE_CONFIG
                     + '\n[checks.tests]\nadapter = "tests"\n'
-                    'tier = 1\nenforcement = "enforced"\n'
+                    'enforcement = "enforced"\n'
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest"]\n'
                     'tests_pattern = "Ran (\\\\d+) tests"\n'
                     '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-                    'tier = 1\nenforcement = "enforced"\n'
+                    'enforcement = "enforced"\n'
                     'requires = "tests"\nbaseline = "crap.toml"\n'
                     f"threshold = {value}\n",
                     "checks.crap.threshold",
@@ -729,18 +643,6 @@ allowed_dependencies = []
              "/policy.toml: value: expected a finite number, got float nan"),
             (policy.policy_number, {"value": 0.5}, {"bounds": policy.NumberBounds(minimum=1)},
              "/policy.toml: value: expected a finite number >= 1, got 0.5"),
-            (policy._read_value, {}, {"rule": policy._INTEGER_LIST},
-             "/policy.toml: value: expected a list of integers, got missing"),
-            (policy._read_value, {"value": "x"}, {"rule": policy._INTEGER_LIST},
-             "/policy.toml: value: expected a list of integers, got str 'x'"),
-            (policy._read_value, {"value": [1.5]}, {"rule": policy._INTEGER_LIST},
-             "/policy.toml: value[0]: expected an integer, got float 1.5"),
-            (policy._read_value, {"value": [float("inf")]}, {"rule": policy._INTEGER_LIST},
-             "/policy.toml: value[0]: expected an integer, got float inf"),
-            (policy._read_value, {"value": [0]}, {"rule": policy._INTEGER_LIST},
-             "/policy.toml: value[0]: expected an integer from 1 to 4, got 0"),
-            (policy._read_value, {"value": [5]}, {"rule": policy._INTEGER_LIST},
-             "/policy.toml: value[0]: expected an integer from 1 to 4, got 5"),
             (policy.string, {}, {},
              "/policy.toml: value: expected a non-empty string, got missing"),
             (policy.string, {"value": 1}, {},
@@ -783,13 +685,6 @@ allowed_dependencies = []
         self.assertEqual(
             policy.string_list({"value": []}, "value", path, "value"), ()
         )
-        self.assertEqual(
-            policy._read_value(
-                {"value": []}, "value", policy._INTEGER_LIST,
-                location=policy._PolicyLocation(path=path, full_key="value"),
-            ),
-            (),
-        )
 
     def test_readers_accept_subclasses_as_before(self) -> None:
         class IntSubclass(int):
@@ -829,14 +724,6 @@ allowed_dependencies = []
         self.assertEqual(strings, ("a", "b"))
         self.assertIs(strings[0], members[0])
         self.assertIs(strings[1], members[1])
-        integers = [IntSubclass(1), IntSubclass(4)]
-        integer_list = policy._read_value(
-            {"value": ListSubclass(integers)}, "value", policy._INTEGER_LIST,
-            location=policy._PolicyLocation(path=path, full_key="value"),
-        )
-        self.assertEqual(integer_list, (1, 4))
-        self.assertIs(integer_list[0], integers[0])
-        self.assertIs(integer_list[1], integers[1])
         table = DictSubclass({"key": "value"})
         self.assertIs(
             policy._read_value(
@@ -854,7 +741,7 @@ allowed_dependencies = []
 
     def test_elisp_decision_rules_refuse_invalid_entries(self) -> None:
         prefix = (BASE_CONFIG + '\n[checks.crap]\nadapter = "crap"\n'
-                  'tier = 1\nenforcement = "enforced"\nrequires = "smoke"\n'
+                  'enforcement = "enforced"\nrequires = "smoke"\n'
                   'baseline = "crap.toml"\n[checks.crap.lisp]\n')
         cases = (
             ('decision_rules = "bad-table"', "decision_rules", "bad-table"),
@@ -874,7 +761,7 @@ allowed_dependencies = []
     def test_baseline_check_header_must_match_the_policy(self) -> None:
         self.write_config(
             BASE_CONFIG
-            + '\n[checks.orphan]\nadapter = "clones"\ntier = 1\n'
+            + '\n[checks.orphan]\nadapter = "clones"\n'
             'enforcement = "enforced"\nbaseline = "orphan.toml"\n'
         )
         self.add_file(
@@ -893,7 +780,7 @@ allowed_dependencies = []
     def test_baseline_metric_version_must_match_the_policy(self) -> None:
         self.write_config(
             BASE_CONFIG
-            + '\n[checks.orphan]\nadapter = "clones"\ntier = 1\n'
+            + '\n[checks.orphan]\nadapter = "clones"\n'
             'enforcement = "enforced"\nbaseline = "orphan.toml"\n'
         )
         self.add_file(
@@ -914,9 +801,9 @@ allowed_dependencies = []
         )
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.one]\nadapter = "clones"\ntier = 1\n'
+            + '\n[checks.one]\nadapter = "clones"\n'
             'enforcement = "enforced"\nbaseline = "shared.toml"\n'
-            '\n[checks.two]\nadapter = "clones"\ntier = 1\n'
+            '\n[checks.two]\nadapter = "clones"\n'
             'enforcement = "enforced"\nbaseline = "./shared.toml"\n',
             "checks.two.baseline",
             "shared.toml",
@@ -1029,14 +916,14 @@ allowed_dependencies = []
             (
                 BASE_CONFIG
                 + '\n[checks.verification]\nadapter = "verification"\n'
-                'tier = 1\nenforcement = "enforced"\nrequires = "missing"\n'
+                'enforcement = "enforced"\nrequires = "missing"\n'
                 'baseline = "verification.toml"\n',
                 "unknown check 'missing'",
             ),
             (
                 BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
                 + '\n[checks.verification]\nadapter = "verification"\n'
-                'tier = 1\nenforcement = "enforced"\nrequires = "smoke"\n'
+                'enforcement = "enforced"\nrequires = "smoke"\n'
                 'baseline = "verification.toml"\n',
                 "'smoke' is a command check that produces no tests "
                 "(no tests_pattern)",
@@ -1058,7 +945,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
             + '\n[checks.verification]\nadapter = "verification"\n'
-            'tier = 1\nenforcement = "enforced"\nrequires = "smoke"\n'
+            'enforcement = "enforced"\nrequires = "smoke"\n'
             'baseline = "verification.toml"\n',
             "checks.verification.requires",
             "'smoke' is a command check",
@@ -1071,9 +958,9 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.duplicates]\nadapter = "clones"\n'
-            'tier = 1\nenforcement = "enforced"\nbaseline = "clones.toml"\n'
+            'enforcement = "enforced"\nbaseline = "clones.toml"\n'
             '\n[checks.verification]\nadapter = "verification"\n'
-            'tier = 1\nenforcement = "enforced"\nrequires = "duplicates"\n'
+            'enforcement = "enforced"\nrequires = "duplicates"\n'
             'baseline = "verification.toml"\n',
             "checks.verification.requires",
             "'duplicates' is a clones check that produces no tests",

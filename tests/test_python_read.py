@@ -40,7 +40,6 @@ _OPTIONS = {
 _READER_POLICY = """
 [checks.fixture-tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.fixture-tests.python]
 run = ["{python}", "-m", "unittest"]
@@ -48,7 +47,6 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.fixture-crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "fixture-tests"
 threshold = 6
@@ -100,7 +98,7 @@ class PythonReadTests(FixtureCase):
         selected = ", ".join(f'"{check}"' for check in checks)
         config = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = [{selected}]')
         tables = [
-            f'\n[checks.{check}]\nadapter = "{_CHECKS[check]}"\ntier = 1\nenforcement = "enforced"\n'
+            f'\n[checks.{check}]\nadapter = "{_CHECKS[check]}"\nenforcement = "enforced"\n'
             + _OPTIONS.get(check, "")
             for check in checks
         ]
@@ -134,7 +132,7 @@ class PythonReadTests(FixtureCase):
     def test_types_refuses_the_file_its_escape_pass_cannot_read(self) -> None:
         self.write_config(
             BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["types"]')
-            + '\n[checks.types]\nadapter = "types"\ntier = 1\nenforcement = "enforced"\n'
+            + '\n[checks.types]\nadapter = "types"\nenforcement = "enforced"\n'
         )
         self.commit_all("base")
         self.add_file("a.py", "def a(:\n")

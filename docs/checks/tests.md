@@ -29,7 +29,6 @@ are recorded independently of memory. Opaque Python commands still get run-level
 
     [checks.tests]
     adapter = "tests"
-    tier = 1
     enforcement = "enforced"
 
     [checks.tests.python]
@@ -223,7 +222,6 @@ for example through a subprocess or a data file, is not selected. The full gate 
 
     [checks.legacy-tests]
     adapter = "tests"
-    tier = 1
     enforcement = "enforced"
 
     [checks.legacy-tests.lisp]

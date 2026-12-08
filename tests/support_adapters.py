@@ -80,7 +80,6 @@ checks = ["floor"]
 
 [checks.floor]
 adapter = "floor-stub"
-tier = 1
 enforcement = "enforced"
 count = 4
 reasons.count = "report four tests from the floor fixture"

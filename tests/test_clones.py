@@ -869,8 +869,6 @@ schema = 2
 patterns = ["*.el", "*.sh"]
 shebangs = ["sh", "bash"]
 
-[levels]
-required_tiers = [1]
 
 [classes.lisp]
 code = true
@@ -908,7 +906,6 @@ reason = "Ignore rules"
 
 [checks.clones]
 adapter = "clones"
-tier = 1
 enforcement = "enforced"
 min_tokens = 50
 reasons.min_tokens = "exercise the standard minimum clone size"
@@ -916,7 +913,6 @@ baseline = "quality-gate-clones.toml"
 
 [checks.tests]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "print('Ran 1 test in 0.001s')"]
 tests_pattern = "^Ran (\\\\d+) tests? in"

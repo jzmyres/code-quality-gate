@@ -125,7 +125,6 @@ For a repository with `python`, `test`, and `elisp` inventory classes, add this 
 ```toml
 [checks.module-graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["python", "test", "elisp"]
 suites = ["tests/test_*.py"]

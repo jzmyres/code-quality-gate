@@ -61,7 +61,7 @@ class ChangeCostReportingTests(unittest.TestCase):
 class RepoMapProjectionTests(unittest.TestCase):
     def test_worklist_churn_records_each_rankable_path_once(self) -> None:
         check = policy.CheckDef(
-            id="detail", adapter="crap", tier=1, enforcement="enforced",
+            id="detail", adapter="crap", enforcement="enforced",
             metric_version="fixture/1", evidence=(), spec=None, threshold=2, baseline=None,
         )
         result = gate_result.check_result(check, None, "fail", findings=[
@@ -283,7 +283,7 @@ class RepoMapHistoryTests(unittest.TestCase):
 class NotMeasuredTests(unittest.TestCase):
     def test_not_measured_is_unsatisfied_even_for_an_advisory_check(self) -> None:
         check = policy.CheckDef(
-            id="shape", adapter="shape", tier=1, enforcement="advisory",
+            id="shape", adapter="shape", enforcement="advisory",
             metric_version="python-shape/1", evidence=("duplication",), spec=None,
             threshold=0, baseline=None,
         )
@@ -327,7 +327,7 @@ class LayerDebtTests(unittest.TestCase):
         ceiling = ratchet.FindingResult("too-high", 4, 5, 3, "fixture", "file:1", blocking=False)
         floor = ratchet.FindingResult("too-low", 1, 2, 0, "fixture", "file:2", blocking=True, direction="min")
         check = policy.CheckDef(
-            id="detail", adapter="verification", tier=1, enforcement="advisory",
+            id="detail", adapter="verification", enforcement="advisory",
             metric_version="fixture/1", evidence=(), spec=None, threshold=0, baseline=None,
         )
         result = gate_result.check_result(
@@ -344,18 +344,9 @@ class LayerDebtTests(unittest.TestCase):
 
 
 class TestResultReportingTests(unittest.TestCase):
-    def test_tier_counts_non_test_evidence_without_an_execution_count(self) -> None:
-        check = policy.CheckDef(
-            id="properties", adapter="fixture", tier=2, enforcement="enforced",
-            metric_version="fixture/1", evidence=("properties",), spec=None,
-            threshold=0, baseline=None,
-        )
-        result = gate_result.check_result(check, None, "pass")
-        self.assertTrue(gate_result._counts_for(result, ("properties", "fuzzing")))
-
     def test_temporary_failure_preserves_the_suite_reason_and_output(self) -> None:
         check = policy.CheckDef(
-            id="suite", adapter="tests", tier=1, enforcement="enforced",
+            id="suite", adapter="tests", enforcement="enforced",
             metric_version="fixture/1", evidence=("tests",), spec=None,
             threshold=0, baseline=None,
         )

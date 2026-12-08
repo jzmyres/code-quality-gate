@@ -505,7 +505,7 @@ class BaselineFileTests(unittest.TestCase):
 
     def test_stale_finding_has_baseline_location_and_prune_command(self) -> None:
         check = policy.CheckDef(
-            "crap", "crap", 1, "advisory", "python-lines/1",
+            "crap", "crap", "advisory", "python-lines/1",
             (), None, 6, Path("baseline.toml"),
         )
         entry = ratchet.BaselineEntry("missing.py:func", 7, "existing exception")

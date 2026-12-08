@@ -129,7 +129,6 @@ __all__ = ()
 SHAPE_TABLE = (
     "\n[checks.shape]\n"
     'adapter = "shape"\n'
-    "tier = 1\n"
     'enforcement = "enforced"\n'
     'scope = "changed"\n'
     'base = "HEAD^"\n'
@@ -139,7 +138,6 @@ SHAPE_TABLE = (
 TEST_CHECK = (
     "\n[checks.tests]\n"
     'adapter = "tests"\n'
-    "tier = 1\n"
     'enforcement = "enforced"\n'
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
@@ -149,7 +147,6 @@ TEST_CHECK = (
 CRAP_CHECK = (
     "\n[checks.crap]\n"
     'adapter = "crap"\npython = {}\n'
-    "tier = 1\n"
     'enforcement = "enforced"\n'
     'requires = "tests"\n'
     "threshold = 6\n"

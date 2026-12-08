@@ -26,7 +26,6 @@ choose their own enforcement.
 ```toml
 [checks.test-only]
 adapter = "test_only"
-tier = 1
 enforcement = "enforced"
 ```
 

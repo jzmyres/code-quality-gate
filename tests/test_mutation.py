@@ -514,13 +514,11 @@ class = "native"
 reason = "Native production source"
 
 [checks.native-tests]
-tier = 1
 enforcement = "enforced"
 {suite}
 
 [checks.mutation]
 adapter = "mutation"
-tier = 1
 enforcement = "enforced"
 requires = "native-tests"
 base = "HEAD"

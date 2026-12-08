@@ -26,7 +26,6 @@ LISP_SOURCE = """\
 LINT_CONFIG = """\
 [checks.lint]
 adapter = "lint"
-tier = 1
 enforcement = "enforced"
 """
 

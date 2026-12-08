@@ -47,7 +47,6 @@ class EnvSurfaceTests(FixtureCase):
         ) + f'''
 [checks.env_surface]
 adapter = "env_surface"
-tier = 1
 enforcement = "enforced"
 allow = {allow}
 ''' + ('baseline = "environment.toml"\n' if baseline else "") + ('''
@@ -679,8 +678,7 @@ def local(argv):
         result = self.run_qg_process(*args, env=env)
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(self.parse_json(result), "env_surface")
-        self.assertEqual((check["tier"], check["enforcement"], check["satisfied"]),
-                         (1, "enforced", True))
+        self.assertEqual((check["enforcement"], check["satisfied"]), ("enforced", True))
 
         allowed_name = "XDG_QG_ENV_SURFACE_TEST"
         allowed = set()

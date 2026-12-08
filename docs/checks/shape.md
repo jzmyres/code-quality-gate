@@ -6,7 +6,6 @@ Standard profile: required, detector; threshold 0; `max_chain` at most 6; `clone
 
     [checks.shape]
     adapter = "shape"
-    tier = 1
     enforcement = "enforced"
     scope = "changed"                     # changed or tree
     base = "HEAD"                         # required; the diff base

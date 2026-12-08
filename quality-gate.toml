@@ -7,9 +7,6 @@ shebangs = ["sh", "bash", "python*"]
 [hygiene]
 max_bytes = 10485760
 
-[levels]
-required_tiers = [1]
-
 [names]
 banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
@@ -409,12 +406,10 @@ entry_points = ["quality_gate/covrun.py"]
 
 [checks.secrets]
 adapter = "secrets"
-tier = 1
 enforcement = "enforced"
 
 [checks.module-graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
 suites = ["tests/test_*.py", "tests/elisp/*-tests.el"]
@@ -422,38 +417,31 @@ baseline = "quality-gate-module-graph.toml"
 
 [checks.module-depth]
 adapter = "module_depth"
-tier = 1
 enforcement = "advisory"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-tier = 1
 enforcement = "enforced"
 
 [checks.api-shape]
 adapter = "api_shape"
-tier = 1
 enforcement = "enforced"
 
 [checks.lint]
 adapter = "lint"
-tier = 1
 enforcement = "enforced"
 load_path = ["quality_gate/elisp"]
 
 [checks.names]
 adapter = "names"
-tier = 1
 enforcement = "enforced"
 
 [checks.types]
 adapter = "types"
-tier = 1
 enforcement = "enforced"
 
 [checks.untyped-interior]
 adapter = "untyped_interior"
-tier = 1
 enforcement = "enforced"
 boundary = [
     "quality_gate/cli.py",
@@ -471,44 +459,36 @@ sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load", "argparse
 
 [checks.clones]
 adapter = "clones"
-tier = 1
 enforcement = "enforced"
 min_tokens = 50
 reasons = { min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd" }
 
 [checks.source-chars]
 adapter = "source_chars"
-tier = 1
 enforcement = "enforced"
 
 [checks.path-scope]
 adapter = "path_scope"
-tier = 1
 enforcement = "enforced"
 
 [checks.comments]
 adapter = "comments"
-tier = 1
 enforcement = "enforced"
 
 [checks.swallowed_errors]
 adapter = "swallowed_errors"
-tier = 1
 enforcement = "enforced"
 
 [checks.compat_shims]
 adapter = "compat_shims"
-tier = 1
 enforcement = "enforced"
 
 [checks.speculative_generality]
 adapter = "speculative_generality"
-tier = 1
 enforcement = "enforced"
 
 [checks.env_surface]
 adapter = "env_surface"
-tier = 1
 enforcement = "enforced"
 allow_computed_python = true
 allow = [
@@ -528,7 +508,6 @@ allow = [
 
 [checks.tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 
 [checks.tests.python]
@@ -540,7 +519,6 @@ reasons.budget_seconds = "The judge step stops at 60 minutes, so 3000 seconds le
 
 [checks.crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
@@ -550,7 +528,6 @@ reasons = { threshold = "owner 2026-11-14: CRAP at most 6, with no baselines" }
 
 [checks.shell-crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 
@@ -558,12 +535,10 @@ requires = "tests"
 
 [checks.test-only]
 adapter = "test_only"
-tier = 1
 enforcement = "enforced"
 
 [checks.shape]
 adapter = "shape"
-tier = 1
 enforcement = "enforced"
 scope = "tree"
 base = "HEAD"
@@ -571,7 +546,6 @@ crap_check = "crap"
 
 [checks.native-shape]
 adapter = "shape"
-tier = 1
 enforcement = "enforced"
 scope = "tree"
 base = "HEAD"
@@ -579,19 +553,16 @@ crap_check = "elisp-crap"
 
 [checks.variant-dispatch]
 adapter = "variant_dispatch"
-tier = 1
 enforcement = "enforced"
 scope = "tree"
 
 [checks.verification]
 adapter = "verification"
-tier = 1
 enforcement = "enforced"
 requires = "tests"
 
 [checks.elisp-tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 
 [checks.elisp-tests.lisp]
@@ -600,7 +571,6 @@ load_path = ["quality_gate/elisp"]
 
 [checks.elisp-crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "elisp-tests"
 threshold = 6
@@ -610,7 +580,6 @@ reasons = { threshold = "owner 2026-11-14: CRAP at most 6, with no baselines" }
 
 [checks.test-cost]
 adapter = "test_cost"
-tier = 1
 enforcement = "enforced"
 max_test_cost_medians = 255.39594704084547
 max_changed_test_cost_medians = 38.0
@@ -619,15 +588,9 @@ reasons = { max_test_cost_medians = "GCM 12-03: keeps the same over-ceiling test
 
 [checks.fails-first]
 adapter = "fails_first"
-tier = 1
 enforcement = "enforced"
 preserving_subjects = ["refactor ("]
 
 [history]
 commits = 500
 reasons = { commits = "GTD1 12-03: of the 491 first-parent commits, windows of 100 and 250 keep 16 and 18 of the full-history top 20 hotspots; 500 is the smallest measured window that keeps all 20, at 1.79 s projection time" }
-
-[[not_applicable]]
-class = "elisp-suite"
-tier = 1
-reason = "the elisp-tests check runs this suite with its Lisp runner and without Edebug instrumentation"

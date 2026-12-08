@@ -36,8 +36,7 @@ the base commit's program and policy.
 
 Policy declares `schema = 2`, code classes with their `checks`, and one `[checks.ID]` table per check
 using an adapter from the registry in `adapters.py`. Adapters declare evidence
-(`tests`, `crap`, `duplication`, `static`) and the result reports one obligation per code class and
-required tier.
+(`tests`, `crap`, `duplication`, `static`) and the result reports each configured class with its checks.
 Adapters measure subjects; the core in `ratchet.py` decides raw outcome, policy satisfaction, expiry,
 resolution, unmeasured domains and pruning. Every subprocess goes through `runner.py`. Python
 coverage uses one gate-owned
@@ -46,7 +45,7 @@ property accessors, overload declarations are skipped, and each file's outside-f
 `PATH:<module>` subject. Clone evidence is complete only when jscpd's own source count covers every
 selected file and its SARIF has one jscpd run with results. `check --json` writes one machine-readable
 schema-3 result to stdout (schema 4 with a `trust` object under `--policy-from`), with execution, raw
-outcome, satisfaction, diagnostics, obligations, unmeasured baseline entries and prune reporting; human
+outcome, satisfaction, diagnostics, unmeasured baseline entries and prune reporting; human
 lines go to stderr. A baseline starts with `check` and
 `metric_version` matching the policy, and a requested prune that is refused still exits 1 while the
 decision reports the gate evaluation. Start by reading `README.md` and `docs/SCHEMA.md`, then the module

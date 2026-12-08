@@ -176,7 +176,6 @@ def shape_checks(adapter: str) -> str:
     return f"""
 [checks.fixture-tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.fixture-tests.python]
 run = ["{{python}}", "-m", "unittest"]
@@ -184,7 +183,6 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.fixture-crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "fixture-tests"
 threshold = 6
@@ -194,7 +192,6 @@ reasons.threshold = "exercise CRAP at the standard threshold"
 
 [checks.shape]
 adapter = "{adapter}"
-tier = 1
 enforcement = "enforced"
 scope = "changed"
 base = "HEAD"

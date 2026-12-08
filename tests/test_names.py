@@ -19,7 +19,6 @@ min_length = 2
 
 [checks.names]
 adapter = "names"
-tier = 1
 enforcement = "enforced"
 
 [classes.other]
@@ -43,7 +42,6 @@ LINT_POLICY = BASE_CONFIG.replace(
 ) + '''
 [checks.lint]
 adapter = "lint"
-tier = 1
 enforcement = "enforced"
 '''
 

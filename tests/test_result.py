@@ -120,7 +120,6 @@ def _command_block(identifier: str, source: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "command"',
-        "tier = 1",
         'enforcement = "enforced"',
         f"run = {json.dumps(['python3', '-c', source])}",
     ])
@@ -130,7 +129,6 @@ def _chain_block(identifier: str, requires: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "chain-stub"',
-        "tier = 1",
         'enforcement = "enforced"',
         f'requires = "{requires}"',
     ])
@@ -158,20 +156,18 @@ def _test_chain_block(identifier: str, requires: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "test-chain-stub"',
-        "tier = 1",
         'enforcement = "enforced"',
         f'requires = "{requires}"',
     ])
 
 
 def _tests_command_block(
-    identifier: str, source: str, enforcement: str = "enforced"
+    identifier: str, source: str
 ) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "command"',
-        "tier = 1",
-        f'enforcement = "{enforcement}"',
+        'enforcement = "enforced"',
         f"run = {json.dumps(['python3', '-c', source])}",
         "tests_pattern = '^Ran ([0-9]+) tests? in'",
     ])
@@ -181,7 +177,6 @@ def _verification_block() -> str:
     return "\n".join([
         "[checks.verification]",
         'adapter = "verification"',
-        "tier = 1",
         'enforcement = "enforced"',
         'baseline = "verification.toml"',
     ])
@@ -201,10 +196,10 @@ class ResultTests(FixtureCase):
             "policy_sha256",
             "decision",
             "checks",
-            "obligations",
             "prune",
         ):
             self.assertIn(key, document)
+        self.assertNotIn("obligations", document)
         self.assertEqual(document["schema"], 3)
         self.assertEqual(document["decision"], "accepted")
         self.assertFalse(document["dirty"])
@@ -221,7 +216,6 @@ class ResultTests(FixtureCase):
         for key in (
             "id",
             "kind",
-            "tier",
             "enforcement",
             "adapter",
             "evidence",
@@ -239,6 +233,7 @@ class ResultTests(FixtureCase):
             "reason",
         ):
             self.assertIn(key, check)
+        self.assertNotIn("tier", check)
         self.assertIsNone(check["reason"])
         self.assertEqual(check["kind"], "check")
         self.assertEqual(check["evidence"], ["tests"])
@@ -268,13 +263,6 @@ class ResultTests(FixtureCase):
             self.assertEqual(builtin["kind"], name)
             self.assertEqual(builtin["outcome"], "pass")
             self.assertTrue(builtin["satisfied"])
-        obligation = report_array(document, "obligations")[0]
-        self.assertIsNone(report_value(obligation, "caused_by"))
-        self.assertEqual(report_value(obligation, "class"), "python")
-        self.assertEqual(report_value(obligation, "tier"), 1)
-        self.assertEqual(report_value(obligation, "status"), "satisfied")
-        self.assertEqual(report_value(obligation, "checks"), ["smoke"])
-        self.assertEqual(report_value(obligation, "required"), ["tests"])
 
     def test_dirty_tracks_a_changed_tree(self) -> None:
         self.commit_all()
@@ -299,25 +287,6 @@ class ResultTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail")
         self.assertNotIn("check:", result.stdout)
 
-    def test_lint_only_class_leaves_tier_one_unsatisfied(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
-        )
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        check = self.check_by_id(document, "smoke")
-        self.assertEqual(check["evidence"], ["static"])
-        self.assertTrue(check["satisfied"])
-        obligation = report_array(document, "obligations")[0]
-        self.assertEqual(report_value(obligation, "status"), "unsatisfied")
-        self.assertEqual(report_value(obligation, "checks"), [])
-        self.assertIsNone(report_value(obligation, "caused_by"))
-        self.assertIn(
-            "check: failed (obligation python tier 1)", result.stderr
-        )
-        self.assertNotIn("check: consequences", result.stderr)
-
     def test_advisory_failure_is_accepted_with_exceptions(self) -> None:
         self.write_config(
             BASE_CONFIG.replace(
@@ -326,8 +295,6 @@ class ResultTests(FixtureCase):
                 'run = ["python3", "-c", "print(1)"]',
                 'run = ["python3", "-c", "import sys; sys.exit(1)"]',
             )
-            + '\n[[not_applicable]]\nclass = "python"\ntier = 1\n'
-            'reason = "the only tier-1 check is advisory in this fixture"\n'
         )
         result = self.run_qg("check", "--json")
         self.assertEqual(result.returncode, 0, output(result))
@@ -402,7 +369,6 @@ class ResultTests(FixtureCase):
         self.assertEqual(document["schema"], 3)
         self.assertEqual(document["decision"], "error")
         self.assertEqual(document["checks"], [])
-        self.assertEqual(document["obligations"], [])
         self.assertIn("unrecognized arguments", report_text(document, "error"))
         self.assertIn("unrecognized arguments", result.stderr)
 
@@ -430,14 +396,14 @@ class ResultTests(FixtureCase):
     def adapter_configs(self) -> dict[str, str]:
         pattern = json.dumps(r"Ran (\d+) tests")
         tests = (
-            "\n[checks.tests]\nadapter = \"tests\"\ntier = 1\n"
+            "\n[checks.tests]\nadapter = \"tests\"\n"
             "enforcement = \"enforced\"\n"
             "[checks.tests.python]\n"
             'run = ["{python}", "-m", "unittest"]\n'
             f"tests_pattern = {pattern}\n"
         )
         crap = (
-            "\n[checks.crap]\nadapter = \"crap\"\npython = {}\ntier = 1\n"
+            "\n[checks.crap]\nadapter = \"crap\"\npython = {}\n"
             "enforcement = \"enforced\"\nrequires = \"tests\"\n"
             'baseline = "crap.toml"\n'
         )
@@ -503,7 +469,6 @@ class GateLedgerTests(FixtureCase):
     module_policy = """
 [checks.module-graph]
 adapter = "module_graph"
-tier = 1
 enforcement = "enforced"
 classes = ["python"]
 
@@ -548,7 +513,6 @@ allowed_dependencies = []
         self.write_config(_policy_with(("smoke", "suite", "lint"), [rf"""
 [checks.suite]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.suite.python]
 run = {json.dumps(argv)}
@@ -556,7 +520,6 @@ tests_pattern = 'Ran (\d+) tests?'
 
 [checks.lint]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "raise SystemExit(8)", "{{files}}"]
 """]))
@@ -697,13 +660,8 @@ reason = "Submodule configuration"
         self.assertTrue(status.stderr.strip())
         self.assertIn(status.stderr.strip(), report_text(document, "error"))
 
-    def test_clean_full_text_and_json_rerun_with_enabled_builtin_and_exemption(self) -> None:
-        self.write_config(BASE_CONFIG + self.module_policy + """
-[[not_applicable]]
-class = "python"
-tier = 1
-reason = "fixture exemption"
-""")
+    def test_clean_full_text_and_json_rerun_with_enabled_builtin(self) -> None:
+        self.write_config(BASE_CONFIG + self.module_policy)
         self.commit_all()
         text_result = self.run_qg_process("check", "--full")
         result, _ = self.run_json("--full")
@@ -743,7 +701,6 @@ reason = "fixture exemption"
         self.write_config(_policy_with(("smoke", "lint"), ["""
 [checks.lint]
 adapter = "command"
-tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "print('lint')", "{files}"]
 """]) + '\n[protect]\npaths = ["*.md"]\n')
@@ -799,7 +756,6 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         self.write_config(_policy_with(("smoke", "comments"), ["""
 [checks.comments]
 adapter = "comments"
-tier = 1
 enforcement = "enforced"
 """]) + self.module_policy.replace('"*.py"', '"missing/*.py"'))
         self.add_file("a.py", "print('a')\n# private comment marker\n")
@@ -877,14 +833,6 @@ enforcement = "enforced"
         )
         self.assertEqual(log.returncode, status, log.stdout)
         return log.stdout
-
-    def test_partial_verdict_follows_obligations_notice(self) -> None:
-        notice = 'check: obligations not evaluated ("python" tier 1)'
-        verdict = "check: partial run passed (3 checks)"
-        for args in ((), ("--json",)):
-            with self.subTest(args=args):
-                log = self.merged_check("--only", "smoke", *args)
-                self.assertEqual(log.splitlines()[-2:], [notice, verdict])
 
     def test_ledger_precedes_the_verdict_on_success(self) -> None:
         result, document = self.run_json()
@@ -969,7 +917,7 @@ enforcement = "enforced"
         text = _policy_with(("smoke", "later", "last", "outside", "comments"), [
             _chain_block("later", "smoke"), _chain_block("last", "later"),
             _command_block("outside", "raise SystemExit(1)"),
-            '[checks.comments]\nadapter = "comments"\ntier = 1\nenforcement = "enforced"',
+            '[checks.comments]\nadapter = "comments"\nenforcement = "enforced"',
         ]) + self.module_policy
         self.write_config(text)
         self.commit_all()
@@ -987,7 +935,6 @@ enforcement = "enforced"
         self.assertEqual(document["diff_base"], {
             "commit": self.git("rev-parse", "HEAD").stdout.strip(), "source": "--diff-base",
         })
-        self.assertEqual([row["status"] for row in report_rows(document, "obligations")], ["satisfied"])
 
     def test_dispatch_unwind_preserves_the_observed_prefix(self) -> None:
         self.write_config(_policy_with(("smoke", "abort", "later"), [
@@ -1120,21 +1067,13 @@ class FailureCauseTests(FixtureCase):
         self.assertEqual(document["decision"], "rejected")
         self.assertIn("check: failed (tests)\n", result.stderr)
         self.assertIn(
-            "check: consequences (crap because tests; "
-            "obligation python tier 1 because tests; "
-            "obligation test tier 1 because tests)\n",
+            "check: consequences (crap because tests)\n",
             result.stderr,
         )
         self.assertIsNone(self.check_by_id(document, "tests")["caused_by"])
         self.assertEqual(
             self.check_by_id(document, "crap")["caused_by"], ["tests"]
         )
-        obligation = next(
-            item for item in report_rows(document, "obligations")
-            if item["class"] == "python"
-        )
-        self.assertEqual(obligation["status"], "unsatisfied")
-        self.assertEqual(obligation["caused_by"], ["tests"])
         self.assertEqual(document["schema"], 3)
 
     def test_a_failing_crap_with_a_passing_suite_is_a_root(self) -> None:
@@ -1164,9 +1103,7 @@ class FailureCauseTests(FixtureCase):
             result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertIn(
-            "check: failed (a, obligation python tier 1)\n", result.stderr
-        )
+        self.assertIn("check: failed (a)\n", result.stderr)
         self.assertIn(
             "check: consequences (b because a; c because a)", result.stderr
         )
@@ -1193,73 +1130,13 @@ class FailureCauseTests(FixtureCase):
         self.assertEqual(document["decision"], "rejected")
         self.assertIn("check: failed (tests)\n", result.stderr)
         self.assertIn(
-            "check: consequences (verification because tests; "
-            "obligation python tier 1 because tests)\n",
+            "check: consequences (verification because tests)\n",
             result.stderr,
         )
         self.assertNotIn("check: failed (tests, verification)", result.stderr)
         self.assertEqual(
             self.check_by_id(document, "verification")["caused_by"], ["tests"]
         )
-        obligation = next(
-            item for item in report_rows(document, "obligations")
-            if item["class"] == "python"
-        )
-        self.assertEqual(obligation["caused_by"], ["tests"])
-
-    def test_an_obligation_whose_candidate_is_a_consequence_names_the_root(
-        self,
-    ) -> None:
-        self.write_config(_policy_with(
-            ("root", "dependent"),
-            [
-                _command_block("root", "raise SystemExit(1)"),
-                _test_chain_block("dependent", "root"),
-            ],
-        ))
-        result, document = self.run_with_test_chain()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertIn("check: failed (root)\n", result.stderr)
-        self.assertIn(
-            "check: consequences (dependent because root; "
-            "obligation python tier 1 because root)\n",
-            result.stderr,
-        )
-        self.assertEqual(
-            self.check_by_id(document, "dependent")["caused_by"], ["root"]
-        )
-        obligation = next(
-            item for item in report_rows(document, "obligations")
-            if item["class"] == "python"
-        )
-        self.assertEqual(obligation["caused_by"], ["root"])
-
-    def test_an_obligation_with_a_satisfied_candidate_is_a_root(self) -> None:
-        self.write_config(_policy_with(
-            ("zero", "failed"),
-            [
-                _tests_command_block(
-                    "zero", "print('Ran 0 tests in 0.1s')", "advisory"
-                ) + '\nlayer = "detail"',
-                _tests_command_block(
-                    "failed", "raise SystemExit(1)"
-                ),
-            ],
-        ))
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertIn(
-            "check: failed (failed, obligation python tier 1)\n",
-            result.stderr,
-        )
-        self.assertNotIn("obligation python tier 1 because", result.stderr)
-        obligation = next(
-            item for item in report_rows(document, "obligations")
-            if item["class"] == "python"
-        )
-        self.assertIsNone(obligation["caused_by"])
 
     def test_a_check_with_two_roots_keeps_policy_order(self) -> None:
         self.write_config(_policy_with(
@@ -1277,39 +1154,13 @@ class FailureCauseTests(FixtureCase):
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn(
-            "check: consequences (verification because z, a; "
-            "obligation python tier 1 because z, a)\n",
+            "check: consequences (verification because z, a)\n",
             result.stderr,
         )
         self.assertEqual(
             self.check_by_id(document, "verification")["caused_by"],
             ["z", "a"],
         )
-
-    def test_an_obligation_lists_its_causes_in_policy_order(self) -> None:
-        self.write_config(_policy_with(
-            ("c", "b", "a", "d"),
-            [
-                _tests_command_block("a", "raise SystemExit(1)"),
-                _test_chain_block("b", "a"),
-                _command_block("d", "raise SystemExit(1)"),
-                _test_chain_block("c", "d"),
-            ],
-        ))
-        result, document = self.run_with_test_chain()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("check: failed (a, d)\n", result.stderr)
-        self.assertIn(
-            "check: consequences (b because a; c because d; "
-            "obligation python tier 1 because a, d)\n",
-            result.stderr,
-        )
-        obligations = [
-            item for item in report_rows(document, "obligations")
-            if item["class"] == "python"
-        ]
-        self.assertEqual(len(obligations), 1)
-        self.assertEqual(obligations[0]["caused_by"], ["a", "d"])
 
     def test_multiple_roots_are_deduplicated_in_summary_order(self) -> None:
         self.write_config(_policy_with(
@@ -1332,8 +1183,7 @@ class FailureCauseTests(FixtureCase):
         self.assertIn("check: failed (a, d)\n", result.stderr)
         self.assertIn(
             "check: consequences (b because a; c because d; "
-            "verification because a, d; "
-            "obligation python tier 1 because a, d)\n",
+            "verification because a, d)\n",
             result.stderr,
         )
         self.assertEqual(self.check_by_id(document, "b")["caused_by"], ["a"])
@@ -1342,11 +1192,6 @@ class FailureCauseTests(FixtureCase):
             self.check_by_id(document, "verification")["caused_by"],
             ["a", "d"],
         )
-        obligation = next(
-            item for item in report_rows(document, "obligations")
-            if item["class"] == "python"
-        )
-        self.assertEqual(obligation["caused_by"], ["a", "d"])
 
 
 if __name__ == "__main__":

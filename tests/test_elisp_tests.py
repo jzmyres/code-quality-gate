@@ -347,7 +347,6 @@ class ElispTests(FixtureCase):
         self.write_config(config() + '''
 [checks.consumer]
 adapter = "evidence_consumer"
-tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"
 ''')
@@ -584,7 +583,6 @@ requires = "legacy-tests"
 [checks.crap]
 adapter = "crap"
 lisp = {}
-tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"
 baseline = "crap.toml"
@@ -592,7 +590,6 @@ baseline = "crap.toml"
         text += """
 [checks.lint]
 adapter = "lint"
-tier = 1
 enforcement = "enforced"
 """
         self.write_config(text)
@@ -935,7 +932,7 @@ enforcement = "enforced"
         ).replace(
             'checks = ["legacy-tests"]',
             'checks = ["legacy-tests", "verification"]',
-        ) + ('\n[checks.verification]\nadapter = "verification"\ntier = 1\n'
+        ) + ('\n[checks.verification]\nadapter = "verification"\n'
              'enforcement = "enforced"\nrequires = "legacy-tests"\nbaseline = "verification.toml"\n')
         self.write_config(text)
         self.add_file("verification.toml", baseline_text(

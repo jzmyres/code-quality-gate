@@ -31,7 +31,6 @@ reason = "Selected shell source"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-tier = 1
 enforcement = "enforced"
 """
 

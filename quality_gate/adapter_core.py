@@ -41,7 +41,7 @@ from .runner import mark_step
 
 @dataclass(frozen=True)
 class ProfileRule:
-    """Record an adapter's standard bounds and reasons, applicable driver and coverage obligations."""
+    """Record an adapter's standard bounds and reasons and its applicable driver."""
     required: bool = field(kw_only=True)
     threshold: int | None = None
     driver: str | None = None

@@ -93,7 +93,7 @@ def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
     return BASE_CONFIG.replace(
         'checks = ["smoke"]', 'checks = ["smoke", "lint"]'
     ) + (
-        '\n[checks.lint]\nadapter = "command"\ntier = 1\n'
+        '\n[checks.lint]\nadapter = "command"\n'
         'enforcement = "enforced"\n'
         f"run = {lint_run}\n"
         "tests_pattern = '(\\d+)'\n"
@@ -104,11 +104,11 @@ def _prerequisite_config() -> str:
     return BASE_CONFIG.replace(
         'checks = ["smoke"]', 'checks = ["tests", "verify"]'
     ) + (
-        '\n[checks.tests]\nadapter = "command"\ntier = 1\n'
+        '\n[checks.tests]\nadapter = "command"\n'
         'enforcement = "enforced"\n'
         'run = ["python3", "-c", "print(1)"]\n'
         "tests_pattern = '(\\d+)'\n\n"
-        '[checks.verify]\nadapter = "requires-stub"\ntier = 1\n'
+        '[checks.verify]\nadapter = "requires-stub"\n'
         'enforcement = "enforced"\nrequires = "tests"\n'
     )
 
@@ -122,8 +122,6 @@ def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
         'patterns = ["*.py", "*.sh", "*.el"]',
         'shebangs = ["sh", "bash", "python*"]',
         "",
-        "[levels]",
-        "required_tiers = [1]",
         "",
         "[classes.python]",
         "code = true",
@@ -163,7 +161,6 @@ def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
         lines.extend([
             f"[checks.{name}]",
             'adapter = "sleep-stub"',
-            "tier = 1",
             'enforcement = "enforced"',
             f"sleep_seconds = {sleep}",
             f"budget_seconds = {budget}",
@@ -366,10 +363,6 @@ class CheckTests(FixtureCase):
         self.assertIn("hygiene: 5 files within", text)
         self.assertIn("skipped because inventory failed", text)
         self.assertIn("check: failed (inventory, smoke)", text)
-        self.assertIn(
-            "check: consequences (obligation python tier 1 because smoke)",
-            text,
-        )
 
     def test_check_reports_hygiene_failure(self) -> None:
         self.write_config(
@@ -431,10 +424,6 @@ class CheckTests(FixtureCase):
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("file enumeration failed", text)
         self.assertIn("check: failed (inventory, hygiene, smoke)", text)
-        self.assertIn(
-            "check: consequences (obligation python tier 1 because smoke)",
-            text,
-        )
 
     def test_check_with_missing_config_exits_2(self) -> None:
         self.config_path.unlink()
@@ -471,44 +460,10 @@ class CheckTests(FixtureCase):
         self.check_failure(
             "check: clones: skipped because inventory failed",
             "check: failed (inventory, smoke, clones)",
-            "check: consequences (obligation python tier 1 because smoke)",
         )
 
 
 class PartialRunTests(FixtureCase):
-    def assert_unevaluated_python_tier(self, document: dict[str, object], text: str) -> None:
-        self.assertEqual(document["obligations"], [{
-            "class": "python", "tier": 1, "status": "not_evaluated", "required": ["tests"],
-            "checks": [], "caused_by": None, "reason": "partial run",
-        }])
-        self.assertIn('check: obligations not evaluated ("python" tier 1)', text)
-
-    def test_partial_summary_distinguishes_class_boundaries(self) -> None:
-        escaped_name = 'quoted "name" with a backslash \\ and a line break\n café'
-        prefix = "check: obligations not evaluated ("
-        summaries = []
-        for names in (("python tier 1, shell", escaped_name), ("python", "shell", escaped_name)):
-            first_class = json.dumps(names[0], ensure_ascii=False)
-            config = BASE_CONFIG.replace("[classes.python]", f"[classes.{first_class}]")
-            config = config.replace('class = "python"', f"class = {first_class}")
-            for name in names[1:]:
-                config += (
-                    f"\n[classes.{json.dumps(name, ensure_ascii=False)}]\n"
-                    'code = true\ndescription = "Additional source"\nchecks = ["smoke"]\n'
-                )
-            self.write_config(config)
-            result, document = self.run_json("--only", "smoke")
-            self.assertEqual(result.returncode, 0, output(result))
-            expected = [(name, 1) for name in names]
-            self.assertEqual(
-                [(row["class"], row["tier"]) for row in report_rows(document, "obligations")], expected,
-            )
-            lines = [line for line in result.stderr.splitlines() if line.startswith(prefix)]
-            pairs = ", ".join(f"{json.dumps(name)} tier {tier}" for name, tier in expected)
-            self.assertEqual(lines, [f"{prefix}{pairs})"], result.stderr)
-            summaries.append(lines[0])
-        self.assertNotEqual(*summaries)
-
     def test_only_runs_inventory_hygiene_and_the_named_check(self) -> None:
         self.write_config(_two_check_config())
         result, document = self.run_json("--only", "smoke")
@@ -520,7 +475,6 @@ class PartialRunTests(FixtureCase):
         self.assertNotIn("check: lint (command)", text)
         self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["selected"], ["smoke"])
-        self.assert_unevaluated_python_tier(document, text)
         self.assertIn("check: partial run passed (3 checks)", text)
 
     def test_only_runs_selected_checks_in_policy_order(self) -> None:
@@ -558,7 +512,6 @@ class PartialRunTests(FixtureCase):
         self.assertEqual(result.returncode, 1, text)
         self.assertEqual(document["decision"], "rejected")
         self.assertEqual(document["selected"], ["lint"])
-        self.assert_unevaluated_python_tier(document, text)
 
     def test_a_selected_check_runs_its_prerequisite_first(self) -> None:
         self.write_config(_prerequisite_config())
@@ -700,7 +653,7 @@ class ConcurrentCheckTests(TrustCase):
             prefix.replace('checks = ["smoke"]', f"checks = {json.dumps(list(entries))}")
             + "[[rule]]" + rules
             + "".join(
-                f'\n[checks.{name}]\ntier = 1\nenforcement = "enforced"\n{settings}\n'
+                f'\n[checks.{name}]\nenforcement = "enforced"\n{settings}\n'
                 for name, settings in entries.items()
             )
         )

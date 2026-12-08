@@ -30,7 +30,6 @@ class StaleBaselineCliTests(FixtureCase):
         self.write_config(config + f"""
 [checks.{CHECK}]
 adapter = "{CHECK}"
-tier = 1
 enforcement = "enforced"
 baseline = "{SWALLOWED_BASELINE}"
 """)
@@ -146,8 +145,8 @@ baseline = "{SWALLOWED_BASELINE}"
     def test_advisory_stale_entry_blocks_and_prunes_with_earlier_debt(self) -> None:
         *stale, _resolved = self.swallowed_baseline("deleted.py", "also-deleted.py", "a.py")
         self.write_config(self.read_file("quality-gate.toml").replace(
-            f'adapter = "{CHECK}"\ntier = 1\nenforcement = "enforced"',
-            f'adapter = "{CHECK}"\ntier = 1\nenforcement = "advisory"',
+            f'adapter = "{CHECK}"\nenforcement = "enforced"',
+            f'adapter = "{CHECK}"\nenforcement = "advisory"',
         ).replace(
             "tests_pattern = ", 'layer = "architecture"\nbaseline = "earlier.toml"\ntests_pattern = ',
         ))

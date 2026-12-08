@@ -6,7 +6,6 @@ Standard profile: optional; threshold 0; judges test files; judges `code = false
 
     [checks.path-scope]
     adapter = "path_scope"
-    tier = 1
     enforcement = "enforced"
 
 Add `path-scope` to `[classes.NAME].checks` for the code, documentation, and configuration
@@ -27,7 +26,7 @@ See the [policy and finding fields](#path-scope-1).
 ## Path scope
 
 Declare a check such as `[checks.path-scope]` with `adapter = "path_scope"`,
-`tier = 1`, and `enforcement = "enforced"`. Assign its ID through `[classes.NAME].checks`.
+`enforcement = "enforced"`. Assign its ID through `[classes.NAME].checks`.
 The adapter supplies static evidence in the detail layer with metric version `path-scope/1`
 and a zero-finding threshold. The standard profile makes it optional.
 

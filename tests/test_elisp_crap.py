@@ -118,7 +118,6 @@ def crap_config(*, threshold: float | None = 6, requires: str = "legacy-tests") 
     return (config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "crap"]')
             + f'''\n[checks.crap]
 adapter = "crap"
-tier = 1
 enforcement = "enforced"
 requires = "{requires}"
 {threshold_line}baseline = "crap.toml"
@@ -426,7 +425,7 @@ reason = "another path to the instrumented file"
                 self.assertIn("finite", result.stderr)
 
     def test_requires_must_name_an_earlier_elisp_tests_check(self) -> None:
-        later = '''\n[checks.later]\nadapter = "tests"\ntier = 1\n'''
+        later = '''\n[checks.later]\nadapter = "tests"\n'''
         later += 'enforcement = "enforced"\n[checks.later.lisp]\nsuite = "tests/suite.el"\n'
         for required, suffix in (("missing", ""), ("smoke", ""), ("later", later)):
             with self.subTest(required=required):

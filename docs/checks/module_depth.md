@@ -61,7 +61,6 @@ measurements have been reviewed.
 ```toml
 [checks.module-depth]
 adapter = "module_depth"
-tier = 1
 enforcement = "advisory"
 ```
 

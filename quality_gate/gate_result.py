@@ -55,14 +55,12 @@ from .policy import (
     INVENTORY,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
-    OBLIGATION_CLASS_FIELD,
+    CLASS_FIELD,
     REASON_FIELD,
     RATCHET_BUDGET_SECONDS,
     RULE_FIELD,
-    TIER_FIELD,
     BaselineEntry,
     CheckDef,
-    ClassDef,
     Config,
     GateError,
     PolicyAdapter,
@@ -266,7 +264,6 @@ class _CheckReportFields(_SuiteReportFields, total=False):
 class _CheckReport(_SuiteReportFields):
     id: str
     kind: str
-    tier: int | None
     enforcement: str
     adapter: str
     evidence: list[str]
@@ -294,7 +291,6 @@ class CheckResult:
     """Retain an adapter's execution, raw outcome and evidence for later decision assembly."""
     id: str
     kind: str
-    tier: int | None
     enforcement: str
     adapter: str
     evidence: tuple[str, ...]
@@ -360,7 +356,6 @@ class CheckResult:
         document = _CheckReport(
             id=self.id,
             kind=self.kind,
-            tier=self.tier,
             enforcement=self.enforcement,
             adapter=self.adapter,
             evidence=list(self.evidence),
@@ -574,12 +569,6 @@ class TestEvidence:
 _DEFAULT_TEST_EVIDENCE = TestEvidence()
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ObligationChecks:
-    by_id: dict[str, CheckResult]
-    reasons: dict[tuple[str, int], str]
-
-
 def _layer_row(
     name: str,
     *,
@@ -772,7 +761,6 @@ def check_result(
     return CheckResult(
         id=check.id,
         kind="check",
-        tier=check.tier,
         enforcement=check.enforcement,
         adapter=check.adapter,
         evidence=check.evidence,
@@ -1000,13 +988,6 @@ class TimedCheck:
     prefix: str
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ClassObligation:
-    class_name: str
-    tier: int
-    class_def: ClassDef
-
-
 def tests_result(
     reason: str,
     *,
@@ -1130,39 +1111,6 @@ def _policy_sha256(path: Path) -> str | None:
         return None
 
 
-TIER_EVIDENCE: dict[int, tuple[str, ...]] = {
-    1: ("tests",),
-    2: ("properties", "fuzzing"),
-    3: ("bounded",),
-    4: ("proof",),
-}
-
-
-def _counts_for(result: CheckResult, required: tuple[str, ...]) -> bool:
-    disposition = result.kind, result.enforcement, result.outcome == NOT_APPLICABLE
-    if disposition != ("check", "enforced", False) or not result.is_satisfied():
-        return False
-    matching = set(result.evidence).intersection(required)
-    if TESTS_FIELD not in matching:
-        return bool(matching)
-    executed = (result.measurement or {}).get(TESTS_FIELD)
-    return isinstance(executed, int) and executed >= 1
-
-
-def _candidate_checks(
-    class_def: ClassDef,
-    by_id: dict[str, CheckResult],
-    required: tuple[str, ...],
-) -> list[str]:
-    """The class's checks that declare the tier's required evidence."""
-    return [
-        check_id
-        for check_id in class_def.checks
-        if (result := by_id.get(check_id)) is not None
-        and any(name in required for name in result.evidence)
-    ]
-
-
 def check_unsatisfied(result: CheckResult | None) -> bool:
     """Identify a prior check that ran and did not satisfy policy."""
     return result is not None and not result.is_satisfied()
@@ -1208,111 +1156,6 @@ def check_causes(
     }
 
 
-def _obligation_causes(
-    config: Config,
-    class_def: ClassDef,
-    by_id: dict[str, CheckResult],
-    required: tuple[str, ...],
-) -> list[str] | None:
-    """An unsatisfied obligation's root causes, or null when it is a policy gap."""
-    roots: set[str] = set()
-    for candidate in _candidate_checks(class_def, by_id, required):
-        if by_id[candidate].is_satisfied():
-            return None
-        roots.update(_root_causes(config, candidate, by_id))
-    return policy_order(config, roots) or None
-
-
-type ObligationReport = dict[str, str | int | list[str] | None]
-
-
-@dataclass
-class Obligation:
-    """The selected evidence and disposition for one required tier."""
-    class_name: str
-    tier: int
-    required: list[str]
-    checks: list[str] = field(default_factory=list)
-    caused_by: list[str] | None = None
-    reason: str | None = None
-    status: str = "unsatisfied"
-
-    def to_json(self) -> ObligationReport:
-        """Serialize the class, tier and outcome using the result schema."""
-        return {
-            OBLIGATION_CLASS_FIELD: self.class_name,
-            TIER_FIELD: self.tier,
-            "status": self.status,
-            "required": self.required,
-            CHECKS_FIELD: self.checks,
-            "caused_by": self.caused_by,
-            REASON_FIELD: self.reason,
-        }
-
-
-def _obligation_entry(
-    config: Config,
-    *,
-    unevaluated: str | None,
-    checks: _ObligationChecks,
-    requirement: _ClassObligation,
-) -> Obligation:
-    class_name = requirement.class_name
-    tier = requirement.tier
-    required = TIER_EVIDENCE[tier]
-    entry = Obligation(class_name, tier, list(required))
-    if unevaluated is not None:
-        entry.status = "not_evaluated"
-        entry.reason = f"{unevaluated} run"
-        return entry
-    if (class_name, tier) in checks.reasons:
-        entry.status = "exempted"
-        entry.reason = checks.reasons[(class_name, tier)]
-        return entry
-    candidates = _candidate_checks(requirement.class_def, checks.by_id, required)
-    counted = [check_id for check_id in candidates if _counts_for(checks.by_id[check_id], required)]
-    entry.checks = counted
-    if counted:
-        entry.status = "satisfied"
-        return entry
-    entry.caused_by = _obligation_causes(
-        config, requirement.class_def, checks.by_id, required
-    )
-    return entry
-
-
-def _obligation_inputs(
-    config: Config, results: Iterable[CheckResult], *, unevaluated: str | None,
-) -> tuple[dict[str, CheckResult], dict[tuple[str, int], str]]:
-    if unevaluated is not None:
-        return {}, {}
-    by_id = {result.id: result for result in results}
-    reasons = {
-        (entry.class_name, entry.tier): entry.reason
-        for entry in config.not_applicable
-    }
-    return by_id, reasons
-
-
-def obligations(
-    config: Config, results: Iterable[CheckResult], *, unevaluated: str | None = None,
-) -> list[Obligation]:
-    """One assurance obligation per code class and required tier."""
-    by_id, reasons = _obligation_inputs(config, results, unevaluated=unevaluated)
-    tiers = sorted(set(config.required_tiers))
-    return [
-        _obligation_entry(
-            config,
-            unevaluated=unevaluated,
-            checks=_ObligationChecks(by_id=by_id, reasons=reasons),
-            requirement=_ClassObligation(class_name=class_name, tier=tier, class_def=class_def),
-        )
-        for class_name, class_def in config.classes.items()
-        if class_def.code
-        for tier in tiers
-    ]
-
-
 def _builtins_pass(results: list[CheckResult]) -> bool:
     return all(
         result.is_satisfied()
@@ -1348,23 +1191,18 @@ def _has_exceptions(results: list[CheckResult]) -> bool:
     )
 
 
-def _run_passes(results: list[CheckResult], obligations: Iterable[Obligation]) -> bool:
-    return (
-        _builtins_pass(results)
-        and _enforced_checks_pass(results)
-        and all(item.status != "unsatisfied" for item in obligations)
-    )
+def _run_passes(results: list[CheckResult]) -> bool:
+    return _builtins_pass(results) and _enforced_checks_pass(results)
 
 
 def decision(
     results: Iterable[CheckResult],
-    obligations: Iterable[Obligation],
     *,
     unevaluated: str | None = None,
 ) -> str:
-    """Derive the publication decision from available check outcomes and required obligations."""
+    """Derive the publication decision from the available check outcomes."""
     results = list(results)
-    if not _run_passes(results, [] if unevaluated is not None else obligations):
+    if not _run_passes(results):
         return runner.REJECTED
     if unevaluated is not None:
         return unevaluated
@@ -1543,7 +1381,6 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     classes: dict[str, _ClassReport]
     checks: list[_CheckReport]
     guidance: Guidance
-    obligations: list[ObligationReport]
     history: HistoryMeasurement | HistoryUnavailable
     worklist_churn: _WorklistChurn
     prune: PruneReport
@@ -1595,7 +1432,6 @@ def error_document(
         decision=runner.EXECUTION_ERROR,
         state=runner.EXECUTION_ERROR,
         checks=[],
-        obligations=[],
         history=HistoryUnavailable(status="not measured", reason=message),
         prune=prune or PruneReport(requested=[], performed=False, reason=None),
         error=message,
@@ -1745,7 +1581,6 @@ def _map_validate_header(document: JsonObject) -> None:
     for key in ("revision", "policy_sha256"):
         value = document[key]
         _require(condition=value is None or isinstance(value, str), field=key)
-    _map_list(document.get("obligations"), dict, "obligations")
     guidance.validate_field(document)
 
 
@@ -2300,7 +2135,7 @@ def _inventory_code_paths(inventory: list[JsonObject], code_classes: set[str]) -
     return {
         _map_text(row, PATH_FIELD)
         for row in inventory
-        if isinstance(name := row.get(OBLIGATION_CLASS_FIELD), str)
+        if isinstance(name := row.get(CLASS_FIELD), str)
         and name in code_classes and row.get(KIND_FIELD) != "gitlink"
     }
 
@@ -2308,8 +2143,8 @@ def _inventory_code_paths(inventory: list[JsonObject], code_classes: set[str]) -
 def _map_code_paths(
     document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck],
 ) -> set[str]:
-    obligations = _map_list(document["obligations"], dict, "obligations")
-    code_classes = {name for row in obligations if isinstance(name := row.get(OBLIGATION_CLASS_FIELD), str)}
+    classes = _map_classes(document) or {}
+    code_classes = {name for name, row in classes.items() if row["code"]}
     paths = {path for check in checks for path in _map_graph_paths(check)}
     return paths | _inventory_code_paths(inventory, code_classes)
 

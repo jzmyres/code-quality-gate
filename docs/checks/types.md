@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; judges test files; skips `code = false`
 
     [checks.types]
     adapter = "types"
-    tier = 1
     enforcement = "enforced"
 
 Add this check and list it in your Python classes at your next gate pin bump. The standard

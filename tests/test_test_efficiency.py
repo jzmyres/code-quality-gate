@@ -43,8 +43,6 @@ schema = 2
 [code]
 patterns = ["*.py"]
 shebangs = []
-[levels]
-required_tiers = [1]
 [classes.test]
 code = true
 description = "Unittest suite"
@@ -57,7 +55,6 @@ code = false
 description = "Documentation"
 [checks.tests]
 adapter = "{adapter}"
-tier = 1
 enforcement = "enforced"
 {runner_table}run = {run}
 tests_pattern = '^Ran (\d+) tests? in'
@@ -79,7 +76,6 @@ description = "ERT suite"
 checks = ["smoke"]
 [checks.legacy-tests]
 adapter = "tests"
-tier = 1
 enforcement = "enforced"
 [checks.legacy-tests.lisp]
 suite = "tests/suite.el"

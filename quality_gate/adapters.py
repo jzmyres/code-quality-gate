@@ -430,7 +430,7 @@ def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.Che
         assert is_dataclass(spec) and not isinstance(spec, type)
         spec = replace(spec, classes=())
     return policy.CheckDef(
-        id="module-graph", adapter=descriptor.name, tier=1, enforcement="enforced",
+        id="module-graph", adapter=descriptor.name, enforcement="enforced",
         metric_version=graph.metric_version, evidence=graph.evidence,
         spec=spec,
         threshold=graph.threshold, baseline=None, descriptor=descriptor, layer=descriptor.layer,
