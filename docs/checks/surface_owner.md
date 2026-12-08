@@ -22,7 +22,7 @@ The check accepts a reasoned baseline for existing findings.
 [Policy and finding format](#external-surface-ownership-policy)
 
 The gate's run-state module owns the layout and JSON exchange for
-`files.json`, `request.json`, `result.json` and `test-files.json`. Batch
+`files.json`, `request.json` and `result.json`. Batch
 children receive their file paths as arguments.
 [Run-state implementation](../../quality_gate/run_state.py)
 

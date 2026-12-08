@@ -36,11 +36,6 @@ class RunState:
         """Locate the result to pass to a child or to publish as evidence."""
         return self.directory / "result.json"
 
-    @property
-    def test_files(self) -> Path:
-        """Locate the defining-file manifest passed to an ERT discovery probe."""
-        return self.directory / "test-files.json"
-
     def write_source_manifest(
         self, sources: list[str] | Mapping[str, object], *, ensure_ascii: bool,
     ) -> Path:
