@@ -83,7 +83,7 @@ from .python_crap import (
     literal_flags,
     start_line,
 )
-from .python_syntax import assignment_names
+from .python_syntax import assignment_names, read_python
 from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import tool_binary
@@ -297,8 +297,7 @@ def _object_annotations(tree: ast.Module, path: str) -> Iterator[untyped_interio
 
 
 def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
-    with tokenize.open(source) as stream:
-        tree = ast.parse(stream.read(), filename=path)
+    tree = read_python(path, source).tree
     calls = _UntypedCalls(path, sources)
     calls.scan(tree.body, {})
     return [*_object_annotations(tree, path), *calls.findings]
@@ -341,8 +340,7 @@ def _loop_targets(tree: ast.Module) -> set[ast.AST]:
 
 
 def _python_names(source: Path, path: str) -> list[names.Binding]:
-    with tokenize.open(source) as stream:
-        tree = ast.parse(stream.read(), filename=path)
+    tree = read_python(path, source).tree
     loop_targets = _loop_targets(tree)
     found: list[names.Binding] = []
     for node in ast.walk(tree):
@@ -401,8 +399,7 @@ def _swallowed_handler(path: str, handler: ast.ExceptHandler) -> swallowed_error
 
 
 def _python_swallowed(source: Path, path: str) -> list[swallowed_errors.Finding]:
-    with tokenize.open(source) as stream:
-        tree = ast.parse(stream.read(), filename=path)
+    tree = read_python(path, source).tree
     return [
         row for node in ast.walk(tree)
         if isinstance(node, ast.ExceptHandler) and (row := _swallowed_handler(path, node)) is not None
@@ -1361,8 +1358,7 @@ _PYTHON_BUILTINS = dict.fromkeys(vars(builtins), False)
 
 
 def _shim_python_tree(source: Path, path: str) -> list[tuple[str, ast.Module]]:
-    with tokenize.open(source) as stream:
-        return [(path, ast.parse(stream.read(), filename=path))]
+    return [(path, read_python(path, source).tree)]
 
 
 def _exported_shim_names(tree: ast.Module) -> set[str]:
@@ -2877,17 +2873,20 @@ def _python_table_readers(path: str, tree: ast.Module) -> Iterator[TableReader]:
         yield TableReader(path, name, reads)
 
 
+def _read_source(root: Path, path: str) -> ast.Module:
+    return read_python(path, root / path).tree
+
+
 def measure_variant_shapes(
     root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
-    sources = ((path, _read_source(root, path)) for path in paths)
     owners: list[Owner] = []
     trials: list[Trial] = []
     uses: list[LiteralUse] = []
     readers: list[TableReader] = []
-    for path, source in sources:
-        tree = _parse_tree(path, source)
+    for path in paths:
+        tree = _read_source(root, path)
         tables = _declared_tables(tree)
         owners.extend(_python_owners(path, tree, tables))
         trials.extend(_python_trials(path, tree, _format_literals(tables)))
@@ -3045,7 +3044,7 @@ def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
     rows: list[Surface] = []
     for path in paths:
         reader = _SurfaceReader(path)
-        tree = _parse_tree(path, (root / path).read_bytes())
+        tree = _read_source(root, path)
         reader.scan(tree.body, {})
         rows.extend(reader.rows)
     return rows
@@ -3258,14 +3257,6 @@ def _inside_test(node: ast.AST, *, in_test: bool) -> bool:
     )
 
 
-def _parse_tree(relative: str, source: str | bytes) -> ast.Module:
-    """Parse source text or bytes and identify the file in syntax or recursion failures."""
-    try:
-        return ast.parse(source, filename=relative)
-    except (SyntaxError, RecursionError) as error:
-        raise GateError(f"cannot parse {relative}: {error}") from error
-
-
 def _value_bindings(targets: Sequence[ast.expr], line: int) -> Iterator[tuple[str, int]]:
     """Pair each bound name in the assignment targets with the statement line."""
     for target in targets:
@@ -3293,7 +3284,7 @@ def _file_index(
     relative: str, source: str | ast.Module, *, is_test: bool = False,
 ) -> FileIndex[ShapeFunction]:
     """Index definitions, calls, value references and direct tests in one Python source."""
-    tree = _parse_tree(relative, source) if isinstance(source, str) else source
+    tree = read_python(relative, source).tree if isinstance(source, str) else source
     functions: list[ShapeFunction] = []
     tests: set[str] = set()
     try:
@@ -3309,10 +3300,6 @@ def _file_index(
         tuple(functions), tuple(sites.calls), frozenset(tests), is_test,
         references=tuple(sites.references), strings=tuple(sites.strings), values=values,
     )
-
-
-def _read_source(root: Path, relative: str) -> str:
-    return read_utf8(root, relative)
 
 
 def _own_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
@@ -3418,15 +3405,6 @@ def _token_text(token: tokenize.TokenInfo) -> str:
     return _TOKEN_TEXTS.get(token.type, token.string)
 
 
-def _shape_source(root: Path, path: str, content: bytes | None) -> str:
-    if content is None:
-        return _read_source(root, path)
-    try:
-        return content.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise GateError(f"cannot decode {path}: {error}") from error
-
-
 _INSTANCE_VALUE_PARENTS = (ast.Call, ast.keyword, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Starred)
 
 
@@ -3528,7 +3506,7 @@ def _shape_bindings(
 def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
     """Index each live or historical Python file using the supplied revision bytes."""
     trees = {
-        path: _parse_tree(path, _shape_source(sources.root, path, content))
+        path: read_python(path, sources.root / path if content is None else content).tree
         for path, content in sources.contents.items()
     }
     indexes = {
@@ -4059,13 +4037,13 @@ def _checked_mutation(
     for candidate in (mutation, replace(mutation, replacement=f"({mutation.replacement})")):
         changed = candidate.apply(original)
         try:
-            tree = ast.parse(changed, filename=origin.path)
+            tree = read_python(origin.path, changed).tree
             if ast.dump(tree) == expected:
                 compile(changed, origin.path, _MODULE_COMPILE_MODE)
                 if candidate.operator == "delete":
                     return _deletion_mutation(candidate, changed, origin, function)
                 return candidate
-        except SyntaxError:
+        except (SyntaxError, SourceReadError):
             continue
     return replace(mutation, rule="does not compile")
 
@@ -4100,7 +4078,7 @@ def _mutations(
     function: ast.FunctionDef | ast.AsyncFunctionDef, source: str, limit: int,
     path: str = "<mutation>",
 ) -> list[Mutation]:
-    module = ast.parse(source)
+    module = read_python(path, source).tree
     function_index = _function_index(module, function)
     module_function = list(ast.walk(module))[function_index]
     assert isinstance(module_function, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -4157,7 +4135,7 @@ def _test_references(
     relative: str, source: str,
 ) -> tuple[set[str], set[str]]:
     """The names a test file mentions and the modules it imports."""
-    tree = _parse_tree(relative, source)
+    tree = read_python(relative, source).tree
     names: set[str] = set()
     modules: set[str] = set()
     for node in ast.walk(tree):
@@ -4220,7 +4198,7 @@ def _qualify_test_paths(paths: set[str], local: str, imported: str) -> Iterable[
 
 def _bound_test_references(relative: str, source: str) -> set[str]:
     """Qualify explicit uses through a binding with one import path in this file."""
-    nodes = list(ast.walk(ast.parse(source, filename=relative)))
+    nodes = list(ast.walk(read_python(relative, source).tree))
     paths = _test_load_paths(nodes)
     imports: dict[str, set[str]] = {}
     for local, imported in _test_import_bindings(nodes):
@@ -4291,7 +4269,7 @@ def _test_function_calls(
 
 
 def _exact_test_functions(relative: str, source: str) -> dict[str, set[str]]:
-    tree = _parse_tree(relative, source)
+    tree = read_python(relative, source).tree
     if "::" in relative:
         return {}
     bindings = Counter(_test_binding(node) for node in ast.walk(tree))

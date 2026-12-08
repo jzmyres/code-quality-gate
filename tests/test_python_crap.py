@@ -653,10 +653,10 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
         self.assertEqual(check["execution"], "error")
-        self.assertIn("cannot parse pkg/broken.py", result.stderr)
+        self.assertIn("cannot read pkg/broken.py", result.stderr)
         reason = check["reason"]
         assert isinstance(reason, str)
-        self.assertIn("cannot parse", reason)
+        self.assertIn("cannot read", reason)
 
     def test_duplicate_identity_fails(self) -> None:
         self.add_default_test()

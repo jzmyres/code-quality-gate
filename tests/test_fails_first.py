@@ -291,6 +291,12 @@ class FailsFirstTests(FixtureCase):
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["status"]), (TEST_ID, "hidden_behaviour_change"))
 
+    def test_refactor_reports_a_python_definition_read_error(self) -> None:
+        test = PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST
+        result = self.refactor_sources("broken.py", "value = 1\n", "def broken(:\n", TEST_FILE, test)
+        self.assertEqual(result["outcome"], "error", result)
+        self.assertIn("cannot read broken.py:", report_text(result, "diagnostics", "error"))
+
     def test_refactor_allows_new_python_functions_methods_and_classes(self) -> None:
         before = "class Result:\n    pass\n"
         after = ("class Result:\n    def value(self):\n        return 1\n\n"

@@ -123,7 +123,7 @@ def _run(context: AdapterContext) -> CheckResult:
     try:
         rows = _collect(context, selected, driver_for)
     except (GateError, OSError, SyntaxError, ValueError) as error:
-        return ratchet_error(context.check, start, context.prefix, GateError(str(error)))
+        return ratchet_error(context.check, start, context.prefix, error)
     occurrences = (
         static_findings.Occurrence.from_line(row.path, row.line, (row.name, row.rule), asdict(row))
         for row in rows

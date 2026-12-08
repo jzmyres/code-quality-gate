@@ -12,6 +12,7 @@ from .gate_result import LINE_FIELD
 from .json_input import field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
+from .python_syntax import read_python
 from .python_crap import TYPING_MODULES
 from .runner import COMPLETED, EXECUTION_ERROR, RunLimits, RunResult, mark_step, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -176,7 +177,7 @@ def _escape_diagnostics(root: Path, files: list[str], diagnostics: list[Diagnost
     rows: list[Diagnostic] = []
     for path in files:
         if path not in syntax_errors:
-            tree = ast.parse((root / path).read_bytes(), filename=path)
+            tree = read_python(path, root / path).tree
             rows.extend(_TypeEscapes(path, tree).rows)
     return rows
 
@@ -192,6 +193,6 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
             cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
         )
         diagnostics = _mypy_report(child, root)
-        return diagnostics + _escape_diagnostics(root, files, diagnostics)
     except (GateError, OSError, SyntaxError, ValueError) as error:
         raise LintToolError("mypy", files, str(error)) from error
+    return diagnostics + _escape_diagnostics(root, files, diagnostics)

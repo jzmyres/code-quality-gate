@@ -47,6 +47,8 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
+from .graph_evidence import SourceReadError
+from .python_syntax import read_python
 from .run_state import Failure, FailureKind
 from .suite_probe import describe_failure, split_selection
 
@@ -419,9 +421,9 @@ class _DiscoveryScope:
 
 def _package_hook(init: Path, shown: Path) -> str | None:
     try:
-        tree = ast.parse(init.read_bytes(), str(shown))
-    except SyntaxError as error:
-        return f"package {shown} does not parse, so it may define load_tests: {error}"
+        tree = read_python(str(shown), init).tree
+    except SourceReadError as error:
+        return f"package {shown} does not parse, so it may define load_tests: cannot read {error}"
     names = {getattr(node, attr, None) for node in ast.walk(tree) for attr in ("id", "name", "asname")}
     return f"package {shown} defines load_tests" if "load_tests" in names else None
 

@@ -24,6 +24,7 @@ from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, config_error, describe, string
+from .python_syntax import read_python
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
 
@@ -448,7 +449,7 @@ def _string_constants(tree: ast.Module) -> dict[str, str]:
 
 
 def _python_findings(root: Path, path: str) -> list[EnvironmentFinding]:
-    tree = ast.parse((root / path).read_bytes(), filename=path)
+    tree = read_python(path, root / path).tree
     reader = _PythonReader(tree, path)
     reader.visit(tree)
     return reader.findings
@@ -496,7 +497,8 @@ def measure(
             else:
                 errors.append(f"{path}: no env_surface driver")
         except (OSError, SyntaxError, ValueError) as error:
-            errors.append(f"cannot read {path}: {error}")
+            detail = str(error).removeprefix(f"{path}: ")
+            errors.append(f"cannot read {path}: {detail}")
     if elisp:
         rows, failures = _elisp_findings(root, elisp, budget)
         findings.extend(rows)

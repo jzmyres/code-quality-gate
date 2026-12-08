@@ -29,8 +29,9 @@ from .files import (
 )
 from .gate_result import (
     KIND_FIELD, NOT_APPLICABLE, SUBJECT_FIELD, CheckResult, FindingDocument, check_result,
-    measurement_payload, not_measured,
+    measurement_payload, not_measured, ratchet_error,
 )
+from .graph_evidence import SourceReadError
 from .languages import suite_drivers
 from .policy import (
     AdapterSpec,
@@ -768,6 +769,8 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
                     sources = paths - tests
                     groups = _with_definitions(context.root, base, groups, sources)
                 _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
+    except SourceReadError:
+        raise
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
         evidence.errors.append(str(error))
     return evidence
@@ -830,7 +833,10 @@ def _run(
         return check_result(context.check, start, NOT_APPLICABLE, reason=reason)
     suites, unsupported = _configured_suites(context.config, suite_drivers(context.language_drivers))
     sha = choice.base.commit
-    evidence = _measure(context, sha, suites)
+    try:
+        evidence = _measure(context, sha, suites)
+    except SourceReadError as error:
+        return ratchet_error(context.check, start, context.prefix, error)
     return _report(context, start, sha, evidence, unsupported)
 
 

@@ -16,7 +16,8 @@ from .adapter_core import (
     spec_budget,
 )
 from .files import source_languages
-from .gate_result import CheckResult, TimedCheck, tests_result
+from .gate_result import CheckResult, TimedCheck, ratchet_error, tests_result
+from .graph_evidence import SourceReadError
 from .lint import DiagnosticDriver, collect, finish_diagnostics
 from .policy import GateError, ParsedSpec, RawTable
 
@@ -39,6 +40,8 @@ def _run(context: AdapterContext) -> CheckResult:
     try:
         sources = source_languages(context.root, selected, context.config, context.classes)
         batch = collect(context.root, spec, sources, driver_for)
+    except SourceReadError as error:
+        return ratchet_error(context.check, start, context.prefix, error)
     except GateError as error:
         return tests_result(str(error), source=source)
     return finish_diagnostics(

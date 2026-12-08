@@ -236,7 +236,7 @@ def _python_suite_definitions(
 ) -> Iterator[tuple[str, str]]:
     for path in files:
         if path.endswith(".py"):
-            for name, scope in python_syntax.definition_names(root / path):
+            for name, scope in python_syntax.definition_names(root, path):
                 yield name, f"{path}:{scope}"
 
 

@@ -274,8 +274,15 @@ paths. For more than 10 files, the printed line lists the first 10 in path order
 ends the list with `and <n> more`. The runner is the sole
 reporter of missing language readers, and `measurement.missing_readers` is the only result
 field for these gaps. The field is absent when there are no reader gaps.
-File-level `measurement.not_measured` rows use `path` and `reason` for other
-measurement gaps, such as unreadable inputs.
+File-level `measurement.not_measured` rows use `path` and `reason` when a
+driver reports that it has no measurement for a file, such as Bash speculative
+generality.
+
+When a Python-reading check cannot read, decode, or parse a selected source file,
+it reports an `error` outcome and exits 1 with `cannot read <path>: <reason>` in
+`diagnostics.error`. `module-graph` and `module-depth` retain their recorded reader
+refusals and partial measurements. `secrets` withholds digest proof for content
+it cannot parse and continues scanning it.
 
 Each [check document](checks/) states its standard profile rule.
 
@@ -656,7 +663,7 @@ Moving an occurrence within its file leaves its identity intact.
 The `comments`, `swallowed_errors`, `compat_shims` and `env_surface` checks
 report violations in `findings` with or without a baseline. A finding groups
 matching occurrences by subject and reports their count, location ranges, and
-measurement details. Selected files the readers cannot read produce an `error`
+measurement details. For non-Python sources, a reader failure produces an `error`
 outcome with the reader's diagnostic.
 
 ## Progress events
@@ -1352,8 +1359,7 @@ one-based `line`, `definition` name, `kind`, and `subject` when present.
 The check's `findings` group occurrences by path and a fingerprint of the
 definition name, kind, and subject under the `speculative-generality` family.
 Finding locations point to definition lines, and each finding's `measurement`
-contains its first occurrence's row. A source read failure produces an
-`error` outcome with the reader's message in `diagnostics.error`.
+contains its first occurrence's row.
 
 The CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
 builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.

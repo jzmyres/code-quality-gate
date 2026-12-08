@@ -10,9 +10,10 @@ from pathlib import Path
 
 from .api_shape import ApiFinding, ApiSources, placeholder_docstring
 from .files import read_regular
+from .graph_evidence import SourceReadError
 from .module_graph import PythonImports
 from .policy import GateError
-from .python_syntax import is_private_name
+from .python_syntax import is_private_name, read_python
 
 type _Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 type _Target = tuple[str, tuple[str, ...]]
@@ -96,10 +97,16 @@ def _attribute_references(tree: ast.Module, imports: dict[str, tuple[str, ...]])
 
 
 def _module(sources: ApiSources, paths: PythonImports, path: str) -> _Module:
-    content = read_regular(sources.root, path)
+    try:
+        content = read_regular(sources.root, path)
+    except GateError as error:
+        reason = str(error).removeprefix(f"cannot scan {path}: ")
+        raise SourceReadError(f"{path}: {reason}", stage="preparation", python=True) from error
     if content is None:
-        raise GateError(f"{path}: expected a readable Python source file")
-    tree = ast.parse(content, filename=path)
+        raise SourceReadError(
+            f"{path}: expected a readable Python source file", stage="preparation", python=True,
+        )
+    tree = read_python(path, content).tree
     package = ".".join(paths.package(Path(path)))
     bindings = tuple(_imports(tree, package))
     imports = {name: target for name, target, _ in bindings}

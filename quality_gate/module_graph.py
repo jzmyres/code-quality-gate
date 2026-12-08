@@ -7,7 +7,6 @@ import os.path
 import symtable
 import sys
 import time
-import tokenize
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
@@ -90,6 +89,7 @@ from .policy import (
     optional_string_list,
     string_list,
 )
+from .python_syntax import read_python
 from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budget
 
 
@@ -993,15 +993,18 @@ def callee_parts(node: ast.expr) -> tuple[str, ...]:
 def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTable]:
     """Read a Python file and build both its syntax tree and lexical binding table."""
     try:
-        with tokenize.open(root / source) as stream:
-            text = stream.read()
-        tree = ast.parse(text, filename=source)
+        tree, text, _ = read_python(source, root / source)
         table = symtable.symtable(text, source, "exec")
-    except (OSError, SyntaxError, UnicodeError, LookupError, RecursionError) as error:
-        line = (error.lineno or 1) if isinstance(error, SyntaxError) else 1
-        stage = "preparation" if isinstance(error, OSError) else "reader"
+    except SourceReadError as error:
+        reason = str(error).removeprefix(f"{source}: ")
         raise SourceReadError(
-            f"{source}: expected readable, valid Python source, got {error}", line=line, stage=stage,
+            f"{source}: expected readable, valid Python source, got {reason}",
+            line=error.line, stage=error.stage,
+        ) from error
+    except (SyntaxError, RecursionError) as error:
+        line = (error.lineno or 1) if isinstance(error, SyntaxError) else 1
+        raise SourceReadError(
+            f"{source}: expected readable, valid Python source, got {error}", line=line,
         ) from error
     return tree, table
 

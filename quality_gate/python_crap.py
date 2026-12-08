@@ -37,7 +37,7 @@ from .gate_result import (
 )
 from .languages import CrapDriver, CrapSpec, PYTHON
 from .policy import CheckDef, GateError, UnsupportedError
-from .python_syntax import is_private_component
+from .python_syntax import is_private_component, read_python
 from .runner import Diagnostics, mark_step
 
 
@@ -801,9 +801,9 @@ def _lambda_subjects(
 
 
 def _collect_all_functions(
-    relative: str, source: str
+    relative: str, source: str | ast.Module
 ) -> list[_MeasuredFunction]:
-    tree = ast.parse(source, filename=relative)
+    tree = read_python(relative, source).tree if isinstance(source, str) else source
     overload_names, typing_modules = _typing_overload(tree)
     module_tables = _boolean_tables(tree.body, scoped=True)
     found: list[_MeasuredFunction] = []
@@ -965,17 +965,8 @@ def _parse_selected(
     failures: list[str] = []
     parsed: dict[str, tuple[str, list[_MeasuredFunction]]] = {}
     for relative in selected:
-        path = root / relative
-        try:
-            source = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as error:
-            raise GateError(f"cannot read {relative}: {error}") from error
-        try:
-            functions = _collect_all_functions(relative, source)
-        except SyntaxError as error:
-            raise GateError(
-                f"cannot parse {relative}: {error}"
-            ) from error
+        tree, source, _ = read_python(relative, root / relative)
+        functions = _collect_all_functions(relative, tree)
         parsed[relative] = (source, functions)
         failures.extend(_duplicate_failures(functions))
     return parsed, failures

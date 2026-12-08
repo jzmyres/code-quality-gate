@@ -35,6 +35,7 @@ from .gate_result import (
     check_result,
     measurement_payload,
 )
+from .graph_evidence import SourceReadError
 from .json_input import load_json as load_json
 from .policy import (
     RATCHET_BUDGET_SECONDS,
@@ -54,6 +55,7 @@ from .policy import (
     validate_exact_path,
     validate_module_path,
 )
+from .python_syntax import read_python
 from .runner import (
     COMPLETED,
     EXECUTION_ERROR,
@@ -285,12 +287,15 @@ class _Record:
     pointers: dict[str, list[tuple[str, ...]]]
     gzip: _GzipDigests | None = None
     python: bool = False
+    path: Path | None = None
 
 
-def _record(content: bytes, gzip: _GzipDigests | None = None, *, python: bool = False) -> _Record:
+def _record(
+    content: bytes, gzip: _GzipDigests | None = None, *, python: bool = False, path: Path | None = None,
+) -> _Record:
     starts = array("I", (0,))
     starts.extend(match.end() for match in re.finditer(b"\n", content))
-    return _Record(content, starts, {}, gzip, python)
+    return _Record(content, starts, {}, gzip, python, path)
 
 
 def _single_gzip_member(compressed: bytes, limit: int) -> bytes | None:
@@ -328,7 +333,7 @@ def _read_record(path: Path) -> _Record | None:
         content = stream.read(_MAX_RECORD_BYTES + 1)
     if len(content) > _MAX_RECORD_BYTES:
         return None
-    return _record(content, python=path.name.endswith(PYTHON_SUFFIX))
+    return _record(content, python=path.name.endswith(PYTHON_SUFFIX), path=path)
 
 
 def _tracked_record(declaration: _Provenance, tracked: set[str]) -> bool:
@@ -600,7 +605,7 @@ def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_Di
             yield span
 
 
-def _python_tree(content: bytes) -> ast.Module:
+def _python_tree(content: bytes, *, path: str = "<Python proof>") -> ast.Module:
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(content).readline)
         if encoding != "utf-8":
@@ -609,8 +614,8 @@ def _python_tree(content: bytes) -> ast.Module:
             raise _ProofRefusalError("Python source contains a bare carriage return")
         with warnings.catch_warnings():
             warnings.simplefilter(_SYNTAX_WARNING_ACTION, SyntaxWarning)
-            return ast.parse(content.decode("utf-8"))
-    except (SyntaxError, SyntaxWarning, ValueError, RecursionError):
+            return read_python(path, content).tree
+    except (SyntaxError, SyntaxWarning, SourceReadError):
         raise _ProofRefusalError(
             "Python source could not be parsed without syntax errors or warnings",
         ) from None
@@ -708,8 +713,9 @@ def _literal_assignments(
 
 
 def _named_dictionaries(record: _Record, names: set[str]) -> dict[str, dict[str, _DigestSpan]]:
+    path = str(record.path) if record.path is not None else "<Python proof>"
     try:
-        tree = _python_tree(record.content)
+        tree = _python_tree(record.content, path=path)
     except _ProofRefusalError:
         return {}
     return _literal_assignments(record, tree, names)

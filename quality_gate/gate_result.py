@@ -36,7 +36,7 @@ from .files import (
     ScopeReport,
     run_git,
 )
-from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
+from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, SourceReadError
 from .guidance import Guidance
 from .json_input import field as json_field
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
@@ -929,6 +929,10 @@ def finish_crap_ratchet(
     return result
 
 
+def _python_source_refused(error: Exception) -> bool:
+    return isinstance(error, SourceReadError) and error.python
+
+
 def ratchet_error(
     check: CheckDef,
     start: float,
@@ -936,7 +940,7 @@ def ratchet_error(
     error: Exception,
 ) -> CheckResult:
     """Publish a failed measurement with the underlying error as its reason."""
-    message = str(error)
+    message = f"cannot read {error}" if _python_source_refused(error) else str(error)
     print(f"{prefix}: {message}", file=sys.stderr)
     return ratchet_result(
         check,
@@ -953,7 +957,7 @@ def configuration_error(
 ) -> CheckResult:
     """The check could not measure because its configuration or input is unusable."""
     result = ratchet_error(check, start, prefix, error)
-    result.configuration_error = True
+    result.configuration_error = not _python_source_refused(error)
     return result
 
 

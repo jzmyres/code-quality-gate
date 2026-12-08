@@ -67,7 +67,7 @@ from support import (
     syntax_node,
 )
 
-from quality_gate import files, languages, policy, python_lang, shape
+from quality_gate import files, languages, policy, python_lang, python_syntax, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import SHEBANG_LIMIT, DiffBase
@@ -1674,8 +1674,10 @@ class InputTests(ShapeCase):
     def test_an_unparsable_changed_file_is_an_error_not_a_skip(self) -> None:
         self.base_commit()
         self.commit({"pkg/broken.py": "def broken(:\n"})
-        document, _check = self.errored()
-        self.assertIn("cannot parse pkg/broken.py", report_text(document, "error"))
+        result, _document, check = self.run_shape()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("cannot read pkg/broken.py", report_text(check, "diagnostics", "error"))
 
 
 class KeyTests(ShapeCase):
@@ -2289,7 +2291,7 @@ class HelperInputTests(ShapeCase):
         self.add_file(path, after)
         context = self.shape_context([path, path, other, other])
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with mock.patch.object(python_lang, "_parse_tree", wraps=python_lang._parse_tree) as parse:
+        with mock.patch.object(python_lang, "read_python", wraps=python_syntax.read_python) as parse:
             measured, = _shape_inputs(
                 context,
                 SHAPE_SPEC,
@@ -2299,7 +2301,9 @@ class HelperInputTests(ShapeCase):
             )
         self.assertCountEqual(
             parse.call_args_list, [
-                mock.call(path, before), mock.call(path, after), mock.call(other, other_source),
+                mock.call(path, before.encode()),
+                mock.call(path, self.repo / path),
+                mock.call(other, self.repo / other),
             ],
         )
         self.assertEqual(
@@ -2318,7 +2322,7 @@ class HelperInputTests(ShapeCase):
         self.base_commit({path: "def invalid(\n"})
         self.git("rm", "--", path)
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with self.assertRaisesRegex(policy.GateError, r"cannot parse pkg/broken\.py"):
+        with self.assertRaisesRegex(policy.GateError, r"^pkg/broken\.py:"):
             _shape_inputs(
                 self.shape_context([]),
                 SHAPE_SPEC,

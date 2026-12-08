@@ -2,8 +2,52 @@
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import NamedTuple
+
+from .graph_evidence import SourceReadError
+
+
+class _PythonSource(NamedTuple):
+    """Keep syntax and the decoded text used to produce it."""
+
+    tree: ast.Module
+    text: str
+    encoding: str
+
+
+def _source_text(path: str, source: bytes | Path | str) -> tuple[str, str]:
+    try:
+        if isinstance(source, str):
+            return source, "utf-8"
+        if isinstance(source, Path):
+            with source.open("rb") as binary:
+                source = binary.read()
+        buffer = io.BytesIO(source)
+        encoding, _ = tokenize.detect_encoding(buffer.readline)
+        buffer.seek(0)
+        with io.TextIOWrapper(buffer, encoding=encoding) as stream:
+            return stream.read(), encoding
+    except OSError as error:
+        raise SourceReadError(f"{path}: {error}", stage="preparation", python=True) from error
+    except (SyntaxError, ValueError, LookupError) as error:
+        raise SourceReadError(f"{path}: {error}", python=True) from error
+
+
+def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
+    """Parse Python from disk, revision bytes, or previously decoded text."""
+    text, encoding = _source_text(path, source)
+    try:
+        tree = ast.parse(text, filename=path)
+    except SyntaxError as error:
+        raise SourceReadError(f"{path}: {error}", line=error.lineno or 1, python=True) from error
+    except (ValueError, RecursionError, MemoryError) as error:
+        reason = str(error) or type(error).__name__
+        raise SourceReadError(f"{path}: {reason}", python=True) from error
+    return _PythonSource(tree, text, encoding)
 
 
 def is_private_name(name: str) -> bool:
@@ -54,10 +98,7 @@ def _scope_definitions(node: ast.AST, owner: str) -> Iterator[tuple[str, str]]:
             yield from _child_definitions(ast.iter_child_nodes(node), owner)
 
 
-def definition_names(path: Path) -> Iterator[tuple[str, str]]:
+def definition_names(root: Path, path: str) -> Iterator[tuple[str, str]]:
     """Read definitions and assignment targets in module and class scopes."""
-    try:
-        tree = ast.parse(path.read_bytes(), filename=str(path))
-    except SyntaxError as error:
-        raise ValueError(str(error)) from error
+    tree = read_python(path, root / path).tree
     yield from _scope_definitions(tree, "")

@@ -64,10 +64,13 @@ class ReaderRefusal(LocatedDiagnostic):
 class SourceReadError(GateError, ValueError):
     """A reader failure attributable to one source file."""
 
-    def __init__(self, message: str, *, line: int = 1, stage: str = "reader") -> None:
+    def __init__(
+        self, message: str, *, line: int = 1, stage: str = "reader", python: bool = False,
+    ) -> None:
         super().__init__(message)
         self.line = line
         self.stage = stage
+        self.python = python
 
     def refusal(self, source: str) -> ReaderRefusal:
         """Record this failure at the source location available to the reader."""

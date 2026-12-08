@@ -1234,7 +1234,10 @@ class ChangedScopeTests(VariantCase):
 class InputTests(VariantCase):
     def test_an_unparsable_python_file_is_a_check_error(self) -> None:
         self.add_file("pkg/broken.py", "def broken(:\n")
-        self.assert_check_error("cannot parse pkg/broken.py")
+        result, _document, check = self.run_variant()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("cannot read pkg/broken.py", report_text(check, "diagnostics", "error"))
 
 
 class SpecTests(VariantCase):

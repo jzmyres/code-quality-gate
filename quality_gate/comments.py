@@ -1,7 +1,6 @@
 """Find source comments outside the fixed table of tool-required lines."""
 from __future__ import annotations
 
-import ast
 import hashlib
 import io
 import re
@@ -26,6 +25,7 @@ from .files import TOML as TOML
 from .files import YAML as YAML
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
+from .python_syntax import read_python
 from .runner import remaining_budget
 
 
@@ -123,10 +123,8 @@ type CommentDriver[Source, Row] = Callable[[Source, list[str]], tuple[list[Row],
 
 
 def _python_findings(source: Path, path: str) -> list[Finding]:
-    with tokenize.open(source) as stream:
-        content = stream.read()
-        has_bom = stream.encoding == "utf-8-sig"
-    ast.parse(content, filename=path)
+    _, content, encoding = read_python(path, source)
+    has_bom = encoding == "utf-8-sig"
     tokens = tokenize.generate_tokens(io.StringIO(content).readline)
     return [
         Finding.from_text(path, token.start[0], token.string)
