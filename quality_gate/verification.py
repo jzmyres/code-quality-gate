@@ -174,12 +174,16 @@ def _suite_sources(context: AdapterContext) -> dict[str, frozenset[str] | None]:
     return sources
 
 
-def _missing_suite_evidence(test_check: CheckDef, sources: frozenset[str] | None) -> str | None:
-    """Identify the evidence missing from the unrun-test rule for this check."""
+def _missing_suite_evidence(
+    test_check: CheckDef, sources: frozenset[str] | None, files: list[str],
+) -> str | None:
+    """Identify the evidence missing from the unrun-test rule for this check, first match wins."""
     spec = test_check.spec
     if isinstance(spec, ElispTestsSpec) and not spec.test_classes:
         return "declared test classes"
-    return "test source" if sources is None else None
+    if sources is None:
+        return "test source"
+    return None if files else "suite file"
 
 
 def _source_gaps(context: AdapterContext) -> list[SourceGap]:
@@ -187,9 +191,10 @@ def _source_gaps(context: AdapterContext) -> list[SourceGap]:
     gaps: list[SourceGap] = []
     for identifier, sources in _suite_sources(context).items():
         test_check = context.config.checks[identifier]
-        if driver := _missing_suite_evidence(test_check, sources):
-            files = tuple(_suite_files(context, test_check)) if driver == "test source" else ()
-            gaps.append(SourceGap(identifier, suite_language(test_check), files, driver))
+        files = _suite_files(context, test_check)
+        if driver := _missing_suite_evidence(test_check, sources, files):
+            paths = tuple(files) if driver == "test source" else ()
+            gaps.append(SourceGap(identifier, suite_language(test_check), paths, driver))
     return gaps
 
 
@@ -329,7 +334,8 @@ def _verification_findings(
     mark_step("verification test sources")
     for identifier, sources in _suite_sources(context).items():
         test_check = context.config.checks[identifier]
-        if sources is not None and _missing_suite_evidence(test_check, sources) is None:
+        suite_files = _suite_files(context, test_check)
+        if sources is not None and _missing_suite_evidence(test_check, sources, suite_files) is None:
             findings.extend(_not_run_findings(context, test_check, sources))
     findings.sort(key=lambda item: item.subject)
     return findings

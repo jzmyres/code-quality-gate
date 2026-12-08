@@ -48,6 +48,12 @@ the verification prefix and adds a row to `measurement.missing_readers`. The
 row has the suite's `language`, `driver: "test source"` and the suite's test
 files.
 
+A passing test check whose recorded sources name no suite file (its declared test
+classes match no file in the runner's language) is not measured either: the runner
+prints `CHECK: not measured (no suite file)` with the verification prefix and adds a
+row with `driver: "suite file"` and no files. A missing input is not a value, so the
+not-run rule never reports such a suite as passing.
+
 For each file measured by a `crap` check that supplies `excluded_lines`,
 verification records `exclusions:FILE:no-cover`. It counts distinct lines
 across those checks, including files outside verification's file selection.

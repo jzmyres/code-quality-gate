@@ -982,6 +982,21 @@ enforcement = "enforced"
                         report_rows(check, "measurement", "missing_readers"),
                     )
 
+    def test_an_ert_test_class_matching_no_suite_file_is_not_measured(self) -> None:
+        self.add_file(
+            "tests/runner.el",
+            '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
+        )
+        self.add_file("tests/missed.el", "(require 'ert)\n(ert-deftest missed () (should t))\n")
+        result, check = self.verify_ert('test_classes = ["doc"]', suite="tests/runner.el")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertNotIn(":not-run:", json.dumps(check["findings"]))
+        self.assertIn("check: verification: legacy-tests: not measured (no suite file)", result.stderr)
+        self.assertIn(
+            {"language": "lisp", "driver": "suite file", "paths": []},
+            report_rows(check, "measurement", "missing_readers"),
+        )
+
     def test_an_unknown_ert_test_class_is_a_configuration_error(self) -> None:
         self.write_config(config('test_classes = ["suite", "misspelled"]'))
         result, document = self.run_json()

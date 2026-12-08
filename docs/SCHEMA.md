@@ -1212,7 +1212,10 @@ prints `<check>: not measured (no test source)` with the check prefix.
 For an ERT check without `test_classes`, the runner prints
 `<check>: not measured (no declared test classes)` and records `language: "lisp"`,
 `driver: "declared test classes"` and an empty `paths` list. An unknown
-`test_classes` name is a configuration error.
+`test_classes` name is a configuration error. A passing test check whose recorded
+sources name no suite file prints `<check>: not measured (no suite file)` and records
+`driver: "suite file"` with an empty `paths` list. The three gaps are decided in this
+order: declared test classes, test source, suite file.
 
 #### Module contract evidence
 

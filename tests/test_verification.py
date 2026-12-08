@@ -376,6 +376,20 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual((not_run[0]["value"], not_run[0]["bound"]), (1, None))
         self.assertIn("tests:tests:not-run:tests/check_missed.py: value 1 exceeds threshold 0", result.stderr)
 
+    def test_a_test_check_whose_classes_match_no_suite_file_is_not_measured(self) -> None:
+        self.write_config(verification_config().replace(
+            "[checks.tests.python]\n", '[checks.tests.python]\ntest_classes = ["doc"]\n',
+        ).replace(f'baseline = "{BASELINE}"\n', ""))
+        self.add_test()
+        result, _document, check = self.run_verification()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertNotIn(":not-run:", json.dumps(check["findings"]))
+        self.assertIn("check: verification: tests: not measured (no suite file)", result.stderr)
+        self.assertIn(
+            {"language": "python", "driver": "suite file", "paths": []},
+            report_rows(check, "measurement", "missing_readers"),
+        )
+
     def test_a_stale_executed_floor_entry_is_reported_like_any_unknown_subject(self) -> None:
         self.add_test()
         self.write_verification_baseline([
