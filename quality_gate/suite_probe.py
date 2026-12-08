@@ -176,6 +176,19 @@ class _PytestHookResult(Protocol):
         ...
 
 
+class _PytestPluginManager(Protocol):
+    def hasplugin(self, name: str) -> bool:
+        ...
+
+
+class _PytestEarlyConfig(Protocol):
+    pluginmanager: _PytestPluginManager
+
+
+def _registers_xdist(plugins: _PytestPluginManager) -> bool:
+    return plugins.hasplugin("xdist") or plugins.hasplugin("xdist.plugin")
+
+
 class _PytestProbe:
     def __init__(self, selection: dict[str, str] | None, *, historical: bool = False) -> None:
         self.selection = selection
@@ -216,12 +229,22 @@ class _PytestProbe:
     def pytest_sessionstart(self, session: _PytestSession) -> None:
         config = session.config
         options = vars(config.option)
-        if self.selection is not None and options.get("numprocesses"):
-            raise ValueError("pytest worker processes cannot share the fails-first selection")
         self.root = config.rootpath
         if self.selection is not None:
             config.args[:] = sorted(set(self.selection.values()))
             options["pyargs"] = False
+
+    def pytest_load_initial_conftests(
+        self, early_config: _PytestEarlyConfig, args: list[str],
+    ) -> Generator[None, _PytestHookResult, None]:
+        result = yield
+        plugins = early_config.pluginmanager
+        xdist = _registers_xdist(plugins)
+        if self.selection is not None and xdist:
+            args.extend(("-n", "0"))
+        if (excinfo := result.excinfo) is not None:
+            error = excinfo[1]
+            self.collection_failures["<suite startup>"] = [describe_failure(error.__cause__ or error)]
 
     def pytest_collectreport(self, report: _PytestCollectionReport) -> None:
         if report.failed:
@@ -266,20 +289,12 @@ def _pytest_probe(
     pytest = import_module("pytest")
     probe = _PytestProbe(selection, historical=historical)
     pytest.hookimpl(tryfirst=True)(_PytestProbe.pytest_collection)
-
-    def startup() -> Generator[None, _PytestHookResult, None]:
-        result = yield
-        if (excinfo := result.excinfo) is not None:
-            error = excinfo[1]
-            probe.collection_failures["<suite startup>"] = [describe_failure(error.__cause__ or error)]
-
-    class _StartupPlugin:
-        pytest_load_initial_conftests = staticmethod(pytest.hookimpl(hookwrapper=True)(startup))
+    pytest.hookimpl(hookwrapper=True)(_PytestProbe.pytest_load_initial_conftests)
 
     mode = "--collect-only" if selection is None else "--continue-on-collection-errors"
     with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
         status = pytest.main(
-            [*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe, _StartupPlugin()],
+            [*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe],
         )
     probe.check_completion(status, diagnostics.getvalue())
     return {

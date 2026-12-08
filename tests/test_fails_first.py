@@ -133,6 +133,12 @@ ERT_LAUNCHER = """\
 PRESERVING_KEY = 'preserving_subjects = ["refactor ("]\n'
 REFACTOR_SUBJECT = "refactor (move the answer)"
 FIX_SUBJECT = "fix (adjust the answer)"
+PYTEST_FILE = "tests/test_value.py"
+PYTEST_TEST_ID = f"{PYTEST_FILE}::test_value"
+PYTEST_NEW_ID = f"{PYTEST_FILE}::test_new"
+PYTEST_EQUAL = "import a\n\n\ndef test_value() -> None:\n    assert a.value() == 0\n"
+PYTEST_AT_LEAST = PYTEST_EQUAL.replace("== 0", ">= 0")
+PYTEST_NEW = "import a\n\n\ndef test_new() -> None:\n    assert a.value() == 1\n"
 
 
 class FailsFirstTests(FixtureCase):
@@ -1600,14 +1606,19 @@ literal""", str(value))
         @runtime_checkable
         class StartupPlugin(Protocol):
             @staticmethod
-            def pytest_load_initial_conftests() -> Generator[None, SimpleNamespace, None]: ...
+            def pytest_load_initial_conftests(
+                early_config: SimpleNamespace, args: list[str],
+            ) -> Generator[None, SimpleNamespace, None]: ...
 
         def pytest_main(argv: list[str], *, plugins: list[object]) -> int:
-            probe, startup = plugins
+            [probe] = plugins
+            startup = probe
             assert isinstance(probe, suite_probe._PytestProbe)
             assert isinstance(startup, StartupPlugin)
             self.assertIsInstance(hash(startup), int)
-            hook = startup.pytest_load_initial_conftests()
+            hook = startup.pytest_load_initial_conftests(
+                SimpleNamespace(pluginmanager=SimpleNamespace(hasplugin=lambda _: False)), [],
+            )
             next(hook)
             with self.assertRaises(StopIteration):
                 startup_error = ImportError("conftest import", name="helper")
@@ -1753,6 +1764,48 @@ literal""", str(value))
             startup_failure.collection_failures,
             {"<suite startup>": (Failure(FailureKind.MISSING_DEFINITION, "missing_startup_helper"),)},
         )
+
+    def judge_pytest_change(self, options: tuple[str, ...], *, candidate_tests: str) -> dict[str, object]:
+        """Judge value() moving from 0 to 1 under real pytest run with the given options."""
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        run = json.dumps([str(pytest_python), "-m", "pytest", *options, "--confcutdir=.", "tests"])
+        self.write_config(self.read_file("quality-gate.toml").replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+        ))
+        self.repo.joinpath(TEST_FILE).unlink()
+        self.add_file("a.py", "def value():\n    return 0\n")
+        self.add_file(PYTEST_FILE, PYTEST_EQUAL)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "def value():\n    return 1\n")
+        self.add_file(PYTEST_FILE, candidate_tests)
+        self.commit_all("behaviour change (move the value)")
+        return self.check()
+
+    def assert_pytest_weakening_refused(self, options: tuple[str, ...]) -> None:
+        result = self.judge_pytest_change(options, candidate_tests=PYTEST_AT_LEAST)
+        self.assert_strict_failure(result, PYTEST_TEST_ID)
+        self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
+
+    def test_pytest_native_n1_refuses_a_weakened_assertion_passing_on_base(self) -> None:
+        self.assert_pytest_weakening_refused(("-n", "1"))
+
+    def test_pytest_n0_refuses_a_weakened_assertion_passing_on_base(self) -> None:
+        self.assert_pytest_weakening_refused(("-n", "0"))
+
+    def test_pytest_without_xdist_refuses_a_weakened_assertion_passing_on_base(self) -> None:
+        self.assert_pytest_weakening_refused(("-p", "no:xdist"))
+
+    def test_pytest_xdist_plugin_n1_refuses_a_weakened_assertion_passing_on_base(self) -> None:
+        self.assert_pytest_weakening_refused(
+            ("--disable-plugin-autoload", "-p", "xdist.plugin", "-n", "1"),
+        )
+
+    def test_pytest_n1_proves_a_new_test_red_by_running_it(self) -> None:
+        result = self.judge_pytest_change(("-n", "1"), candidate_tests=PYTEST_NEW)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [PYTEST_NEW_ID])
+        self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
 
 
 if __name__ == "__main__":

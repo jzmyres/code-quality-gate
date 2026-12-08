@@ -52,6 +52,9 @@ and fixtures. Flag every class that supplies these files so each suite starts
 with all of its candidate test dependencies. Replay copies files in the listed
 classes and removes test-side files deleted by the candidate. Doctest replay
 also runs earlier examples in the same doctest to preserve shared state.
+When pytest-xdist is loaded, a replay runs its selected tests serially whatever the suite's
+worker setting (`-n`, `--dist` or `--tx`): the check appends `-n 0`, so the verdict is the same
+under `-n 0` and `-n N`.
 To keep each test file loadable on the base, reach definitions that are new in
 the change inside the tests that use them, so each test fails on the base by
 itself.
