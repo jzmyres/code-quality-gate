@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import GATE
+from support_python_tests import write_probe_suite
 from typing import Never
 
 __all__ = ()
@@ -1024,3 +1025,46 @@ class Releasing(unittest.TestCase):
                 self.assertEqual(result.returncode, 5, report)
                 self.assertIn("Ran 0 tests in", report)
                 self.assertTrue(report.rstrip().endswith("NO TESTS RAN"), report)
+
+
+class UnittestShardEntryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(sys, "path", list(sys.path)))
+        self.enterContext(mock.patch.dict(sys.modules))
+        self.enterContext(contextlib.chdir(self.root))
+        self.request = write_probe_suite(self.root)
+
+    def test_probe_main_writes_the_unittest_collection_report(self) -> None:
+        report = self.root / "report.json"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            shards._probe_main(["unittest", str(self.request), str(report), "discover", "-s", "tests"])
+        tests = json.loads(report.read_text(encoding="utf-8"))["tests"]
+        self.assertEqual(tests, {
+            "test_probe.PassingTest.test_other": "tests/test_probe.py",
+            "test_probe.PassingTest.test_passes": "tests/test_probe.py",
+        })
+
+    def test_run_unittest_selection_records_only_the_selected_test(self) -> None:
+        report = self.root / "shard.json"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = shards._run_unittest_selection(
+                report, ["discover", "-s", "tests"], only="test_probe.PassingTest.test_passes",
+            )
+        self.assertEqual(status, 0)
+        recorded = json.loads(report.read_text(encoding="utf-8"))["records"]
+        self.assertEqual([record[1] for record in recorded], ["test_probe.PassingTest.test_passes"])
+        self.assertEqual([record[2] for record in recorded], ["passed"])
+
+    def test_run_unittest_selection_runs_the_tests_of_the_selected_files(self) -> None:
+        report = self.root / "shard.json"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = shards._run_unittest_selection(
+                report, ["discover", "-s", "tests"], files=["tests/test_probe.py"],
+            )
+        self.assertEqual(status, 0)
+        recorded = json.loads(report.read_text(encoding="utf-8"))["records"]
+        self.assertEqual(sorted(record[1] for record in recorded), [
+            "test_probe.PassingTest.test_other",
+            "test_probe.PassingTest.test_passes",
+        ])

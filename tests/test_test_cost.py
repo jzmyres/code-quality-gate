@@ -9,6 +9,7 @@ import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
@@ -17,7 +18,7 @@ from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_pytest import PYTEST_RUN, create_pytest_venv
 from support_python_tests import tests_config
 
-from quality_gate import elisp_tests
+from quality_gate import coverage_tool, elisp_tests, pytest_cost, tools
 
 
 _SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"])
@@ -553,6 +554,28 @@ class TestCostTests(FixtureCase):
         self.assertEqual(finding["subject"], "tests:tests/test_sample.py::test_expensive")
         self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
         self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
+
+
+class PytestWorkerNodeTests(unittest.TestCase):
+    """The pytest-xdist node hook hands each worker the pinned coverage and the cost data directory."""
+
+    def test_worker_node_receives_the_pinned_coverage_and_data_directory(self) -> None:
+        """The node's workerinput names the pinned coverage module and the report's directory."""
+        _tool, installation = tools.installed_tool(coverage_tool.coverage_tool_name())
+        with (
+            mock.patch.object(sys, "path", [str(installation), *sys.path]),
+            mock.patch.dict(sys.modules),
+            TemporaryDirectory() as directory,
+        ):
+            report = Path(directory) / "cost.json"
+            config = SimpleNamespace(
+                invocation_params=SimpleNamespace(dir=Path(directory)),
+                getoption=lambda name: str(report) if name == "--qg-cost-report" else None,
+            )
+            node = SimpleNamespace(workerinput={})
+            pytest_cost._Recorder(config).pytest_configure_node(node)
+        self.assertEqual(Path(node.workerinput["qg_coverage"]).parent.parent, installation)
+        self.assertEqual(node.workerinput["qg_coverage_data"], str(Path(directory)))
 
 
 if __name__ == "__main__":

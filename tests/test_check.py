@@ -26,6 +26,8 @@ from support import (
     PYTHON_TEST_HEADER,
     FixtureCase,
     baseline_text,
+    fixture_check,
+    fixture_config,
     output,
     report_array,
     report_field,
@@ -42,11 +44,19 @@ from support_crap import crap_config
 
 from quality_gate import elisp_lint, python_lang, python_types
 from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
-from quality_gate.checks import _UnitDelivery
-from quality_gate.files import InventoryClasses
+from quality_gate.checks import (
+    _ConfiguredDispatch,
+    _measure_unit_in_worker,
+    _OutputCall,
+    _PolicySelection,
+    _prepare_dispatch,
+    _StreamName,
+    _UnitDelivery,
+)
+from quality_gate.files import DiffBaseOverride, InventoryClasses
 from quality_gate.gate_result import CheckResult
 from quality_gate.lint import LintSpec
-from quality_gate.policy import ParsedSpec
+from quality_gate.policy import CheckDef, ParsedSpec
 from quality_gate.type_check import TypesSpec
 from support_trust import TrustCase
 
@@ -1189,6 +1199,67 @@ class RunLimitTests(FixtureCase):
         self.assertEqual(code, 2, stderr)
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
         self.assertIs(signal.getsignal(signal.SIGALRM), handler)
+
+
+def _print_and_pass(context: AdapterContext) -> CheckResult:
+    print(f"{context.check.id} measured")
+    return stub_check_result(context.check, 60)
+
+
+PRINTING_STUB = dataclasses.replace(REQUIRES_STUB, run=_print_and_pass)
+
+
+class RecordedStreamTests(unittest.TestCase):
+    def test_text_and_bytes_calls_are_logged_in_order(self) -> None:
+        log: list[_OutputCall] = []
+        stream = checks._RecordedStream(log, "stderr")
+        stream.write("text")
+        stream.buffer.write(b"raw")
+        stream.buffer.flush()
+        stream.flush()
+        self.assertEqual(log, [
+            ("stderr", False, "text"),
+            ("stderr", True, b"raw"),
+            ("stderr", True, None),
+            ("stderr", False, None),
+        ])
+
+
+class MeasureUnitInWorkerTests(unittest.TestCase):
+    def dispatch_for(self, root: Path, check: CheckDef) -> _ConfiguredDispatch:
+        config = fixture_config(root, checks={check.id: check})
+        workspace = checks.CheckInventory(
+            root=root, config=config, files=["a.py"], classes={"a.py": "python"}, inventory_code=0,
+        )
+        inventory = stub_check_result(fixture_check(policy.INVENTORY), 3)
+        selection = _PolicySelection(selected_checks=[check], base_override=DiffBaseOverride())
+        return _prepare_dispatch(
+            root / "runs", workspace=workspace, selection=selection, results=[inventory],
+        )
+
+    def measure_unit(self, stdout_name: _StreamName, *, failing: bool = False) -> _UnitDelivery:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.dict(adapters.ADAPTERS, {"requires-stub": PRINTING_STUB}),
+        ):
+            root = Path(directory)
+            (root / "runs").mkdir()
+            check = fixture_check("unit", "requires-stub", _RequiresSpec(requires="static"))
+            dispatch = self.dispatch_for(root, check)
+            with contextlib.ExitStack() as stack:
+                if failing:
+                    measure = mock.patch.object(_ConfiguredDispatch, "measure", side_effect=RuntimeError)
+                    stack.enter_context(measure)
+                return _measure_unit_in_worker((check,), dispatch=dispatch, stdout_name=stdout_name)
+
+    def test_measure_returns_the_results_and_the_recorded_output(self) -> None:
+        delivery = self.measure_unit("stdout")
+        assert delivery.results is not None
+        self.assertEqual([result.id for result in delivery.results], ["unit"])
+        self.assertIn(("stdout", False, "unit measured"), delivery.output)
+
+    def test_a_measure_that_raises_delivers_nothing(self) -> None:
+        self.assertEqual(self.measure_unit("stderr", failing=True), _UnitDelivery(None, [], None))
 
 
 if __name__ == "__main__":

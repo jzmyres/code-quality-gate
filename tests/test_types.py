@@ -1,7 +1,9 @@
 """Exercise the types check with the shipped mypy pin."""
 from __future__ import annotations
 
+import ast
 import tomllib
+import unittest
 
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, output, report_rows, report_text, report_value
 
@@ -126,4 +128,23 @@ reason = "Mixed measurement fixture"
             {"language": "bash", "driver": "types", "paths": ["sample.sh"]},
             {"language": "lisp", "driver": "types", "paths": ["sample.el"]},
         ])
+
+
+class ClassHeaderEscapeTests(unittest.TestCase):
+    def test_escapes_in_class_bases_and_decorators_are_reported(self) -> None:
+        source = (
+            "from typing import cast\n"
+            "\n"
+            "class Holder(cast(type, object)):\n"
+            "    pass\n"
+            "\n"
+            "@cast(object, print)\n"
+            "class Decorated:\n"
+            "    pass\n"
+        )
+        escapes = python_types._TypeEscapes("fixture.py", ast.parse(source))
+        self.assertEqual(
+            [(row.path, row.line, row.rule) for row in escapes.rows],
+            [("fixture.py", 3, "cast"), ("fixture.py", 6, "cast")],
+        )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
+import multiprocessing
 import os
 import resource
 import selectors
@@ -15,10 +16,11 @@ import time
 import unittest
 from collections import deque
 from collections.abc import Callable
+from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import AbstractContextManager
-from typing import IO
+from typing import IO, NoReturn
 from unittest import mock
 
 from support import GATE
@@ -890,6 +892,44 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             signal.SIGKILL, signals_before_reap[after_sigterm:],
             "Expected the drain to request SIGKILL after SIGTERM before _reap",
         )
+
+
+class _WorkerExitError(Exception):
+    """Stands in for os._exit so the test process survives the worker's exit."""
+
+
+class WorkerEntryTests(unittest.TestCase):
+    def enter_worker(self, execute: Callable[[str], str]) -> tuple[list[int], Connection]:
+        receiver, sender = multiprocessing.get_context("fork").Pipe(duplex=False)
+        parent_copy = Connection(os.dup(receiver.fileno()), readable=True, writable=False)
+        self.addCleanup(parent_copy.close)
+        self.addCleanup(sender.close)
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
+        previous_handler = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous_handler)
+        exits: list[int] = []
+
+        def record_exit(status: int) -> NoReturn:
+            exits.append(status)
+            raise _WorkerExitError
+
+        with mock.patch.object(os, "_exit", side_effect=record_exit), self.assertRaises(_WorkerExitError):
+            runner._worker_entry("work", execute, sender, receiver, mask)
+        return exits, parent_copy
+
+    def test_entry_sends_the_delivery_and_exits_zero(self) -> None:
+        exits, delivered = self.enter_worker(lambda work: f"{work} delivered")
+        self.assertEqual(exits, [0])
+        self.assertEqual(delivered.recv(), "work delivered")
+
+    def test_entry_sends_nothing_and_exits_one_when_execute_raises(self) -> None:
+        def fail(work: str) -> str:
+            raise RuntimeError(f"{work} failed")
+
+        exits, delivered = self.enter_worker(fail)
+        self.assertEqual(exits, [1])
+        self.assertFalse(delivered.poll(0))
 
 
 if __name__ == "__main__":

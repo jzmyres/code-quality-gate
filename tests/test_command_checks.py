@@ -1,7 +1,9 @@
 """Tests for command checks, tool tokens and execution reporting."""
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import json
 import subprocess
 import sys
@@ -605,6 +607,16 @@ class RegexRunnerTests(unittest.TestCase):
             {"text": "nothing", "patterns": {"tests": r"Ran (\d+)"}}
         )
         self.assertEqual(result, {"tests": []})
+
+    def test_run_prints_the_evaluated_job(self) -> None:
+        with TemporaryDirectory() as directory:
+            job = Path(directory) / "job.json"
+            output_patterns._write_pattern_job(job, {"tests": r"Ran (\d+) tests"}, "Ran 3 tests")
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                status = regexrun._run(["regexrun.py", str(job)])
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(printed.getvalue()), {"tests": [["3"]]})
 
 
 if __name__ == "__main__":

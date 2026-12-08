@@ -2,10 +2,32 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from support import PYTHON_COMMON_RULE_LINES
 
 __all__ = ()
+
+PROBE_SUITE = """\
+import unittest
+
+
+class PassingTest(unittest.TestCase):
+    def test_passes(self):
+        self.assertTrue(True)
+
+    def test_other(self):
+        self.assertTrue(True)
+"""
+
+
+def write_probe_suite(root: Path) -> Path:
+    """Write PROBE_SUITE under ROOT/tests and return the request file that selects every test."""
+    (root / "tests").mkdir()
+    (root / "tests" / "test_probe.py").write_text(PROBE_SUITE, encoding="utf-8")
+    request = root / "request.json"
+    request.write_text("null", encoding="utf-8")
+    return request
 
 
 def tests_config(

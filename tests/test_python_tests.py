@@ -41,9 +41,10 @@ from support import (
     report_text,
     unreadable_cgroup,
 )
-from support_python_tests import tests_config
+from support_pytest import pinned_pytest_directories
+from support_python_tests import tests_config, write_probe_suite
 
-from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, test_results
+from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult, CoverageEvidence
 from quality_gate.payload import payload_digest
@@ -2011,6 +2012,40 @@ class TestSummaryTests(unittest.TestCase):
         )
         self.assertEqual((ran, skipped), (None, None))
         self.assertEqual(error, "skipped 2 tests but only 1 ran")
+
+
+class SuiteProbeEntryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(sys, "path", [*map(str, pinned_pytest_directories()), *sys.path]))
+        self.enterContext(mock.patch.dict(sys.modules))
+        self.enterContext(contextlib.chdir(self.root))
+        for number in (signal.SIGINT, signal.SIGTERM):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        self.request = write_probe_suite(self.root)
+
+    def test_probe_main_writes_the_pytest_collection_report(self) -> None:
+        report = self.root / "report.json"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            suite_probe._probe_main([suite_probe.PYTEST, str(self.request), str(report), "tests"])
+        tests = json.loads(report.read_text(encoding="utf-8"))["tests"]
+        self.assertEqual(tests, {
+            "tests/test_probe.py::PassingTest::test_other": "tests/test_probe.py",
+            "tests/test_probe.py::PassingTest::test_passes": "tests/test_probe.py",
+        })
+
+    def test_pytest_run_writes_the_cost_report_for_the_selected_test(self) -> None:
+        report = self.root / "cost.json"
+        selected = "tests/test_probe.py::PassingTest::test_passes"
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = suite_probe._pytest_run([str(report), "--capture=no", "tests", "--only", selected])
+        self.assertEqual(status, 0)
+        records = json.loads(report.read_text(encoding="utf-8"))
+        outcomes = {record["id"]: record["outcome"] for record in records}
+        self.assertEqual(outcomes, {
+            "tests/test_probe.py::PassingTest::test_other": "not run",
+            selected: "passed",
+        })
 
 
 if __name__ == "__main__":
