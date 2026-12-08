@@ -79,6 +79,23 @@ enforcement = "advisory"
         self.assertEqual(check["enforcement"], "advisory")
         return check
 
+    def test_reader_refusal_preserves_measurement_for_other_modules(self) -> None:
+        check = self._measure({
+            "a/defs.py": "def shared():\n    pass\n",
+            "b/user.py": "from a.defs import shared\nshared()\n",
+            "b/bad.py": "def broken(:",
+        }, diagnostics=("module b not measured: b/bad.py:1:",))
+        self.assertEqual(report_rows(check, "measurement", "modules"), [
+            {
+                "module": "a", "interface": 1, "definitions": 1, "values": 0, "lines": 2, "files": 1,
+                "depth": 2, "parts": 1,
+            },
+            {
+                "module": "b", "interface": None, "definitions": None, "lines": None, "files": None,
+                "depth": None, "parts": None, "values": None,
+            },
+        ])
+
     def test_interface_counts_definitions_used_from_other_modules(self) -> None:
         source = "def shared():\n    pass\n\ndef tested():\n    pass\n\ndef internal():\n    internal()\n"
         files = {

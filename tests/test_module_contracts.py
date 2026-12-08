@@ -1290,7 +1290,7 @@ reason = "Lisp source"
                     result.stderr.splitlines(),
                 )
 
-    def test_elisp_reader_finding_survives_python_extraction_failure(self) -> None:
+    def test_elisp_and_python_reader_refusals_both_become_findings(self) -> None:
         self.configure_elisp("(provide 'use)\n(")
         self.add_file("app/main.py", "import (\n")
         result, _, check = self.contract(1)
@@ -1304,13 +1304,16 @@ reason = "Lisp source"
         self.assertEqual(report_rows(check, "findings"), [
             {"rule": "module-extraction", "file": "app/use.el", "line": 2, "kind": "reader-error",
              "stage": "reader", "message": reader_message},
-            {"rule": "module-extraction", "stage": "module graph dependencies", "message": python_message},
+            {"rule": "module-extraction", "file": "app/main.py", "line": 1, "kind": "reader-error",
+             "stage": "reader", "message": python_message},
         ])
         self.assertIn(
             f"module-graph: module-extraction: app/use.el:2: {reader_message}",
             result.stderr.splitlines(),
         )
-        self.assertIn(f"module-graph: module-extraction: {python_message}", result.stderr.splitlines())
+        self.assertIn(
+            f"module-graph: module-extraction: app/main.py:1: {python_message}", result.stderr.splitlines(),
+        )
 
     def test_elisp_outside_record_is_nonblocking(self) -> None:
         self.configure_elisp("(require (intern \"fixture\"))\n")
@@ -1520,7 +1523,7 @@ reason = "Lisp source"
         self.write_config(self.read_file("quality-gate.toml") + GRAPH_CHECKS)
         self.add_scan_check()
         self.commit_all()
-        self.add_file("library/api.py", "import (\n")
+        self.add_file("library/api/__init__.py", "")
         with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
             result, document, contract = self.contract(
                 1, "--base", "HEAD", "--only", "module-graph", "graph", "tree", "scan",

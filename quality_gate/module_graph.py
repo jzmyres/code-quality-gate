@@ -65,6 +65,7 @@ from .graph_evidence import (
     EdgeRow,
     FunctionEvidence,
     LocatedDiagnostic,
+    SourceReadError,
     UnresolvedDiagnostic,
 )
 from .graph_evidence import (
@@ -996,8 +997,12 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
             text = stream.read()
         tree = ast.parse(text, filename=source)
         table = symtable.symtable(text, source, "exec")
-    except (OSError, SyntaxError, UnicodeError) as error:
-        raise ValueError(f"{source}: expected readable, valid Python source, got {error}") from error
+    except (OSError, SyntaxError, UnicodeError, LookupError, RecursionError) as error:
+        line = (error.lineno or 1) if isinstance(error, SyntaxError) else 1
+        stage = "preparation" if isinstance(error, OSError) else "reader"
+        raise SourceReadError(
+            f"{source}: expected readable, valid Python source, got {error}", line=line, stage=stage,
+        ) from error
     return tree, table
 
 

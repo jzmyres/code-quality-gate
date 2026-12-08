@@ -16,7 +16,7 @@ from . import comments, compat_shims, crap, speculative_generality
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
-from .graph_evidence import FunctionEvidence, FunctionSite
+from .graph_evidence import FunctionEvidence, FunctionSite, ReaderDiagnostic, SourceReadError
 from .json_input import JsonObject
 from .languages import (
     BASH, KIND_FUNCTION, KIND_TABLE, CallSite, EnvironmentFinding, FileIndex, FunctionShape,
@@ -275,8 +275,17 @@ _SHELL_INTERPRETERS = {b"bash", b"sh"}
 _ShellWord = tuple[list[JsonObject], bytes]
 
 
+def _read_shell_file(root: Path, source: str, parse_shell: ShellParser) -> tuple[_ShellFields, JsonObject]:
+    try:
+        content = (root / source).read_bytes()
+    except OSError as error:
+        raise SourceReadError(f"cannot read {source}: {error}", stage="preparation") from error
+    return _ShellFields(source, content), parse_shell(content, source)
+
+
 def read_shell(
     root: Path, sources: Sequence[str], parse_shell: ShellParser | None,
+    *, refusals: list[ReaderDiagnostic] | None = None,
 ) -> dict[str, tuple[_ShellFields, JsonObject]]:
     """Parse the selected shell sources and retain byte positions for later dependency diagnostics."""
     scripts = {}
@@ -284,10 +293,11 @@ def read_shell(
         if parse_shell is None:
             raise ValueError(f"{source}: shell parser is required")
         try:
-            content = (root / source).read_bytes()
-        except OSError as error:
-            raise ValueError(f"cannot read {source}: {error}") from error
-        scripts[source] = _ShellFields(source, content), parse_shell(content, source)
+            scripts[source] = _read_shell_file(root, source, parse_shell)
+        except SourceReadError as error:
+            if refusals is None:
+                raise
+            refusals.append(error.refusal(source))
     return scripts
 
 
@@ -808,7 +818,9 @@ def _shell_graph_call(
 
 def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
     """Resolve shell file dependencies or return the evidence that prevented a static target."""
-    scripts = read_shell(graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER)
+    scripts = read_shell(
+        graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER, refusals=graph.evidence.reader_refusals,
+    )
     functions = graph.evidence.functions.setdefault(BASH, FunctionEvidence())
     for source, line, call in shell_dependencies(scripts, functions=functions):
         path = call.path

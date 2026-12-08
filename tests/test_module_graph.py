@@ -408,6 +408,30 @@ class ModuleGraphTests(_GraphFixture):
             ],
         )
 
+    def test_a_python_file_with_a_syntax_error_is_a_reader_refusal(self) -> None:
+        bad, good, other = "pkg/bad.py", "pkg/good.py", "pkg/other.py"
+        self.add_file(bad, "from pkg import other\ndef broken(:")
+        self.add_file(good, "from pkg import other\n")
+        self.add_file(other, "")
+        report = self.dependency_report([bad, good, other])
+        self.assertEqual(report["edges"], [edge(good, other, 1)])
+        refusal, = report_rows(report, "reader_refusals")
+        self.assertEqual((refusal["file"], refusal["line"]), (bad, 2))
+        self.assertIn("invalid syntax", report_text(refusal, "message"))
+
+    def test_missing_python_and_bash_graph_inputs_are_reader_refusals(self) -> None:
+        report = module_graph._dependencies(
+            self.repo, {"missing.py": "python", "missing.sh": "bash"},
+            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+        ).report()
+        self.assertEqual(report["edges"], [])
+        refusals = report_rows(report, "reader_refusals")
+        self.assertEqual([(row["file"], row["line"], row["stage"]) for row in refusals], [
+            ("missing.sh", 1, "preparation"), ("missing.py", 1, "preparation"),
+        ])
+        for row in refusals:
+            self.assertIn("No such file", report_text(row, "message"))
+
     def test_graph_resolves_importlib_aliases_in_their_lexical_scope(self) -> None:
         source, target = "pkg/caller.py", "pkg/target.py"
         self.add_file(source, "import importlib as library\n"
@@ -1080,11 +1104,10 @@ reason = "package measured by the graph"
     def test_module_graph_syntax_error(self) -> None:
         self.configure_graph()
         self.add_file("broken.py", "def :\n")
-        check = self.graph(1)
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("broken.py", report_text(check, "reason"))
-        self.assertIn("invalid syntax", report_text(check, "reason"))
-        self.assertNotIn("measurement", check)
+        check = self.graph(0)
+        refusal, = report_rows(check, "measurement", "reader_refusals")
+        self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.py", 1, "reader"))
+        self.assertIn("invalid syntax", report_text(refusal, "message"))
 
     def test_module_graph_shell_literal_paths(self) -> None:
         self.configure_graph(shell=True)
@@ -1402,10 +1425,31 @@ reason = "Shell option lookalike measured by the graph"
         self.configure_graph(shell=True)
         self.add_file("broken.sh", "if then\n")
         failure = runner.RunResult((), "completed", 1, stderr=b"1:1: if must be followed by a statement")
-        check = self.shell_graph(1, {"broken.sh": failure})
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("broken.sh: shfmt parse failed", report_text(check, "reason"))
-        self.assertNotIn("measurement", check)
+        check = self.shell_graph(0, {"broken.sh": failure})
+        refusal, = report_rows(check, "measurement", "reader_refusals")
+        self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.sh", 1, "reader"))
+        self.assertIn("if must be followed by a statement", report_text(refusal, "message"))
+
+    def test_a_truncated_bash_file_is_a_reader_refusal(self) -> None:
+        bad, good, other = "bad.sh", "good.sh", "other.sh"
+        script = "source ./other.sh\n"
+        self.add_file(bad, script + "if true; then")
+        self.add_file(good, script)
+        self.add_file(other, "")
+        trees = {
+            bad: runner.RunResult((), "completed", 1, stderr=b"bad.sh:2:10: missing statement list"),
+            good: shell_tree(shell_call(1, "source", "./other.sh", script=script)),
+            other: shell_tree(),
+        }
+        with self.mock_shell_parser(trees):
+            report = module_graph._dependencies(
+                self.repo, dict.fromkeys(trees, "bash"),
+                execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+            ).report()
+        self.assertEqual(report["edges"], [edge(good, other, 1, "source")])
+        refusal, = report_rows(report, "reader_refusals")
+        self.assertEqual((refusal["file"], refusal["line"]), (bad, 2))
+        self.assertIn("shfmt parse failed", report_text(refusal, "message"))
 
     def test_module_graph_shell_rejects_plus_options(self) -> None:
         self.configure_graph("""
@@ -3288,21 +3332,25 @@ reason = "Extensionless executable link"
         self.assert_edge_rows(report_rows(report, "edges"), occurrences)
         self.assert_rollups(report_rows(report, "directory_rollups"), sorted(languages), occurrences)
 
-    def test_module_graph_runner_preserves_refusal_on_later_failure(self) -> None:
+    def test_module_graph_runner_reports_refusals_from_multiple_readers(self) -> None:
         self.configure_graph(elisp=True)
         self.commit_all()
         self.add_file("broken.el", "(provide 'broken)\n(")
         self.add_file("broken.py", "import (\n")
         result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "module-graph")
-        self.assertEqual(check["outcome"], "error")
+        self.assertEqual(check["outcome"], "pass")
         self.assertEqual(check["metric_version"], "module-graph/4")
-        self.assertIn("broken.py: expected readable, valid Python source", report_text(check, "reason"))
-        refusal, = report_rows(check, "measurement", "reader_refusals")
-        self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.el", 2, "reader"))
+        refusals = report_rows(check, "measurement", "reader_refusals")
+        self.assertEqual([(row["file"], row["line"], row["stage"]) for row in refusals], [
+            ("broken.el", 2, "reader"), ("broken.py", 1, "reader"),
+        ])
         self.assertEqual(report_value(check, "measurement", "providers"), [])
-        self.assertIn(f"check: module-graph: broken.el:2: {refusal['message']}", result.stderr)
+        for row in refusals:
+            self.assertIn(
+                f"check: module-graph: {row['file']}:{row['line']}: {row['message']}", result.stderr,
+            )
 
     def test_module_graph_reports_acyclic_private_package_dependencies(self) -> None:
         self.configure_graph(elisp=True)

@@ -370,7 +370,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
              "the policy orders the module graph check graph after tests"),
             ("runner cannot select", repolicy(unselectable, ("tests/run_suite.py", UNSELECTABLE_SCRIPT)),
              "the suite command cannot select files: "),
-            ("failed extraction", lambda: self.add_file("pkg/broken.py", "def broken(:\n"),
+            ("failed extraction", lambda: self.add_file("pkg/a/__init__.py", ""),
              "the module graph check graph did not extract the graph: "),
             ("unresolved import", lambda: self.add_file("pkg/d.py", UNRESOLVED),
              "the module graph check graph has unresolved imports or reader refusals"),

@@ -39,7 +39,7 @@ from .adapter_core import AdapterContext
 from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import PYTHON_SUFFIX, read_utf8
-from .graph_evidence import ImportBinding, ReaderDiagnostic, UnresolvedDiagnostic
+from .graph_evidence import ImportBinding, ReaderDiagnostic, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, load_json
 from .languages import (
     KIND_FUNCTION,
@@ -1313,7 +1313,11 @@ def _python_edges(
     paths = {str(imports.root / module): module for module in python_modules}
     reexports = _PythonReexports(discovery, paths)
     for source in sorted(python_modules):
-        facts = extract_python(imports.root, source, discovery=discovery, providers=paths)
+        try:
+            facts = extract_python(imports.root, source, discovery=discovery, providers=paths)
+        except SourceReadError as error:
+            refusals.append(error.refusal(source))
+            continue
         for node in facts.imports:
             yield from reexports.edges(source, node, inputs.bindings)
         yield from _dynamic_import_edges(discovery, source, facts.dynamic_imports, paths, refusals)

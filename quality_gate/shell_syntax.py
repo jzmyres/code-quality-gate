@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from .graph_evidence import SourceReadError
 from .json_input import JsonObject, mapping
 from .policy import GateError
 from .runner import (
+    COMPLETED,
     ExecutionOutcome,
     RunLimits,
     RunResult,
@@ -26,6 +29,8 @@ type ShellRunner = Callable[[list[str], bytes, int], RunResult]
 
 TRACE_LOG = "shell-xtrace.log"
 TRACE_STARTUP = "shell_trace.sh"
+_PARSE_FAILED = "shfmt parse failed"
+_SOURCE_POSITION = re.compile(r"([1-9][0-9]*):[0-9]+:")
 
 
 def _check_fields(node: JsonObject, fields: dict[str, type], filename: str) -> JsonObject:
@@ -58,6 +63,15 @@ def _require_time(filename: str, remaining: float) -> None:
         raise ValueError(f"{filename}: shfmt deadline exceeded")
 
 
+def _parse_failure(result: RunResult, filename: str, failure: str) -> ValueError:
+    detail = result.stderr_text.strip() or f"{result.execution}, exit {result.returncode}"
+    message = f"{filename}: {failure}: {detail}"
+    if (result.execution, result.returncode, failure) == (COMPLETED, 1, _PARSE_FAILED):
+        if position := _SOURCE_POSITION.match(detail.removeprefix(f"{filename}:")):
+            return SourceReadError(message, line=int(position[1]))
+    return ValueError(message)
+
+
 def _output(
     result: RunResult, filename: str, execution_outcome: Callable[[str], ExecutionOutcome], failure: str,
 ) -> bytes:
@@ -67,8 +81,7 @@ def _output(
     if outcome.error:
         raise ValueError(f"{filename}: cannot run shfmt: {result.error}")
     if not outcome.completed or result.returncode != 0:
-        detail = result.stderr_text.strip() or f"{result.execution}, exit {result.returncode}"
-        raise ValueError(f"{filename}: {failure}: {detail}")
+        raise _parse_failure(result, filename, failure)
     return result.stdout
 
 
@@ -93,7 +106,7 @@ def _parse(
 
     remaining_budget = parser.remaining_budget
     budget = 30
-    def invoke(input_bytes: bytes, *flags: str, failure: str = "shfmt parse failed") -> bytes:
+    def invoke(input_bytes: bytes, *flags: str, failure: str = _PARSE_FAILED) -> bytes:
         _require_time(filename, remaining_budget(budget))
         result = parser.run(
             [str(binary), *flags, "-ln=bash", "--filename", filename],
@@ -136,7 +149,7 @@ def parse_shell(
                 verify_reproduction=verify_reproduction,
             ),
         )
-    except RunTimeoutError:
+    except (RunTimeoutError, SourceReadError):
         raise
     except (GateError, OSError) as error:
         raise ValueError(f"{filename}: cannot run shfmt: {error}") from error
