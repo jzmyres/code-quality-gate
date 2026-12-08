@@ -497,15 +497,15 @@ def _main(raw: list[str], args: _Options) -> int:
         return _report_cli_error(error, root, args, raw, invocation)
 
 
-def _configure_process(args: _Options, *, limit_memory: bool) -> None:
+def _configure_process(args: _Options, *, set_pool: bool) -> None:
     if args.command == _CHECK_COMMAND:
         runner.set_cpu_unit(args.cpu_unit)
-    if limit_memory:
-        print(runner.apply_memory_limit(), file=sys.stderr)
+    if set_pool:
+        print(runner.set_check_pool(), file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run a gate command, applying the process-wide memory limit at CLI startup."""
+    """Run a gate command, sizing the check pool at CLI startup."""
     raw = list(sys.argv[1:] if argv is None else argv)
     args = _Options()
     try:
@@ -513,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
         args, error = _read_options(raw)
         if error is not None:
             raise error
-        _configure_process(args, limit_memory=argv is None)
+        _configure_process(args, set_pool=argv is None)
         if args.command == _OUTLINE_COMMAND:
             return command_outline(args.snapshot, args.section, args.module, args.file, args.depth)
     except UsageError as error:

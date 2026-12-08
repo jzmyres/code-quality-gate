@@ -15,19 +15,10 @@ has no `trust` key.
 
 Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
 
-## Process memory budget
+## Worker count
 
-Each `qg.py` command measures the budget once, before any subprocess starts. It takes the
-minimum of `MemAvailable` from `/proc/meminfo` and the readable cgroup v2 headroom values along
-its membership path through the cgroup root. Headroom is `memory.max` minus `memory.current`,
-with a floor of zero. The gate skips levels with an unlimited `memory.max` or unreadable memory
-files. An unreadable `/proc/meminfo` or a missing `MemAvailable` line stops the command with a
-diagnostic naming the file and expected field.
-
-The gate divides the budget in bytes by `runner.default_workers()` and rounds down. It lowers the
-process's soft and hard `RLIMIT_DATA` to that share or its smaller inherited limit. Every
-descendant inherits the cap on private writable memory. In a Python `tests` check or a `command` check's
-`run` list, the standalone argument `{workers}` expands to that worker count; embedding `{workers}`
+The gate counts workers with `runner.default_workers()`. In a Python `tests` check or a `command`
+check's `run` list, the standalone argument `{workers}` expands to that count; embedding `{workers}`
 inside a longer argument is a usage error. The `check --cpu-unit` flag selects how the gate sizes
 the worker count. With `logical` (the default), it counts logical CPUs in the process's affinity
 mask. With `physical`, it counts the distinct CPU sibling groups represented in the mask.
@@ -35,8 +26,7 @@ Both units cap the count at the effective cgroup CPU quota. Physical mode report
 unreadable or inconsistent sibling masks.
 
 The startup log on stderr contains one line,
-`memory: <N> MiB per process (<A> MiB available / <W> <unit> workers)`. When the inherited limit is
-smaller, the line reads `memory: kept inherited limit of <N> MiB per process (<W> <unit> workers)`.
+`workers: <W> <unit> workers; checks run up to <P> at once`.
 
 ## Policy: `quality-gate.toml`
 

@@ -6,7 +6,6 @@ import importlib
 import io
 import multiprocessing
 import os
-import resource
 import selectors
 import signal
 import subprocess
@@ -35,32 +34,20 @@ runner = importlib.import_module("quality_gate.runner")
 
 
 class CheckPoolTests(unittest.TestCase):
-    def test_memory_limit_sets_and_reports_the_check_pool(self) -> None:
+    def test_set_check_pool_sets_and_reports_the_pool(self) -> None:
         self.assertEqual(runner.CHECK_POOL, 1)
-        unlimited = resource.RLIM_INFINITY
-        for workers, inherited, expected_pool, expected_line in (
-            (7, unlimited, 3, "memory: 73 MiB per process (512 MiB available / 7 logical workers)"
-                              "; checks run up to 3 at once"),
-            (1, unlimited, 1, "memory: 512 MiB per process (512 MiB available / 1 logical workers)"
-                              "; checks run up to 1 at once"),
-            (7, 2**30, 1, "memory: 73 MiB per process (512 MiB available / 7 logical workers)"
-                          "; checks run one at a time (inherited data limit)"),
-            (7, 2**20, 1, "memory: kept inherited limit of 1 MiB per process (7 logical workers)"
-                          "; checks run one at a time (inherited data limit)"),
-        ):
+        for workers, expected_pool in ((7, 3), (2, 1), (1, 1)):
             with (
-                self.subTest(workers=workers, inherited=inherited),
+                self.subTest(workers=workers),
                 mock.patch.object(runner, "CHECK_POOL", 1),
                 mock.patch.object(runner, "default_workers", return_value=workers),
-                mock.patch.object(runner, "_mem_available", return_value=2**30),
-                mock.patch.object(runner, "_cgroup_ancestors", return_value=(Path("/cgroup"),)),
-                mock.patch.object(runner, "_memory_headroom", return_value=2**29),
-                mock.patch.object(resource, "getrlimit", return_value=(inherited, inherited)),
-                mock.patch.object(resource, "setrlimit"),
             ):
-                line = runner.apply_memory_limit()
+                line = runner.set_check_pool()
                 self.assertEqual(runner.CHECK_POOL, expected_pool)
-                self.assertEqual(line, expected_line)
+                self.assertEqual(
+                    line,
+                    f"workers: {workers} logical workers; checks run up to {expected_pool} at once",
+                )
 
     def test_workers_in_flight_never_exceed_the_pool(self) -> None:
         pool = 2

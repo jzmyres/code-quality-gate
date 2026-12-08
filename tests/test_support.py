@@ -58,7 +58,7 @@ class InProcessRunQGTests(FixtureCase):
     def test_in_process_and_process_runs_agree(self) -> None:
         """Compare in-process execution with a plain process.
 
-        Normalize check timings and the subprocess's startup memory line.
+        Normalize check timings and the subprocess's startup workers line.
         When the gate measures itself, covrun.py lies
         inside the measured source. Using the coverage wrapper for this
         comparison would add an already-imported warning on stderr.
@@ -73,7 +73,7 @@ class InProcessRunQGTests(FixtureCase):
             return (
                 result.returncode,
                 elapsed.sub(", Ns)", result.stdout),
-                elapsed.sub(", Ns)", re.sub(r"(?m)^memory: .*\n", "", result.stderr)),
+                elapsed.sub(", Ns)", re.sub(r"(?m)^workers: .*\n", "", result.stderr)),
             )
 
         for name, text, status in (("passing", BASE_CONFIG, 0), ("failing", failing, 1)):
@@ -83,7 +83,7 @@ class InProcessRunQGTests(FixtureCase):
                 with mock.patch.object(self, "python_prefix", return_value=[sys.executable, "-I"]):
                     process = self.run_qg_process("check")
                 self.assertEqual(in_process.returncode, status, output(in_process))
-                self.assertTrue(process.stderr.startswith("memory: "), output(process))
+                self.assertTrue(process.stderr.startswith("workers: "), output(process))
                 self.assertEqual(comparable(in_process), comparable(process))
 
 

@@ -22,7 +22,6 @@ import json
 import multiprocessing
 import os
 import re
-import resource
 import selectors
 import shutil
 import signal
@@ -47,13 +46,11 @@ from .policy import UsageError
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 CPU_TOPOLOGY_ROOT = Path("/sys/devices/system/cpu")
-MEMINFO = Path("/proc/meminfo")
 LOGICAL_CPU_UNIT = "logical"
 PHYSICAL_CPU_UNIT = "physical"
 CPU_UNITS = (LOGICAL_CPU_UNIT, PHYSICAL_CPU_UNIT)
 _cpu_unit: str | None = None
 _SIBLING_MASK = re.compile(rb"[0-9a-fA-F]{1,8}(?:,[0-9a-fA-F]{8})*\n?")
-_MIB = 1024 * 1024
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
@@ -388,62 +385,12 @@ def default_workers() -> int:
     return max(1, min(affinity, quota if quota is not None else affinity))
 
 
-def _mem_available(path: Path) -> int:
-    expected = f"{path}: expected a MemAvailable line with a value in kB"
-    try:
-        content = path.read_bytes()
-    except OSError as error:
-        raise UsageError(f"{expected}, read failed: {error}") from error
-    for line in content.splitlines():
-        match line.split():
-            case [b"MemAvailable:", amount, b"kB"] if amount.isdigit():
-                return int(amount) * 1024
-    raise UsageError(expected)
-
-
-def _memory_headroom(directory: Path) -> int | None:
-    try:
-        ceiling = (directory / "memory.max").read_bytes().strip()
-        if ceiling == b"max":
-            return None
-        current = (directory / "memory.current").read_bytes()
-        return max(0, int(ceiling) - int(current))
-    except (OSError, ValueError):
-        return None
-
-
-def _available_memory() -> int:
-    budget = _mem_available(MEMINFO)
-    for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP):
-        headroom = _memory_headroom(ancestor)
-        if headroom is not None:
-            budget = min(budget, headroom)
-    return budget
-
-
-def apply_memory_limit() -> str:
-    """Lower both data limits for this process and its descendants and return the log line."""
+def set_check_pool() -> str:
+    """Size the check pool from the worker count and return the startup log line."""
     global CHECK_POOL
-    budget = _available_memory()
     workers = default_workers()
-    share = budget // workers
-    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-    limit = share if soft == resource.RLIM_INFINITY else min(soft, share)
-    if (soft, hard) != (limit, limit):
-        resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
-    inherited = (soft, hard) != (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
-    CHECK_POOL = 1 if inherited else max(1, workers // 2)
-    dispatch = (
-        "checks run one at a time (inherited data limit)" if inherited
-        else f"checks run up to {CHECK_POOL} at once"
-    )
-    worker_count = f"{workers} {_selected_cpu_unit()} workers"
-    if limit < share:
-        return f"memory: kept inherited limit of {limit // _MIB} MiB per process ({worker_count}); {dispatch}"
-    return (
-        f"memory: {limit // _MIB} MiB per process ({budget // _MIB} MiB available / {worker_count})"
-        f"; {dispatch}"
-    )
+    CHECK_POOL = max(1, workers // 2)
+    return f"workers: {workers} {_selected_cpu_unit()} workers; checks run up to {CHECK_POOL} at once"
 
 
 @dataclass
