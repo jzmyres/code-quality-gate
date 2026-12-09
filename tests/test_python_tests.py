@@ -841,19 +841,19 @@ class CovrunTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("coverage is not installed", stderr.getvalue())
 
-        module = ModuleType("coverage.cmdline")
+        module = ModuleType("coverage")
         with (
             mock.patch.object(covrun, "import_module", return_value=module),
             mock.patch.object(sys, "dont_write_bytecode", new=True),
         ):
-            entry, reason = covrun._coverage_main(self.coverage_dir)
-            main = mock.Mock(return_value=0)
-            vars(module)["main"] = main
-            available, available_reason = covrun._coverage_main(self.coverage_dir)
+            entry, reason = covrun._coverage_class(self.coverage_dir)
+            coverage_class = mock.Mock()
+            vars(module)["Coverage"] = coverage_class
+            available, available_reason = covrun._coverage_class(self.coverage_dir)
         self.assertIsNone(entry)
         self.assertIn(str(self.coverage_dir), reason or "")
-        self.assertIn("coverage.cmdline.main is unavailable", reason or "")
-        self.assertIs(available, main)
+        self.assertIn("coverage.Coverage is unavailable", reason or "")
+        self.assertIs(available, coverage_class)
         self.assertIsNone(available_reason)
 
     def setUp(self) -> None:
@@ -1102,41 +1102,109 @@ class CovrunTests(unittest.TestCase):
             process.communicate()
 
     def test_run_wires_the_gate_configuration_before_execution(self) -> None:
-        calls: list[list[str]] = []
+        events: list[str] = []
+        created: list[dict[str, object]] = []
 
-        def fake_main(arguments: list[str]) -> int:
-            calls.append(arguments)
-            for argument in arguments:
-                if argument.startswith("--data-file="):
-                    Path(argument.split("=", 1)[1]).write_text(
-                        "data", encoding="utf-8"
+        class FakeCoverage:
+            def __init__(self, **options: object) -> None:
+                created.append(options)
+
+            def start(self) -> None:
+                events.append("start")
+
+            def stop(self) -> None:
+                events.append("stop")
+
+            def save(self) -> None:
+                events.append("save")
+
+        script = self.script(
+            "prog.py",
+            "import os, sys\n"
+            "here = os.path.dirname(os.path.abspath(__file__))\n"
+            "with open(os.path.join(here, 'argv.txt'), 'w') as out:\n"
+            "    out.write(' '.join(sys.argv[1:]))\n"
+            "with open(os.path.join(here, 'file.txt'), 'w') as out:\n"
+            "    out.write(__file__)\n"
+            "raise SystemExit(7)\n",
+        )
+
+        def run(program: str) -> SystemExit:
+            with (
+                mock.patch.dict(os.environ, {"COVERAGE_TEST_OVERRIDE": "1"}),
+                mock.patch.object(
+                    covrun, "_coverage_class", return_value=(FakeCoverage, None)
+                ),
+                mock.patch.object(sys, "path", list(sys.path)),
+                mock.patch.object(sys, "argv", list(sys.argv)),
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    covrun._run(
+                        [
+                            "covrun.py",
+                            str(self.data_dir),
+                            str(self.source_root),
+                            *self.prefix_arguments(self.coverage_dir),
+                            program,
+                            "--secret",
+                        ]
                     )
-            return 7
+                self.assertNotIn("COVERAGE_TEST_OVERRIDE", os.environ)
+            return raised.exception
 
-        with mock.patch.dict(
-            os.environ, {"COVERAGE_TEST_OVERRIDE": "1"}
-        ), mock.patch.object(
-            covrun, "_coverage_main", return_value=(fake_main, None)
-        ), mock.patch.object(sys, "path", list(sys.path)):
+        self.assertEqual(run(str(script)).code, 7)
+        record, document = self.registration()
+        self.assertEqual(document["program"], str(script))
+        self.assertEqual(
+            created,
+            [
+                {
+                    "data_file": str(self.data_dir / document["dataset"]),
+                    "source": [str(self.source_root)],
+                    "config_file": str(self.config_file),
+                    "check_preimported": False,
+                }
+            ],
+        )
+        self.assertEqual(events, ["start", "stop", "save"])
+        self.assertEqual(
+            (script.parent / "argv.txt").read_text(encoding="utf-8"), "--secret"
+        )
+        self.assertNotIn("--secret", record.read_text(encoding="utf-8"))
+
+        previous = os.getcwd()
+        os.chdir(self.source_root)
+        try:
+            self.assertEqual(run("prog.py").code, 7)
+        finally:
+            os.chdir(previous)
+        self.assertTrue(
+            Path((script.parent / "file.txt").read_text(encoding="utf-8")).is_absolute()
+        )
+
+    def test_a_missing_program_exits_1_and_writes_no_dataset(self) -> None:
+        missing = self.source_root / "absent.py"
+        factory = mock.Mock(return_value=(mock.Mock(), None))
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch.object(sys, "path", list(sys.path)),
+            mock.patch.object(covrun, "_coverage_class", factory, create=True),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
             code = covrun._run(
                 [
                     "covrun.py",
                     str(self.data_dir),
                     str(self.source_root),
                     *self.prefix_arguments(self.coverage_dir),
-                    "prog.py",
-                    "--secret",
+                    str(missing),
                 ]
             )
-        self.assertEqual(code, 7)
-        self.assertNotIn("COVERAGE_TEST_OVERRIDE", os.environ)
-        self.assertEqual(calls[0][0], "run")
-        self.assertNotIn("--parallel-mode", calls[0])
-        self.assertIn(f"--rcfile={self.config_file}", calls[0])
-        self.assertEqual(calls[0][-1], "--secret")
-        record, document = self.registration()
-        self.assertEqual(document["program"], "prog.py")
-        self.assertNotIn("--secret", record.read_text(encoding="utf-8"))
+        self.assertEqual(code, 1)
+        self.assertIn(f"covrun: program {missing} not found", stderr.getvalue())
+        factory.assert_not_called()
+        self.registration()
+        self.assertFalse(any(self.data_dir.glob(".coverage.*")))
 
     def test_keyboard_interrupt_still_counts(self) -> None:
         script = self.script("prog.py", "x = 1\nraise KeyboardInterrupt\n")

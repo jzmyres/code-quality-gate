@@ -423,6 +423,9 @@ after upgrading the gate. Existing installs made before payload pinning, or with
 directory, fail this verification and must be reinstalled with `tools fetch`.
 Imports of the installed coverage package run with bytecode writing disabled in the gate process,
 `covrun.py` and the children it starts, so a verified install stays byte-identical after use.
+covrun starts coverage through its API (`coverage.Coverage(..., check_preimported=False)`), not
+`coverage run`, so no start warns about already-imported files: covrun imports nothing from the
+measured program before the start.
 
 An archive without `format` is a tar archive. `format = "wheel"` marks a Python wheel: it is a zip, so
 it is extracted with `zipfile` under the same safety rules. The wheel's install directory is what the

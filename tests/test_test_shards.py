@@ -388,6 +388,37 @@ class UnittestSelectionTests(unittest.TestCase):
                 )
 
 
+class CoverageRestartTests(unittest.TestCase):
+    def test_the_drivers_restarts_never_warn_about_already_imported_files(self) -> None:
+        temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = temporary / "fixture"
+        tests = root / "tests"
+        tests.mkdir(parents=True)
+        (tests / "test_restart.py").write_text(
+            "import subprocess\n"
+            "import unittest\n\n\n"
+            "class Restart(unittest.TestCase):\n"
+            "    def test_first(self) -> None:\n"
+            "        subprocess.run(['true'], check=True)\n\n"
+            "    def test_second(self) -> None:\n"
+            "        subprocess.run(['true'], check=True)\n\n"
+            "    def test_third(self) -> None:\n"
+            "        subprocess.run(['true'], check=True)\n",
+            encoding="utf-8",
+        )
+        prefix = python_tests._coverage_prefix(root, temporary / "data", coverage_tool.CoverageMode.LINE)
+        result = subprocess.run(
+            [
+                *prefix, str(SCRIPT), "--_qg-unittest-run", str(temporary / "report.json"),
+                "discover", "-s", "tests",
+            ],
+            cwd=root, env=python_tests._test_environment(), capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 3 tests in", result.stderr)
+        self.assertNotIn("already-imported", result.stdout + result.stderr)
+
+
 class ShardsTests(unittest.TestCase):
     maxDiff = None
 

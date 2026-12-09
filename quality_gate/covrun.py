@@ -18,6 +18,14 @@ This runner imports nothing from quality_gate: importing the gate would leave
 its package in the measured program's sys.modules and shadow the program's own
 package of the same name.  The payload verifier is loaded from its file by path
 for the same reason.
+
+covrun starts coverage through its API, `coverage.Coverage(...,
+check_preimported=False)`, not through `coverage run`, so no start warns about
+already-imported files.  The program runs between the start and the save, under
+the standard library's runpy.  Deviations from `coverage run`: its run marker
+(cmdline.py:1034) is not set; sys.argv[0] is absolute for a script; tracebacks
+include runpy frames; a missing `-m` module still writes an empty dataset, and
+only a missing script is refused before the start.
 """
 from __future__ import annotations
 
@@ -26,12 +34,14 @@ from dataclasses import dataclass
 import importlib.util
 import json
 import os
+import runpy
 import sys
 import uuid
 from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
+from typing import Protocol
 
 sys.dont_write_bytecode = True
 
@@ -128,22 +138,42 @@ def _register(registry: Path, dataset: str, program: str) -> None:
     temporary.replace(registry / f"{invocation}.json")
 
 
-_CoverageMain = Callable[[list[str]], int | None]
+class _Cover(Protocol):
+    def start(self) -> None:
+        ...
+
+    def stop(self) -> None:
+        ...
+
+    def save(self) -> None:
+        ...
 
 
-def _coverage_main(coverage_dir: Path) -> tuple[_CoverageMain, None] | tuple[None, str]:
+class _CoverageClass(Protocol):
+    def __call__(
+        self,
+        *,
+        data_file: str,
+        source: list[str],
+        config_file: str,
+        check_preimported: bool,
+    ) -> _Cover:
+        ...
+
+
+def _coverage_class(coverage_dir: Path) -> tuple[_CoverageClass, None] | tuple[None, str]:
     sys.dont_write_bytecode = True
     try:
-        module = import_module("coverage.cmdline")
-        coverage_main = vars(module).get("main")
-        if not callable(coverage_main):
-            raise ImportError("coverage.cmdline.main is unavailable")
+        module = import_module("coverage")
+        coverage_class = vars(module).get("Coverage")
+        if not callable(coverage_class):
+            raise ImportError("coverage.Coverage is unavailable")
     except ImportError as error:
         return None, (
             f"cannot import coverage from {coverage_dir}: {error}; "
             "run 'python3 -I qg.py tools fetch'"
         )
-    entry: _CoverageMain = coverage_main
+    entry: _CoverageClass = coverage_class
     return entry, None
 
 
@@ -155,24 +185,44 @@ class _DatasetPaths:
     registry: Path
 
 
+def _run_program(command: list[str]) -> None:
+    if command[0] == "-m":
+        sys.argv = command[1:]
+        runpy.run_module(command[1], run_name="__main__", alter_sys=True)
+    else:
+        sys.argv = list(command)
+        runpy.run_path(os.path.abspath(command[0]), run_name="__main__")
+
+
 def _run_dataset(
-    coverage_main: _CoverageMain,
+    coverage_dir: Path,
     command: list[str],
     *,
     paths: _DatasetPaths,
-) -> int | None:
+) -> int:
     dataset = f".coverage.{uuid.uuid4().hex}"
     _register(paths.registry, dataset, _program(command))
+    if command[0] != "-m" and not Path(command[0]).is_file():
+        print(f"covrun: program {command[0]} not found", file=sys.stderr)
+        return 1
+    entry = _coverage_class(coverage_dir)
+    if entry[0] is None:
+        return _fail(entry[1])
+    coverage_class, _ = entry
     data_file = paths.data_dir / dataset
-    return coverage_main(
-        [
-            "run",
-            f"--data-file={data_file}",
-            f"--source={paths.source_root}",
-            f"--rcfile={paths.config_file}",
-            *command,
-        ]
+    cover = coverage_class(
+        data_file=str(data_file),
+        source=[str(paths.source_root)],
+        config_file=str(paths.config_file),
+        check_preimported=False,
     )
+    cover.start()
+    try:
+        _run_program(command)
+    finally:
+        cover.stop()
+        cover.save()
+    return 0
 
 
 def _prepared(
@@ -227,12 +277,8 @@ def _run(argv: list[str]) -> int | None:
     os.environ["COVERAGE_CORE"] = core
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    entry = _coverage_main(coverage_dir)
-    if entry[0] is None:
-        return _fail(entry[1])
-    coverage_main, _ = entry
     return _run_dataset(
-        coverage_main,
+        coverage_dir,
         command,
         paths=_DatasetPaths(
             data_dir=data_dir, source_root=source_root, config_file=config_file, registry=registry
