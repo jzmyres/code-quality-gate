@@ -921,6 +921,45 @@ class Releasing(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "plan.json: expected discovery IDs"):
                     shards._read_worker_plan(path)
 
+    def test_a_worker_runs_its_claimed_blocks_and_writes_its_ids(self) -> None:
+        self.enterContext(mock.patch.dict(sys.modules))
+        self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
+        suite = self.temporary / "suite"
+        suite.mkdir()
+        (suite / "test_worker_claimed.py").write_text(
+            "import unittest\n\n\n"
+            "class WorkerCase(unittest.TestCase):\n"
+            "    def test_first(self):\n"
+            "        self.assertTrue(True)\n\n"
+            "    def test_second(self):\n"
+            "        self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        ids = [
+            "test_worker_claimed.WorkerCase.test_first",
+            "test_worker_claimed.WorkerCase.test_second",
+        ]
+        plan = self.temporary / "plan.json"
+        plan.with_name("counter").touch()
+        plan.write_text(json.dumps({"ids": ids, "blocks": [[0], [1]]}), encoding="utf-8")
+        with (
+            io.TextIOWrapper(io.BytesIO(), encoding="utf-8", line_buffering=True) as output,
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(shards.main(["-s", str(suite), "--worker", str(plan), "0"]), 0)
+        self.assertEqual(
+            json.loads((self.temporary / "worker-0.json").read_text(encoding="utf-8")),
+            ids,
+        )
+        journal = self.temporary / "worker-0.jsonl"
+        self.assertTrue(journal.is_file())
+        events = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([event[1] for event in events if event[0] == "started"], [0, 1])
+        terminal = [event[1] for event in events if event[0] == "terminal"]
+        self.assertEqual([record[0] for record in terminal], [0, 1])
+        self.assertEqual([record[1] for record in terminal], ids)
+        self.assertEqual([record[2] for record in terminal], ["passed", "passed"])
+
     def test_shards_worker_reports_launch_exit_and_read_failures(self) -> None:
         log = self.temporary / "worker.log"
         path = self.temporary / "worker.json"
