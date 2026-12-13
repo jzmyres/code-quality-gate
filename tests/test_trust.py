@@ -2375,5 +2375,162 @@ class SpecialFileTrustTests(TrustCase):
         self.assert_inventory_names_type("socket")
 
 
+class CandidateTreeTrustTests(TrustCase):
+    def assert_trusted_full_accepted(
+        self, directory: str, check_identifier: str
+    ) -> dict[str, object]:
+        result, document = self.trust_json(directory, "--full")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "accepted")
+        self.assertEqual(self.check_by_id(document, check_identifier)["outcome"], "pass")
+        return document
+
+    def test_check_sees_candidate_tree_under_candidate_name_and_permissions(self) -> None:
+        record_path = self.base / "candidate-record.txt"
+        recording_lines = [
+            "import hashlib, json, os, stat",
+            "from pathlib import Path",
+            "root = Path.cwd()",
+            "rows = []",
+            "for current, dirnames, filenames in os.walk(root):",
+            "    if Path(current) == root:",
+            "        dirnames[:] = [name for name in dirnames if name != '.git']",
+            "    for name in dirnames + filenames:",
+            "        path = Path(current) / name",
+            "        relative = path.relative_to(root).as_posix()",
+            "        mode = path.lstat().st_mode",
+            "        bits = oct(stat.S_IMODE(mode))",
+            "        if stat.S_ISLNK(mode):",
+            "            rows.append([relative, 'symlink', bits, None, os.readlink(path)])",
+            "        elif stat.S_ISDIR(mode):",
+            "            rows.append([relative, 'directory', bits, None, None])",
+            "        elif stat.S_ISREG(mode):",
+            "            digest = hashlib.sha256(path.read_bytes()).hexdigest()",
+            "            rows.append([relative, 'file', bits, digest, None])",
+            "        else:",
+            "            rows.append([relative, 'other', bits, None, None])",
+            "rows.sort(key=lambda row: row[0])",
+            "record = root.name + '\\n' + ''.join(json.dumps(row) + '\\n' for row in rows)",
+            f"Path({str(record_path)!r}).write_text(record, encoding='utf-8')",
+            "print(1)",
+        ]
+        recording_code = "\n".join(recording_lines) + "\n"
+        executable = self.add_file(
+            "executable.py", "#!/usr/bin/env python3\nprint('executable')\n"
+        )
+        executable.chmod(0o755)
+        self.add_file("locked/inside.py", "value = 1\n")
+        (self.repo / "locked").chmod(0o700)
+        self.add_file(".gitignore", "__pycache__/\nignored/\n")
+        held = self.add_file("ignored/held.txt", "held\n")
+        held.chmod(0o600)
+        (self.repo / "ignored" / "empty").mkdir()
+        (self.repo / "ignored" / "linked-file.txt").symlink_to("held.txt")
+        (self.repo / "ignored" / "linked-directory").symlink_to("../locked")
+        (self.repo / "ignored" / "dangling").symlink_to("missing-target")
+        self.add_file("ruff.toml", "line-length = 100\n")
+        config = BASE_CONFIG.replace(
+            'run = ["python3", "-c", "print(1)"]',
+            f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(recording_code)}]',
+        )
+        self.write_config(with_protect(config, "ruff.toml"))
+        directory = Path(self.directory_revision())
+        trusted_modes = {
+            path: stat.S_IMODE(path.lstat().st_mode)
+            for path in [directory, *directory.rglob("*")]
+        }
+        for path, mode in trusted_modes.items():
+            path.chmod(mode & ~0o222)
+
+        def restore_trusted_modes() -> None:
+            for path, mode in trusted_modes.items():
+                path.chmod(mode)
+
+        self.addCleanup(restore_trusted_modes)
+        before_run = subprocess.run(
+            [sys.executable, "-I", "-c", recording_code],
+            cwd=self.repo,
+            env=self.env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(before_run.returncode, 0, output(before_run))
+        recorded_before = record_path.read_text(encoding="utf-8")
+        self.assertEqual(recorded_before.splitlines()[0], self.repo.name)
+        for expected_row in (
+            '["executable.py", "file", "0o755"',
+            '["locked", "directory", "0o700"',
+            '["ignored/held.txt", "file", "0o600"',
+            '["ignored/linked-file.txt", "symlink", "0o777", null, "held.txt"]',
+            '["ignored/linked-directory", "symlink", "0o777", null, "../locked"]',
+            '["ignored/dangling", "symlink", "0o777", null, "missing-target"]',
+            '["ignored/empty", "directory"',
+            '["ruff.toml", "file"',
+            '["quality-gate.toml", "file"',
+        ):
+            self.assertIn(expected_row, recorded_before)
+        document = self.assert_trusted_full_accepted(str(directory), "smoke")
+        self.assertEqual(self.check_by_id(document, "inventory")["outcome"], "pass")
+        self.assertEqual(record_path.read_text(encoding="utf-8"), recorded_before)
+
+    def test_root_folder_interface_is_found_by_candidate_name(self) -> None:
+        (self.repo / "a.py").rename(self.repo / "fixture.py")
+        root_module = self.repo.name
+        self.add_file(f"{root_module}.py", "value = 1\n")
+        self.add_file("pkg/x.py", f"import {root_module}\n")
+        policy = BASE_CONFIG.replace(
+            'checks = ["smoke"]', 'checks = ["smoke", "module-graph"]'
+        ) + (
+            '\n[checks.module-graph]\nadapter = "module_graph"\n'
+            'classes = ["python"]\nenforcement = "enforced"\n'
+        )
+        self.write_config(policy)
+        directory = self.directory_revision()
+        self.assert_trusted_full_accepted(directory, "module-graph")
+
+    def test_symlink_to_directory_under_protected_glob_is_refused(self) -> None:
+        self.add_file("real/held.py", "print('held')\n")
+        self.write_config(with_protect(BASE_CONFIG, "generated/*"))
+        directory = self.directory_revision()
+        (self.repo / "generated").mkdir()
+        (self.repo / "generated" / "sub").symlink_to("../real")
+        result = self.run_qg("check", "--full", "--policy-from", directory)
+        self.assertEqual(result.returncode, 2, output(result))
+        refused = self.repo.resolve() / "generated" / "sub"
+        self.assertIn(str(refused), result.stderr)
+        self.assertIn("got a symlink", result.stderr)
+
+    def test_directory_symlink_created_under_protected_glob_is_an_error(self) -> None:
+        self.add_file("real/held.py", "print('held')\n")
+        writer = (
+            "import pathlib; "
+            "pathlib.Path('generated').mkdir(); "
+            "pathlib.Path('generated/sub').symlink_to('../real'); "
+            "print(1)"
+        )
+        config = with_protect(BASE_CONFIG, "generated/*").replace(
+            'run = ["python3", "-c", "print(1)"]',
+            f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(writer)}]',
+        )
+        self.write_config(config)
+        directory = self.directory_revision()
+        result, document = self.trust_json(directory, "--full")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(
+            "protected input generated/sub changed during the run",
+            report_text(document, "error"),
+        )
+
+    def test_protected_path_under_a_regular_file_parent_is_accepted(self) -> None:
+        self.write_config(with_protect(BASE_CONFIG, "settings.toml/ruff.toml"))
+        self.add_file("settings.toml", "value = 1\n")
+        directory = self.directory_revision()
+        self.assert_trusted_full_accepted(directory, "smoke")
+
+
 if __name__ == "__main__":
     unittest.main()
