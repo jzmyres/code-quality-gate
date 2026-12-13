@@ -1207,6 +1207,124 @@ class ProtectedPreservationTrustTests(TrustCase):
         self.assertEqual((self.repo / "ruff.toml").read_bytes(), before)
 
 
+class ProtectedMetadataTrustTests(TrustCase):
+    def aged_identity(self, path: Path) -> tuple[int, int, int, int]:
+        moment = 946_684_800_000_000_000
+        os.utime(path, ns=(moment, moment))
+        metadata = path.stat()
+        return (
+            metadata.st_mode,
+            metadata.st_ino,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+        )
+
+    def assert_identity_unchanged(
+        self, path: Path, before: tuple[int, int, int, int]
+    ) -> None:
+        metadata = path.stat()
+        current = (
+            metadata.st_mode,
+            metadata.st_ino,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+        )
+        self.assertEqual(current, before)
+
+    def assert_untouched_after_run(self, path: Path, *args: str) -> None:
+        before = self.aged_identity(path)
+        result = self.run_qg(*args)
+        self.assertIn(result.returncode, (0, 1), output(result))
+        self.assert_identity_unchanged(path, before)
+
+    def test_check_full_leaves_an_edited_policy_file_untouched(self) -> None:
+        directory = self.directory_revision()
+        self.write_config(BASE_CONFIG.replace(
+            'run = ["python3", "-c", "print(1)"]',
+            'run = ["python3", "-c", "print(2)"]',
+        ))
+        self.assert_untouched_after_run(
+            self.config_path, "check", "--full", "--policy-from", directory
+        )
+
+    def test_check_full_leaves_an_edited_protected_path_untouched(self) -> None:
+        directory = self.trusted_ruff_directory()
+        self.add_file("ruff.toml", "line-length = 200\n")
+        self.assert_untouched_after_run(
+            self.repo / "ruff.toml", "check", "--full", "--policy-from", directory
+        )
+
+    def test_inventory_leaves_an_edited_protected_path_untouched(self) -> None:
+        directory = self.trusted_ruff_directory()
+        self.add_file("ruff.toml", "line-length = 200\n")
+        self.assert_untouched_after_run(
+            self.repo / "ruff.toml", "inventory", "--policy-from", directory
+        )
+
+    def test_check_full_leaves_an_ignored_candidate_protected_file_untouched(
+        self,
+    ) -> None:
+        self.write_config(with_protect(BASE_CONFIG, "generated/*.txt"))
+        self.add_file(".gitignore", "__pycache__/\ngenerated/\n")
+        directory = self.directory_revision()
+        path = self.add_file("generated/candidate.txt", "candidate\n")
+        self.assert_untouched_after_run(
+            path, "check", "--full", "--policy-from", directory
+        )
+
+    def test_check_full_runs_an_unchanged_executable_runner_without_touching_it(
+        self,
+    ) -> None:
+        config = BASE_CONFIG.replace(
+            'run = ["python3", "-c", "print(1)"]', 'run = ["./runner.py"]'
+        )
+        self.write_config(with_protect(config, "runner.py"))
+        runner = self.add_file("runner.py", "#!/usr/bin/env python3\nprint(1)\n")
+        runner.chmod(0o755)
+        self.assertEqual(runner.stat().st_mode & 0o777, 0o755)
+        directory = self.directory_revision()
+        before = self.aged_identity(runner)
+        result, document = self.run_json("--policy-from", directory, "--full")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "accepted")
+        self.assert_identity_unchanged(runner, before)
+
+    def test_check_full_creates_no_directory_for_a_trusted_only_protected_path(
+        self,
+    ) -> None:
+        self.write_config(with_protect(BASE_CONFIG, "nested/protected.toml"))
+        self.add_file("nested/protected.toml", "value = 1\n")
+        directory = self.directory_revision()
+        parent = self.repo / "nested"
+        shutil.rmtree(parent)
+        result = self.run_qg("check", "--full", "--policy-from", directory)
+        self.assertIn(result.returncode, (0, 1), output(result))
+        self.assertFalse(parent.exists())
+        self.assertFalse((parent / "protected.toml").exists())
+
+    def test_check_full_trusted_run_leaves_no_temporary_file(self) -> None:
+        directory = self.directory_revision()
+        scratch = self.base / "gate-scratch"
+        scratch.mkdir()
+        result = self.run_qg(
+            "check", "--full", "--policy-from", directory,
+            env={"TMPDIR": str(scratch)},
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_inventory_trusted_run_leaves_no_temporary_file(self) -> None:
+        directory = self.directory_revision()
+        scratch = self.base / "gate-scratch"
+        scratch.mkdir()
+        result = self.run_qg(
+            "inventory", "--policy-from", directory,
+            env={"TMPDIR": str(scratch)},
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(list(scratch.iterdir()), [])
+
+
 class RenamedSuiteTrustTests(TrustCase):
     """An authorized policy alone validates a renamed elisp_tests suite."""
 

@@ -816,6 +816,46 @@ class AuthorizedCoverageTests(FixtureCase):
         assert_tests_pass(self, result, document, 1)
 
 
+class TrustedCoverageLockTests(FixtureCase):
+    def test_trusted_lock_reaches_the_coverage_runner(self) -> None:
+        installed = coverage_tool._coverage_installation()
+        tool_cache = self.base / "trusted-tools"
+        destination = tool_cache / installed.name
+        copy_tree_writable(installed, destination)
+        (destination / "trusted-upgrade.txt").write_text(
+            "trusted\n", encoding="utf-8"
+        )
+        digest = self.payload_digest(destination)
+        bundled = gate_tools.load_tools(GATE / "tools.lock.toml")[
+            coverage_tool.coverage_tool_name()
+        ]
+        self.assertNotEqual(digest, bundled.payload_sha256)
+        bundled_lock = (GATE / "tools.lock.toml").read_text(encoding="utf-8")
+        trusted_lock = bundled_lock.replace(
+            f'payload_sha256 = "{bundled.payload_sha256}"',
+            f'payload_sha256 = "{digest}"',
+        )
+        self.assertNotEqual(trusted_lock, bundled_lock)
+        self.add_file("tools.lock.toml", trusted_lock)
+        self.add_file(
+            "tests/test_sample.py",
+            PYTHON_TEST_HEADER
+            + "\nclass Sample(unittest.TestCase):\n"
+            "    def test_one(self):\n"
+            "        self.assertTrue(True)\n",
+        )
+        (self.repo / "a.py").unlink()
+        self.write_config(tests_config())
+        self.commit_all()
+        directory = str(self.trusted_directory(
+            self.git("rev-parse", "HEAD").stdout.strip()
+        ))
+        result, document = self.run_json(
+            "--policy-from", directory, tools_dir=tool_cache
+        )
+        assert_tests_pass(self, result, document, 1)
+
+
 class CovrunTests(unittest.TestCase):
     def test_usage_and_missing_coverage_are_reported(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
