@@ -75,18 +75,78 @@ GHOST = """def ghost(value):
     return 0
 """
 
-PASSING_TEST = (
-    PYTHON_TEST_HEADER
-    + "\nclass Sample(unittest.TestCase):\n"
-    "    def test_ok(self):\n"
-    "        self.assertTrue(True)\n"
-)
-
 FAILING_TEST = (
     PYTHON_TEST_HEADER
-    + "\nclass Sample(unittest.TestCase):\n"
+    + "\nfrom pkg.alpha import alpha\n"
+    "\nclass Sample(unittest.TestCase):\n"
     "    def test_fails(self):\n"
+    "        alpha(0)\n"
+    "        alpha(1)\n"
+    "        alpha(2)\n"
+    "        alpha(3)\n"
     "        self.fail('boom')\n"
+)
+
+ALPHA_TEST = (
+    PYTHON_TEST_HEADER
+    + "\nfrom pkg.alpha import alpha\n"
+    "\nclass Sample(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        alpha(0)\n"
+    "        alpha(1)\n"
+    "        alpha(2)\n"
+    "        alpha(3)\n"
+)
+
+DEBT_TEST = (
+    PYTHON_TEST_HEADER
+    + "\nfrom pkg.alpha import alpha\n"
+    "from pkg.beta import beta\n"
+    "\nclass Sample(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        alpha(0)\n"
+    "        alpha(1)\n"
+    "        alpha(2)\n"
+    "        alpha(3)\n"
+    "        beta(0)\n"
+    "        beta(1)\n"
+    "        beta(2)\n"
+)
+
+SIMPLE_TEST = (
+    PYTHON_TEST_HEADER
+    + "\nfrom pkg.alpha import simple\n"
+    "\nclass Sample(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        simple()\n"
+)
+
+SIMPLE_GHOST_TEST = (
+    PYTHON_TEST_HEADER
+    + "\nfrom pkg.alpha import simple\n"
+    "from pkg.ghost import ghost\n"
+    "\nclass Sample(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        simple()\n"
+    "        ghost(0)\n"
+    "        ghost(1)\n"
+    "        ghost(2)\n"
+)
+
+SCHEMA_TEST = (
+    PYTHON_TEST_HEADER
+    + "\nfrom pkg.alpha import alpha, simple\n"
+    "from pkg.ghost import ghost\n"
+    "\nclass Sample(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        alpha(0)\n"
+    "        alpha(1)\n"
+    "        alpha(2)\n"
+    "        alpha(3)\n"
+    "        simple()\n"
+    "        ghost(0)\n"
+    "        ghost(1)\n"
+    "        ghost(2)\n"
 )
 
 ELISP_MODULE = """;;; core.el --- fixture -*- lexical-binding: t -*-
@@ -98,7 +158,10 @@ ELISP_MODULE = """;;; core.el --- fixture -*- lexical-binding: t -*-
 """
 
 ELISP_SUITE = """(require 'ert)
-(ert-deftest fixture () (should t))
+(ert-deftest fixture ()
+  (should (null (alpha-elisp nil)))
+  (should (null (alpha-elisp 1)))
+  (should (= (alpha-elisp 2) 2)))
 (ert-run-tests-batch-and-exit t)
 """
 
@@ -120,7 +183,7 @@ def write_debt_fixture(case: FixtureCase) -> None:
     case.write_config(crap_config())
     case.add_file("pkg/alpha.py", ALPHA)
     case.add_file("pkg/beta.py", BETA)
-    case.add_file("tests/test_sample.py", PASSING_TEST)
+    case.add_file("tests/test_sample.py", DEBT_TEST)
     case.add_file(
         "quality-gate-crap.toml",
         python_baseline(
@@ -149,7 +212,7 @@ def write_crap_fixture(
     (case.repo / "a.py").unlink()
     case.write_config(crap_config(threshold=threshold))
     case.add_file("pkg/alpha.py", SIMPLE)
-    case.add_file("tests/test_sample.py", PASSING_TEST)
+    case.add_file("tests/test_sample.py", SIMPLE_TEST)
     case.add_file("quality-gate-crap.toml", python_baseline(entries))
     case.commit_all(message)
 
@@ -208,7 +271,7 @@ def write_mixed_language_fixture(
     (case.repo / "a.py").unlink()
     case.write_config(combined_config())
     case.add_file("pkg/alpha.py", SIMPLE)
-    case.add_file("tests/test_sample.py", PASSING_TEST)
+    case.add_file("tests/test_sample.py", SIMPLE_TEST)
     case.add_file("quality-gate-crap.toml", python_baseline([]))
     case.add_file("src/core.el", ELISP_MODULE)
     case.add_file("tests/suite.el", ELISP_SUITE)
@@ -407,19 +470,20 @@ class WorklistOrderTests(FixtureCase):
         rows = report_rows(document, "rows")
         self.assertEqual(
             [row["subject"] for row in rows],
-            ["pkg/alpha.py:alpha", "pkg/beta.py:beta"],
+            ["pkg/beta.py:beta", "pkg/alpha.py:alpha"],
         )
         self.assertEqual(report_value(rows[0], "check"), "crap")
-        self.assertEqual(report_value(rows[0], "churn"), 2)
-        self.assertEqual(report_value(rows[0], "bound"), 25)
-        self.assertEqual(report_value(rows[0], "value"), 20.0)
-        self.assertEqual(report_value(rows[0], "churn_x_value"), 40.0)
-        self.assertTrue(report_text(rows[0], "location").startswith("pkg/alpha.py:"))
-        self.assertEqual(report_value(rows[1], "churn"), 3)
-        self.assertEqual(report_value(rows[1], "bound"), 15)
-        self.assertEqual(report_value(rows[1], "value"), 12.0)
-        self.assertEqual(report_value(rows[1], "churn_x_value"), 36.0)
-        self.assertTrue(report_text(rows[1], "location").startswith("pkg/beta.py:"))
+        self.assertEqual(report_value(rows[0], "churn"), 3)
+        self.assertEqual(report_value(rows[0], "bound"), 15)
+        self.assertEqual(report_value(rows[0], "value"), 3.0)
+        self.assertEqual(report_value(rows[0], "churn_x_value"), 9.0)
+        self.assertTrue(report_text(rows[0], "location").startswith("pkg/beta.py:"))
+        self.assertEqual(report_value(rows[1], "check"), "crap")
+        self.assertEqual(report_value(rows[1], "churn"), 2)
+        self.assertEqual(report_value(rows[1], "bound"), 25)
+        self.assertEqual(report_value(rows[1], "value"), 4.0)
+        self.assertEqual(report_value(rows[1], "churn_x_value"), 8.0)
+        self.assertTrue(report_text(rows[1], "location").startswith("pkg/alpha.py:"))
 
     def test_equal_displayed_products_are_sorted_by_their_actual_values(self) -> None:
         (self.repo / "pkg/alpha.py").unlink()
@@ -476,8 +540,8 @@ class WorklistElispTests(FixtureCase):
         self.assertEqual(report_value(rows[0], "subject"), "src/core.el:alpha-elisp")
         self.assertEqual(report_value(rows[0], "churn"), 1)
         self.assertEqual(report_value(rows[0], "bound"), 15)
-        self.assertEqual(report_value(rows[0], "value"), 12.0)
-        self.assertEqual(report_value(rows[0], "churn_x_value"), 12.0)
+        self.assertEqual(report_value(rows[0], "value"), 3.0)
+        self.assertEqual(report_value(rows[0], "churn_x_value"), 3.0)
 
 
 class WorklistNoteTests(FixtureCase):
@@ -499,6 +563,7 @@ class WorklistNoteTests(FixtureCase):
             ],
         )
         self.add_file("pkg/ghost.py", GHOST)
+        self.add_file("tests/test_sample.py", SIMPLE_GHOST_TEST)
 
     def test_removed_subject_and_untracked_file_are_notes(self) -> None:
         result = run_worklist(self, "--json", "crap")
@@ -529,6 +594,7 @@ class WorklistNoteTests(FixtureCase):
         self.write_config(config)
         (self.repo / "pkg/ghost.py").unlink()
         self.add_file("other/existing.py", GHOST)
+        self.add_file("tests/test_sample.py", SIMPLE_TEST)
         self.add_file("quality-gate-crap.toml", python_baseline([
             {"subject": "other/existing.py:ghost", "bound": 15, "reason": "outside scope"},
             {"subject": "pkg/alpha.py:removed", "bound": 25, "reason": "removed"},
@@ -638,11 +704,28 @@ class WorklistChurnTests(FixtureCase):
         super().setUp()
         (self.repo / "a.py").unlink()
         self.write_config(crap_config())
-        self.add_file("tests/test_sample.py", PASSING_TEST)
+        self.add_file("tests/test_sample.py", ALPHA_TEST)
 
     def test_metacharacters_in_paths_are_literal(self) -> None:
         self.add_file("pkg/a[1].py", ALPHA)
         self.add_file("pkg/a1.py", BETA)
+        self.add_file("tests/test_sample.py", PYTHON_TEST_HEADER
+                      + "\nimport importlib.util\n"
+                      "from pkg.a1 import beta\n"
+                      "\nclass Sample(unittest.TestCase):\n"
+                      "    def test_ok(self):\n"
+                      "        beta(0)\n"
+                      "        beta(1)\n"
+                      "        beta(2)\n"
+                      "        root = pathlib.Path(__file__).resolve().parent.parent\n"
+                      "        spec = importlib.util.spec_from_file_location(\n"
+                      "            'bracketed', root / 'pkg' / 'a[1].py')\n"
+                      "        module = importlib.util.module_from_spec(spec)\n"
+                      "        spec.loader.exec_module(module)\n"
+                      "        module.alpha(0)\n"
+                      "        module.alpha(1)\n"
+                      "        module.alpha(2)\n"
+                      "        module.alpha(3)\n")
         self.add_file("quality-gate-crap.toml", python_baseline([
             {"subject": "pkg/a[1].py:alpha", "bound": 25, "reason": "brackets"},
             {"subject": "pkg/a1.py:beta", "bound": 15, "reason": "plain"},
@@ -656,10 +739,12 @@ class WorklistChurnTests(FixtureCase):
         rows = report_rows(self.parse_json(result), "rows")
         self.assertEqual(len(rows), 2)
         plain, bracketed = rows
-        self.assertEqual((plain["subject"], plain["churn"], plain["churn_x_value"]),
-                         ("pkg/a1.py:beta", 4, 48))
-        self.assertEqual((bracketed["subject"], bracketed["churn"], bracketed["churn_x_value"]),
-                         ("pkg/a[1].py:alpha", 1, 20))
+        self.assertEqual((plain["subject"], plain["churn"], plain["value"],
+                          plain["churn_x_value"]),
+                         ("pkg/a1.py:beta", 4, 3.0, 12.0))
+        self.assertEqual((bracketed["subject"], bracketed["churn"], bracketed["value"],
+                          bracketed["churn_x_value"]),
+                         ("pkg/a[1].py:alpha", 1, 4.0, 4.0))
 
     def test_history_over_capture_limit_is_complete_or_reports_truncation(self) -> None:
         self.add_file("pkg/alpha.py", ALPHA)
@@ -699,7 +784,7 @@ class WorklistEmptyHistoryTests(FixtureCase):
         (self.repo / "a.py").unlink()
         self.write_config(crap_config())
         self.add_file("pkg/alpha.py", ALPHA)
-        self.add_file("tests/test_sample.py", PASSING_TEST)
+        self.add_file("tests/test_sample.py", ALPHA_TEST)
         self.add_file("quality-gate-crap.toml", python_baseline([
             {"subject": "pkg/alpha.py:alpha", "bound": 25, "reason": "new debt"},
         ]))
@@ -883,7 +968,7 @@ class WorklistSchemaTests(FixtureCase):
         self.write_config(config + FLOOR_CHECK)
         self.add_file("pkg/alpha.py", ALPHA + "\n" + SIMPLE)
         self.add_file("other/existing.py", GHOST)
-        self.add_file("tests/test_sample.py", PASSING_TEST)
+        self.add_file("tests/test_sample.py", SCHEMA_TEST)
         self.add_file("quality-gate-crap.toml", python_baseline([
             {"subject": subject, "bound": bound, "reason": "schema fixture"}
             for subject, bound in (
@@ -926,8 +1011,18 @@ class WorklistInPlaceTests(FixtureCase):
         self.git("clone", "-q", str(self.repo), str(self.second))
 
     def sample_test(self, body: str) -> str:
-        return (PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
-                "    def test_run(self):\n" + body)
+        return (PYTHON_TEST_HEADER
+                + "\nfrom pkg.alpha import alpha\n"
+                "from pkg.beta import beta\n"
+                "\nclass Sample(unittest.TestCase):\n"
+                "    def test_run(self):\n" + body
+                + "        alpha(0)\n"
+                "        alpha(1)\n"
+                "        alpha(2)\n"
+                "        alpha(3)\n"
+                "        beta(0)\n"
+                "        beta(1)\n"
+                "        beta(2)\n")
 
     def test_a_check_write_lands_in_the_repository_without_changing_the_report(self) -> None:
         writing = self.sample_test(
@@ -1343,7 +1438,7 @@ class DebtBaselineStagingFailureTests(FixtureCase):
         (self.repo / "a.py").unlink()
         self.write_config(crap_config(baseline=self.baseline))
         self.add_file("pkg/alpha.py", SIMPLE)
-        self.add_file("tests/test_sample.py", PASSING_TEST)
+        self.add_file("tests/test_sample.py", SIMPLE_TEST)
         self.add_file(self.baseline, python_baseline([]))
         self.revision = commit_revision(self, "nested baseline")
 
