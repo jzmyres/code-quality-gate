@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2220,6 +2221,158 @@ class TrustedPartialRunTests(TrustCase):
                 self.assertIn("--only", text)
                 self.assertIn("--prune", text)
                 self.assertNotIn("check: inventory", text)
+
+
+class ChangedSourceCharsTrustTests(TrustCase):
+    def setUp(self) -> None:
+        super().setUp()
+        config = _add_check_to_class(BASE_CONFIG, "python", "chars")
+        config += (
+            "\n[checks.chars]\n"
+            'adapter = "source_chars"\n'
+            'enforcement = "enforced"\n'
+            'scope = "changed"\n'
+            'base = "HEAD"\n'
+            'baseline = "quality-gate-chars.toml"\n'
+        )
+        self.write_config(config)
+        self.add_file(
+            "quality-gate-chars.toml",
+            baseline_text([], check="chars", metric_version="source-chars/1"),
+        )
+        self.add_file("escaped.py", b"value = 1\x1b\n")
+        self.add_file("plain.py", "value = 2\n")
+        self.directory = self.directory_revision()
+
+    def run_chars(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        return self.trust_json(self.directory, "--full")
+
+    def assert_only_finding(
+        self,
+        result: subprocess.CompletedProcess[str],
+        document: dict[str, object],
+        subject: str,
+    ) -> None:
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        check = self.check_by_id(document, "chars")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "findings")],
+            [subject],
+        )
+
+    def test_a_clean_candidate_has_no_changed_file(self) -> None:
+        result, document = self.run_chars()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "accepted")
+        self.assertEqual(self.check_by_id(document, "chars")["outcome"], "pass")
+
+    def test_an_unstaged_escape_is_the_only_changed_file(self) -> None:
+        self.add_file("plain.py", b"value = 2\x1b\n")
+        result, document = self.run_chars()
+        self.assert_only_finding(result, document, "plain.py:U+001B")
+
+    def test_a_staged_new_file_is_the_only_changed_file(self) -> None:
+        self.add_file("staged.py", b"value = 3\x1b\n")
+        self.git("add", "staged.py")
+        result, document = self.run_chars()
+        self.assert_only_finding(result, document, "staged.py:U+001B")
+
+
+class CandidateHeaderTrustTests(TrustCase):
+    def test_a_committed_protect_change_keeps_the_candidate_header(self) -> None:
+        self.write_config(with_protect(BASE_CONFIG, "ruff.toml"))
+        self.add_file("ruff.toml", "line-length = 100\n")
+        revision = self.directory_revision()
+        self.add_file("ruff.toml", "line-length = 200\n")
+        self.commit_all("Change the protected Ruff configuration")
+        result, document = self.trust_json(revision, "--full")
+        self.assertNotEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["repository"], self.repo.name)
+        self.assertFalse(document["dirty"])
+
+
+class CandidatePruneMessageTrustTests(TrustCase):
+    def test_prune_messages_name_the_candidate_baseline(self) -> None:
+        self.add_file("b.py", "print('b')\n")
+        self.write_config(with_clones())
+        self.write_clones_baseline(bound=5)
+        revision = self.directory_revision()
+        environment = self.clone_env()
+        baseline = self.repo.resolve() / "quality-gate-clones.toml"
+        arguments = (
+            "check", "--prune", "all", "--diff-base", "HEAD",
+            "--policy-from", revision,
+        )
+        first = self.run_qg(*arguments, env=environment)
+        self.assertEqual(first.returncode, 0, output(first))
+        self.assertIn(f"baseline updated at {baseline}", output(first))
+        second = self.run_qg(*arguments, env=environment)
+        self.assertEqual(second.returncode, 0, output(second))
+        self.assertIn(f"baseline unchanged at {baseline}", output(second))
+
+
+class RefusedProtectedPathTrustTests(TrustCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config(with_protect(BASE_CONFIG, "ruff.toml"))
+        self.add_file("ruff.toml", "line-length = 100\n")
+        self.directory = self.directory_revision()
+
+    def run_check(self) -> subprocess.CompletedProcess[str]:
+        return self.run_qg("check", "--policy-from", self.directory)
+
+    def assert_refused_in_candidate(
+        self, result: subprocess.CompletedProcess[str]
+    ) -> None:
+        self.assertEqual(result.returncode, 2, output(result))
+        candidate = self.repo.resolve() / "ruff.toml"
+        self.assertIn(str(candidate), result.stderr)
+
+    def test_a_fifo_protected_path_is_refused_without_waiting(self) -> None:
+        (self.repo / "ruff.toml").unlink()
+        os.mkfifo(self.repo / "ruff.toml")
+        started = time.monotonic()
+        result = self.run_check()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 5)
+        self.assert_refused_in_candidate(result)
+
+    def test_a_symlink_protected_path_is_refused_in_the_candidate(self) -> None:
+        outside = self.base / "outside-ruff.toml"
+        outside.write_text("line-length = 200\n", encoding="utf-8")
+        (self.repo / "ruff.toml").unlink()
+        (self.repo / "ruff.toml").symlink_to(outside)
+        result = self.run_check()
+        self.assert_refused_in_candidate(result)
+
+
+class SpecialFileTrustTests(TrustCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config(
+            BASE_CONFIG
+            + '\n[[rule]]\npattern = "special"\nclass = "doc"\n'
+            'reason = "a special file"\n'
+        )
+        self.add_file("special", "regular\n")
+        self.directory = self.directory_revision()
+
+    def assert_inventory_names_type(self, kind: str) -> None:
+        result = self.run_qg("inventory", "--policy-from", self.directory)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn(f"special: unsupported file type {kind}", output(result))
+
+    def test_a_fifo_keeps_its_type_under_a_trusted_inventory(self) -> None:
+        (self.repo / "special").unlink()
+        os.mkfifo(self.repo / "special")
+        self.assert_inventory_names_type("FIFO")
+
+    def test_a_socket_keeps_its_type_under_a_trusted_inventory(self) -> None:
+        (self.repo / "special").unlink()
+        os.mknod(self.repo / "special", stat.S_IFSOCK | 0o600)
+        self.assert_inventory_names_type("socket")
 
 
 if __name__ == "__main__":
