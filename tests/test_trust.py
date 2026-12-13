@@ -1171,6 +1171,42 @@ class PolicyTrustTests(TrustCase):
         self.assert_blocked(result, document)
 
 
+class ProtectedPreservationTrustTests(TrustCase):
+    def test_check_full_keeps_bytes_of_an_edited_protected_path(self) -> None:
+        directory = self.trusted_ruff_directory()
+        self.add_file("ruff.toml", "line-length = 200\n")
+        before = (self.repo / "ruff.toml").read_bytes()
+        result = self.run_qg("check", "--full", "--policy-from", directory)
+        self.assertIn(result.returncode, (0, 1), output(result))
+        self.assertEqual((self.repo / "ruff.toml").read_bytes(), before)
+
+    def test_check_full_keeps_bytes_of_an_edited_policy_file(self) -> None:
+        directory = self.directory_revision()
+        self.write_config(BASE_CONFIG.replace(
+            'run = ["python3", "-c", "print(1)"]',
+            'run = ["python3", "-c", "print(2)"]',
+        ))
+        before = self.config_path.read_bytes()
+        result = self.run_qg("check", "--full", "--policy-from", directory)
+        self.assertIn(result.returncode, (0, 1), output(result))
+        self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_check_full_keeps_a_deleted_protected_path_absent(self) -> None:
+        directory = self.trusted_ruff_directory()
+        (self.repo / "ruff.toml").unlink()
+        result = self.run_qg("check", "--full", "--policy-from", directory)
+        self.assertIn(result.returncode, (0, 1), output(result))
+        self.assertFalse((self.repo / "ruff.toml").exists())
+
+    def test_inventory_keeps_bytes_of_an_edited_protected_path(self) -> None:
+        directory = self.trusted_ruff_directory()
+        self.add_file("ruff.toml", "line-length = 200\n")
+        before = (self.repo / "ruff.toml").read_bytes()
+        result = self.run_qg("inventory", "--policy-from", directory)
+        self.assertIn(result.returncode, (0, 1), output(result))
+        self.assertEqual((self.repo / "ruff.toml").read_bytes(), before)
+
+
 class RenamedSuiteTrustTests(TrustCase):
     """An authorized policy alone validates a renamed elisp_tests suite."""
 
