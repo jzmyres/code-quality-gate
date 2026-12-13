@@ -77,6 +77,7 @@ class Surface:
     line: int
     role: SurfaceRole
     literal: str
+    vector: tuple[str, ...] | None = None
 
 
 class TableScope(StrEnum):

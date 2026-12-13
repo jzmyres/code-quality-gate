@@ -828,18 +828,25 @@ gate's instrumentation."
                     "(make-process :command (list \"cp\" dynamic-argument))\n"
                     "(let ((path \"input.txt\")) (insert-file-contents path))\n"
                     "(list (list :version \"response/4\"))\n"
-                    "`((schema . \"response/5\"))\n"))
+                    "`((schema . \"response/5\"))\n"
+                    "(make-process :command \"solo\")\n"))
           (with-temp-file manifest
             (insert (json-encode (vector source))))
           (let* ((command-line-args-left (list manifest))
                  (report (json-parse-string (with-output-to-string (qg-elisp-surface-owner-main))
                                             :null-object nil))
-                 (rows [[1 "command" "cat"] [2 "command" "tar"] [3 "command" "git"]
-                        [5 "command" "make"] [6 "state path" "cache.json"]
-                        [9 "state path" "report.json"] [10 "data format" "response/2"]
-                        [11 "data format" "response/3"] [15 "command" "cp"]
-                        [16 "state path" "input.txt"] [17 "data format" "response/4"]
-                        [18 "data format" "response/5"]]))
+                 (rows [[1 "command" "cat" ["cat" "argument"]]
+                        [2 "command" "tar" ["tar"]]
+                        [3 "command" "git" ["git"]]
+                        [5 "command" "make" ["make" "argument"]]
+                        [6 "state path" "cache.json" nil]
+                        [9 "state path" "report.json" nil]
+                        [10 "data format" "response/2" nil]
+                        [11 "data format" "response/3" nil]
+                        [15 "command" "cp" nil]
+                        [16 "state path" "input.txt" nil]
+                        [17 "data format" "response/4" nil]
+                        [18 "data format" "response/5" nil]]))
             (should (equal report (vector (vector source rows nil))))))
       (delete-file source)
       (delete-file manifest))))

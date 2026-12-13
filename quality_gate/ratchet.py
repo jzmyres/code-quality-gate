@@ -31,6 +31,8 @@ RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", defau
 UNSELECTED_SUBJECTS: ContextVar[frozenset[str]] = ContextVar("qg_unselected_subjects", default=frozenset())
 STALE_BASELINE_ENTRY = "stale baseline entry"
 
+DUPLICATE_LAUNCH = "duplicate launch"
+
 AMBIGUOUS_OWNERSHIP: Final = "ambiguous-ownership"
 CAPABILITY_OWNER: Final = "capability-owner"
 INVALID_ENTRY_POINT: Final = "invalid-entry-point"
@@ -530,6 +532,12 @@ class BaselineMetric:
     descriptor: _RatchetDescriptor | None = None
     direction: str = "max"
 
+    def subject_is_ineligible(self, subject: str) -> bool:
+        """Whether a baseline for this metric may never carry the given subject."""
+        return subject.startswith(f"{DUPLICATE_LAUNCH} ") or (
+            self.metric_version.startswith("module-graph/") and subject in MODULE_CONTRACT_RULES
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class _MetricSeverity:
@@ -626,10 +634,10 @@ def load_baseline(
         entry = _parse_baseline_entry(
             path, f"entry[{index}]", raw, metric.allowed_extras
         )
-        if metric.metric_version.startswith("module-graph/") and entry.subject in MODULE_CONTRACT_RULES:
+        if metric.subject_is_ineligible(entry.subject):
             raise _baseline_error(
                 path, f"entry[{index}].subject", "a baseline-eligible subject",
-                f"absolute module contract rule {entry.subject!r}",
+                f"ineligible baseline subject {entry.subject!r}",
             )
         entry = replace(
             entry,

@@ -31,6 +31,41 @@ def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Find
             yield _shared_finding(role, literal, owners)
 
 
+def _duplicate_launches(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Finding]:
+    grouped: dict[tuple[str, ...], dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+    sites: dict[tuple[str, ...], int] = defaultdict(int)
+    for row in rows:
+        if row.role is languages.SurfaceRole.COMMAND and row.vector is not None:
+            grouped[row.vector][row.path].add(row.line)
+            sites[row.vector] += 1
+    for vector, owners in sorted(grouped.items()):
+        if sites[vector] > 1:
+            yield _duplicate_finding(vector, owners, sites[vector])
+
+
+def _duplicate_finding(
+    vector: tuple[str, ...], owners: dict[str, set[int]], site_count: int,
+) -> ratchet.Finding:
+    locations = tuple(
+        ratchet.Location(path, line, line)
+        for path, lines in sorted(owners.items()) for line in sorted(lines)
+    )
+    spelling = repr(vector).replace(":", r"\x3a")
+    recommendation = (
+        f"use one launcher for {vector[0]!r} from each site, "
+        "taking what differs between the sites as its inputs"
+    )
+    return ratchet.Finding(
+        f"{ratchet.DUPLICATE_LAUNCH} {spelling}", site_count - 1,
+        f"{', '.join(map(str, locations))}; {recommendation}",
+        {
+            "role": languages.SurfaceRole.COMMAND, "literal": vector[0], "vector": list(vector),
+            "recommendation": recommendation,
+        },
+        locations,
+    )
+
+
 def _shared_finding(
     role: languages.SurfaceRole, literal: str, owners: dict[str, set[int]],
 ) -> ratchet.Finding:
@@ -82,7 +117,7 @@ def _run(context: AdapterContext) -> CheckResult:
         rows = _read_surfaces(context, selected, driver_for, _shape_suites)
     except (GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
-    findings = list(_shared_surfaces(rows))
+    findings = [*_shared_surfaces(rows), *_duplicate_launches(rows)]
     return finish_ratchet(
         context.check, context.prefix, start, f"{len(findings)} shared external surfaces measured",
         record=RatchetRecord(

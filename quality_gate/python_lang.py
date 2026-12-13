@@ -2910,7 +2910,14 @@ def measure_variant_shapes(
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
 
 
-_EXEC_ARGV_LAUNCHES = frozenset({"os.execv", "os.execve", "os.execvp", "os.execvpe"})
+_LAUNCH_OPERANDS: dict[str, tuple[int, str]] = {
+    **{target: (0, "args") for target in SUBPROCESS_LAUNCHES},
+    "os.execv": (1, ""),
+    "os.execve": (1, "argv"),
+    "os.execvp": (1, "args"),
+    "os.execvpe": (1, "args"),
+}
+_EXEC_ARGV_LAUNCHES = frozenset(_LAUNCH_OPERANDS) - SUBPROCESS_LAUNCHES
 _FILE_OPEN_PARAMETERS = {
     "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
 }
@@ -2938,12 +2945,23 @@ def _argv_program(operand: ast.expr | None) -> ast.expr | None:
     return None
 
 
-def _command_operand(call: ast.Call, target: str) -> ast.expr | None:
-    if target in SUBPROCESS_LAUNCHES:
-        return _argv_program(_surface_operand(call, 0, "args"))
-    if target in _EXEC_ARGV_LAUNCHES:
-        return _argv_program(_surface_operand(call, 1, "args"))
-    return None
+def _launch_operand(call: ast.Call, target: str) -> ast.expr | None:
+    if target not in _LAUNCH_OPERANDS:
+        return None
+    position, keyword = _LAUNCH_OPERANDS[target]
+    return _surface_operand(call, position, keyword)
+
+
+def _literal_vector(operand: ast.expr | None) -> tuple[str, ...] | None:
+    if not isinstance(operand, (ast.List, ast.Tuple)) or not operand.elts:
+        return None
+    vector: list[str] = []
+    for element in operand.elts:
+        value = string_literal(element)
+        if value is None:
+            return None
+        vector.append(value)
+    return tuple(vector)
 
 
 def _subprocess_program(call: ast.Call) -> ast.expr | None:
@@ -3009,9 +3027,11 @@ class _SurfaceReader(ast.NodeVisitor):
         for child in filterfalse(body.__contains__, ast.iter_child_nodes(node)):
             self.visit(child)
 
-    def _append(self, role: SurfaceRole, node: ast.expr | None) -> None:
+    def _append(
+        self, role: SurfaceRole, node: ast.expr | None, vector: tuple[str, ...] | None = None,
+    ) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            self.rows.append(Surface(self.path, node.lineno, role, node.value))
+            self.rows.append(Surface(self.path, node.lineno, role, node.value, vector))
 
     def _path_literal(self, node: ast.expr | None) -> ast.Constant | None:
         match node:
@@ -3036,7 +3056,8 @@ class _SurfaceReader(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         target = _surface_name(node.func, self.imports)
-        self._append(SurfaceRole.COMMAND, _command_operand(node, target))
+        launched = _launch_operand(node, target)
+        self._append(SurfaceRole.COMMAND, _argv_program(launched), _literal_vector(launched))
         operand = None
         if (parameter := _FILE_OPEN_PARAMETERS.get(target)) is not None:
             operand = _surface_operand(node, 0, parameter)

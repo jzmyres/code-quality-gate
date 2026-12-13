@@ -11,20 +11,28 @@
 (defvar qg-elisp-surface-owner--paths nil
   "Positioned literal filenames visible in local bindings.")
 
-(defun qg-elisp-surface-owner--row (role source)
-  "Return evidence for a string at SOURCE in ROLE."
+(defun qg-elisp-surface-owner--row (role source &optional vector)
+  "Return evidence for a string at SOURCE in ROLE with literal VECTOR."
   (when (stringp (car-safe source))
-    (list (vector (line-number-at-pos (cdr source)) role (car source)))))
+    (list (vector (line-number-at-pos (cdr source)) role (car source) vector))))
+
+(defun qg-elisp-surface-owner--strings (sources)
+  "Return the literal strings in SOURCES, or nil when any element is not one."
+  (when (seq-every-p (lambda (source) (stringp (car-safe source))) sources)
+    (mapcar #'car-safe sources)))
 
 (defun qg-elisp-surface-owner--argv (arguments)
-  "Find the first program operand in `make-process' ARGUMENTS."
+  "Find the program source and literal vector in `make-process' ARGUMENTS."
   (while (and arguments (not (eq (caar arguments) :command)))
     (setq arguments (cddr arguments)))
   (let* ((source (cadr arguments))
          (parts (qg-elisp-list-positioned-parts source)))
     (qg-elisp-list-read (car-safe source)
-                        (lambda (_) (car (qg-elisp-list-positioned-parts (cadr parts))))
-                        (lambda (_) (cadr parts))
+                        (lambda (_)
+                          (let ((elements (qg-elisp-list-positioned-parts (cadr parts))))
+                            (list (car elements)
+                                  (qg-elisp-surface-owner--strings elements))))
+                        (lambda (_) (list (cadr parts) nil))
                         #'ignore)))
 
 (defun qg-elisp-surface-owner--path (source)
@@ -90,9 +98,17 @@
   (if-let* ((position (alist-get head qg-elisp-surface-owner--path-operands)))
       (qg-elisp-surface-owner--row "state path" (qg-elisp-surface-owner--path (nth position arguments)))
     (pcase head
-      ((or 'call-process 'process-file) (qg-elisp-surface-owner--row "command" (car arguments)))
-      ('start-process (qg-elisp-surface-owner--row "command" (nth 2 arguments)))
-      ('make-process (qg-elisp-surface-owner--row "command" (qg-elisp-surface-owner--argv arguments)))
+      ((or 'call-process 'process-file)
+       (qg-elisp-surface-owner--row
+        "command" (car arguments)
+        (qg-elisp-surface-owner--strings (cons (car arguments) (nthcdr 4 arguments)))))
+      ('start-process
+       (qg-elisp-surface-owner--row
+        "command" (nth 2 arguments)
+        (qg-elisp-surface-owner--strings (cons (nth 2 arguments) (nthcdr 3 arguments)))))
+      ('make-process
+       (let ((argv (qg-elisp-surface-owner--argv arguments)))
+         (qg-elisp-surface-owner--row "command" (car argv) (cadr argv))))
       ('list (qg-elisp-surface-owner--evaluated-pairs arguments)))))
 
 (defun qg-elisp-surface-owner--walk (source)
