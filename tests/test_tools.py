@@ -1901,6 +1901,12 @@ class ToolsTests(FixtureCase):
         self.assertIn("unknown tool 'mystery'", text)
 
 
+class PinnedToolLanguageTests(unittest.TestCase):
+    def test_every_pinned_tool_declares_its_language(self) -> None:
+        pinned = gate_tools.load_tools(GATE / "tools.lock.toml")
+        self.assertEqual(set(pinned), set(gate_tools.PINNED_TOOL_LANGUAGES))
+
+
 class CoveragePinTests(unittest.TestCase):
     def test_coverage_pin_follows_the_running_interpreter(self) -> None:
         pinned = gate_tools.load_tools(GATE / "tools.lock.toml")
@@ -1971,6 +1977,18 @@ class ToolUseVerificationTests(FixtureCase):
             actual,
         )
         self.assertFalse(sentinel.exists())
+
+    def test_only_an_absent_ruff_install_is_a_missing_tool_gap(self) -> None:
+        tools, installation, binary, _sentinel, _expected = self.ruff_tool()
+        binary.unlink()
+        result, document = self.run_json(tools_dir=tools)
+        self.unsupported_check(result, document, str(binary))
+        self.assertNotIn("not measured (missing ruff)", result.stderr)
+
+        shutil.rmtree(installation)
+        result, document = self.run_json(tools_dir=tools)
+        self.unsupported_check(result, document, str(binary))
+        self.assertIn("check: smoke: python: not measured (missing ruff)", result.stderr)
 
     def test_unreadable_tool_entry_is_unsupported_before_it_runs(self) -> None:
         tools, installation, binary, _sentinel, expected = self.ruff_tool()

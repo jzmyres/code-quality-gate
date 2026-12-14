@@ -31,7 +31,9 @@ from typing import IO, Literal, NamedTuple, TypeVar
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
 from .policy import GateError, RawTable, UnsupportedError, UsageError, describe, string
-from .runner import make_directories_writable, publication_directory, temporary_file
+from .runner import (
+    make_directories_writable, publication_directory, record_missing_tool, temporary_file,
+)
 
 TOOLS_FETCH = "python3 -I qg.py tools fetch"
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
@@ -53,6 +55,15 @@ LOCK_KEYS = (
     _BINARY_FIELD,
     _FORMAT_FIELD,
 )
+_PINS_BY_LANGUAGE = {
+    None: ("betterleaks", "jscpd"),
+    "bash": ("shfmt",),
+    "python": (
+        "coverage_cp312", "coverage_cp313", "execnet", "iniconfig", "mypy", "mypy_extensions",
+        "packaging", "pathspec", "pluggy", "pygments", "pytest", "pytest_xdist", "ruff", "typing_extensions",
+    ),
+}
+PINNED_TOOL_LANGUAGES = {name: language for language, pins in _PINS_BY_LANGUAGE.items() for name in pins}
 
 
 @dataclass(frozen=True)
@@ -283,6 +294,10 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> str:
     binary = directory / tool.binary
     try:
         if not binary.is_file():
+            try:
+                directory.lstat()
+            except FileNotFoundError:
+                record_missing_tool(tool.name, PINNED_TOOL_LANGUAGES.get(tool.name))
             raise UnsupportedError(
                 f"{tool.name} {tool.version} is not installed at {binary}; "
                 f"run '{TOOLS_FETCH}'"

@@ -167,7 +167,10 @@ class PythonTestsTests(FixtureCase):
             "    def test_one(self):\n        self.assertTrue(True)\n\n"
             "    def test_two(self):\n        self.assertTrue(True)\n",
         )
-        result, document = self.run_tests()
+        result, document = self.run_json(
+            "--full", env={"PATH": self.restricted_path("git", "python3")},
+            tools_dir=self.restricted_tools(coverage_tool.coverage_tool_name()),
+        )
         check = assert_tests_pass(self, result, document, 2)
         self.assertEqual(check["execution"], "completed")
         self.assertEqual(check["metric_version"], "test-count/1")
@@ -1683,6 +1686,11 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         records, error = python_tests._pytest_result_report(path)
         self.assertIsNone(records)
         self.assertIn(f"pytest-xdist worker gw3 saved no coverage dataset in {path.parent}", error or "")
+        records, error = python_tests._pytest_result_report(path, coverage=False)
+        self.assertEqual(
+            (error, [record.name for record in records or []]),
+            (None, ["tests/test_sample.py::test_good"]),
+        )
         (path.parent / ".coverage.gw3").write_bytes(b"")
         records, error = python_tests._pytest_result_report(path)
         self.assertIsNone(error)
@@ -1954,6 +1962,25 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(python_prefix, ["prefix"])
         prefix.assert_called_once_with(Path("/repo"), data_dir, "line")
 
+    def test_setup_without_coverage_skips_the_coverage_prefix(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        evidence_dir = Path(temporary.name)
+        with mock.patch.object(python_tests, "_coverage_prefix") as prefix:
+            setup = python_tests._tests_setup(
+                Path("/repo"),
+                evidence_dir,
+                status=python_tests._PythonTestStatus(
+                    check=self.check, spec=self.spec, start=0.0, prefix="check: tests"
+                ),
+                coverage=False,
+            )
+        assert not isinstance(setup, CheckResult)
+        data_dir, python_prefix = setup
+        self.assertTrue(data_dir.is_dir())
+        self.assertEqual(python_prefix[:4], [sys.executable, "-I", "-B", "-X"])
+        prefix.assert_not_called()
+
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -2022,7 +2049,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         report_path = self.result_report_path()
         context = mock.Mock(
             root=GATE, check=self.check, prefix="check: tests", evidence_dir=report_path.parent,
-            config=mock.Mock(checks={}),
+            config=mock.Mock(checks={}, classes={}), inventory_files=[], classes={},
         )
         for run_result, outcome, execution, reason in cases:
             with self.subTest(execution=run_result.execution):

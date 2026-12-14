@@ -97,7 +97,9 @@ reason = "Dependency fixture"
             executable = shutil.which(program)
             assert executable is not None
             (bin_dir / program).symlink_to(executable)
-        check = self.check_lint(1, env={"PATH": str(bin_dir)})
+        result, document = self.run_json(env={"PATH": str(bin_dir)})
+        check = self.check_by_id(document, "lint")
+        self.assert_missing_tool(result, check, language="lisp", tool="emacs")
         self.assertIn("No such file or directory: 'emacs'", report_text(check, "reason"))
         self.assertIn("src/lint-sample.el", report_text(check, "reason"))
 

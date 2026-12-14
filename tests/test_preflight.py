@@ -258,6 +258,46 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         rows = report_rows(self.check_by_id(document, "tests"), "test_results")
         return sorted(str(row["id"]) for row in rows)
 
+    def test_native_suite_selects_one_file_without_the_coverage_wheel(self) -> None:
+        policy = suite_policy(run=UNITTEST_COMMAND).replace(
+            '"lint", "tests", "chars", "graph"', '"lint", "chars", "graph"',
+        ).replace('checks = ["tests", "graph"]', 'checks = ["graph"]')
+        policy += '''
+[classes.shell]
+code = true
+description = "Shell sources judged by the suite"
+checks = ["tests"]
+
+[[rule]]
+pattern = "*.sh"
+class = "shell"
+reason = "Shell sources"
+'''
+        self.delta.seed_suite_selection(policy.replace('"*.py"', '"*.py", "*.sh"', 1))
+        self.delta.write_case("from pkg import c", "self.assertEqual(c.value, -1)")
+        self.add_file("source.sh", "#!/bin/bash\ntrue\n")
+        passing = self.read_file("tests/test_through.py").replace(
+            "import pkg.b", "import pkg.b\nimport sys",
+        ).replace(
+            "self.assertEqual(pkg.b.pkg.a.value, 1)",
+            "self.assertEqual(pkg.b.pkg.a.value, 1)\n"
+            "        self.assertTrue(sys.flags.isolated)\n"
+            "        self.assertTrue(sys.dont_write_bytecode)\n"
+            "        self.assertIn('qg-tools-dir', sys._xoptions)",
+        )
+        self.add_file("tests/test_through.py", passing)
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        result, document = self.run_json(
+            "--preflight", "--diff-base", base, tools_dir=self.base / "empty-tools",
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self._ran(document), [THROUGH])
+        self.assertEqual(report_value(document, "preflight", "selected"), [
+            {"id": "tests", "files": ["tests/test_through.py"]},
+        ])
+
     def test_preflight_runs_only_tests_that_import_the_change(self) -> None:
         self.delta.seed_suite_selection(suite_policy())
         base = self.delta.revision

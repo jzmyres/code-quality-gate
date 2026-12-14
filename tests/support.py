@@ -458,6 +458,19 @@ class FixtureCase(unittest.TestCase):
         result = self.run_qg(*cache, "check", "--json", *args, env=env)
         return result, self.parse_json(result)
 
+    def assert_missing_tool(
+        self, result: subprocess.CompletedProcess[str], check: dict[str, object], *, language: str, tool: str,
+    ) -> None:
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(check["outcome"], "unsupported")
+        self.assertFalse(check["satisfied"])
+        self.assertEqual(report_value(check, "measurement", "missing_tools"), [
+            {"language": language, "tool": tool},
+        ])
+        self.assertIn(
+            f"check: {report_text(check, 'id')}: {language}: not measured (missing {tool})", result.stderr,
+        )
+
     def run_evidence_check(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         """Run real adapters with fatal resource warnings and record the run directory."""
         paths = self.base / "evidence-paths.jsonl"
@@ -752,6 +765,29 @@ class FixtureCase(unittest.TestCase):
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.unlink(missing_ok=True)
         cache.symlink_to(directory, target_is_directory=True)
+
+    def restricted_path(self, *names: str) -> str:
+        """Return a PATH directory holding only symlinks to the named executables."""
+        directory = Path(tempfile.mkdtemp(prefix="bin-", dir=self.base))
+        for name in names:
+            target = shutil.which(name)
+            self.assertIsNotNone(target, name)
+            assert target is not None
+            (directory / name).symlink_to(target)
+        return str(directory)
+
+    def restricted_tools(self, *names: str) -> Path:
+        """Expose only the named pinned tools from the provisioned cache."""
+        from quality_gate.tools import default_lock_path, load_tools, tool_cache_dir
+
+        destination = Path(tempfile.mkdtemp(prefix="tools-", dir=self.base))
+        pinned = load_tools(default_lock_path())
+        for name in names:
+            directory = f"{name}-{pinned[name].version}"
+            target = tool_cache_dir().resolve() / directory
+            self.assertTrue(target.is_dir(), target)
+            (destination / directory).symlink_to(target, target_is_directory=True)
+        return destination
 
     def ruff_binary(self) -> Path:
         from quality_gate.tools import tool_cache_dir

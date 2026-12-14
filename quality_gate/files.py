@@ -866,6 +866,11 @@ def _shebang_language(first_line: str, path: PurePath | str, patterns: tuple[str
     return None
 
 
+def interpreter_language(command: str) -> str | None:
+    """Return the language a bare COMMAND name launches, ignoring any version suffix."""
+    return INTERPRETER_LANGUAGE.get(_INTERPRETER_VERSION.sub("", command))
+
+
 def _classify_link(
     path: Path, patterns: tuple[str, ...], *, code_by_path: bool, selected: bool,
 ) -> _SourceClassification:
@@ -961,16 +966,24 @@ def partition_languages[Language: str | None](sources: Mapping[str, Language]) -
     return groups
 
 
+def inventoried_source_languages(
+    root: Path, paths: list[str], config: Config, classes: dict[str, str],
+) -> dict[str, str | None]:
+    """Return selected languages without reading symlinks deferred by inventory."""
+    if isinstance(classes, InventoryClasses):
+        return {path: classes.languages.get(path) for path in paths if path not in classes.deferred_links}
+    return {path: _selected_language(root, path, config) for path in paths}
+
+
 def source_languages(
     root: Path, paths: list[str], config: Config, classes: dict[str, str],
 ) -> dict[str, str | None]:
     """Return recorded languages, resolving deferred links among selected paths."""
-    if not isinstance(classes, InventoryClasses):
-        return {path: _selected_language(root, path, config) for path in paths}
-    for path in sorted(classes.deferred_links.intersection(paths)):
-        classes.languages[path] = _selected_language(root, path, config)
-        classes.deferred_links.remove(path)
-    return {path: classes.languages.get(path) for path in paths}
+    if isinstance(classes, InventoryClasses):
+        for path in sorted(classes.deferred_links.intersection(paths)):
+            classes.languages[path] = _selected_language(root, path, config)
+            classes.deferred_links.remove(path)
+    return inventoried_source_languages(root, paths, config, classes)
 
 
 def _reject_special_files(

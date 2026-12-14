@@ -177,19 +177,43 @@ _label(enabled=_Ticket(enabled=True).enabled)
         self.assertIn("bash: not measured (no lint reader)", result.stderr)
 
 
+    def test_missing_ruff_leaves_stale_entries_unresolved_and_refuses_prune(self) -> None:
+        from support import report_rows, report_value
+
+        (self.repo / "lint-sample.el").unlink()
+        (self.repo / "sample.sh").unlink()
+        single_language = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
+        self.write_config(single_language + LINT_CONFIG + 'baseline = "lint-baseline.toml"\n')
+        baseline = baseline_text(
+            [{"subject": "deleted.py:lint/old", "reason": "fixture diagnostic"}],
+            check="lint", metric_version="lint/1",
+        )
+        self.add_file("lint-baseline.toml", baseline)
+        result, document = self.run_json("--prune", "lint", tools_dir=self.base / "missing-ruff")
+        check = self.check_by_id(document, "lint")
+        self.assert_missing_tool(result, check, language="python", tool="ruff")
+        self.assertEqual(check["resolved_baseline_entries"], [])
+        self.assertEqual(check["unmeasured_baseline_entries"], ["deleted.py:lint/old"])
+        self.assertEqual(report_rows(check, "findings"), [])
+        self.assertFalse(report_value(document, "prune", "performed"))
+        self.assertEqual(self.read_file("lint-baseline.toml"), baseline)
+
     def test_missing_and_failing_ruff_name_the_tool_and_file(self) -> None:
         from support import report_text
 
         from quality_gate.tools import tool_cache_dir
 
-        for cache in (self.base / "missing", tool_cache_dir().resolve()):
+        cases = ((self.base / "missing", "unsupported"), (tool_cache_dir().resolve(), "fail"))
+        for cache, outcome in cases:
             with self.subTest(cache=cache):
                 self.add_file("ruff.toml", "invalid configuration\n")
                 result, document = self.run_json(tools_dir=cache)
                 self.assertEqual(result.returncode, 1, output(result))
                 check = self.check_by_id(document, "lint")
-                self.assertEqual(check["outcome"], "fail")
+                self.assertEqual(check["outcome"], outcome)
                 self.assertIn("Ruff for a.py", report_text(check, "reason"))
+                if outcome == "fail":
+                    self.assertNotIn("missing ruff", result.stderr)
 
     def test_removed_elisp_adapters_get_the_unknown_adapter_error(self) -> None:
         for adapter in ("elisp_compile", "elisp_checkdoc"):

@@ -31,7 +31,7 @@ from .coverage_tool import (
     registry_dir,
     write_coverage_config,
 )
-from .files import MeasurementUnavailableError
+from .files import MeasurementUnavailableError, inventoried_source_languages, select_files
 from .gate_result import TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
@@ -122,14 +122,16 @@ def parse_spec(
     )
 
 
+def _python_prefix() -> list[str]:
+    return [sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
+
+
 def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
     """Build the coverage command before creating its support files."""
     tool, installation = installed_tool(coverage_tool_name())
     runner = Path(__file__).with_name("covrun.py")
     return [
-        sys.executable,
-        "-I",
-        *python_tool_args(tool_cache_dir().resolve()),
+        *_python_prefix(),
         str(runner),
         str(data_dir),
         str(root),
@@ -213,6 +215,8 @@ def _test_command(
         shards = True
     else:
         shards = _uses_shard_runner(root, argv)
+    if "/" in argv[0] and not (root / argv[0]).exists():
+        raise UsageError(f"suite launcher {argv[0]!r} does not exist")
     _refuse_selection(argv, shards=shards)
     if not shards:
         return _instrumented_command(root, argv, data_dir, selection=selection)
@@ -332,6 +336,7 @@ class _CollectedTestEvidence:
     temporary_reason: str | None
     sampler: resources.Sampler | None = None
     file_selection: bool = False
+    coverage: bool = True
 
 
 def _unittest_record(
@@ -477,7 +482,11 @@ def _pytest_selected_result(
     return None, _pytest_selection_error(path, only, repr(rows))
 
 
-def _workers_without_coverage(rows: list[JsonValue], data_dir: Path) -> list[str]:
+def _workers_without_coverage(
+    rows: list[JsonValue], data_dir: Path, *, coverage: bool = True,
+) -> list[str]:
+    if not coverage:
+        return []
     workers = {mapping(row, "pytest result").get("xdist_worker") for row in rows}
     return sorted(
         worker for worker in workers
@@ -485,7 +494,9 @@ def _workers_without_coverage(rows: list[JsonValue], data_dir: Path) -> list[str
     )
 
 
-def _pytest_result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
+def _pytest_result_report(
+    path: Path | None, *, only: str | None = None, coverage: bool = True
+) -> test_results.UnittestEvidence:
     assert path is not None
     document: JsonValue = None
     try:
@@ -499,7 +510,7 @@ def _pytest_result_report(path: Path | None, *, only: str | None = None) -> test
         if only is not None:
             return None, f"{_pytest_selection_error(path, only, repr(document))}: {error}"
         return None, f"{path}: invalid pytest result report: {error}"
-    if unsaved := _workers_without_coverage(rows, path.parent):
+    if unsaved := _workers_without_coverage(rows, path.parent, coverage=coverage):
         return None, f"pytest-xdist worker {', '.join(unsaved)} saved no coverage dataset in {path.parent}"
     if only is not None:
         return _pytest_selected_result(path, only, records)
@@ -580,6 +591,7 @@ def _tests_setup(
     *,
     status: _PythonTestStatus,
     trace_shell: bool = False,
+    coverage: bool = True,
 ) -> tuple[Path, list[str]] | CheckResult:
     check = status.check
     spec = status.spec
@@ -590,7 +602,7 @@ def _tests_setup(
     try:
         data_dir.mkdir()
         mark_step("coverage setup")
-        python_prefix = _coverage_prefix(root, data_dir, spec.coverage)
+        python_prefix = _coverage_prefix(root, data_dir, spec.coverage) if coverage else _python_prefix()
         if trace_shell:
             mark_step("Bash trace setup")
             operation = "set up Bash trace evidence"
@@ -724,9 +736,19 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     return SelectedRun(result=run_python_tests(context, selection=("--files", *chosen)), files=chosen)
 
 
-def _needs_shell_trace(context: AdapterContext) -> bool:
+def _needs_coverage(context: AdapterContext) -> bool:
+    if _consumes_coverage(context, languages.PYTHON):
+        return True
+    selected, _ = select_files(
+        context.config, context.check, context.inventory_files, context.classes
+    )
+    kinds = inventoried_source_languages(context.root, selected, context.config, context.classes)
+    return languages.PYTHON in kinds.values()
+
+
+def _consumes_coverage(context: AdapterContext, language: str) -> bool:
     return any(
-        policy.crap_language(check) == languages.BASH and context.check.id in check.required
+        policy.crap_language(check) == language and context.check.id in check.required
         for check in context.config.checks.values()
     )
 
@@ -745,7 +767,8 @@ def _run_suite(
             root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, selection=selection,
         )
         argv = _expand_workers(argv)
-    except (OSError, UsageError) as error:
+        coverage = _needs_coverage(context)
+    except (OSError, GateError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         return tests_result(
             reason,
@@ -758,12 +781,12 @@ def _run_suite(
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
-    trace_shell = _needs_shell_trace(context)
+    trace_shell = _consumes_coverage(context, languages.BASH)
     setup = _tests_setup(
                 root,
                 evidence_dir,
                 status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
-                trace_shell=trace_shell)
+                trace_shell=trace_shell, coverage=coverage)
     if isinstance(setup, CheckResult):
         return setup
     data_dir, python_prefix = setup
@@ -790,7 +813,7 @@ def _run_suite(
         context,
         run_result,
         start,
-        translate=_suite_translator(context, result_report, selection=selection),
+        translate=_suite_translator(context, result_report, selection=selection, coverage=coverage),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
             data_dir=data_dir,
@@ -798,6 +821,7 @@ def _run_suite(
             temporary_reason=temporary_reason,
             sampler=sampler,
             file_selection=selection[:1] == ("--files",),
+            coverage=coverage,
         ),
     )
 
@@ -808,10 +832,11 @@ def _is_pytest_report(report: Path | None) -> bool:
 
 def _suite_translator(
     context: AdapterContext, report: Path | None, *, selection: tuple[str, ...] = (),
+    coverage: bool = True,
 ) -> _Translator:
     only = selection[1] if selection[:1] == ("--only",) else None
     if _is_pytest_report(report):
-        return partial(_pytest_result_report, only=only)
+        return partial(_pytest_result_report, only=only, coverage=coverage)
     if only is not None:
         return partial(result_report, only=only)
     return deferred_suite_translation(
@@ -847,13 +872,15 @@ def _finish_python_tests(
                 evidence.deadline,
                 status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
             ),
-            collect_coverage=lambda: _tests_evidence(
-                context.evidence_dir,
-                context.root,
-                evidence.data_dir,
-                diagnostics,
-                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
-            ),
+            collect_coverage=(
+                lambda: _tests_evidence(
+                    context.evidence_dir,
+                    context.root,
+                    evidence.data_dir,
+                    diagnostics,
+                    status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+                )
+            ) if evidence.coverage else None,
             sampler=evidence.sampler,
         ),
         report_files=test_results.PythonReportFiles(

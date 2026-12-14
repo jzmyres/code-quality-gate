@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from support import GATE, FixtureCase, output, report_rows, report_value
+from support import GATE, FixtureCase, output, report_rows, report_text, report_value
 from support_python_tests import tests_config
 
 __all__ = ()
@@ -165,3 +165,112 @@ decisions() {
         check = self.check_by_id(document, "shell-crap")
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual([row["value"] for row in report_rows(check, "findings")], [1.0, 1.0])
+
+
+BASH_SUITE_CONFIG = '''
+schema = 2
+
+[code]
+patterns = ["*.sh"]
+shebangs = ["bash"]
+
+[classes.shell]
+code = true
+test = true
+description = "Shell suite"
+checks = ["tests"]
+
+[classes.config]
+code = false
+description = "Configuration"
+
+[classes.doc]
+code = false
+description = "Documentation"
+
+[checks.tests]
+adapter = "tests"
+enforcement = "enforced"
+[checks.tests.python]
+run = ["bash", "tests/suite.sh"]
+tests_pattern = "^Ran (\\\\d+) tests? in"
+
+[[rule]]
+pattern = "*.sh"
+class = "shell"
+reason = "shell suite"
+
+[[rule]]
+pattern = "*.toml"
+class = "config"
+reason = "configuration"
+
+[[rule]]
+pattern = "*.md"
+class = "doc"
+reason = "documentation"
+
+[[rule]]
+pattern = ".gitignore"
+class = "config"
+reason = "ignore rules"
+'''
+
+BASH_SUITE = "#!/bin/bash\nprintf 'Ran 1 test in 0.001s\\n'\n"
+
+
+class BashOnlySuiteTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.repo / "a.py").unlink()
+        self.write_config(BASH_SUITE_CONFIG)
+        self.add_file("tests/suite.sh", BASH_SUITE)
+
+    def test_bash_only_suite_passes_without_the_coverage_wheel(self) -> None:
+        result, document = self.run_json(
+            "--full",
+            tools_dir=self.base / "empty-tools",
+            env={"PATH": self.restricted_path("git", "bash")},
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "accepted")
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_value(check, "measurement", "tests"), 1)
+
+    def test_extensionless_bash_source_is_traced_without_the_coverage_wheel(self) -> None:
+        source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
+        self.write_config(BASH_SUITE_CONFIG + source.replace('class = "shell"', 'class = "source"'))
+        self.add_file("example", SIMPLE_SCRIPT).chmod(0o755)
+        self.add_file("tests/suite.sh", BASH_SUITE + "bash example\n")
+        result, document = self.run_json(
+            "--full",
+            tools_dir=self.restricted_tools("shfmt"),
+            env={"PATH": self.restricted_path("git", "bash")},
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        functions = report_rows(self.check_by_id(document, "shell-crap"), "findings")
+        self.assertEqual(
+            [(row["subject"], report_value(row, "measurement", "executed")) for row in functions],
+            [("example:<module>", 1), ("example:hello", 1)],
+        )
+
+    def test_missing_bash_is_a_gap(self) -> None:
+        result, document = self.run_json(
+            "--only", "tests",
+            tools_dir=self.base / "empty-tools",
+            env={"PATH": self.restricted_path("git")},
+        )
+        check = self.check_by_id(document, "tests")
+        self.assert_missing_tool(result, check, language="bash", tool="bash")
+
+    def test_missing_suite_launcher_is_refused_before_launch(self) -> None:
+        self.write_config(BASH_SUITE_CONFIG.replace(
+            'run = ["bash", "tests/suite.sh"]', 'run = ["./scripts/test.sh"]',
+        ))
+        result, document = self.run_json("--only", "tests", tools_dir=self.base / "empty-tools")
+        self.assertEqual(result.returncode, 2, output(result))
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("./scripts/test.sh", report_text(check, "reason"))
+        self.assertNotIn("not measured (missing", result.stderr)

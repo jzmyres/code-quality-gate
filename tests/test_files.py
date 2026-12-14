@@ -13,6 +13,23 @@ files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
 
 
+class InterpreterLanguageTests(unittest.TestCase):
+    def test_interpreter_language_ignores_version_suffixes(self) -> None:
+        cases = (
+            ("bash", "bash"),
+            ("sh", "bash"),
+            ("python3.12", "python"),
+            ("python3", "python"),
+            ("emacs", "lisp"),
+            ("/usr/bin/bash", None),
+            ("git", None),
+            ("pytest", None),
+        )
+        for command, expected in cases:
+            with self.subTest(command=command):
+                self.assertEqual(files.interpreter_language(command), expected)
+
+
 class ShebangParserTests(unittest.TestCase):
     def test_env_options_before_bash(self) -> None:
         for arguments in (

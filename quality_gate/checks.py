@@ -14,7 +14,7 @@ import signal
 import sys
 import tempfile
 import time
-from collections.abc import Buffer, Callable, Iterable, Iterator
+from collections.abc import Buffer, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import groupby
@@ -45,6 +45,8 @@ from .files import (
     GitInspectionError,
     InventoryClasses,
     format_class_names,
+    interpreter_language,
+    inventoried_source_languages,
     partition_languages,
     read_regular,
     resolve_diff_base,
@@ -390,12 +392,7 @@ def _measure_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> 
 
 def _selected_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     selected, _ = select_files(context.config, context.check, context.files, context.classes)
-    classes = context.classes
-    if isinstance(classes, InventoryClasses):
-        return partition_languages({
-            path: classes.languages.get(path) for path in selected if path not in classes.deferred_links
-        })
-    sources = source_languages(context.root, selected, context.config, classes)
+    sources = inventoried_source_languages(context.root, selected, context.config, context.classes)
     return partition_languages(sources)
 
 
@@ -449,6 +446,24 @@ def _report_source_gaps(context: AdapterContext, descriptor: AdapterDescriptor) 
     ]
 
 
+class _MissingTool(TypedDict):
+    language: str
+    tool: str
+
+
+def _apply_missing_tools(context: AdapterContext, result: CheckResult, missing: Mapping[str, str]) -> None:
+    if not missing:
+        return
+    gaps: list[_MissingTool] = []
+    for tool, language in missing.items():
+        print(f"{context.prefix}: {language}: not measured (missing {tool})", file=sys.stderr)
+        gaps.append(_MissingTool(language=language, tool=tool))
+    evidence = measurement_payload({"missing_tools": gaps})
+    result.measurement = {**(result.measurement or {}), **evidence}
+    result.outcome = "unsupported"
+    result.satisfied = False
+
+
 def _adapter_runner(
     check: CheckDef,
     descriptor: AdapterDescriptor,
@@ -474,7 +489,9 @@ def _adapter_runner(
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
     )
-    result = _measure_adapter(context, narrowing.descriptor(check.id, descriptor))
+    with runner.missing_tools(interpreter_language) as missing:
+        result = _measure_adapter(context, narrowing.descriptor(check.id, descriptor))
+    _apply_missing_tools(context, result, missing)
     missing_readers = [
         *_report_missing_readers(context, descriptor), *_report_source_gaps(context, descriptor),
         *_report_reader_gaps(context, result),

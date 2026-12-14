@@ -594,7 +594,7 @@ class PythonReportTools:
     """Supply the callbacks needed to translate Python test evidence and collect coverage."""
     translator: Callable[[Path | None], UnittestEvidence]
     read_summary: Callable[[], PythonSummary]
-    collect_coverage: Callable[[], CoverageEvidence | CheckResult]
+    collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None
     sampler: Sampler | None = None
 
 
@@ -772,9 +772,12 @@ def _attach_unittest_report(
 
 def _with_coverage(
     result: CheckResult, start: float, temporary_reason: str | None, report_error: str | None,
-    collect_coverage: Callable[[], CoverageEvidence | CheckResult],
+    collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None,
 ) -> CheckResult:
-    if result.outcome != "pass" or temporary_reason is not None or report_error is not None:
+    if (
+        collect_coverage is None or result.outcome != "pass"
+        or temporary_reason is not None or report_error is not None
+    ):
         return result
     coverage = collect_coverage()
     if not isinstance(coverage, CoverageEvidence):

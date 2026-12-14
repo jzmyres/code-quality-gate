@@ -1,11 +1,14 @@
 """Exercise check selection, adapter execution and result assembly."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import unittest
 from dataclasses import replace
 from unittest import mock
 
-from support import report_array, report_text
+from support import report_array, report_rows, report_text
 from support import BASE_CONFIG, FixtureCase, output, report_object, report_strings
 from support_lint import LINT_CONFIG
 
@@ -246,4 +249,45 @@ class ModuleDirectoryCheckTests(FixtureCase):
         self.assertIn(
             "a.py: code file outside declared module directories ('src')",
             report_text(inventory, "reason"),
+        )
+
+
+class MissingToolGapTests(unittest.TestCase):
+    def test_missing_tool_gaps_include_the_language_and_executable(self) -> None:
+        from support import fixture_context, stub_check_result
+
+        from quality_gate import checks
+
+        context = fixture_context(prefix="check: sample")
+        result = stub_check_result(context.check, 60)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            checks._apply_missing_tools(context, result, {"python3.12": "python", "shfmt": "bash"})
+        self.assertEqual((result.outcome, result.satisfied), ("unsupported", False))
+        self.assertEqual(report_rows({"measurement": result.measurement}, "measurement", "missing_tools"), [
+            {"language": "python", "tool": "python3.12"},
+            {"language": "bash", "tool": "shfmt"},
+        ])
+        self.assertEqual(stderr.getvalue().splitlines(), [
+            "check: sample: python: not measured (missing python3.12)",
+            "check: sample: bash: not measured (missing shfmt)",
+        ])
+
+    def test_missing_tools_prevent_ratchet_evaluation(self) -> None:
+        from support import fixture_check
+
+        from quality_gate import gate_result, policy, ratchet, runner
+        from quality_gate.files import interpreter_language
+
+        entry = policy.BaselineEntry("old-finding", 1, "fixture diagnostic")
+        with runner.missing_tools(interpreter_language):
+            runner.record_missing_tool("ruff", "python")
+            result, error = gate_result.evaluate_ratchet(
+                [], [entry], fixture_check(), "check: sample", ratchet.Domain.all(),
+            )
+        self.assertIsNone(error)
+        assert result is not None
+        self.assertEqual(
+            (result.outcome, result.resolved, result.unmeasured),
+            ("unsupported", [], [entry.subject]),
         )

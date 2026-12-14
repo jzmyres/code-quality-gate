@@ -462,6 +462,49 @@ class RunTimeoutError(UsageError):
         )
 
 
+@dataclass(frozen=True)
+class _MissingTools:
+    language_for: Callable[[str], str | None]
+    gaps: dict[str, str] = field(default_factory=dict)
+
+
+_MISSING_TOOLS: contextvars.ContextVar[_MissingTools | None] = contextvars.ContextVar(
+    "missing_tools", default=None
+)
+
+
+def record_missing_tool(tool: str, language: str | None) -> None:
+    """Remember a tool whose lookup failed for the check being measured."""
+    missing = _MISSING_TOOLS.get()
+    if missing is not None and language is not None:
+        missing.gaps[tool] = language
+
+
+def _record_missing_command(
+    command: str, cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
+) -> None:
+    """Record a bare command a failed launch could not find by name."""
+    missing = _MISSING_TOOLS.get()
+    if missing is None:
+        return
+    directory = Path.cwd() if cwd is None else Path(cwd)
+    if directory.is_dir() and not any(
+        os.path.lexists(directory / item / command) for item in os.get_exec_path(env)
+    ):
+        record_missing_tool(command, missing.language_for(command))
+
+
+@contextlib.contextmanager
+def missing_tools(language_for: Callable[[str], str | None]) -> Iterator[dict[str, str]]:
+    """Collect failed tool lookups and their languages inside the block."""
+    missing = _MissingTools(language_for)
+    token = _MISSING_TOOLS.set(missing)
+    try:
+        yield missing.gaps
+    finally:
+        _MISSING_TOOLS.reset(token)
+
+
 @contextlib.contextmanager
 def check_deadline(check: str, started: float, seconds: float) -> Iterator[CheckDeadline]:
     """Set the current check, its deadline and the starting step name."""
@@ -1188,16 +1231,21 @@ def _popen(
     stdin: int,
 ) -> subprocess.Popen[bytes]:
     active = _scratch.get()
-    return subprocess.Popen(
-        command if active is None else _scratch_command(command, active),
-        cwd=cwd,
-        env=_child_environment(env),
-        stdin=stdin,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        pass_fds=() if active is None else (active.fd,),
-    )
+    try:
+        return subprocess.Popen(
+            command if active is None else _scratch_command(command, active),
+            cwd=cwd,
+            env=_child_environment(env),
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            pass_fds=() if active is None else (active.fd,),
+        )
+    except FileNotFoundError as error:
+        if error.filename == command[0]:
+            _record_missing_command(command[0], cwd, env)
+        raise
 
 
 def _spawn(

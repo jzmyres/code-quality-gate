@@ -33,6 +33,40 @@ sys.path.insert(0, str(GATE))
 runner = importlib.import_module("quality_gate.runner")
 
 
+class MissingToolsTests(unittest.TestCase):
+    def test_missing_tools_collects_deduplicated_names_inside_the_block(self) -> None:
+        runner.record_missing_tool("bash", "bash")
+        with runner.missing_tools({"bash": "bash", "emacs": "lisp"}.get) as missing:
+            runner.record_missing_tool("bash", "bash")
+            runner.record_missing_tool("bash", "bash")
+            runner.record_missing_tool("emacs", "lisp")
+            runner.record_missing_tool("git", None)
+            self.assertTrue(runner.has_missing_tools())
+        self.assertEqual(missing, {"bash": "bash", "emacs": "lisp"})
+        self.assertFalse(runner.has_missing_tools())
+
+    def test_failed_launch_records_a_gap_only_when_path_lookup_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            broken = root / "emacs"
+            broken.write_text("#!/nonexistent/interpreter\n", encoding="utf-8")
+            broken.chmod(0o755)
+            cases: tuple[tuple[str, Path, dict[str, str]], ...] = (
+                ("bash", root, {"bash": "bash"}),
+                ("./scripts/test.sh", root, {}),
+                ("emacs", root, {}),
+                ("bash", root / "missing-cwd", {}),
+            )
+            for command, cwd, expected in cases:
+                with self.subTest(command=command, cwd=cwd):
+                    with runner.missing_tools({"bash": "bash", "emacs": "lisp"}.get) as missing:
+                        result = runner.run(
+                            [command], cwd=cwd, env={"PATH": "."}, limits=runner.RunLimits(budget_seconds=5),
+                        )
+                    self.assertEqual(result.execution, "error")
+                    self.assertEqual(missing, expected)
+
+
 class CheckPoolTests(unittest.TestCase):
     def test_set_check_pool_sets_and_reports_the_pool(self) -> None:
         self.assertEqual(runner.CHECK_POOL, 1)
