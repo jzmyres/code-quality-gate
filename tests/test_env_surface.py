@@ -87,6 +87,19 @@ reason = "selected shell fixture"
         finding = only_finding(self.inventory(1))
         self.assertEqual(finding["locations"], [{"path": "a.py", "start_line": 2, "end_line": 2}])
 
+    def test_repeated_unapproved_accesses_are_counted_in_one_finding(self) -> None:
+        self.configure()
+        self.add_file("a.py", 'import os\n' + 'os.getenv("LEGACY_OPTION")\n' * 2)
+        completed, document = self.run_json("--only", "env_surface")
+        self.assertEqual(completed.returncode, 1, output(completed))
+        check = self.check_by_id(document, "env_surface")
+        self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False))
+        finding, = report_rows(check, "findings")
+        self.assertEqual((finding["value"], finding["blocking"]), (2, True))
+        detail = report_object(finding, "measurement")
+        self.assertEqual((detail["path"], detail["name"]), ("a.py", "LEGACY_OPTION"))
+        self.assertIn("at a.py:2", completed.stderr)
+
     def assert_rows(self, path: str, source: str, expected: list[tuple[int, str | None, str]]) -> None:
         self.add_file(path, source)
         rows, errors = env_surface.measure(self.repo, [path])

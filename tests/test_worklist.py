@@ -780,6 +780,17 @@ class WorklistGitFailureTests(FixtureCase):
 
 
 class WorklistFileChurnTests(FixtureCase):
+    def test_unborn_git_history_reports_its_path_and_preserves_the_tree(self) -> None:
+        path = "pkg/alpha.py"
+        self.add_file(path, ALPHA)
+        before = snapshot_tree(self.repo)
+        with self.assertRaises(policy.GateError) as raised:
+            gate_result.worklist_file_churn(self.repo, path)
+        message = str(raised.exception)
+        self.assertIn("expected exit status 0", message)
+        self.assertIn(path, message)
+        self.assertEqual(snapshot_tree(self.repo), before)
+
     def test_literal_pathspecs_count_only_the_named_file(self) -> None:
         self.add_file("pkg/a[1].py", ALPHA)
         self.add_file("pkg/a1.py", BETA)

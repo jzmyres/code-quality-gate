@@ -728,6 +728,17 @@ class DeclaredTableTests(VariantCase):
 
 
 class VocabularyLiteralTests(VariantCase):
+    def test_repeated_literal_uses_are_counted_with_a_source_witness(self) -> None:
+        self.add_file("owner.py", TABLE_DICT_ONE)
+        self.add_file("use.py", 'import owner\n\nsend("alpha", "alpha")\nsend("alpha")\n')
+        findings = self.rejected()
+        self.assertEqual({row["location"]: row["value"] for row in findings}, {"use.py:3": 2, "use.py:4": 1})
+        for row in findings:
+            witness = report_text(row, "measurement", "message")
+            self.assertIn(
+                f'{row["location"]} uses "alpha" outside its owning table owner.py:1 TABLE', witness,
+            )
+
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="el")))
