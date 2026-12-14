@@ -2699,5 +2699,62 @@ class MutationTests(ShapeCase):
         )
 
 
+ORDINARY_CALLS_SOURCE = """\
+class Parent:
+    def run(self):
+        return 1
+
+    @classmethod
+    def make(cls):
+        return cls()
+
+
+class Child(Parent):
+    def dispatch(self):
+        return self.run()
+
+
+class Grandchild(Child):
+    def run(self):
+        return 2
+
+
+def exercise(item: Child):
+    return item.run()
+"""
+
+
+class CallEvidenceTests(ShapeCase):
+    def assert_called(self, source: str, definition: str) -> None:
+        self.base_commit({"pkg/app.py": "VALUE = 0\n"})
+        self.commit({"pkg/app.py": source})
+        result, _document, check = self.run_shape()
+        self.assertIn(result.returncode, (0, 1), output(result))
+        self.assertFalse(any(
+            report_text(row["subject"]).startswith(f"UNCALLED pkg/app.py:{definition} ")
+            for row in report_rows(check, "findings")
+        ), check["findings"])
+
+    def test_typed_list_element_call_counts_as_use(self) -> None:
+        self.assert_called("""\
+class Engine:
+    def start(self):
+        return 1
+
+
+class Vehicle:
+    items: list[Engine]
+
+    def start_all(self):
+        result = 0
+        for item in self.items:
+            result += item.start()
+        return result
+""", "Engine.start")
+
+    def test_ordinary_calls_count_as_use_of_an_override(self) -> None:
+        self.assert_called(ORDINARY_CALLS_SOURCE, "Grandchild.run")
+
+
 if __name__ == "__main__":
     unittest.main()
