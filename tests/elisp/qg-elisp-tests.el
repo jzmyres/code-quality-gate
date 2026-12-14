@@ -17,6 +17,8 @@
 (require 'qg-env-surface)
 
 (declare-function qg-elisp-surface-owner--main "qg-elisp-surface-owner" ())
+(declare-function qg-elisp-lint--compile "qg-elisp-lint" (files output result))
+(declare-function qg-elisp-lint--checkdoc "qg-elisp-lint" (files result))
 
 (defconst qg-elisp-tests--rules
   '((branch if when unless while dolist dotimes cl-dolist cl-dotimes cl-do cl-do*
