@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from subprocess import CompletedProcess
 
 from support import GATE, FixtureCase, output, report_rows, report_text, report_value
 from support_python_tests import tests_config
@@ -238,22 +239,52 @@ class BashOnlySuiteTests(FixtureCase):
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(report_value(check, "measurement", "tests"), 1)
 
-    def test_extensionless_bash_source_is_traced_without_the_coverage_wheel(self) -> None:
-        source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
-        self.write_config(BASH_SUITE_CONFIG + source.replace('class = "shell"', 'class = "source"'))
+    def run_bash_only_example(
+        self, *, commit: bool,
+    ) -> tuple[CompletedProcess[str], dict[str, object]]:
+        """Run the gated suite over the example script, committed as the base when asked."""
         self.add_file("example", SIMPLE_SCRIPT).chmod(0o755)
         self.add_file("tests/suite.sh", BASH_SUITE + "bash example\n")
-        result, document = self.run_json(
+        if commit:
+            self.commit_all("fixture base")
+        return self.run_json(
             "--full",
             tools_dir=self.restricted_tools("shfmt"),
             env={"PATH": self.restricted_path("git", "bash")},
         )
+
+    def test_extensionless_bash_source_is_traced_without_the_coverage_wheel(self) -> None:
+        source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
+        self.write_config(BASH_SUITE_CONFIG + source.replace('class = "shell"', 'class = "source"'))
+        result, document = self.run_bash_only_example(commit=False)
         self.assertEqual(result.returncode, 0, output(result))
         functions = report_rows(self.check_by_id(document, "shell-crap"), "findings")
         self.assertEqual(
             [(row["subject"], report_value(row, "measurement", "executed")) for row in functions],
             [("example:<module>", 1), ("example:hello", 1)],
         )
+
+    def test_bash_only_clean_source_passes_shape_and_crap(self) -> None:
+        source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
+        source = source.replace(
+            'checks = ["tests", "shell-crap"]', 'checks = ["tests", "shell-crap", "shape"]',
+        )
+        source = source.replace('class = "shell"', 'class = "source"')
+        self.write_config(BASH_SUITE_CONFIG + source + """
+[checks.shape]
+adapter = "shape"
+enforcement = "enforced"
+scope = "tree"
+base = "HEAD"
+crap_check = "shell-crap"
+""")
+        result, document = self.run_bash_only_example(commit=True)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "accepted")
+        shape_check = self.check_by_id(document, "shape")
+        self.assertEqual(shape_check["outcome"], "pass")
+        self.assertEqual(report_value(shape_check, "measurement", "functions"), 1)
+        self.assertEqual(self.check_by_id(document, "shell-crap")["outcome"], "pass")
 
     def test_missing_bash_is_a_gap(self) -> None:
         result, document = self.run_json(

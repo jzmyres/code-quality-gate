@@ -831,7 +831,7 @@ def _shape_inputs(
 
 
 def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
-    expected = "expected the id of a crap check whose language scores functions (lisp, python)"
+    expected = "expected the id of a crap check whose language scores functions"
     check = config.checks.get(spec.crap_check)
     if check is None:
         known = ", ".join(config.checks) or "none"

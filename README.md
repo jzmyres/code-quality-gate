@@ -994,7 +994,7 @@ and the allowed keys. The complete shape is:
     enforcement = "enforced"
     scope = "changed"                     # optional; changed or tree
     base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a Python or Lisp CRAP check
+    crap_check = "crap"                   # required; the id of a CRAP check whose language scores functions
     max_chain = 6                         # optional; this is the default
     reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
     clone_min_tokens = 30                 # optional; 20-49; this is the default
@@ -1110,7 +1110,7 @@ Notes:
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
   0.95). Its files come from the classes that list it, minus test files, and CPF's limit is the
-  `threshold` of the Python or Lisp `crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
+  `threshold` of the `crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
   judged commit and its source.
 * A `mutation` check enforces every finding. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)

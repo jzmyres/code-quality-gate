@@ -1994,15 +1994,17 @@ class HelperTests(unittest.TestCase):
         check = replace(fixture_check("crap", "crap", threshold=4.5), descriptor=crap_descriptor("python"))
         config = fixture_config(checks={"crap": check})
         self.assertEqual(_crap_limit(config, SHAPE_SPEC), 4.5)
-        expected = "expected the id of a crap check whose language scores functions (lisp, python)"
+        bash = replace(check, descriptor=crap_descriptor("bash"))
+        self.assertEqual(_crap_limit(fixture_config(checks={"crap": bash}), SHAPE_SPEC), 4.5)
+        expected = "expected the id of a crap check whose language scores functions"
         with self.assertRaises(policy.GateError) as unknown:
             _crap_limit(fixture_config(), SHAPE_SPEC)
         self.assertIn(f"{expected}, got an unknown check", str(unknown.exception))
 
-        bash = replace(check, descriptor=crap_descriptor("bash"))
+        unsupported_check = fixture_check("crap", "crap", threshold=4.5)
         with self.assertRaises(policy.GateError) as unsupported:
-            _crap_limit(fixture_config(checks={"crap": bash}), SHAPE_SPEC)
-        self.assertIn(f"{expected}, got bash crap check 'crap'", str(unsupported.exception))
+            _crap_limit(fixture_config(checks={"crap": unsupported_check}), SHAPE_SPEC)
+        self.assertIn(f"{expected}, got crap check 'crap'", str(unsupported.exception))
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(
