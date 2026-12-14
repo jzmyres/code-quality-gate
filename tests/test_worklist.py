@@ -525,12 +525,10 @@ class WorklistOrderTests(FixtureCase):
             ]
             return scores
 
-        with mock.patch.object(crap, "score", side_effect=score_for_ranking), \
-                contextlib.redirect_stdout(io.StringIO()) as stdout, \
-                contextlib.redirect_stderr(io.StringIO()) as stderr:
-            code = worklist.command_worklist(self.repo, load_config(self.repo), ["crap"], json_output=True)
-        self.assertEqual(code, 0, stderr.getvalue())
-        rows = report_rows(json.loads(stdout.getvalue()), "rows")
+        with mock.patch.object(crap, "score", side_effect=score_for_ranking):
+            result = run_worklist(self, "--json", "crap")
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = report_rows(self.parse_json(result), "rows")
         self.assertEqual([row["subject"] for row in rows], [
             "pkg/fractions.py:bigger", "pkg/fractions.py:smaller",
         ])
