@@ -331,7 +331,7 @@ class CrapMeasurementTests(unittest.TestCase):
 class LayerDebtTests(unittest.TestCase):
     def test_advisory_findings_count_threshold_excess_and_floor_deficits(self) -> None:
         ceiling = ratchet.FindingResult("too-high", 4, 5, 3, "fixture", "file:1", blocking=False)
-        floor = ratchet.FindingResult("too-low", 1, 2, 0, "fixture", "file:2", blocking=True)
+        floor = ratchet.FindingResult("too-low", 1, 2, 0, "fixture", "file:2", blocking=True, direction="min")
         check = policy.CheckDef(
             id="detail", adapter="verification", enforcement="advisory",
             metric_version="fixture/1", evidence=(), spec=None, threshold=0, baseline=None,
