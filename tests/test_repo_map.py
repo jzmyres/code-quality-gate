@@ -791,9 +791,9 @@ class RepoMapTests(FixtureCase):
         lines = self.outline_lines(path)
         headings = [line for line in lines if not line.startswith(" ")]
         self.assertEqual(headings, ["1 Status", "2 Modules", "3 Design", "4 Checks", "5 Records"])
-        status_line = next(line for line in lines if line.startswith("  Repository  "))
-        self.assertIn(report_text(snapshot, "revision")[:12], status_line)
-        self.assertIn("whole repository", status_line)
+        revision = report_text(snapshot, "revision")[:12]
+        state = "uncommitted changes" if snapshot["dirty"] else "clean"
+        self.assertIn(f"  Repository  {self.repo.name}  revision {revision}  {state}  whole repository", lines)
 
         checks_section = self.outline_lines(path, "--section", "4")
         failure_at = next(
@@ -851,8 +851,11 @@ class RepoMapTests(FixtureCase):
         function = next(
             row for row in report_rows(literal, "functions") if row["name"] == "choose"
         )
-        self.assertTrue(any(line.startswith("  choose  CRAP ") for line in shallow))
-        for check_id, overlay in report_object(function, "findings").items():
+        for opened in (shallow, deep):
+            self.assertTrue(any(line.startswith("  choose  CRAP ") for line in opened), opened)
+        overlays = report_object(function, "findings")
+        self.assertTrue(report_rows(report_object(overlays, "crap"), "items"))
+        for check_id, overlay in overlays.items():
             if report_rows(overlay, "items"):
                 self.assertTrue(any(line.startswith(f"    {check_id}  ") for line in deep))
                 self.assertFalse(any(line.startswith(f"    {check_id}  ") for line in shallow))

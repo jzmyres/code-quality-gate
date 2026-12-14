@@ -561,7 +561,10 @@ requires = "legacy-tests"
         for subject, finding in by_subject.items():
             with self.subTest(subject=subject):
                 self.assertEqual(finding["value"], 1)
+                self.assertEqual(finding["threshold"], 0)
+                self.assertIs(finding["blocking"], True)
                 self.assertEqual(finding["location"], "tests/suite.el")
+                self.assertIsNone(finding["locations"])
                 evidence = report_object(finding, "measurement")
                 self.assertEqual(evidence["outcome"], outcomes[subject]["outcome"])
                 self.assertEqual(evidence["failure"], outcomes[subject]["condition"])

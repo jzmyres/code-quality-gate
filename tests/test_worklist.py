@@ -504,8 +504,6 @@ class WorklistOrderTests(FixtureCase):
         self.assertEqual(report_value(rows[1], "churn_x_value"), 8.0)
         self.assertTrue(report_text(rows[1], "location").startswith("pkg/alpha.py:"))
 
-
-
     def test_equal_displayed_products_are_sorted_by_their_actual_values(self) -> None:
         self.store_debt_baseline()
         (self.repo / "pkg/alpha.py").unlink()
@@ -729,32 +727,36 @@ class WorklistUnreliableTests(FixtureCase):
         self.assertEqual(_run_directories(root), [])
 
 
+def fake_git_failing(case: FixtureCase, failure: str = "exit 128") -> dict[str, str]:
+    bin_dir = case.base / "fake-bin-log"
+    bin_dir.mkdir(exist_ok=True)
+    real_git = shutil.which("git")
+    assert real_git is not None
+    script = bin_dir / "git"
+    script.write_text(
+        "#!/bin/bash\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = "log" ]; then\n'
+        '    echo "fatal: simulated Git failure" >&2\n'
+        f"    {failure}\n"
+        "  fi\n"
+        "done\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    env = case.default_tool_env()
+    env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+    return env
+
+
 class WorklistGitFailureTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         write_debt_fixture(self)
 
     def fake_git_failing(self, failure: str = "exit 128") -> dict[str, str]:
-        bin_dir = self.base / "fake-bin-log"
-        bin_dir.mkdir(exist_ok=True)
-        real_git = shutil.which("git")
-        assert real_git is not None
-        script = bin_dir / "git"
-        script.write_text(
-            "#!/bin/bash\n"
-            'for arg in "$@"; do\n'
-            '  if [ "$arg" = "log" ]; then\n'
-            '    echo "fatal: simulated Git failure" >&2\n'
-            f"    {failure}\n"
-            "  fi\n"
-            "done\n"
-            f'exec "{real_git}" "$@"\n',
-            encoding="utf-8",
-        )
-        script.chmod(0o755)
-        env = self.default_tool_env()
-        env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
-        return env
+        return fake_git_failing(self, failure)
 
     def test_failed_git_invocation_exits_one_and_names_command(self) -> None:
         result = run_worklist(
@@ -777,28 +779,7 @@ class WorklistGitFailureTests(FixtureCase):
         self.assertNotIn("CHURN", result.stdout)
 
 
-
-
-    def test_churn_failure_names_the_git_log_command(self) -> None:
-        for failure, wording in (("exit 128", "expected exit status 0"), ('kill -TERM "$$"', "git signal")):
-            with self.subTest(failure=failure):
-                env = self.fake_git_failing(failure)
-                with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
-                    with self.assertRaises(policy.GateError) as raised:
-                        gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
-                message = str(raised.exception)
-                self.assertIn("log --follow --format=%H --", message)
-                self.assertIn(wording, message)
-                self.assertIn("fatal: simulated Git failure", message)
-
-
-class WorklistChurnTests(FixtureCase):
-    def setUp(self) -> None:
-        super().setUp()
-        (self.repo / "a.py").unlink()
-        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
-        self.add_file("tests/test_sample.py", ALPHA_TEST)
-
+class WorklistFileChurnTests(FixtureCase):
     def test_literal_pathspecs_count_only_the_named_file(self) -> None:
         self.add_file("pkg/a[1].py", ALPHA)
         self.add_file("pkg/a1.py", BETA)
@@ -814,6 +795,26 @@ class WorklistChurnTests(FixtureCase):
         with mock.patch.object(gate_result, "run_git", return_value=truncated):
             with self.assertRaisesRegex(policy.GateError, "truncat"):
                 gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
+
+    def test_churn_failure_names_the_git_log_command(self) -> None:
+        for failure, wording in (("exit 128", "expected exit status 0"), ('kill -TERM "$$"', "git signal")):
+            with self.subTest(failure=failure):
+                env = fake_git_failing(self, failure)
+                with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
+                    with self.assertRaises(policy.GateError) as raised:
+                        gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
+                message = str(raised.exception)
+                self.assertIn("log --follow --format=%H --", message)
+                self.assertIn(wording, message)
+                self.assertIn("fatal: simulated Git failure", message)
+
+
+class WorklistChurnTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.repo / "a.py").unlink()
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
+        self.add_file("tests/test_sample.py", ALPHA_TEST)
 
     def test_metacharacters_in_paths_are_literal(self) -> None:
         self.add_file("pkg/a[1].py", ALPHA)
@@ -854,8 +855,6 @@ class WorklistChurnTests(FixtureCase):
         self.assertEqual((bracketed["subject"], bracketed["churn"], bracketed["value"],
                           bracketed["churn_x_value"]),
                          ("pkg/a[1].py:alpha", 1, 4.0, 4.0))
-
-
 
     def test_history_over_capture_limit_is_complete_or_reports_truncation(self) -> None:
         self.add_file("pkg/alpha.py", ALPHA)

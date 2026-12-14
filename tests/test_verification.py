@@ -894,21 +894,20 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_shebang_python_programs_without_a_suffix_are_scanned(self) -> None:
         self.add_test()
-        self.add_file(
-            "launcher",
-            "#!/usr/bin/env python3.13\nimport os  # noqa: F401\nVALUE = 1\n",
-        )
-        self.add_file(
-            "runner",
-            "#!/usr/bin/python3.12\nimport os  # noqa: F401\nVALUE = 1\n",
-        )
-        self.add_rule("launcher", "runner")
+        interpreters = {
+            "launcher": "/usr/bin/env python3.13.1",
+            "wrapper": "/usr/bin/env python3.13",
+            "runner": "/usr/bin/python3.12",
+        }
+        for name, interpreter in interpreters.items():
+            self.add_file(name, f"#!{interpreter}\nimport os  # noqa: F401\nVALUE = 1\n")
+        self.add_rule(*interpreters)
         result, _document, check = self.failed_verification()
         counts = {row["subject"]: row["value"] for row in report_rows(check, "findings")}
-        self.assertEqual(counts["exclusions:launcher:noqa"], 1)
-        self.assertEqual(counts["exclusions:runner:noqa"], 1)
-        self.assertIn("exclusions:launcher:noqa", result.stderr)
-        self.assertIn("exclusions:runner:noqa", result.stderr)
+        for name in interpreters:
+            with self.subTest(name=name):
+                self.assertEqual(counts[f"exclusions:{name}:noqa"], 1)
+                self.assertIn(f"exclusions:{name}:noqa", result.stderr)
 
     def test_a_selected_shell_script_is_not_scanned(self) -> None:
         self.add_test()
@@ -1042,6 +1041,7 @@ class VerificationTests(FindingMixin, FixtureCase):
                 self.assertEqual(counted["value"], 1)
                 self.assertEqual(self.finding(check, "exclusions:pkg/mod.py:noqa")["value"], 0)
                 self.assertIn("pkg/mod.py:1", result.stderr)
+                self.assertIn(spelling, result.stderr)
 
     def test_replacing_inline_noqa_with_file_noqa_fails_and_refuses_prune(self) -> None:
         self.add_test()
