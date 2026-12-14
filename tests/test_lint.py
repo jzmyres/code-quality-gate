@@ -180,7 +180,9 @@ _label(enabled=_Ticket(enabled=True).enabled)
     def test_missing_ruff_is_a_python_gap(self) -> None:
         (self.repo / "lint-sample.el").unlink()
         (self.repo / "sample.sh").unlink()
-        self.write_config(BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG)
+        self.write_config(
+            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+        )
         result, document = self.run_json("--only", "lint", tools_dir=self.base / "missing-ruff")
         self.assert_missing_tool(result, self.check_by_id(document, "lint"), language="python", tool="ruff")
 
