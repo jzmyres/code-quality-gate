@@ -483,36 +483,121 @@ def _decorator_name(node: ast.AST) -> str | None:
 
 
 TYPING_MODULES = ("typing", "typing_extensions")
+_TYPING_NAMES = ("overload", "Protocol")
 
 
-def _imported_from(statement: ast.ImportFrom) -> set[str]:
-    if statement.module not in TYPING_MODULES:
-        return set()
-    return {
-        alias.asname or alias.name
-        for alias in statement.names
-        if alias.name == "overload"
+def _bound_names(node: ast.AST) -> set[str]:
+    match node:
+        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+            return {name}
+        case ast.Lambda():
+            return set()
+    names = {
+        child.id for child in ast.iter_child_nodes(node)
+        if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del))
     }
+    for child in ast.iter_child_nodes(node):
+        names.update(_bound_names(child))
+    return names
 
 
-def _imported_modules(statement: ast.Import) -> set[str]:
-    return {
-        alias.asname or alias.name
+def _other_bindings(statement: ast.AST) -> Iterator[tuple[str, str]]:
+    return ((name, "other") for name in _bound_names(statement))
+
+
+def _from_import_bindings(statement: ast.ImportFrom) -> Iterator[tuple[str, str]]:
+    return (
+        (
+            alias.asname or alias.name,
+            alias.name
+            if statement.module in TYPING_MODULES and alias.name in _TYPING_NAMES
+            else "other",
+        )
         for alias in statement.names
-        if alias.name in TYPING_MODULES
-    }
+    )
 
 
-def _typing_overload(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """The names bound to overload and the module aliases of typing."""
-    names: set[str] = set()
-    modules: set[str] = set()
+def _import_bindings(statement: ast.Import) -> Iterator[tuple[str, str]]:
+    return (
+        (
+            alias.asname or alias.name.partition(".")[0],
+            "module" if alias.name in TYPING_MODULES else "other",
+        )
+        for alias in statement.names
+    )
+
+
+_BINDING_HANDLERS = {
+    ast.ImportFrom: _from_import_bindings,
+    ast.Import: _import_bindings,
+}
+
+
+def _module_bindings(
+    tree: ast.Module, before_line: int | None = None,
+) -> dict[str, list[str]]:
+    bindings: dict[str, list[str]] = {}
     for statement in tree.body:
-        if isinstance(statement, ast.ImportFrom):
-            names.update(_imported_from(statement))
-        elif isinstance(statement, ast.Import):
-            modules.update(_imported_modules(statement))
-    return names, modules
+        if before_line is not None and statement.lineno > before_line:
+            continue
+        handler = _BINDING_HANDLERS.get(type(statement), _other_bindings)
+        for name, kind in handler(statement):
+            bindings.setdefault(name, []).append(kind)
+    return bindings
+
+
+def _names_with_only(bindings: dict[str, list[str]], kind: str) -> set[str]:
+    return {
+        name for name, kinds in bindings.items()
+        if kinds and set(kinds) == {kind}
+    }
+
+
+def _protocol_base(node: ast.AST, names: set[str], modules: set[str]) -> bool:
+    if isinstance(node, ast.Subscript):
+        return _protocol_base(node.value, names, modules)
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "Protocol"
+        and isinstance(node.value, ast.Name)
+        and node.value.id in modules
+    )
+
+
+def _ellipsis_after_docstring(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> bool:
+    body = (
+        node.body[1:]
+        if node.body and is_docstring(node.body[0])
+        else node.body
+    )
+    return (
+        len(body) == 1
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and body[0].value.value is Ellipsis
+    )
+
+
+def _is_protocol_class(node: ast.ClassDef, tree: ast.Module) -> bool:
+    local = _module_bindings(tree, node.lineno)
+    protocol_names = _names_with_only(local, "Protocol")
+    local_modules = _names_with_only(local, "module")
+    return any(
+        _protocol_base(base, protocol_names, local_modules)
+        for base in node.bases
+    )
+
+
+def _typing_bindings(tree: ast.Module) -> tuple[set[str], set[str]]:
+    bindings = _module_bindings(tree)
+    return (
+        _names_with_only(bindings, "overload"),
+        _names_with_only(bindings, "module"),
+    )
 
 
 def _overload_decorator(
@@ -596,6 +681,7 @@ class _TypingBindings:
     overload_names: set[str]
     typing_modules: set[str]
     module_tables: dict[str, int]
+    module: ast.Module
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -619,32 +705,46 @@ def _collect_functions(
     found: list[_MeasuredFunction],
     *,
     bindings: _TypingBindings,
+    protocol: bool = False,
 ) -> None:
     for node in nodes:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if _is_overload(node, bindings.overload_names, bindings.typing_modules):
-                continue
-            found.append(_MeasuredFunction.from_node(
-                node, path, prefix, bindings.module_tables
-            ))
-            continue
-        if isinstance(node, ast.ClassDef):
-            _collect_functions(
-                node.body,
-                f"{prefix}{node.name}.",
-                path,
-                found,
-                bindings=bindings,
-            )
-            continue
-        for child in ast.iter_child_nodes(node):
-            _collect_functions(
-                [child],
-                prefix,
-                path,
-                found,
-                bindings=bindings,
-            )
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                if protocol and _ellipsis_after_docstring(node):
+                    continue
+                if _is_overload(
+                    node, bindings.overload_names, bindings.typing_modules
+                ):
+                    continue
+                function = _MeasuredFunction.from_node(
+                    node, path, prefix, bindings.module_tables
+                )
+                found.append(function)
+                _collect_functions(
+                    node.body,
+                    f"{function.name}.",
+                    path,
+                    found,
+                    bindings=bindings,
+                )
+            case ast.ClassDef():
+                _collect_functions(
+                    node.body,
+                    f"{prefix}{node.name}.",
+                    path,
+                    found,
+                    bindings=bindings,
+                    protocol=_is_protocol_class(node, bindings.module),
+                )
+            case _:
+                for child in ast.iter_child_nodes(node):
+                    _collect_functions(
+                        [child],
+                        prefix,
+                        path,
+                        found,
+                        bindings=bindings,
+                    )
 
 
 def _argument_defaults(arguments: ast.arguments) -> list[ast.AST]:
@@ -804,7 +904,7 @@ def _collect_all_functions(
     relative: str, source: str | ast.Module
 ) -> list[_MeasuredFunction]:
     tree = read_python(relative, source).tree if isinstance(source, str) else source
-    overload_names, typing_modules = _typing_overload(tree)
+    overload_names, typing_modules = _typing_bindings(tree)
     module_tables = _boolean_tables(tree.body, scoped=True)
     found: list[_MeasuredFunction] = []
     _collect_functions(
@@ -813,7 +913,10 @@ def _collect_all_functions(
         relative,
         found,
         bindings=_TypingBindings(
-            overload_names=overload_names, typing_modules=typing_modules, module_tables=module_tables
+            overload_names=overload_names,
+            typing_modules=typing_modules,
+            module_tables=module_tables,
+            module=tree,
         ),
     )
     found.extend(_lambda_subjects(tree, relative, module_tables))

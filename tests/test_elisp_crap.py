@@ -23,6 +23,8 @@ from support import (
 from support_elisp_tests import MODULE, SUITE, config
 from support_trust import TrustCase
 
+from quality_gate import elisp_crap
+
 __all__ = ()
 
 
@@ -89,6 +91,19 @@ COMPLEXITY_SOURCE = """\
 (cl-defun extended-fn (&optional x) (if x 1 2))
 (let () (defun nested-non-subject () (if t 1 2)))
 """
+
+NESTED_SOURCE = """\
+(defun outer (flag)
+  (if flag
+      (cl-labels ((inner () 1)) #'inner)
+    (cl-labels ((inner () 2)) #'inner)))
+"""
+
+NESTED_SUBJECTS = (
+    'src/core.el:["outer",["inner",1]]',
+    'src/core.el:["outer",["inner",2]]',
+)
+
 
 EXPECTED_COMPLEXITY = {
     "branches": 14,
@@ -165,6 +180,13 @@ class ElispCrapTests(FixtureCase):
         return result, document, self.check_by_id(document, "crap")
 
     def test_evidence_is_removed_with_the_run_directory(self) -> None:
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(ert-deftest sample-one () (should (= (sample-used 1) 2)))\n"
+            "(ert-deftest sample-two () (should (= (sample-unused 1) 3)))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
         self.add_file("crap.toml", baseline_text([], check="crap", metric_version="elisp-edebug/1"))
         _result, document = self.run_evidence_check()
         self.assertEqual(self.check_by_id(document, "legacy-tests")["outcome"], "pass")
@@ -191,7 +213,7 @@ class ElispCrapTests(FixtureCase):
         self.add_file("tests/suite.el", simple_suite())
         self.write_config(crap_config(threshold=10000))
         result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)
         self.assertEqual(set(findings), {f"src/core.el:{name}" for name in EXPECTED_COMPLEXITY})
         for name, expected in EXPECTED_COMPLEXITY.items():
@@ -209,7 +231,7 @@ class ElispCrapTests(FixtureCase):
             "(progn (reached 'yes) (reached 'no) (reached nil) (partial 'yes) (outer 1))"))
         self.write_config(crap_config(threshold=100))
         result, document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)
         reached, never, partial = (
             findings[f"src/core.el:{name}"] for name in ("reached", "never", "partial")
@@ -217,6 +239,7 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(report_value(reached, "measurement", "cc"), 3)
         self.assertEqual(reached["value"], 3)
         self.assertEqual(never["value"], 12)
+        self.assertEqual(never["threshold"], 0.0)
         measurement = report_object(partial, "measurement")
         self.assertGreater(report_field(measurement, int, "hits"), 0)
         self.assertLess(report_field(measurement, int, "hits"), report_field(measurement, int, "points"))
@@ -231,11 +254,90 @@ class ElispCrapTests(FixtureCase):
         self.assertGreater(report_field(outer, int, "points"), report_field(function, int, "stop_points"))
         self.assertEqual(report_field(outer, int, "hits"), report_field(outer, int, "points"))
 
+    def test_nested_functions_begin_unexecuted(self) -> None:
+        self.add_file("src/core.el", NESTED_SOURCE)
+        self.add_file("tests/suite.el", simple_suite("(should t)"))
+        self.write_config(crap_config(threshold=100))
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 1, output(result))
+        findings = by_subject(check)
+        for subject in NESTED_SUBJECTS:
+            with self.subTest(subject=subject):
+                self.assertEqual(findings[subject]["value"], 2.0)
+                self.assertEqual(findings[subject]["threshold"], 0.0)
+                self.assertEqual(
+                    report_object(findings[subject], "measurement")["hits"], 0
+                )
+
+    def test_nested_function_execution_is_independent(self) -> None:
+        self.add_file("src/core.el", NESTED_SOURCE)
+        self.add_file(
+            "tests/suite.el",
+            simple_suite("(progn (funcall (outer nil)) t)"),
+        )
+        self.write_config(crap_config(threshold=100))
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 1, output(result))
+        findings = by_subject(check)
+        self.assertEqual(findings[NESTED_SUBJECTS[0]]["value"], 2.0)
+        self.assertEqual(findings[NESTED_SUBJECTS[0]]["threshold"], 0.0)
+        self.assertEqual(findings[NESTED_SUBJECTS[1]]["value"], 1.0)
+        self.assertEqual(findings[NESTED_SUBJECTS[1]]["threshold"], 100.0)
+        self.assertEqual(
+            [
+                row["subject"] for row in report_rows(check, "findings")
+                if row["threshold"] == 0.0
+            ],
+            [NESTED_SUBJECTS[0]],
+        )
+
+    def test_nested_functions_can_be_fully_exercised(self) -> None:
+        self.add_file("src/core.el", NESTED_SOURCE)
+        self.add_file(
+            "tests/suite.el",
+            simple_suite(
+                "(progn (funcall (outer t)) (funcall (outer nil)))"
+            ),
+        )
+        self.write_config(crap_config(threshold=100))
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        findings = by_subject(check)
+        for subject in NESTED_SUBJECTS:
+            with self.subTest(subject=subject):
+                self.assertEqual(findings[subject]["value"], 1.0)
+                self.assertEqual(findings[subject]["threshold"], 100.0)
+        self.assertEqual(findings["src/core.el:outer"]["value"], 2.0)
+
+    def test_nested_subjects_survive_line_moves_and_an_array_name(self) -> None:
+        symbol = r'\[\"outer\"\,\[\"inner\"\,1\]\]'
+        name = '["outer",["inner",1]]'
+        top_level = json.dumps([name], separators=(",", ":")).replace(":", "\\u003a")
+        shifted_source = (
+            ";; before\n\n" + NESTED_SOURCE.replace(
+                "  (if flag", "\n  (if flag", 1
+            ) + f"(defun {symbol} () 7)\n"
+        )
+        identities = {}
+        for label, source in (("original", NESTED_SOURCE), ("shifted", shifted_source)):
+            with self.subTest(label=label):
+                self.add_file("src/core.el", source)
+                identities[label] = elisp_crap.definition_identities(
+                    self.repo, ["src/core.el"]
+                )
+        for subject in NESTED_SUBJECTS:
+            with self.subTest(subject=subject):
+                self.assertIn(subject, identities["original"])
+                self.assertIn(subject, identities["shifted"])
+        top_subject = f"src/core.el:{top_level}"
+        self.assertIn(top_subject, identities["shifted"])
+        self.assertEqual(identities["shifted"].count(top_subject), 1)
+
     def test_adjacent_definitions_have_exclusive_end_positions(self) -> None:
         self.add_file("src/core.el", "(defun first () (+ 1 2))(defun second () (+ 3 4))\n")
         self.add_file("tests/suite.el", simple_suite("(should (= (second) 7))"))
         result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)
         self.assertEqual(report_value(findings["src/core.el:first"], "measurement", "hits"), 0)
         second = report_object(findings["src/core.el:second"], "measurement")
@@ -247,13 +349,20 @@ class ElispCrapTests(FixtureCase):
         self.add_file("src/second.el", "(defun bravo () (+ 3 4))\n")
         self.add_file("tests/suite.el", simple_suite("(should (= (bravo) 7))"))
         result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)
         self.assertEqual(report_value(findings["src/first.el:alpha"], "measurement", "hits"), 0)
         second = report_object(findings["src/second.el:bravo"], "measurement")
         self.assertEqual(second["hits"], second["points"])
 
     def test_attribution_matches_an_instrumented_alias_to_the_selected_file(self) -> None:
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(ert-deftest sample-one () (should (= (sample-used 1) 2)))\n"
+            "(ert-deftest sample-two () (should (= (sample-unused 1) 3)))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
         text = crap_config().replace('pattern = "src/*.el"', 'pattern = "src/core.el"')
         self.write_config(text + '''\n[classes.alias]
 code = true
@@ -318,7 +427,7 @@ reason = "another path to the instrumented file"
         findings = by_subject(check)
         self.assertIn("src/core.el:never", findings, output(result))
         self.assertEqual(findings["src/core.el:never"]["value"], 12)
-        self.assertIn("value 12.0 exceeds threshold 6.0", result.stderr)
+        self.assertIn("value 12.0 exceeds threshold 0.0", result.stderr)
         for bound, code in ((11.99, 1), (12, 0), (15, 0)):
             with self.subTest(bound=bound):
                 self.write_baseline(bound)
@@ -446,7 +555,7 @@ checks = ["crap"]
                       "(defun ## () (+ 1 2))\n")
         self.add_file("tests/suite.el", simple_suite("(should (= (foo:bar) 3))"))
         result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(set(by_subject(check)), {
             "src/core.el:foo:bar", "src/core.el:foo bar", "src/core.el:λ", "src/core.el:",
         })
@@ -472,7 +581,12 @@ checks = ["crap"]
         counter = self.base / "suite-runs"
         expression = ('(with-temp-buffer (insert "run\\n") '
                       f'(append-to-file (point-min) (point-max) {json.dumps(str(counter))}))')
-        self.add_file("tests/suite.el", simple_suite(expression))
+        self.add_file(
+            "tests/suite.el",
+            simple_suite(
+                "(progn (sample-used 1) (sample-unused 1) " + expression + ")"
+            ),
+        )
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")

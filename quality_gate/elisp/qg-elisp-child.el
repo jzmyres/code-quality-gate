@@ -185,17 +185,22 @@ When IDS is nil, derive it from TESTS."
         ,@(unless expected
             `((condition . ,(qg-elisp-child--condition result))))))))
 
-(defun qg-elisp-child--definition (root definition &optional sharded)
-  "Return DEFINITION's coverage relative to ROOT, with visit counts if SHARDED."
-  (let ((name (nth 0 definition))
-        (position (nth 1 definition))
-        (counts (nth 2 definition)))
+(defun qg-elisp-child--definition (root definition)
+  "Return DEFINITION's coverage relative to ROOT, with every stop point."
+  (let* ((name (nth 0 definition))
+         (position (nth 1 definition))
+         (counts (nth 2 definition))
+         (start (marker-position position)))
     `((symbol . ,(symbol-name name))
       (file . ,(file-relative-name (buffer-file-name (marker-buffer position)) root))
-      (position . ,(marker-position position))
+      (position . ,start)
       (stop_points . ,(length counts))
       (reached . ,(cl-count-if (lambda (count) (> count 0)) counts))
-      ,@(when sharded `((visits . ,counts))))))
+      (positions . ,(vconcat
+                     (mapcar (lambda (offset)
+                               (if (< offset start) (+ start offset) offset))
+                             (nth 2 (get name 'edebug)))))
+      (visits . ,counts))))
 
 (defun qg-elisp-child--write (file document)
   "Write DOCUMENT as JSON to FILE."
@@ -275,7 +280,7 @@ Edebug stop-point counts."
         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (condition-case failure
         (let ((names (qg-elisp-child--instrument root files)))
-          (pcase-let ((`(,stats ,ids ,positions ,sharded)
+          (pcase-let ((`(,stats ,ids ,positions ,_sharded)
                        (qg-elisp-child--suite-report root suite)))
             (qg-elisp-child--write
              result-file
@@ -286,7 +291,7 @@ Edebug stop-point counts."
                (skipped . ,(ert-stats-skipped stats))
                ,@(qg-elisp-child--test-results stats ids positions)
                (definitions . ,(vconcat (mapcar (lambda (name)
-                                                 (qg-elisp-child--definition root name sharded))
+                                                 (qg-elisp-child--definition root name))
                                                names)))))))
       (error
        (qg-elisp-child--write result-file `((error . ,(error-message-string failure))))

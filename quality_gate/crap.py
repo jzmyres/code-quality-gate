@@ -269,6 +269,12 @@ def _finding(record: adapter_core.Measurement, location: str) -> Finding:
             record.reporting.hits_key: record.hits, **record.extra_fields,
         },
         (Location(record.path, record.start_line, record.end_line),),
+        threshold=(
+            0.0
+            if record.hits == 0
+            and not record.identity.endswith(":<module>")
+            else None
+        ),
     )
 
 

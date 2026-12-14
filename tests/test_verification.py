@@ -676,6 +676,14 @@ class VerificationTests(FindingMixin, FixtureCase):
             baseline_text([], check="crap2", metric_version="python-lines/1"),
         )
         self.add_test()
+        self.add_file(
+            "tests/test_sample.py",
+            PYTHON_TEST_HEADER
+            + "\nclass Sample(unittest.TestCase):\n"
+            "    def test_0(self):\n"
+            "        from pkg.mod import covered\n"
+            "        self.assertEqual(covered(), 1)\n\n",
+        )
         self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",

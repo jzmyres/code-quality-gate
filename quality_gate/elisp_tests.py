@@ -428,12 +428,32 @@ def _valid_visits[Value](item: JsonObject, visits: Value) -> bool:
             and all(map(_count, visits)) and _reached(visits) == item["reached"])
 
 
+def _valid_positions[Value](item: JsonObject, positions: Value) -> bool:
+    return (isinstance(positions, list) and len(positions) == item["stop_points"]
+            and all(map(_count, positions)))
+
+
+def _optional_trace(item: JsonObject, value: object, *, visits: bool) -> bool:
+    if value is None:
+        return True
+    validator = _valid_visits if visits else _valid_positions
+    return validator(item, value)
+
+
 def _definition_report[Value](item: Value, selected: list[str], workers: int) -> bool:
-    if workers == 1 or not isinstance(item, dict):
-        return _definition(item, selected)
+    if not isinstance(item, dict):
+        return False
     fields = item.copy()
     visits = fields.pop("visits", None)
-    return _definition(fields, selected) and _valid_visits(fields, visits)
+    positions = fields.pop("positions", None)
+    if not _definition(fields, selected):
+        return False
+    if workers != 1:
+        return _valid_visits(fields, visits) and _valid_positions(fields, positions)
+    return (
+        _optional_trace(fields, visits, visits=True)
+        and _optional_trace(fields, positions, visits=False)
+    )
 
 
 def _validate_definitions(document: JsonObject, selected: list[str], workers: int) -> None:
@@ -535,9 +555,13 @@ def _definition_location(item: EdebugDefinition) -> tuple[str, int, str]:
     return item["file"], item["position"], item["symbol"]
 
 
-def _definition_signature(item: EdebugDefinition | None) -> tuple[str, int, str, int] | None:
+def _definition_signature(item: EdebugDefinition | None) -> tuple[str, int, str, int, tuple[int, ...]] | None:
     if item is not None:
-        return (*_definition_location(item), item["stop_points"])
+        return (
+            *_definition_location(item),
+            item["stop_points"],
+            tuple(item.get("positions", ())),
+        )
     return None
 
 
@@ -564,7 +588,7 @@ def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
     merged["test_results"].sort(key=lambda row: row["position"])
     for definition in merged["definitions"]:
         if "visits" in definition:
-            definition["reached"] = _reached(definition.pop("visits"))
+            definition["reached"] = _reached(definition["visits"])
     return merged
 
 

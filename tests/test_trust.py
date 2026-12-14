@@ -938,16 +938,27 @@ class PolicyTrustTests(TrustCase):
             "pkg/new.py",
             "def three(value):\n"
             "    if value:\n"
-            "        if value > 1:\n"
-            "            return 1\n"
-            "    return 2\n",
+            "        value += 1\n"
+            "    if value:\n"
+            "        value += 1\n"
+            "    if value:\n"
+            "        value += 1\n"
+            "    if value:\n"
+            "        value += 1\n"
+            "    if value:\n"
+            "        value += 1\n"
+            "    if value:\n"
+            "        value += 1\n"
+            "    return value\n",
         )
         self.add_file(
             "tests/test_sample.py",
             PYTHON_TEST_HEADER
             + "\nclass Sample(unittest.TestCase):\n"
             "    def test_ok(self):\n"
-            "        self.assertTrue(True)\n",
+            "        from pkg.new import three\n"
+            "        self.assertEqual(three(0), 0)\n"
+            "        self.assertEqual(three(1), 7)\n",
         )
         self.add_file(
             "quality-gate-crap.toml",

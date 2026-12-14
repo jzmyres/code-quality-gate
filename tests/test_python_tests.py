@@ -407,6 +407,30 @@ class PythonTestsTests(FixtureCase):
         )
         self.assertEqual(check["measurement"], {"tests": 0, "coverage_mode": "line"})
 
+    def test_summary_after_the_capture_limit_is_read_from_the_tail(self) -> None:
+        self.add_file(
+            "tests/long_summary.py",
+            "print('x' * (1024 * 1024 + 1))\n"
+            "print('Ran 3 tests in 0.1s')\n",
+        )
+        self.write_config(
+            tests_config(run='["{python}", "tests/long_summary.py"]')
+        )
+        result, document = self.run_tests()
+        assert_tests_pass(self, result, document, 3)
+
+    def test_a_lost_summary_names_the_capture_limit(self) -> None:
+        self.add_file(
+            "tests/long_summary.py",
+            "print('x' * (1024 * 1024 + 1))\n",
+        )
+        self.write_config(
+            tests_config(run='["{python}", "tests/long_summary.py"]')
+        )
+        self.unsupported_tests(
+            "output of", "bytes exceeded the capture", "did not match"
+        )
+
     def test_ambiguous_test_summary_is_unsupported(self) -> None:
         self.add_file(
             "tests/summary.py",

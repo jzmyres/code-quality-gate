@@ -2,7 +2,7 @@
 import unittest
 
 from support import BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, output, report_rows
-from support_elisp_tests import MODULE, SUITE
+from support_elisp_tests import MODULE
 
 from quality_gate import crap
 from quality_gate.ratchet import Finding, Location
@@ -31,7 +31,13 @@ class CrapCheckTests(FixtureCase):
             + "    def test_increment(self):\n        self.assertEqual(increment(1), 2)\n",
         )
         self.add_file("src/core.el", MODULE)
-        self.add_file("tests/suite.el", SUITE)
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(ert-deftest sample-one () (should (= (sample-used 1) 2)))\n"
+            "(ert-deftest sample-two () (should (= (sample-unused 1) 3)))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
         self.write_config(BASE_CONFIG.replace(
             'checks = ["smoke"]', 'checks = ["python-tests", "crap"]',
         ).replace(
@@ -79,7 +85,11 @@ requires = "lisp-tests"
         self.assertEqual(result.returncode, 0, output(result))
         for check, expected in (
             ("crap", {"a.py:<module>", "a.py:increment"}),
-            ("lisp-crap", {"src/core.el:sample-used", "src/core.el:sample-unused"}),
+            ("lisp-crap", {
+                "src/core.el:sample-used",
+                "src/core.el:sample-unused",
+                'src/core.el:["sample-used",[null,1]]',
+            }),
         ):
             with self.subTest(check=check):
                 rows = report_rows(self.check_by_id(document, check), "findings")
@@ -138,7 +148,8 @@ class CrapTests(unittest.TestCase):
                 self.assertEqual(scored.findings, [
                     Finding("example.py:f", value, "example.py:2-7",
                             {"cc": 4, "statements": 2, "executed": hits, "excluded_lines": [5]},
-                            (Location("example.py", 2, 7),)),
+                            (Location("example.py", 2, 7),),
+                            threshold=0.0 if hits == 0 else None),
                 ])
 
     def test_zero_points_never_produce_a_finding(self) -> None:

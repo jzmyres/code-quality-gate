@@ -564,6 +564,54 @@ class WorklistElispTests(FixtureCase):
         self.assertEqual(report_value(rows[0], "churn_x_value"), 3.0)
 
 
+class WorklistNestedElispTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.repo / "a.py").unlink()
+        self.write_config(combined_config())
+        self.add_file("pkg/alpha.py", SIMPLE)
+        self.add_file("tests/test_sample.py", SIMPLE_TEST)
+        self.add_file("quality-gate-crap.toml", python_baseline([]))
+        self.add_file(
+            "src/core.el",
+            "(defun outer (flag)\n"
+            "  (if flag\n"
+            "      (cl-labels ((inner () 1)) #'inner)\n"
+            "    (cl-labels ((inner () 2)) #'inner)))\n",
+        )
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(ert-deftest fixture ()\n"
+            "  (funcall (outer t))\n"
+            "  (funcall (outer nil)))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
+        self.add_file(
+            "quality-gate-elisp-crap.toml",
+            elisp_baseline([
+                {
+                    "subject": 'src/core.el:["outer",["inner",2]]',
+                    "bound": 15,
+                    "reason": "nested local debt",
+                },
+            ]),
+        )
+        self.commit_all("nested local fixture")
+
+    def test_only_the_second_nested_function_is_ranked(self) -> None:
+        result = run_worklist(self, "--json")
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = report_rows(self.parse_json(result), "rows")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            report_value(rows[0], "subject"),
+            'src/core.el:["outer",["inner",2]]',
+        )
+        self.assertEqual(report_value(rows[0], "check"), "elisp-crap")
+        self.assertEqual(report_value(rows[0], "value"), 1.0)
+
+
 class WorklistNoteTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()

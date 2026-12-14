@@ -264,7 +264,7 @@ def baseline_text(
         subject = entry.get("subject", entry.get("fingerprint", ""))
         bound = entry.get("bound", entry.get("count", 1))
         lines.append("[[entry]]")
-        lines.append(f'subject = "{subject}"')
+        lines.append(f"subject = {json.dumps(subject)}")
         lines.append(f"bound = {bound}")
         if "expires" in entry:
             lines.append(f'expires = {entry["expires"]}')

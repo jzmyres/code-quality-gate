@@ -195,6 +195,7 @@ class EdebugDefinition(TypedDict):
     stop_points: int
     reached: int
     visits: NotRequired[list[int]]
+    positions: NotRequired[list[int]]
 
 
 class TestMemory(TypedDict):

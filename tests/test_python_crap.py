@@ -48,6 +48,7 @@ class _CrapFinding(TypedDict):
     subject: str
     value: float
     bound: float | None
+    threshold: float | None
     baseline_reason: str | None
     blocking: bool
     covered_by_baseline: bool
@@ -280,7 +281,14 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(measurement["executed"], measurement["statements"])
 
     def test_function_measurements_report_public_names(self) -> None:
-        self.add_default_test()
+        self.add_tests(
+            "    def test_api(self):\n"
+            "        import pkg.api\n"
+            "        self.assertEqual(pkg.api.run(), 1)\n"
+            "        self.assertEqual(pkg.api._helper(), 2)\n"
+            "        self.assertEqual(pkg.api.Api().call(), 3)\n"
+            "        self.assertEqual(pkg.api._Hidden().call(), 4)\n"
+        )
         self.add_file(
             "pkg/api.py",
             "def run():\n"
@@ -346,7 +354,7 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(finding["value"], 12.0)
         self.assertEqual(finding["measurement"]["cc"], 3)
         self.assertEqual(finding["measurement"]["executed"], 0)
-        self.assertIn("value 12.0 exceeds threshold 6.0", result.stderr)
+        self.assertIn("value 12.0 exceeds threshold 0.0", result.stderr)
 
     def test_imported_but_uncalled_function_scores_zero_coverage(self) -> None:
         """Importing runs the decorator and definition lines without exercising the body."""
@@ -464,7 +472,7 @@ class PythonCrapTests(FixtureCase):
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
-        self.assertIn("value 30.0 exceeds threshold 6.0", result.stderr)
+        self.assertIn("value 30.0 exceeds threshold 0.0", result.stderr)
         self.assertIn("baseline bound 29.9", result.stderr)
         finding = self.findings(check)["pkg/untested.py:five"]
         self.assertEqual(finding["value"], 30.0)
@@ -479,9 +487,10 @@ class PythonCrapTests(FixtureCase):
             "def only():\n    return 1\n",
         )
         result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         finding = self.findings(check)["pkg/untested.py:only"]
         self.assertEqual(finding["value"], 2.0)
+        self.assertEqual(finding["threshold"], 0.0)
         self.assertEqual(finding["measurement"]["executed"], 0)
         self.assertGreater(finding["measurement"]["statements"], 0)
 
@@ -746,7 +755,11 @@ class PythonCrapTests(FixtureCase):
             self.assertIn(subject, findings)
 
     def test_overload_declarations_are_skipped(self) -> None:
-        self.add_default_test()
+        self.add_tests(
+            "    def test_overload(self):\n"
+            "        from pkg.overloaded import convert\n"
+            "        self.assertEqual(convert(1), 1)\n"
+        )
         self.add_file(
             "pkg/overloaded.py",
             "from typing import overload\n"
@@ -769,6 +782,116 @@ class PythonCrapTests(FixtureCase):
         findings = self.findings(check)
         self.assertIn("pkg/overloaded.py:convert", findings)
         self.assertNotIn("pkg/overloaded.py:convert.overload", findings)
+
+    def test_protocol_declarations_are_not_measured(self) -> None:
+        self.add_default_test()
+        self.add_file(
+            "pkg/protocols.py",
+            "from typing import Protocol, TypeVar\n"
+            "from typing import Protocol as TypingProtocol\n"
+            "import typing\n"
+            "T = TypeVar('T')\n"
+            "\n"
+            "class Reader(Protocol[T]):\n"
+            "    def read(self) -> str: ...\n"
+            "\n"
+            "    @property\n"
+            "    def ready(self) -> bool:\n"
+            "        \"\"\"Whether the reader is ready.\"\"\"\n"
+            "        ...\n"
+            "\n"
+            "class Aliased(TypingProtocol):\n"
+            "    def fetch(self) -> str: ...\n"
+            "\n"
+            "class Qualified(typing.Protocol):\n"
+            "    def name(self) -> str: ...\n"
+            "\n"
+            "class Defaults(Protocol):\n"
+            "    def close(self) -> None:\n"
+            "        return None\n"
+            "\n"
+            "class Lookalike(Base):\n"
+            "    def missing(self) -> None:\n"
+            "        ...\n",
+        )
+        identities = python_crap.definition_identities(
+            self.repo, ["pkg/protocols.py"]
+        )
+        self.assertEqual(identities, [
+            "pkg/protocols.py:Defaults.close",
+            "pkg/protocols.py:Lookalike.missing",
+        ])
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 1, output(result))
+        findings = self.findings(check)
+        self.assertEqual(set(findings), set(identities) | {"pkg/protocols.py:<module>"})
+        for subject in identities:
+            with self.subTest(subject=subject):
+                self.assertEqual(findings[subject]["threshold"], 0.0)
+                self.assertEqual(findings[subject]["measurement"]["executed"], 0)
+
+    def test_a_nested_function_without_its_own_execution_is_a_finding(self) -> None:
+        self.add_tests(
+            "    def test_outer(self):\n"
+            "        from pkg.nested import outer\n"
+            "        outer()\n"
+        )
+        self.add_file(
+            "pkg/nested.py",
+            "def outer():\n"
+            "    def inner(flag):\n"
+            "        if flag:\n"
+            "            return 1\n"
+            "        return 2\n"
+            "    return inner\n",
+        )
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 1, output(result))
+        findings = self.findings(check)
+        outer = findings["pkg/nested.py:outer"]
+        inner = findings["pkg/nested.py:outer.inner"]
+        self.assertEqual(outer["measurement"]["statements"], 5)
+        self.assertEqual(outer["measurement"]["executed"], 2)
+        self.assertAlmostEqual(outer["value"], 2.864)
+        self.assertEqual(outer["threshold"], 6.0)
+        self.assertEqual(inner["measurement"]["statements"], 3)
+        self.assertEqual(inner["measurement"]["executed"], 0)
+        self.assertEqual(inner["value"], 6.0)
+        self.assertEqual(inner["threshold"], 0.0)
+        self.assertEqual(
+            [finding["subject"] for finding in findings.values()
+             if finding["threshold"] == 0.0],
+            ["pkg/nested.py:outer.inner"],
+        )
+
+    def test_a_nested_function_exercised_directly_is_scored(self) -> None:
+        self.add_tests(
+            "    def test_outer(self):\n"
+            "        from pkg.nested import outer\n"
+            "        inner = outer()\n"
+            "        self.assertEqual(inner(True), 1)\n"
+            "        self.assertEqual(inner(False), 2)\n"
+        )
+        self.add_file(
+            "pkg/nested.py",
+            "def outer():\n"
+            "    def inner(flag):\n"
+            "        if flag:\n"
+            "            return 1\n"
+            "        return 2\n"
+            "    return inner\n",
+        )
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        findings = self.findings(check)
+        for subject in ("pkg/nested.py:outer", "pkg/nested.py:outer.inner"):
+            with self.subTest(subject=subject):
+                self.assertEqual(findings[subject]["value"], 2.0)
+                self.assertEqual(
+                    findings[subject]["measurement"]["executed"],
+                    findings[subject]["measurement"]["statements"],
+                )
+                self.assertEqual(findings[subject]["threshold"], 6.0)
 
     def test_module_and_class_body_code_is_a_subject(self) -> None:
         self.add_default_test()
@@ -920,7 +1043,7 @@ class PythonCrapTests(FixtureCase):
             "        self.assertTrue(pkg.runtime_overload)\n"
         )
         result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         finding = self.findings(check)["pkg/runtime_overload.py:convert"]
         self.assertEqual(finding["measurement"]["cc"], 1)
         self.assertEqual(finding["measurement"]["executed"], 0)
@@ -1104,7 +1227,11 @@ class PythonCrapTests(FixtureCase):
             with self.subTest(subject=subject):
                 self.assertIn(subject, findings)
                 self.assertEqual(findings[subject]["measurement"]["cc"], cc)
-        self.assertNotIn("pkg/constructs.py:with_nested.inner", findings)
+        self.assertEqual(
+            [subject for subject in findings if subject.endswith(".inner")],
+            ["pkg/constructs.py:with_nested.inner"],
+        )
+        self.assertEqual(findings["pkg/constructs.py:with_nested.inner"]["measurement"]["cc"], 2)
 
 
 RISKY_SOURCE = (

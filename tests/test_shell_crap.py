@@ -103,7 +103,7 @@ decisions() {
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "shell-crap")
         self.assertEqual(check["outcome"], "fail")
-        self.assertIn("example.sh:branchy:rare: value 12.0 exceeds threshold 6.0", result.stderr)
+        self.assertIn("example.sh:branchy:rare: value 12.0 exceeds threshold 0.0", result.stderr)
         findings = {row["subject"]: row["value"] for row in report_rows(check, "findings")}
         self.assertEqual(findings["example.sh:decisions"], 110.0)
 

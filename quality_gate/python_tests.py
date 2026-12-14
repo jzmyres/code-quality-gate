@@ -502,6 +502,43 @@ def _read_unittest_run(
     return driver(path)
 
 
+def _summary_matches(
+    texts: tuple[str, ...],
+    patterns: dict[str, str],
+    deadline: float,
+) -> tuple[output_patterns.PatternMatches | None, RunResult | None]:
+    matches = None
+    evaluation = None
+    for text in texts:
+        matches, evaluation = output_patterns.pattern_matches(
+            patterns,
+            text,
+            max(0.0, deadline - time.monotonic()),
+        )
+        if matches is None or matches.get(TESTS_FIELD):
+            break
+    return matches, evaluation
+
+
+def _summary_result(
+    matches: output_patterns.PatternMatches,
+    diagnostics: Diagnostics,
+    spec: _PythonTestsSpec,
+) -> tuple[int | None, int | None, str | None, None]:
+    ran, skipped, error = output_patterns.summarize_matches(
+        spec, matches.get(TESTS_FIELD, []), matches.get(test_results.Outcome.SKIPPED.value, []),
+    )
+    if (
+        error is not None
+        and diagnostics.output_truncated
+        and not matches.get(TESTS_FIELD)
+    ):
+        error = (
+            f"output of {diagnostics.output_bytes} bytes exceeded the capture; {error}"
+        )
+    return ran, skipped, error, None
+
+
 def _tests_summary(
     combined: str,
     diagnostics: Diagnostics,
@@ -510,29 +547,24 @@ def _tests_summary(
     status: _PythonTestStatus,
 ) -> test_results.PythonSummary:
     spec = status.spec
-    matches, evaluation = output_patterns.pattern_matches(
-        output_patterns.command_patterns(spec),
-        combined,
-        max(0.0, deadline - time.monotonic()),
+    texts = (
+        (combined, diagnostics.output_tail)
+        if diagnostics.output_truncated
+        else (combined,)
+    )
+    matches, evaluation = _summary_matches(
+        texts, output_patterns.command_patterns(spec), deadline,
     )
     if matches is None:
-        if evaluation is not None and execution_outcome(evaluation.execution).budget:
-            reason = "test summary matching exceeded the remaining budget"
-            return (
-                None,
-                None,
-                reason,
-                tests_result(
-                    reason,
-                    evidence=TestEvidence(
-                        execution=evaluation.execution, diagnostics=diagnostics, report=False,
-                    ),
-                    source=TimedCheck(
-                        check=status.check, spec=spec, start=status.start, prefix=status.prefix
-                    ),
-                ),
-            )
-        reason = "test summary matching failed"
+        budget = (
+            evaluation is not None
+            and execution_outcome(evaluation.execution).budget
+        )
+        reason = (
+            "test summary matching exceeded the remaining budget"
+            if budget
+            else "test summary matching failed"
+        )
         return (
             None,
             None,
@@ -540,16 +572,22 @@ def _tests_summary(
             tests_result(
                 reason,
                 evidence=TestEvidence(
-                    outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=diagnostics, report=False
+                    outcome=("fail" if budget else EXECUTION_ERROR),
+                    execution=(
+                        evaluation.execution
+                        if budget and evaluation is not None
+                        else EXECUTION_ERROR
+                    ),
+                    diagnostics=diagnostics,
+                    report=False,
                 ),
-                source=TimedCheck(check=status.check, spec=spec, start=status.start, prefix=status.prefix),
+                source=TimedCheck(
+                    check=status.check, spec=spec, start=status.start, prefix=status.prefix
+                ),
             ),
         )
     mark_step("test count analysis")
-    ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get(TESTS_FIELD, []), matches.get(test_results.Outcome.SKIPPED.value, []),
-    )
-    return ran, skipped, error, None
+    return _summary_result(matches, diagnostics, spec)
 
 
 def _test_environment() -> dict[str, str]:

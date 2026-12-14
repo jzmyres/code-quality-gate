@@ -141,6 +141,73 @@
             (should (> (alist-get 'line first) 0))))
       (qg-elisp-tests--delete directory))))
 
+(ert-deftest qg-elisp-tests-complexity-nested-functions ()
+  "Read nested, anonymous and array-named functions from one file."
+  (let ((directory (qg-elisp-tests--temporary-directory)))
+    (unwind-protect
+        (progn
+          (qg-elisp-tests--write
+           directory "nested.el"
+           (concat
+            "(defun nested-outer (x)\n"
+            "  (cl-labels ((inner () (if x 1 2))) #'inner))\n"
+            "(defun two-locals ()\n"
+            "  (cl-labels ((inner () 1)) #'inner)\n"
+            "  (cl-labels ((inner () 2)) #'inner))\n"
+            "(defun colon-outer ()\n"
+            "  (cl-labels ((inner:part () 1)) #'inner:part))\n"
+            "(defun with-lambda () (lambda (v) (when v v)))\n"
+            "(defun with-quote () '(lambda (v) v))\n"
+            "(defun with-unquote () `(a ,(lambda (v) v)))\n"
+            "(defun with-hash-quote () #'(lambda (v) v))\n"
+            "(defun with-dotted () `(a . ,(lambda (v) v)))\n"
+            "(defun \\[bracket () 1)\n"
+            "(defun colon:name () 1)\n"))
+          (qg-elisp-complexity-run
+           (file-name-as-directory directory) '("nested.el")
+           (expand-file-name "result.json" directory))
+          (let* ((result (expand-file-name "result.json" directory))
+                 (report (qg-elisp-tests--read result))
+                 (definitions (append (alist-get 'definitions report) nil))
+                 (subjects (mapcar (lambda (item) (alist-get 'subject item))
+                                   definitions))
+                 (nested (cl-find "[\"nested-outer\",[\"inner\",1]]"
+                                  definitions :key (lambda (item)
+                                                     (alist-get 'subject item))
+                                  :test #'equal))
+                 (raw (with-temp-buffer
+                        (insert-file-contents result)
+                        (buffer-string))))
+            (should (member "nested-outer" subjects))
+            (should (member "[\"nested-outer\",[\"inner\",1]]" subjects))
+            (should (member "[\"two-locals\",[\"inner\",1]]" subjects))
+            (should (member "[\"two-locals\",[\"inner\",2]]" subjects))
+            (should (member "[\"colon-outer\",[\"inner\\u003apart\",1]]" subjects))
+            (should (member "[\"with-lambda\",[null,1]]" subjects))
+            (should (member "[\"with-hash-quote\",[null,1]]" subjects))
+            (should (member "with-hash-quote" subjects))
+            (should (member "with-dotted" subjects))
+            (should-not (member "[\"with-dotted\",[null,1]]" subjects))
+            (should-not (member "[\"with-quote\",[null,1]]" subjects))
+            (should-not (member "[\"with-unquote\",[null,1]]" subjects))
+            (should (member (json-encode (list "[bracket")) subjects))
+            (should (member "colon:name" subjects))
+            (should (< (alist-get 'owner_start nested) (alist-get 'start nested)))
+            (should (string-match-p "u003a" raw))))
+        (qg-elisp-tests--delete directory))))
+
+
+(ert-deftest qg-elisp-tests-complexity-definition-form ()
+  "Describe one definition form with its name, span and complexity."
+  (with-temp-buffer
+    (insert "(defun sample (x) (if x 1 2))")
+    (let* ((form (car (read-from-string (buffer-string))))
+           (report (qg-elisp-complexity-definition "sample.el" form (point-max))))
+      (should (equal (alist-get 'name report) "sample"))
+      (should (= (alist-get 'cc report) 2))
+      (should (= (alist-get 'line report) 1))
+      (should (= (alist-get 'end_line report) 1)))))
+
 (defun qg-elisp-tests--error-document (writer)
   "Call WRITER with a fresh directory and its result path.
 Stub `kill-emacs' during the call.  Return the exit code WRITER

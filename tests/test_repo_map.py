@@ -934,7 +934,7 @@ def default():
             self.assertGreater(report_field(row, int, "cells", "architecture", "value"), 0)
         self.assertEqual(api["node"], {"module": "api"})
         self.assertEqual(report_value(api, "cells", "architecture", "value"), 0)
-        self.assertEqual(report_value(api, "cells", "detail", "value"), 1)
+        self.assertEqual(report_value(api, "cells", "detail", "value"), 2)
         self.assertTrue(report_text(footer, "label").startswith("Not in a module ("))
         self.assertIn({"file": "notes.md"},
                       [row.get("node") for row in _walk_rows(report_rows(footer, "children"))])
@@ -2099,7 +2099,7 @@ reason = "Test data"
         source.write_text(json.dumps(document), encoding="utf-8")
         snapshot = self._map_saved(source)
         self.assertEqual(snapshot["clone_groups"], [
-            {"check": "clones", "finding": clone, "kind": "measurement"},
+            {"check": "clones", "finding": clone, "kind": "blocking"},
         ])
         files = {
             report_text(node, "path"): node
