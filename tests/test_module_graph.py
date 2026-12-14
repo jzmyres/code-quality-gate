@@ -2719,7 +2719,7 @@ enforcement = "enforced"
         self.assertEqual(spec.suites, ("tests/test_*.py", "tests/elisp/*-tests.el"))
         pairs = (
             ("tests/test_adapters.py", "tests/support_python_tests.py"),
-            ("tests/test_cli.py", "tests/support_crap.py"),
+            ("tests/test_cli.py", "tests/support.py"),
             ("tests/test_speculative_generality.py", "tests/support_speculative_generality.py"),
             ("tests/test_pytest_mutation.py", "tests/support_mutation.py"),
             ("tests/test_shell_crap.py", "tests/support_python_tests.py"),

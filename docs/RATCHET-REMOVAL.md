@@ -56,13 +56,14 @@ identified separately below.
   `_toml_list`, `_toml_json`, `_toml_value`, `_write_atomic`, `baseline_bytes`, `write_baseline`,
   `_subject_direction`, `_within`, `tighter_bound`, `_expiry_detail`, `_min_detail`,
   `_empty_reason_detail`, `_require_accepted_expiry`, `_scan_entries`, `_record_unmeasured`,
-  `_missing_min`, `_valid_entry`, `_finding_result`, `_verdict_failure`, `_max_verdict`,
+  `_missing_min`, `_valid_entry`, `baseline_subject_is_ineligible`, `_finding_result`, `_verdict_failure`, `_max_verdict`,
   `_min_verdict`, `_evaluate_finding`, `_accumulate_verdict`, `_prune_entry`, `pruned_entries`,
   `_needs_recording`, `_recorded_extras`, `_recorded_bound`, `recorded_entries`.
 - `quality_gate/source_chars.py` removed `_unscanned`, `_domain_subjects`.
 - `quality_gate/static_findings.py` removed `measured_subjects`.
 - `quality_gate/test_cost.py` removed `_ConfirmedCosts.entries_with_evidence`,
-  `_baseline_domain`.
+  `_baseline_domain` and the baseline-only fields `_SuiteCosts.complete` and
+  `_ConfirmedCosts.unmeasured`.
 - `quality_gate/trust.py` removed `_not_applied`, `Trust.publish_prune`, `_baseline_names`,
   `_entries_from_bytes`, `_rev_entries`, `_candidate_entries`, `_merge_entries`,
   `_check_baseline_name`, `_baseline_status`, `_CandidateBaseline`, `_merged_baseline`,
@@ -84,7 +85,8 @@ identified separately below.
   `_debt_document`, `_read_debt`, `_debt_advisories`, `command_debt`.
 
 The repository map still ranks blocking findings. Its worklist row types, ranking
-function, churn function and location helper became private when their other callers were removed.
+function and location helper became private when their other callers were removed.
+The Git churn reader now lives alongside the other Git readers in `quality_gate/files.py`.
 
 The enforced test-only check reaches a fixed point across Python, Emacs Lisp and shell.
 The chain-and-cycle fixtures exercise two links and two mutually recursive definitions

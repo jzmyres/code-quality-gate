@@ -106,7 +106,6 @@ class _SuiteCosts:
     measured: dict[str, _Timing] = field(default_factory=dict)
     unmeasured: set[str] = field(default_factory=set)
     reason: str | None = None
-    complete: bool = False
 
     def report(self) -> _SuiteReport:
         return {
@@ -130,8 +129,6 @@ class _SuiteCosts:
             self._observe(row["id"], _case_timing(row))
         if not self.measured:
             self.reason = f"{self.name}: {_cpu_reason(prior)}"
-            return
-        self.complete = prior.outcome == "pass"
 
     def _observe(self, name: str, cost: _Timing | None) -> None:
         if cost is None:
@@ -233,13 +230,11 @@ class _ConfirmedCosts:
         candidates=0, rerun=0, confirmed=0, not_measured=0,
     ))
     reasons: list[str] = field(default_factory=list)
-    unmeasured: set[str] = field(default_factory=set)
 
     def unavailable(self, row: _Cost, reason: str) -> None:
         row["alone"] = {"status": "not measured", "reason": reason}
         self.counts["not_measured"] += 1
         self.reasons.append(reason)
-        self.unmeasured.add(row["subject"])
 
     def report(self, prefix: str) -> None:
         counts = self.counts

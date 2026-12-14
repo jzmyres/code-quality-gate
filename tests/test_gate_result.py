@@ -68,7 +68,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"subject": "quiet", "value": 1, "blocking": False, "location": "src/b.py:1"},
         ]
         result = gate_result.check_result(check, None, "fail", findings=findings)
-        with mock.patch.object(gate_result, "_worklist_file_churn", return_value=7) as churn:
+        with mock.patch.object(gate_result, "worklist_file_churn", return_value=7) as churn:
             evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
         self.assertEqual(evidence, {"files": {"src/a.py": 7}, "errors": {}})
         churn.assert_called_once_with(GATE, "src/a.py", "revision")

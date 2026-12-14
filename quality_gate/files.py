@@ -38,6 +38,7 @@ PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
 SHEBANG_LIMIT = 4096
 _GIT_INSPECTION_BUDGET_SECONDS = 600
+_WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
 MAKE = "make"
 TOML = "toml"
 YAML = "yaml"
@@ -218,6 +219,21 @@ def run_git(
         return result
     detail = _git_failure_detail(result, expected)
     raise GitInspectionError(f"{what} failed: {detail}", argv, result=result)
+
+
+def worklist_file_churn(root: Path, file: str, revision: str | None = None) -> int | None:
+    """Count complete rename-following Git history for one literal path."""
+    command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
+    result = run_git(
+        root, ["--literal-pathspecs", "log", "--follow", "--format=%H",
+               *([revision] if revision else []), "--", file], command,
+        execution=GitExecution(
+            limits=RunLimits(budget_seconds=_WORKLIST_HISTORY_BUDGET_SECONDS, capture_limit=None),
+        ),
+    )
+    if result.output_truncated:
+        raise GateError(f"{command}: expected complete output, got truncated output")
+    return len(result.stdout_text.splitlines()) or None
 
 
 def _git_failure_detail(result: RunResult, expected: tuple[int, ...]) -> str:

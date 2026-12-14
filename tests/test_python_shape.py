@@ -41,7 +41,6 @@ import ast
 import io
 import subprocess
 import tokenize
-import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -2467,10 +2466,6 @@ class ShippedPolicyTests(FixtureCase):
         (self.repo / "a.py").unlink()
         for relative, content in SHIPPED_FILES.items():
             self.add_file(relative, content)
-        for check in tomllib.loads(SHIPPED_POLICY)["checks"].values():
-            if "baseline" in check:
-                relative = check["baseline"]
-                self.add_file(relative, (GATE / relative).read_bytes())
         self.commit_all("base")
 
     def test_shipped_lint_covers_python_and_elisp(self) -> None:

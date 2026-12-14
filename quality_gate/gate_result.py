@@ -33,12 +33,12 @@ from .files import (
     CheckScope,
     CheckSelectionReport,
     FULL_SCOPE,
-    GitExecution,
     PARTIAL_SCOPE,
     PREFLIGHT_SCOPE,
     ScopeReport,
     TARGETED_SCOPE,
     run_git,
+    worklist_file_churn as worklist_file_churn,
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, SourceReadError
 from .guidance import Guidance
@@ -85,7 +85,6 @@ from .runner import (
     EXECUTION_OUTCOMES,
     DiagnosticReport,
     Diagnostics,
-    RunLimits,
     execution_outcome,
     mark_step,
 )
@@ -1471,7 +1470,6 @@ def _map_locations[Value](finding: Mapping[str, Value]) -> list[_LocationRange]:
 
 _BLOCKING = "blocking"
 _MEASUREMENT = "measurement"
-_WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
 
 
 class _WorklistRowReport(TypedDict):
@@ -1516,21 +1514,6 @@ def _worklist_location_file(location: str) -> str:
     first = location.split(";", 1)[0].strip()
     path, separator, _line = first.rpartition(":")
     return path if separator else first
-
-
-def _worklist_file_churn(root: Path, file: str, revision: str | None = None) -> int | None:
-    """Count complete rename-following Git history for one literal path."""
-    command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
-    result = run_git(
-        root, ["--literal-pathspecs", "log", "--follow", "--format=%H",
-               *([revision] if revision else []), "--", file], command,
-        execution=GitExecution(
-            limits=RunLimits(budget_seconds=_WORKLIST_HISTORY_BUDGET_SECONDS, capture_limit=None),
-        ),
-    )
-    if result.output_truncated:
-        raise GateError(f"{command}: expected complete output, got truncated output")
-    return len(result.stdout_text.splitlines()) or None
 
 
 def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
@@ -1594,7 +1577,7 @@ def measure_worklist_churn(root: Path, revision: str | None, checks: Iterable[Ch
     errors: dict[str, str] = {}
     for path in sorted(_worklist_paths(checks)):
         try:
-            files[path] = _worklist_file_churn(root, path, revision)
+            files[path] = worklist_file_churn(root, path, revision)
         except GateError as error:
             errors[path] = str(error)
     return {"files": files, "errors": errors}

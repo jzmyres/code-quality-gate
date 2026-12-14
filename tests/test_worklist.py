@@ -25,7 +25,7 @@ from support_verification import (
     verification_config,
 )
 
-from quality_gate import adapters, checks, gate_result, policy, worklist
+from quality_gate import adapters, checks, files, gate_result, policy, worklist
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import (
@@ -283,7 +283,7 @@ class WorklistFileChurnTests(FixtureCase):
         self.add_file(path, ALPHA)
         before = snapshot_tree(self.repo)
         with self.assertRaises(policy.GateError) as raised:
-            gate_result._worklist_file_churn(self.repo, path)
+            gate_result.worklist_file_churn(self.repo, path)
         message = str(raised.exception)
         self.assertIn("expected exit status 0", message)
         self.assertIn(path, message)
@@ -296,17 +296,17 @@ class WorklistFileChurnTests(FixtureCase):
         for step in range(3):
             self.add_file("pkg/a1.py", BETA + f"# tweak {step}\n")
             self.commit_all(f"tweak {step}")
-        self.assertEqual(gate_result._worklist_file_churn(self.repo, "pkg/a[1].py"), 1)
-        self.assertEqual(gate_result._worklist_file_churn(self.repo, "pkg/a1.py"), 4)
+        self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/a[1].py"), 1)
+        self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/a1.py"), 4)
 
     def test_history_is_counted_completely_or_reported_as_truncated(self) -> None:
         history = mock.Mock(output_truncated=False, stdout_text=("a" * 40 + "\n") * 26_002)
-        with mock.patch.object(gate_result, "run_git", return_value=history) as git:
-            self.assertEqual(gate_result._worklist_file_churn(self.repo, "pkg/alpha.py"), 26_002)
+        with mock.patch.object(files, "run_git", return_value=history) as git:
+            self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/alpha.py"), 26_002)
             self.assertIsNone(git.call_args.kwargs["execution"].limits.capture_limit)
             history.output_truncated = True
             with self.assertRaisesRegex(policy.GateError, "truncat"):
-                gate_result._worklist_file_churn(self.repo, "pkg/alpha.py")
+                gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
 
     def test_churn_failure_names_the_git_log_command(self) -> None:
         for failure, wording in (("exit 128", "got 128"), ('kill -TERM "$$"', "git signal")):
@@ -314,7 +314,7 @@ class WorklistFileChurnTests(FixtureCase):
                 env = fake_git_failing(self, failure)
                 with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
                     with self.assertRaises(policy.GateError) as raised:
-                        gate_result._worklist_file_churn(self.repo, "pkg/alpha.py")
+                        gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
                 message = str(raised.exception)
                 self.assertIn("log --follow --format=%H --", message)
                 self.assertIn(wording, message)

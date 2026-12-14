@@ -31,6 +31,7 @@ from support_trust import TrustCase, with_protect
 from quality_gate import elisp_tests, tools, trust
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import TrustIdentity
+from quality_gate.policy import UsageError
 from quality_gate.trust import prepare_trust
 
 __all__ = ()
@@ -894,6 +895,46 @@ class PreparationCleanupTests(TrustCase):
             else:
                 self.fail("preparation did not fail")
         self.assertEqual(remaining, [])
+
+
+class PreparationRaceTests(TrustCase):
+    def assert_preparation_refuses_changed_bytes(
+        self, directory: str, path: str, allowed: list[str], *, detail: str | None = None,
+    ) -> None:
+        target = self.repo / path
+        original = target.read_bytes()
+        read_candidate = trust._candidate_bytes
+
+        def change_after_read(root: Path, relative: str) -> bytes | None:
+            raw = read_candidate(root, relative)
+            if relative == path and raw == original:
+                target.write_bytes(original + b"\n# Changed after the protected read\n")
+            return raw
+
+        with mock.patch.object(trust, "_candidate_bytes", side_effect=change_after_read):
+            with self.assertRaises(UsageError) as caught:
+                prepare_trust(self.repo, directory, allowed)
+        self.assertEqual(
+            str(caught.exception), detail or f"{path}: protected input changed during preparation",
+        )
+
+    def test_authorized_policy_changed_during_preparation_is_refused(self) -> None:
+        lock = "tools.lock.toml"
+        raw_lock = (GATE / lock).read_bytes()
+        self.add_file(lock, raw_lock)
+        directory = self.directory_revision()
+        self.write_config(BASE_CONFIG + "\n# Reviewed replacement\n")
+        self.assert_preparation_refuses_changed_bytes(directory, "quality-gate.toml", ["quality-gate.toml"])
+        self.check_lock_replacement(directory)
+
+    def check_lock_replacement(self, directory: str) -> None:
+        path = "tools.lock.toml"
+        raw = (self.repo / path).read_bytes()
+        self.add_file(path, raw + b"\n# Reviewed lock\n")
+        self.assert_preparation_refuses_changed_bytes(
+            directory, path, [path],
+            detail=f"protected input {path} changed during the run",
+        )
 
 
 class IdentityTrustTests(TrustCase):

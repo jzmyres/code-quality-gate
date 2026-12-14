@@ -254,13 +254,12 @@ allowed_dependencies = []
 
     def test_correctness_adapters_cannot_declare_debt(self) -> None:
         for adapter in ("tests", "secrets"):
-            for enforcement, baseline in (("advisory", ""),):
-                with self.subTest(adapter=adapter, enforcement=enforcement):
-                    check = (
-                        f'\n[checks.correct]\nadapter = "{adapter}"\n'
-                        f'enforcement = "{enforcement}"{baseline}\n'
-                    )
-                    self.config_error(BASE_CONFIG + check, "checks.correct", "correctness check without debt")
+            with self.subTest(adapter=adapter, enforcement="advisory"):
+                check = (
+                    f'\n[checks.correct]\nadapter = "{adapter}"\n'
+                    'enforcement = "advisory"\n'
+                )
+                self.config_error(BASE_CONFIG + check, "checks.correct", "correctness check without debt")
 
     def test_command_layer_validates_value_and_lists_allowed_layers(self) -> None:
         config = BASE_CONFIG + (
