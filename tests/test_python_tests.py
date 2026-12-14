@@ -267,10 +267,12 @@ class PythonTestsTests(FixtureCase):
         self.add_test("selected", "    def test_selected(self):\n        self.assertTrue(True)\n")
         self.add_test("test_unselected", "    def test_unselected(self):\n        self.fail('excluded')\n")
         argv = ["-m", "unittest", "discover", "-s", "tests", "-p", "selected.py", "-v"]
+        tools_dir = self.restricted_tools(coverage_tool.coverage_tool_name())
+        environment = {"PATH": self.restricted_path("git", "python3")}
         for adapter, interpreter in (("tests", "{python}"), ("command", sys.executable)):
             with self.subTest(adapter=adapter):
                 self.write_config(tests_config(run=json.dumps([interpreter, *argv]), adapter=adapter))
-                result, document = self.run_json("--full", env=self.default_tool_env())
+                result, document = self.run_json("--full", tools_dir=tools_dir, env=environment)
                 check = assert_tests_pass(self, result, document, 1)
                 self.assertEqual(document["scope"], "full")
                 diagnostics = report_object(check, "diagnostics")

@@ -258,8 +258,7 @@ class BashOnlySuiteTests(FixtureCase):
     def test_missing_bash_is_a_gap(self) -> None:
         result, document = self.run_json(
             "--only", "tests",
-            tools_dir=self.base / "empty-tools",
-            env={"PATH": self.restricted_path("git")},
+            env={**self.default_tool_env(), "PATH": self.restricted_path("git")},
         )
         check = self.check_by_id(document, "tests")
         self.assert_missing_tool(result, check, language="bash", tool="bash")
@@ -268,9 +267,9 @@ class BashOnlySuiteTests(FixtureCase):
         self.write_config(BASH_SUITE_CONFIG.replace(
             'run = ["bash", "tests/suite.sh"]', 'run = ["./scripts/test.sh"]',
         ))
-        result, document = self.run_json("--only", "tests", tools_dir=self.base / "empty-tools")
+        result, document = self.run_json("--only", "tests", env=self.default_tool_env())
         self.assertEqual(result.returncode, 2, output(result))
         check = self.check_by_id(document, "tests")
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("./scripts/test.sh", report_text(check, "reason"))
+        self.assertIn("suite launcher './scripts/test.sh' does not exist", report_text(check, "reason"))
         self.assertNotIn("not measured (missing", result.stderr)

@@ -552,6 +552,7 @@ class PytestWorkerNodeTests(unittest.TestCase):
             TemporaryDirectory() as directory,
         ):
             report = Path(directory) / "cost.json"
+            coverage_tool.write_coverage_config(report.parent, report.parent, coverage_tool.CoverageMode.LINE)
             config = SimpleNamespace(
                 invocation_params=SimpleNamespace(dir=Path(directory)),
                 getoption=lambda name: str(report) if name == "--qg-cost-report" else None,

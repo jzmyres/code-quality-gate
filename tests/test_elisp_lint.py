@@ -5,6 +5,7 @@ import os
 import shlex
 import shutil
 from pathlib import Path
+from unittest import mock
 
 from support import FixtureCase, output, report_rows, report_text
 from support_lint import CLEAN_MODULE, config
@@ -24,7 +25,7 @@ class ElispLintTests(FixtureCase):
         self.write_config(config())
 
     def check_lint(self, expected: int, *, env: dict[str, str] | None = None) -> dict[str, object]:
-        result, document = self.run_json(env=env)
+        result, document = self.run_json("--full", env=env)
         self.assertEqual(result.returncode, expected, output(result))
         return self.check_by_id(document, "lint")
 
@@ -37,12 +38,17 @@ class ElispLintTests(FixtureCase):
         self.assertIn("emacs", result.stderr)
 
     def test_lint_leaves_git_directory_unchanged(self) -> None:
+        classes, _, checks = config().partition("[checks.smoke]")
+        _, rule_header, rules = checks.partition("[[rule]]")
+        self.write_config(classes.replace('"smoke", "lint"', '"lint"') + rule_header + rules)
         self.commit_all()
         git_dir = self.repo / ".git"
         entries = sorted(git_dir.iterdir())
         modified = git_dir.stat().st_mtime_ns
 
-        self.assertEqual(self.check_lint(0)["outcome"], "pass")
+        environment = {"PATH": self.restricted_path("git", "emacs")}
+        with mock.patch.dict(os.environ, environment):
+            self.assertEqual(self.check_lint(0)["outcome"], "pass")
 
         self.assertEqual(sorted(git_dir.iterdir()), entries)
         self.assertEqual(git_dir.stat().st_mtime_ns, modified)

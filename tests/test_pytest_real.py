@@ -447,6 +447,37 @@ class PytestRealTests(FixtureCase):
         )
         self.assertEqual(report_value(worker, "measurement", "executed"), 1)
 
+    def test_xdist_reports_worker_tests_without_coverage(self) -> None:
+        (self.repo / "a.py").unlink()
+        self.add_file("source.sh", "#!/bin/bash\ntrue\n")
+        self.add_file(
+            "tests/test_worker.py",
+            "from xdist import is_xdist_worker\n\n"
+            "def test_worker(request):\n"
+            "    assert is_xdist_worker(request)\n",
+        )
+        policy = tests_config(
+            run='["{python}", "-m", "pytest", "-n", "1", "-q", "tests"]',
+            tests_pattern=r"(\d+) passed",
+        ).replace(
+            'patterns = ["*.py"]', 'patterns = ["*.sh"]',
+        ).replace(
+            'pattern = "tests/*.py"', 'pattern = "*.sh"',
+        ) + '''
+[[rule]]
+pattern = "tests/*.py"
+class = "config"
+reason = "Suite implementation"
+'''
+        self.write_config(policy)
+        self.use_tool_cache(self.base / "empty-tools")
+        result, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(
+            [row["id"] for row in report_rows(check, "test_results")], ["tests/test_worker.py::test_worker"],
+        )
+
     def test_xdist_unsupported_worker_options_name_the_actual_values(self) -> None:
         """Use an invalid local SSH config so a regression cannot contact a host."""
         self.add_file("tests/test_worker.py", "def test_worker():\n    pass\n")
