@@ -560,11 +560,12 @@ requires = "legacy-tests"
         self.assertEqual(sorted(by_subject), ["broken", "unexpected-pass"])
         for subject, finding in by_subject.items():
             with self.subTest(subject=subject):
-                self.assertEqual(finding["value"], 1)
-                self.assertEqual(finding["threshold"], 0)
-                self.assertIs(finding["blocking"], True)
-                self.assertEqual(finding["location"], "tests/suite.el")
-                self.assertIsNone(finding["locations"])
+                fields = ("value", "threshold", "blocking", "location", "locations")
+                kept = {key: finding[key] for key in fields}
+                self.assertEqual(kept, {
+                    "value": 1, "threshold": 0, "blocking": True,
+                    "location": "tests/suite.el", "locations": None,
+                })
                 evidence = report_object(finding, "measurement")
                 self.assertEqual(evidence["outcome"], outcomes[subject]["outcome"])
                 self.assertEqual(evidence["failure"], outcomes[subject]["condition"])

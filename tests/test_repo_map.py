@@ -793,7 +793,8 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(headings, ["1 Status", "2 Modules", "3 Design", "4 Checks", "5 Records"])
         revision = report_text(snapshot, "revision")[:12]
         state = "uncommitted changes" if snapshot["dirty"] else "clean"
-        self.assertIn(f"  Repository  {self.repo.name}  revision {revision}  {state}  whole repository", lines)
+        status = f"  Repository  {self.repo.name}  revision {revision}  {state}  whole repository"
+        self.assertIn(status, lines)
 
         checks_section = self.outline_lines(path, "--section", "4")
         failure_at = next(
