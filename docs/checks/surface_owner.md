@@ -18,7 +18,6 @@ When two or more production modules use the same role and literal, the check
 reports one finding naming the role, the literal, and every source `path:line`.
 Put the external operation in one module and call it from the others. Test
 files and strings used only as messages do not count as owners.
-The check accepts a reasoned baseline for existing findings.
 [Policy and finding format](#external-surface-ownership-policy)
 
 The gate's run-state module owns the layout and JSON exchange for
@@ -58,7 +57,4 @@ The check emits one finding per role and literal shared by multiple files.
 The message has the form `command 'git': ... at first.py:12, second.el:8`.
 The finding includes `measurement.role`, `measurement.literal`, and every
 matching `locations` range. Its `value` counts the production modules beyond
-the first owner. An optional `baseline` uses metric version `surface-owner/1`
-and the reported subject, for example `command 'git'`. Its bound limits how
-many additional modules may share that surface. Subjects escape colons as
-`\x3a` because the baseline reader uses colons in file-qualified subjects.
+the first owner. The metric version is `surface-owner/1`.

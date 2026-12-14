@@ -15,11 +15,11 @@ from unittest import mock
 import support_gate_delta
 import support_trust
 from support import (
-    BASE_CONFIG, baseline_text, fixture_check, output, report_array, report_rows, report_text, report_value,
+    BASE_CONFIG, fixture_check, output, report_array, report_rows, report_text, report_value,
     stub_check_result,
 )
 from support_gate_delta import (
-    CHARACTERS, CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
+    CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
 )
 
 from quality_gate import adapter_core, adapters, checks, module_graph
@@ -218,86 +218,12 @@ reason = "Gate notes"
                            for row in report_rows(document, "preflight", "widened")}
                 self.assertIn(f"the {kind} {path} changed", widened["chars"])
 
-    def _policy(self) -> str:
-        return (CONFIG.split("[checks.chars]", 1)[0] + CHARACTERS + "[checks.tests]"
-                + CONFIG.split("[checks.tests]", 1)[1]
-                + '\n[classes.gate]\ncode = false\ndescription = "Gate copy"\n'
-                + '\n[[rule]]\npattern = "gate/*"\nclass = "gate"\nreason = "Gate copy"\n')
 
-    def _baseline(self, expires: str) -> str:
-        entry = {"subject": "pkg/a.py:U+001B", "bound": 1, "reason": "fixture", "expires": expires}
-        return baseline_text([entry], check="chars", metric_version="source-chars/1")
 
     def _commit(self) -> str:
         self.commit_all()
         return self.git("rev-parse", "HEAD").stdout.strip()
 
-    def test_file_local_check_widens_with_reason(self) -> None:
-        gate = self.repo / "gate"
-        self.add_file("gate/tools.lock.toml", "schema = 1\n")
-        self.add_file("gate/quality_gate/source_chars.py", "value = 1\n")
-        self.add_file("gate/notes.txt", "notes\n")
-        self.write_config(self._policy())
-        self.add_file("pkg/a.py", f"value = 1\nmark = '{ESCAPE}'\n")
-        self.add_file("character-baseline.toml", self._baseline("2999-01-01"))
-        base = self._commit()
-
-        def append(relative: str) -> None:
-            with (self.repo / relative).open("a", encoding="utf-8") as stream:
-                stream.write("\n")
-
-        def rebase(baseline: str) -> None:
-            self.add_file("character-baseline.toml", baseline)
-            self.delta.revision = self._commit()
-            self.add_file("pkg/b.py", "import pkg.a\nvalue = 3\n")
-
-        def expire() -> None:
-            rebase(self._baseline("2020-01-01"))
-
-        def unreadable() -> None:
-            rebase("schema = [\n")
-
-        def link_baseline() -> None:
-            (self.repo / "character-baseline.toml").unlink()
-            self.add_file("baselines/chars.toml", self._baseline("2999-01-01"))
-            self.add_file("baselines/other.toml", self._baseline("2999-01-01"))
-            (self.repo / "character-baseline.toml").symlink_to("baselines/chars.toml")
-            self.delta.revision = self._commit()
-
-        def retarget() -> None:
-            link_baseline()
-            (self.repo / "character-baseline.toml").unlink()
-            (self.repo / "character-baseline.toml").symlink_to("baselines/other.toml")
-
-        def change_target() -> None:
-            link_baseline()
-            append("baselines/chars.toml")
-
-        cases: tuple[tuple[str, Callable[[], None], str], ...] = (
-            ("policy", lambda: append("quality-gate.toml"), "the policy file quality-gate.toml changed"),
-            ("lock", lambda: append("gate/tools.lock.toml"), "the tool lock gate/tools.lock.toml changed"),
-            ("source", lambda: append("gate/quality_gate/source_chars.py"),
-             "the gate source gate/quality_gate/source_chars.py changed"),
-            ("baseline", lambda: append("character-baseline.toml"),
-             "its baseline character-baseline.toml changed"),
-            ("expired", expire, "its baseline entry pkg/a.py:U+001B expired on 2020-01-01"),
-            ("checkout", lambda: append("gate/notes.txt"), "the gate checkout gate/notes.txt changed"),
-            ("unreadable", unreadable, "its baseline could not be read: "),
-            ("retargeted link", retarget, "its baseline character-baseline.toml changed"),
-            ("link target", change_target, "its baseline baselines/chars.toml changed"),
-        )
-        for name, change, reason in cases:
-            with self.subTest(condition=name):
-                self.git("reset", "-q", "--hard", base)
-                self.delta.revision = base
-                change()
-                with gate_inputs_in(gate, gate / "tools.lock.toml"):
-                    result, document = self.delta.run_gate("--preflight", "--diff-base", self.delta.revision)
-                self.assertIn("preflight", document, output(result))
-                self.assertNotIn("chars", report_array(document, "preflight", "changed_only"))
-                rows = report_rows(document, "preflight", "widened")
-                widened, = [row for row in rows if row["id"] == "chars"]
-                self.assertIn(reason, report_text(widened, "reason"))
 
 
 UNSELECTABLE_SCRIPT = (

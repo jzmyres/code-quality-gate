@@ -26,7 +26,6 @@ def crap_descriptor(language: str) -> AdapterDescriptor:
 
 def crap_config(
     *,
-    baseline: str | None = None,
     threshold: int | float | None = None,
     tests_pattern: str = r"^Ran (\d+) tests? in",
 ) -> str:
@@ -68,8 +67,6 @@ def crap_config(
         'enforcement = "enforced"',
         'requires = "tests"',
     ]
-    if baseline is not None:
-        lines.append(f'baseline = "{baseline}"')
     if threshold is not None:
         lines.append(f"threshold = {threshold}")
         if threshold:

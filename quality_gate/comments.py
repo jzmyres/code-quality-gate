@@ -493,7 +493,7 @@ _comments_spec = partial(occurrence_spec, metric_version="comments/1")
 
 ADAPTER = AdapterDescriptor(
     "comments",
-    ("baseline",),
+    (),
     _comments_spec,
     _run_comments,
     runs_suite=False,

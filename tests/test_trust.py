@@ -11,7 +11,6 @@ import sys
 import tempfile
 import time
 import unittest
-from dataclasses import make_dataclass, replace
 from pathlib import Path
 from unittest import mock
 
@@ -21,25 +20,18 @@ from support import (
     PYTHON_TEST_HEADER,
     FixtureCase,
     _add_check_to_class,
-    baseline_text,
     output,
-    fixture_check, report_object, report_rows, report_text, report_value,
-    sarif_report,
+    report_object, report_rows, report_text, report_value,
     with_clones,
 )
-from support_adapters import FLOOR_CONFIG, FLOOR_STUB
 from support_elisp_tests import MODULE, SUITE, config as elisp_tests_config
 from support_crap import crap_config
-from support_trust import CLONES_HEADER, TrustCase, with_protect
+from support_trust import TrustCase, with_protect
 
-from quality_gate import adapters, elisp_tests, files, ratchet, tools, trust
+from quality_gate import elisp_tests, tools, trust
 from quality_gate.adapters import load_config
-from quality_gate.files import DiffBase, DiffBaseOverride
 from quality_gate.gate_result import TrustIdentity
-from quality_gate.lint import LintSpec
-from quality_gate.policy import PolicyValidation, UsageError
 from quality_gate.trust import prepare_trust
-from quality_gate.adapters import _evaluate
 
 __all__ = ()
 
@@ -51,113 +43,9 @@ def without_protect(config: str) -> str:
 
 
 class LayerRevisionTests(FixtureCase):
-    def test_layer_order_compares_a_base_advisory_with_an_invalid_spec(self) -> None:
-        advisory = """
-[checks.historical-check]
-adapter = "command"
-enforcement = "advisory"
-layer = "architecture"
-baseline = "historic-command.toml"
-"""
-        entries = [{"subject": "command", "bound": 1, "reason": "existing failure"}]
-        self.add_file("historic-command.toml", baseline_text(
-            entries, check="historical-check", metric_version="command-exit/1",
-        ))
-        self.write_config(BASE_CONFIG + advisory)
-        self.commit_all("Base policy has an advisory with an obsolete command spec")
-        self.write_config(BASE_CONFIG + advisory + 'run = ["python3", "-c", "print(1)"]\n')
-        self.add_file("historic-command.toml", baseline_text(
-            [{**entries[0], "bound": 2}], check="historical-check", metric_version="command-exit/1",
-        ))
 
-        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
-        comparison = document["layer_order"]
-        self.assertEqual(report_value(comparison, "status"), "fail", output(result))
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(report_value(comparison, "removed_checks"), [])
-        self.assertIn("historical-check: command (architecture): baseline bound 1 to 2", result.stderr)
 
-    def test_layer_order_still_rejects_invalid_base_common_keys(self) -> None:
-        enforced = BASE_CONFIG.replace('run = ["python3", "-c", "print(1)"]\n', "")
-        advisory = """
-[checks.historical-check]
-adapter = "command"
-enforcement = "advisory"
-layer = "architecture"
-"""
-        invalid_fields = {
-            "adapter": advisory.replace('adapter = "command"', "adapter = 1"),
-            "enforcement": advisory.replace('enforcement = "advisory"', 'enforcement = "unknown"'),
-            "layer": advisory.replace('layer = "architecture"', 'layer = "unknown"'),
-            "baseline": advisory + "baseline = 1\n",
-        }
-        for key, config in invalid_fields.items():
-            with self.subTest(key=key):
-                self.write_config(enforced + config)
-                self.commit_all(f"Base has an obsolete command spec and an invalid {key}")
-                self.write_config()
 
-                result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
-                self.assertEqual(result.returncode, 1, output(result))
-                comparison = document["layer_order"]
-                self.assertEqual(report_value(comparison, "status"), "not_measured")
-                self.assertIn(f"checks.historical-check.{key}", report_text(comparison, "reason"))
-                self.assertEqual(report_value(comparison, "removed_checks"), [])
-
-    def test_layer_order_reads_debt_from_a_base_with_an_unavailable_adapter(self) -> None:
-        advisory = """
-[checks.existing-debt]
-adapter = "command"
-enforcement = "advisory"
-layer = "architecture"
-run = ["python3", "-c", "raise SystemExit(1)"]
-"""
-        historical_check = """
-[checks.historical-check]
-adapter = "unavailable_adapter"
-enforcement = "advisory"
-baseline = "absent-baseline.toml"
-"""
-        candidate = BASE_CONFIG + advisory
-        historical = candidate.replace('checks = ["smoke"]', 'checks = ["smoke", "historical-check"]')
-        self.write_config(historical + historical_check)
-        self.commit_all("Base policy records the unavailable adapter")
-        self.write_config(candidate.replace('"advisory"', '"enforced"').replace(
-            "raise SystemExit(1)", "print('fixed')",
-        ))
-        self.commit_all("Candidate policy enforces the remaining advisory")
-
-        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
-        self.assertEqual(result.returncode, 0, output(result))
-        comparison = document["layer_order"]
-        self.assertEqual(report_value(comparison, "status"), "pass")
-        self.assertEqual(report_value(comparison, "growth"), [])
-        self.assertEqual(report_value(comparison, "removed_checks"), [
-            "historical-check (adapter unavailable_adapter no longer registered)",
-        ])
-
-    def test_layer_order_reports_invalid_remaining_base_policy_as_not_measured(self) -> None:
-        removed = """
-[checks.historical-check]
-adapter = "unavailable_adapter"
-enforcement = "enforced"
-"""
-        self.write_config(
-            BASE_CONFIG.replace('enforcement = "enforced"', 'enforcement = "optional"') + removed
-        )
-        self.commit_all("Base policy also has an invalid remaining check")
-        self.write_config()
-        self.commit_all("Candidate policy fixes the remaining check")
-
-        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
-        self.assertEqual(result.returncode, 1, output(result))
-        comparison = document["layer_order"]
-        self.assertEqual(report_value(comparison, "status"), "not_measured")
-        self.assertIn("checks.smoke.enforcement", report_text(comparison, "reason"))
-        self.assertEqual(report_value(comparison, "removed_checks"), [
-            "historical-check (adapter unavailable_adapter no longer registered)",
-        ])
-        self.assertEqual(self.check_by_id(document, "smoke")["outcome"], "pass")
 
     def test_unavailable_adapter_is_rejected_in_live_and_trusted_policies(self) -> None:
         self.write_config(BASE_CONFIG.replace('adapter = "command"', 'adapter = "unavailable_adapter"'))
@@ -173,718 +61,53 @@ enforcement = "enforced"
         self.assertEqual(result.returncode, 2, output(result))
         self.assertRegex(result.stderr, "checks.smoke.adapter: expected one of .*unavailable_adapter")
 
-    def test_layer_diff_base_uses_explicit_commit_or_dirty_head(self) -> None:
-        base, reason = trust.layer_diff_base(self.repo, DiffBaseOverride())
-        self.assertIsNone(base)
-        self.assertIn("HEAD does not name a Git commit", reason or "")
-        self.commit_all()
-        sha = self.git("rev-parse", "HEAD").stdout.strip()
-        supplied = DiffBase(sha, "--diff-base")
-        self.assertEqual(trust.layer_diff_base(self.repo, DiffBaseOverride(base=supplied)), (supplied, None))
-        base, reason = trust.layer_diff_base(self.repo, DiffBaseOverride())
-        self.assertIsNone(base)
-        self.assertIn("clean tree", reason or "")
-        self.add_file("a.py", "changed = True\n")
-        self.assertEqual(trust.layer_diff_base(self.repo, DiffBaseOverride()), (DiffBase(sha, "base"), None))
-
-    def test_historical_checkout_reads_the_revisions_policy_and_first_parent(self) -> None:
-        self.git("add", "a.py")
-        self.git("commit", "-qm", "Source only")
-        initial = self.git("rev-parse", "HEAD").stdout.strip()
-        self.assertIsNone(trust.first_parent(self.repo, initial))
-        self.assertFalse(trust.revision_has_policy(self.repo, initial))
-        self.commit_all("Add the policy")
-        with_policy = self.git("rev-parse", "HEAD").stdout.strip()
-        self.config_path.unlink()
-        (self.repo / "a.py").unlink()
-        self.assertTrue(trust.revision_has_policy(self.repo, with_policy))
-        with trust.revision_tree(self.repo, with_policy) as checkout:
-            self.assertTrue((checkout / "quality-gate.toml").is_file())
-            self.assertTrue((checkout / "a.py").is_file())
-            self.assertEqual(trust.first_parent(checkout, with_policy), initial)
-        self.assertFalse(checkout.exists())
 
 
-class BaselineTrustTests(TrustCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.write_config(with_clones(baseline=True))
-        self.add_file("b.py", "print('b')\n")
-
-    def test_added_baseline_entry_is_blocked(self) -> None:
-        self.empty_clones_baseline()
-        revision = self.directory_revision()
-        self.add_file(
-            "quality-gate-clones.toml",
-            CLONES_HEADER
-            + '\n[[entry]]\nsubject = "fp1"\nbound = 1\n'
-            'reason = "candidate exception"\n',
-        )
-        result, document = self.trust_json(revision, env=self.clone_env())
-        self.assert_baseline_blocked(
-            result, document, "quality-gate-clones.toml", ["fp1"]
-        )
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(check["resolved_baseline_entries"], [])
-
-    def test_raised_baseline_bound_is_blocked(self) -> None:
-        self.write_clones_baseline()
-        revision = self.directory_revision()
-        self.write_clones_baseline(bound=5)
-        result, document = self.trust_json(
-            revision, env=self.clone_env(count=2)
-        )
-        self.assert_baseline_blocked(
-            result, document, "quality-gate-clones.toml", ["fp1"]
-        )
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-    def test_removed_baseline_entry_takes_effect(self) -> None:
-        self.write_clones_baseline()
-        revision = self.directory_revision()
-        self.empty_clones_baseline()
-        result, document = self.trust_json(revision, env=self.clone_env())
-        self.assert_clone_fails_tightened(result, document)
-
-    def test_lowered_baseline_bound_takes_effect(self) -> None:
-        self.write_clones_baseline(bound=5)
-        revision = self.directory_revision()
-        self.write_clones_baseline(bound=1)
-        result, document = self.trust_json(
-            revision, env=self.clone_env(count=2)
-        )
-        self.assert_clone_fails_tightened(result, document)
-
-    def test_earlier_expiry_on_a_loosened_bound_is_blocked(self) -> None:
-        self.write_clones_baseline()
-        revision = self.directory_revision()
-        self.write_clones_baseline(bound=1000, expires="2099-12-31")
-        result, document = self.trust_json(revision, env=self.clone_env())
-        self.assert_baseline_blocked(
-            result, document, "quality-gate-clones.toml", ["fp1"]
-        )
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-
-    def test_earlier_expiry_alone_is_tightened(self) -> None:
-        self.write_clones_baseline()
-        revision = self.directory_revision()
-        self.write_clones_baseline(expires="2099-12-31")
-        result, document = self.trust_json(revision, env=self.clone_env())
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
-        entry = self.protected(document, "quality-gate-clones.toml")
-        self.assertEqual(entry["status"], "tightened")
-        self.assertEqual(entry["ignored_entries"], [])
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-
-    def test_blocked_report_names_the_unapplied_subject(self) -> None:
-        self.write_clones_baseline()
-        revision = self.directory_revision()
-        self.write_clones_baseline(bound=1000, expires="2099-12-31")
-        result = self.run_qg(
-            "check", "--policy-from", revision, env=self.clone_env()
-        )
-        self.assertEqual(result.returncode, 1, output(result))
-        detail = next(
-            line for line in result.stderr.splitlines()
-            if line.startswith(
-                "check: protected input quality-gate-clones.toml:"
-            )
-        )
-        self.assertTrue(detail.endswith("; not applied: fp1; blocked"), detail)
-
-    def test_authorized_added_entry_is_applied(self) -> None:
-        self.empty_clones_baseline()
-        revision = self.directory_revision()
-        self.write_clones_baseline()
-        document = self.assert_authorized_status(
-            revision,
-            "quality-gate-clones.toml",
-            self.clone_env(),
-            "accepted_with_exceptions",
-        )
-        entry = self.protected(document, "quality-gate-clones.toml")
-        self.assertEqual(entry["ignored_entries"], [])
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-
-    def write_two_entry_baseline(self, first: int, second: int) -> None:
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text(
-                [
-                    {"subject": "fp1", "bound": first, "reason": "reviewed"},
-                    {"subject": "fp2", "bound": second, "reason": "reviewed"},
-                ]
-            ),
-        )
-
-    def tightened_and_loosened_baseline(
-        self,
-    ) -> tuple[str, dict[str, str]]:
-        self.write_two_entry_baseline(5, 3)
-        revision = self.directory_revision()
-        self.write_two_entry_baseline(1, 30)
-        env = self.install_fake_jscpd(sarif_report([
-            ("fp1", [("a.py", 1, 8), ("b.py", 1, 8)]),
-            ("fp2", [("a.py", 1, 8), ("b.py", 1, 8)]),
-        ]))
-        return revision, env
-
-    def test_authorized_baseline_can_be_read_but_a_growing_bound_is_refused(self) -> None:
-        revision, env = self.tightened_and_loosened_baseline()
-        result, document = self.trust_json(
-            revision, "--allow-protected", "quality-gate-clones.toml", env=env,
-        )
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(self.protected(document, "quality-gate-clones.toml")["status"], "authorized")
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-        self.assertEqual(self.baseline_bound(document, "clones", "fp2"), 30)
-        self.assertIn("clones: fp2 (interface): baseline bound 3 to 30", result.stderr)
-
-    def test_tightened_baseline_with_a_loosened_entry_is_blocked(self) -> None:
-        revision, env = self.tightened_and_loosened_baseline()
-        result, document = self.trust_json(revision, env=env)
-        self.assert_baseline_blocked(
-            result, document, "quality-gate-clones.toml", ["fp2"]
-        )
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-        self.assertEqual(self.baseline_bound(document, "clones", "fp2"), 3)
-
-    def test_identical_entries_with_a_changed_comment_are_blocked(self) -> None:
-        text = self.write_clones_baseline()
-        revision = self.directory_revision()
-        self.add_file(
-            "quality-gate-clones.toml",
-            text.replace("[[entry]]", "# reviewed mirror\n[[entry]]"),
-        )
-        result, document = self.trust_json(revision, env=self.clone_env())
-        self.assert_baseline_blocked(
-            result, document, "quality-gate-clones.toml", []
-        )
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-
-    def test_authorized_baseline_growth_is_refused(self) -> None:
-        self.write_clones_baseline()
-        revision = self.directory_revision()
-        self.write_clones_baseline(bound=5)
-        result, document = self.trust_json(
-            revision,
-            "--allow-protected",
-            "quality-gate-clones.toml",
-            env=self.clone_env(count=2),
-        )
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertIn("a baseline bound cannot grow", result.stderr)
-        entry = self.protected(document, "quality-gate-clones.toml")
-        self.assertEqual(entry["status"], "authorized")
-        self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 5)
-
-    def test_authorized_malformed_baseline_is_a_usage_error(self) -> None:
-        self.write_clones_baseline(bound=5)
-        revision = self.directory_revision()
-        self.add_file("quality-gate-clones.toml", "not = [valid\n")
-        result = self.run_qg(
-            "check",
-            "--policy-from",
-            revision,
-            "--allow-protected",
-            "quality-gate-clones.toml",
-            env=self.clone_env(),
-        )
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("valid effective baseline", result.stderr)
-
-    def test_malformed_candidate_baseline_is_blocked(self) -> None:
-        self.write_clones_baseline(bound=5)
-        revision = self.directory_revision()
-        self.add_file("quality-gate-clones.toml", "not = [valid\n")
-        result, document = self.trust_json(revision, env=self.clone_env())
-        self.assert_baseline_blocked(
-            result, document, "quality-gate-clones.toml", []
-        )
-        self.assertIn("candidate baseline not applied", result.stderr)
-        self.assertEqual(
-            self.baseline_bound(document, "clones", "fp1"), 5
-        )
-        self.assertTrue(self.check_by_id(document, "clones")["satisfied"])
 
 
-class MissingBaselineTrustTests(TrustCase):
-    """A trusted run refuses a policy that names a baseline the candidate lacks."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.write_config(with_clones())
-        self.add_file("b.py", "print('b')\n")
-        self.directory = self.directory_revision()
-        self.baseline = Path(self.directory) / "quality-gate-clones.toml"
-        self.clone_environment = self.clone_env()
-
-    def name_a_deleted_baseline(self) -> None:
-        self.write_config(with_clones(baseline=True))
-        self.write_clones_baseline()
-        self.directory = str(self.trusted_directory(self.commit_revision(), "trusted-with-baseline"))
-        self.baseline = Path(self.directory) / "quality-gate-clones.toml"
-        (self.repo / "quality-gate-clones.toml").unlink()
-
-    def assert_refused(
-        self, result: subprocess.CompletedProcess[str]
-    ) -> None:
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("checks.clones.baseline", result.stderr)
-        self.assertIn("does not exist", result.stderr)
-        self.assertIn(
-            "got quality-gate-clones.toml does not exist", result.stderr
-        )
-        self.assertNotIn(self.directory, result.stderr)
-        self.assertNotIn(str(self.repo), result.stderr)
-
-    def refuse_from_the_trusted_source(self) -> None:
-        self.write_clones_baseline()
-        self.baseline.unlink()
-
-    def test_candidate_deleting_a_named_baseline_is_refused(self) -> None:
-        self.name_a_deleted_baseline()
-        result = self.run_qg(
-            "check", "--policy-from", self.directory,
-            env=self.clone_environment,
-        )
-        self.assert_refused(result)
-
-    def test_authorizing_the_baseline_file_does_not_allow_its_deletion(
-        self,
-    ) -> None:
-        self.name_a_deleted_baseline()
-        result = self.run_qg(
-            "check", "--policy-from", self.directory,
-            "--allow-protected", "quality-gate-clones.toml",
-            env=self.clone_environment,
-        )
-        self.assert_refused(result)
-
-    def test_an_authorized_policy_removing_the_key_ends_the_refusal(
-        self,
-    ) -> None:
-        self.write_config(with_clones().replace(
-            'baseline = "quality-gate-clones.toml"\n', ""
-        ))
-        result = self.run_qg(
-            "check", "--policy-from", self.directory,
-            "--allow-protected", "quality-gate.toml",
-            env=self.install_fake_jscpd(sarif_report([])),
-        )
-        self.assertNotEqual(result.returncode, 2, output(result))
-        self.assertNotIn("expected an existing baseline file", result.stderr)
-
-    def test_an_authorized_policy_removing_the_key_allows_the_deletion(
-        self,
-    ) -> None:
-        self.name_a_deleted_baseline()
-        self.write_config(with_clones().replace(
-            'baseline = "quality-gate-clones.toml"\n', ""
-        ))
-        result, document = self.trust_json(
-            self.directory,
-            "--allow-protected", "quality-gate.toml",
-            "--allow-protected", "quality-gate-clones.toml",
-            env=self.install_fake_jscpd(sarif_report([])),
-        )
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["decision"], "accepted")
-        entry = self.protected(document, "quality-gate-clones.toml")
-        self.assertEqual(entry["status"], "authorized")
-
-    def test_a_trusted_policy_naming_a_missing_baseline_names_the_relative_path(
-        self,
-    ) -> None:
-        self.name_a_deleted_baseline()
-        self.refuse_from_the_trusted_source()
-        result = self.run_qg(
-            "check", "--policy-from", self.directory,
-            env=self.clone_environment,
-        )
-        self.assert_refused(result)
-
-    def test_inventory_refuses_a_candidate_missing_a_named_baseline(
-        self,
-    ) -> None:
-        self.name_a_deleted_baseline()
-        result = self.run_qg("inventory", "--policy-from", self.directory)
-        self.assert_refused(result)
-
-    def test_inventory_refuses_a_trusted_policy_naming_a_missing_baseline(
-        self,
-    ) -> None:
-        self.name_a_deleted_baseline()
-        self.refuse_from_the_trusted_source()
-        result = self.run_qg("inventory", "--policy-from", self.directory)
-        self.assert_refused(result)
-
-    def test_a_revision_entry_without_its_trusted_file_raises_naming_it(
-        self,
-    ) -> None:
-        source = trust._TrustedTree(self.base / "empty-trusted")
-        (self.base / "empty-trusted").mkdir()
-        check = replace(fixture_check("clones", "clones"), metric_version="jscpd-clone-occurrences/1")
-        with self.assertRaises(trust.UsageError) as raised:
-            trust._rev_entries(
-                self.base, source, "quality-gate-clones.toml", check
-            )
-        self.assertIn("quality-gate-clones.toml", str(raised.exception))
-
-    def test_a_candidate_directory_named_as_the_baseline_is_refused(self) -> None:
-        self.name_a_deleted_baseline()
-        (self.repo / "quality-gate-clones.toml").mkdir()
-        result = self.run_qg(
-            "check", "--policy-from", self.directory,
-            env=self.clone_environment,
-        )
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("quality-gate-clones.toml", result.stderr)
-        self.assertIn("expected a regular file", result.stderr)
 
 
-class MissingCrapBaselineTrustTests(TrustCase):
-    """A CRAP check's baseline is refused the same way when the candidate loses it."""
-
-    def test_missing_crap_baseline_is_refused_under_a_trusted_run(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.add_file("pkg/__init__.py", "")
-        self.add_file("pkg/new.py", "def one():\n    return 1\n")
-        self.add_file(
-            "tests/test_sample.py",
-            PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
-            "    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
-        )
-        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
-        directory = self.directory_revision()
-        (self.repo / "quality-gate-crap.toml").unlink()
-        result = self.run_qg(
-            "check", "--policy-from", directory,
-            env=self.default_tool_env(),
-        )
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("checks.crap.baseline", result.stderr)
-        self.assertIn("quality-gate-crap.toml", result.stderr)
-        self.assertNotIn("qg-tree-", result.stderr)
 
 
-class TrustedPruneTests(TrustCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.add_file("b.py", "print(2)\n")
-
-    def candidate_files(self) -> dict[str, bytes]:
-        return {
-            path.relative_to(self.repo).as_posix(): path.read_bytes()
-            for path in self.repo.rglob("*")
-            if path.is_file()
-            and ".git" not in path.relative_to(self.repo).parts
-        }
-
-    def test_trusted_prune_tightens_only_the_candidate_then_leaves_a_noop(self) -> None:
-        name = "quality-gate-clones.toml"
-        self.write_config(with_clones(baseline=True))
-        self.write_clones_baseline(bound=5)
-        revision = self.directory_revision()
-        before = self.candidate_files()
-        for bound in (5, 1):
-            with self.subTest(measured_bound=bound):
-                inode = (self.repo / name).stat().st_ino
-                result, report = self.trust_json(
-                    revision, "--prune", "all", "--diff-base", "HEAD", env=self.clone_env(),
-                )
-                self.assertEqual(result.returncode, 0, output(result))
-                self.assertEqual((report["schema"], report["scope"]), (4, "prune"))
-                self.assertEqual(report["prune"], {
-                    "requested": ["all"], "performed": True, "reason": None,
-                })
-                self.assertEqual(self.baseline_bound(report, "clones", "fp1"), bound)
-                self.assertEqual(
-                    report_value(report, "trust", "identity_before"),
-                    report_value(report, "trust", "identity_after"),
-                )
-                self.assertEqual((self.repo / name).stat().st_ino == inode, bound == 1)
-        self.assertEqual((Path(revision) / name).read_bytes(), before.pop(name))
-        after = self.candidate_files()
-        self.assertIn(b"bound = 1\n", after.pop(name))
-        self.assertEqual(after, before)
-
-    def test_trusted_prune_refuses_an_unauthorized_protected_change(self) -> None:
-        self.write_config(with_protect(with_clones(baseline=True), "ruff.toml"))
-        self.write_clones_baseline(bound=5)
-        self.add_file("ruff.toml", "line-length = 90\n")
-        revision = self.directory_revision()
-        self.change_ruff()
-        before = self.candidate_files()
-        result, report = self.trust_json(
-            revision, "--prune", "clones", "--diff-base", "HEAD", env=self.clone_env(),
-        )
-        self.assert_blocked(result, report)
-        self.assertFalse(report_value(report, "prune", "performed"))
-        self.assertNotIn("deferred", report_object(report, "prune"))
-        self.assertEqual(self.candidate_files(), before)
-
-    def test_trusted_prune_refuses_drift_during_measurement(self) -> None:
-        config = with_protect(with_clones(baseline=True), "settings.toml")
-        command = "from pathlib import Path; Path('settings.toml').write_text('value = 2'); print(1)"
-        self.write_config(config.replace('"print(1)"', json.dumps(command), 1))
-        self.add_file("settings.toml", "value = 1")
-        before = self.write_clones_baseline(bound=5)
-        revision = self.directory_revision()
-        result, report = self.trust_json(
-            revision, "--prune", "clones", "--diff-base", "HEAD", env=self.clone_env(),
-        )
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("protected input settings.toml changed during the run", result.stderr)
-        self.assertFalse(report_value(report, "prune", "performed"))
-        self.assertEqual(self.read_file("quality-gate-clones.toml"), before)
-
-    def test_candidate_baseline_publication_refuses_changed_bytes_and_write_failure(self) -> None:
-        path = self.add_file("ratchets/entries.toml", b"old")
-        expected = hashlib.sha256(b"old").hexdigest()
-        path.write_bytes(b"changed")
-        with self.assertRaisesRegex(ratchet.GateError, "baseline changed after measurement"):
-            files.replace_measured_file(self.repo, "ratchets/entries.toml", b"new", expected)
-        self.assertEqual(path.read_bytes(), b"changed")
-        path.write_bytes(b"old")
-        with mock.patch.object(os, "replace", side_effect=OSError("synthetic replacement refusal")):
-            with self.assertRaisesRegex(ratchet.GateError, "cannot replace measured file"):
-                files.replace_measured_file(self.repo, "ratchets/entries.toml", b"new", expected)
-        self.assertEqual(path.read_bytes(), b"old")
-        self.assertEqual(list(path.parent.iterdir()), [path])
-
-    def test_candidate_baseline_publication_refuses_a_change_during_preparation(self) -> None:
-        relative = "ratchets/entries.toml"
-        path = self.add_file(relative, b"old")
-        expected = hashlib.sha256(b"old").hexdigest()
-        with mock.patch.object(files, "_read_regular_at", side_effect=[b"old", b"changed"]):
-            with self.assertRaisesRegex(ratchet.GateError, "baseline changed before replacement"):
-                files.replace_measured_file(self.repo, relative, b"new", expected)
-        self.assertEqual(path.read_bytes(), b"old")
-        self.assertEqual(list(path.parent.iterdir()), [path])
-
-    def test_prune_publication_requires_a_finished_trust_measurement(self) -> None:
-        self.write_config(with_clones(baseline=True))
-        before = self.write_clones_baseline()
-        trusted = prepare_trust(self.repo, self.directory_revision(), [])
-        self.addCleanup(trusted.close)
-        with self.assertRaisesRegex(ratchet.GateError, "not a measured protected baseline"):
-            trusted.publish_prune("clones", [])
-        self.assertEqual(self.read_file("quality-gate-clones.toml"), before)
-
-    def test_baseline_publication_refuses_symlinked_parent_and_special_file(self) -> None:
-        target = self.base / "external"
-        target.mkdir()
-        (target / "entries.toml").write_bytes(b"old")
-        (self.repo / "linked").symlink_to(target, target_is_directory=True)
-        expected = hashlib.sha256(b"old").hexdigest()
-        with self.assertRaisesRegex(ratchet.GateError, "cannot replace measured file"):
-            files.replace_measured_file(self.repo, "linked/entries.toml", b"new", expected)
-        self.assertEqual((target / "entries.toml").read_bytes(), b"old")
-        os.mkfifo(self.repo / "fixture-fifo")
-        with self.assertRaisesRegex(ratchet.GateError, "expected a regular baseline"):
-            files.replace_measured_file(self.repo, "fixture-fifo", b"new", expected)
 
 
-class StubFloorTrustTests(TrustCase):
-    def setUp(self) -> None:
-        super().setUp()
-        adapters._register_adapter(FLOOR_STUB)
-        self.addCleanup(adapters._remove_adapter, FLOOR_STUB.name)
-        self.write_config(FLOOR_CONFIG.replace(
-            'enforcement = "enforced"', 'enforcement = "enforced"\ndirection = "max"',
-        ))
-        self.add_file(
-            "floor.toml",
-            baseline_text(
-                [{
-                    "subject": "floor-subject",
-                    "bound": 4,
-                    "reason": "reviewed floor",
-                }],
-                check="floor",
-                metric_version="stub/1",
-            ),
-        )
-        self.directory = self.directory_revision()
-        self.add_file(
-            "floor.toml",
-            baseline_text([], check="floor", metric_version="stub/1"),
-        )
-
-    def assert_floor_retained(self, prepared: trust.Trust) -> None:
-        entries = prepared.config.checks["floor"].effective_baseline
-        assert entries is not None
-        self.assertEqual(
-            [(entry.subject, entry.bound, entry.direction) for entry in entries],
-            [("floor-subject", 4, "min")],
-        )
-        item = next(
-            item for item in prepared.protected if item.path == "floor.toml"
-        )
-        self.assertEqual(item.status, "blocked")
-        self.assertEqual(item.ignored_entries, ("floor-subject",))
-
-    def test_candidate_omitting_a_floor_keeps_the_trusted_bound(self) -> None:
-        self.assertIs(adapters.adapter_for(FLOOR_STUB.name), FLOOR_STUB)
-        prepared = prepare_trust(self.repo, self.directory, [])
-        self.addCleanup(prepared.close)
-        self.assert_floor_retained(prepared)
-
-    def test_authorized_removed_floor_takes_effect(self) -> None:
-        prepared = prepare_trust(self.repo, self.directory, ["floor.toml"])
-        self.addCleanup(prepared.close)
-        self.assertEqual(
-            prepared.config.checks["floor"].effective_baseline, ()
-        )
-        item = next(
-            item for item in prepared.protected if item.path == "floor.toml"
-        )
-        self.assertEqual(item.status, "authorized")
-        self.assertEqual(item.ignored_entries, ())
-
-    def test_all_minimum_kinds_keep_floor_with_max_configured_default(self) -> None:
-        descriptor = replace(
-            FLOOR_STUB,
-            default_direction="min",
-            entry_direction=lambda _subject, _configured: "min",
-        )
-        adapters._remove_adapter(descriptor.name)
-        adapters._register_adapter(descriptor)
-        prepared = prepare_trust(self.repo, self.directory, [])
-        self.addCleanup(prepared.close)
-        check = prepared.config.checks["floor"]
-        self.assertEqual(check.direction, "max")
-        self.assert_floor_retained(prepared)
-        entries = check.effective_baseline
-        assert entries is not None
-        for value, satisfied in ((3, False), (4, True), (5, True)):
-            with self.subTest(value=value):
-                result = _evaluate(
-                    [ratchet.Finding("floor-subject", value, "file:1", kind="floor")],
-                    list(entries),
-                    threshold=0,
-                    enforcement="enforced",
-                    prefix="check: floor",
-                    adapter=descriptor,
-                    domain=ratchet.Domain.all(),
-                    direction=check.direction,
-                )
-                self.assertEqual(result.entries[0].direction, "min")
-                self.assertEqual(result.findings[0].direction, "min")
-                self.assertEqual(result.satisfied, satisfied)
-                if satisfied:
-                    self.assertEqual(ratchet.pruned_entries(result)[0].bound, value)
 
 
-class NoBaselineTrustTests(TrustCase):
-    def test_a_check_without_a_baseline_has_no_protected_baseline(self) -> None:
-        self.write_config(with_clones().replace(
-            'baseline = "quality-gate-clones.toml"\n', ""
-        ))
-        directory = self.directory_revision()
-        prepared = prepare_trust(self.repo, directory, [])
-        self.addCleanup(prepared.close)
-        check = prepared.config.checks["clones"]
-        self.assertIsNone(check.baseline)
-        self.assertIsNone(check.effective_baseline)
-        self.assertFalse(any(
-            item.path == "quality-gate-clones.toml"
-            for item in prepared.protected
-        ))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 class EffectiveScopeTrustTests(TrustCase):
-    baseline = "review/comments.toml"
     protected_setting = "runtime/settings.toml"
     policy_grant = ("--allow-protected", "quality-gate.toml")
 
-    def declare_effective_scope(self, *, baseline: bool = False) -> None:
+    def declare_effective_scope(self) -> None:
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "comments"]')
         checks = (
             '\n[checks.comments]\nadapter = "comments"\nenforcement = "enforced"\n'
         )
-        if baseline:
-            checks += f'baseline = "{self.baseline}"\n'
         self.write_config(with_protect(config + checks, "runtime/*.toml"))
 
-    def write_scope_files(self, *, baseline: bool = False) -> None:
-        if baseline:
-            self.add_file(self.baseline, baseline_text(
-                [{"subject": "old comment", "bound": 1, "reason": "Reviewed example"}],
-                check="comments", metric_version="comments/1",
-            ))
+    def write_scope_files(self) -> None:
         self.add_file(self.protected_setting, 'mode = "review"\n')
 
-    def test_only_authorized_policy_contributes_effective_protected_scope(self) -> None:
-        revision = self.directory_revision()
-        self.declare_effective_scope()
-        self.write_scope_files()
 
-        result, document = self.trust_json(revision)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "blocked")
-        self.assertEqual(self.protected(document, "quality-gate.toml")["status"], "blocked")
-        protected = report_object(document, 'trust', 'identity_before', 'protected')
-        self.assertNotIn(self.baseline, protected)
-        self.assertNotIn(self.protected_setting, protected)
 
-    def test_policy_grant_does_not_grant_new_baseline_or_protected_setting(self) -> None:
-        revision = self.directory_revision()
-        self.declare_effective_scope(baseline=True)
-        self.write_scope_files(baseline=True)
 
-        result, document = self.trust_json(revision, *self.policy_grant)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "blocked")
-        for path in (self.baseline, self.protected_setting):
-            self.assertEqual(self.protected(document, path)["status"], "blocked")
-        prepared = prepare_trust(self.repo, revision, ["quality-gate.toml"])
-        self.addCleanup(prepared.close)
-        self.assertEqual(prepared.config.checks["comments"].effective_baseline, ())
-
-    def test_exact_path_grants_record_the_same_scope_and_hashes(self) -> None:
-        revision = self.directory_revision()
-        self.declare_effective_scope(baseline=True)
-        self.write_scope_files(baseline=True)
-
-        result, document = self.trust_json(
-            revision, *self.policy_grant, "--allow-protected", self.baseline,
-            "--allow-protected", self.protected_setting,
-        )
-        self.assertEqual(result.returncode, 0, output(result))
-        receipt = report_object(document, "trust")
-        before = report_object(receipt, 'identity_before', 'protected')
-        self.assertEqual(before, report_object(receipt, 'identity_after', 'protected'))
-        self.assertEqual(set(before), {entry["path"] for entry in report_rows(receipt, "protected")})
-        for path in (self.baseline, self.protected_setting):
-            entry = self.protected(document, path)
-            self.assertEqual(entry["status"], "authorized")
-            self.assertEqual(before[path], {
-                "rev_sha256": None,
-                "candidate_sha256": hashlib.sha256((self.repo / path).read_bytes()).hexdigest(),
-            })
-            self.assertEqual(entry["candidate_sha256"], report_value(before, path, "candidate_sha256"))
-
-    def test_previously_tracked_identical_bytes_need_only_policy_grant(self) -> None:
-        self.write_scope_files(baseline=True)
-        revision = self.directory_revision()
-        self.declare_effective_scope(baseline=True)
-
-        result, document = self.trust_json(revision, *self.policy_grant)
-        self.assertEqual(result.returncode, 0, output(result))
-        for path in (self.baseline, self.protected_setting):
-            entry = self.protected(document, path)
-            self.assertEqual(entry["status"], "unchanged")
-            self.assertEqual(entry["candidate_sha256"], entry["rev_sha256"])
-            self.assertIsNotNone(entry["rev_sha256"])
 
     def test_appearing_effective_glob_match_makes_the_identity_stale(self) -> None:
         self.write_scope_files()
@@ -998,41 +221,6 @@ class PolicyTrustTests(TrustCase):
         )
         self.assertEqual(authorized_finding["threshold"], 100.0)
 
-    def test_candidate_test_cannot_raise_merged_crap_baseline(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.add_file("pkg/__init__.py", "")
-        self.add_file(
-            "pkg/new.py",
-            "def three(value):\n"
-            "    if value:\n"
-            "        if value > 1:\n"
-            "            return 1\n"
-            "    return 2\n",
-        )
-        entry = {"subject": "pkg/new.py:three", "bound": 8, "reason": "reviewed"}
-        trusted = baseline_text(
-            [entry], check="crap", metric_version="python-lines/1"
-        )
-        forged = baseline_text(
-            [{**entry, "bound": 100}], check="crap", metric_version="python-lines/1"
-        )
-        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
-        self.add_file("quality-gate-crap.toml", trusted)
-        self.add_file(
-            "tests/test_sample.py",
-            PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
-            "    def test_attack(self):\n"
-            + self.merge_attack("crap", forged),
-        )
-        revision = self.directory_revision()
-        check = self.attacked_check(revision, "crap")
-        finding = next(
-            item for item in report_rows(check, "findings")
-            if item["subject"] == "pkg/new.py:three"
-        )
-        self.assertEqual(finding["value"], 12)
-        self.assertEqual(finding["bound"], 8)
-        self.assertTrue(finding["blocking"])
 
     def test_authorized_policy_replacement_is_used(self) -> None:
         revision = self.directory_revision()
@@ -1678,14 +866,6 @@ class IdentityDecisionTests(unittest.TestCase):
             ["tool payload ruff changed during the run", "gate file qg.py changed during the run"],
         )
 
-    def test_removed_minimum_entry_keeps_the_revision_floor(self) -> None:
-        floor = ratchet.BaselineEntry(
-            "stub-subject", 4, "reviewed floor", direction="min"
-        )
-        merged, ignored, tightened = trust._merge_entries([floor], [])
-        self.assertEqual(merged, [floor])
-        self.assertEqual(ignored, ("stub-subject",))
-        self.assertFalse(tightened)
 
 
 class PreparationCleanupTests(TrustCase):
@@ -1704,37 +884,6 @@ class PreparationCleanupTests(TrustCase):
             else:
                 self.fail("preparation did not fail")
         self.assertEqual(remaining, [])
-
-
-class PreparationRaceTests(TrustCase):
-    def assert_preparation_refuses_changed_bytes(
-        self, directory: str, path: str, allowed: list[str],
-    ) -> None:
-        target = self.repo / path
-        original = target.read_bytes()
-        read_candidate = trust._candidate_bytes
-
-        def change_after_read(root: Path, relative: str) -> bytes | None:
-            raw = read_candidate(root, relative)
-            if relative == path and raw == original:
-                target.write_bytes(original + b"\n# Changed after the protected read\n")
-            return raw
-
-        with mock.patch.object(trust, "_candidate_bytes", side_effect=change_after_read):
-            with self.assertRaises(UsageError) as caught:
-                prepare_trust(self.repo, directory, allowed)
-        self.assertEqual(str(caught.exception), f"{path}: protected input changed during preparation")
-
-    def test_authorized_policy_changed_during_preparation_is_refused(self) -> None:
-        directory = self.directory_revision()
-        self.write_config(BASE_CONFIG + "\n# Reviewed replacement\n")
-        self.assert_preparation_refuses_changed_bytes(directory, "quality-gate.toml", ["quality-gate.toml"])
-
-    def test_baseline_changed_during_preparation_is_refused(self) -> None:
-        self.write_config(with_clones(baseline=True))
-        self.write_clones_baseline()
-        directory = self.directory_revision()
-        self.assert_preparation_refuses_changed_bytes(directory, "quality-gate-clones.toml", [])
 
 
 class IdentityTrustTests(TrustCase):
@@ -1761,62 +910,7 @@ class IdentityTrustTests(TrustCase):
         for snapshot in ("identity_before", "identity_after"):
             self.assertEqual(report_object(document, "trust", snapshot, "tools"), expected)
 
-    def test_effective_baseline_digest_ignores_default_field_omitted_by_writer(self) -> None:
-        extended_entry: type[ratchet.BaselineEntry] = make_dataclass(
-            "ExtendedEntry", [("note", str, "")], bases=(ratchet.BaselineEntry,), frozen=True,
-        )
 
-        self.write_config(with_clones(baseline=True))
-        self.write_clones_baseline()
-        prepared = prepare_trust(self.repo, self.directory_revision(), [])
-        self.addCleanup(prepared.close)
-        key = "baseline quality-gate-clones.toml"
-        before = trust._effective_identity(prepared)[key]
-        check = prepared.config.checks["clones"]
-        assert check.effective_baseline is not None
-        check_entries = [
-            extended_entry(
-                entry.subject, entry.bound, entry.reason, entry.expires,
-                entry.extras, entry.direction, entry.accepted,
-            )
-            for entry in check.effective_baseline
-        ]
-        prepared.config.checks["clones"] = replace(check, effective_baseline=tuple(check_entries))
-        self.assertEqual(trust._effective_identity(prepared)[key], before)
-
-    def test_effective_baseline_digest_uses_canonical_utf8(self) -> None:
-        path = "caf\u00e9.py"
-        reason = "cr\u00e8me"
-        subject = f"{path}:U+001B"
-        self.write_config(_add_check_to_class(BASE_CONFIG, "python", "source-chars") + """
-[checks.source-chars]
-adapter = "source_chars"
-enforcement = "enforced"
-baseline = "quality-gate-source-chars.toml"
-""")
-        self.add_file(path, "value = '" + chr(27) + "'\n")
-        self.add_file("quality-gate-source-chars.toml", baseline_text([
-            {"subject": subject, "bound": 1, "reason": reason},
-        ], check="source-chars", metric_version="source-chars/1"))
-        revision = self.directory_revision()
-        result, document = self.trust_json(revision, "--full")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
-        canonical = (
-            'check = "source-chars"\n'
-            'metric_version = "source-chars/1"\n\n'
-            '[[entry]]\n'
-            f'subject = "{subject}"\n'
-            'bound = 1\n'
-            f'reason = "{reason}"\n'
-        )
-        expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        key = "baseline quality-gate-source-chars.toml"
-        digests = [
-            report_object(document, "trust", snapshot, "effective_inputs")[key]
-            for snapshot in ("identity_before", "identity_after")
-        ]
-        self.assertEqual(digests, [expected, expected])
 
     def check_gate_identity(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         revision = self.directory_revision()
@@ -2130,64 +1224,21 @@ class RepositoryPolicyTests(TrustCase):
             json.dumps(self.check_by_id(document, "lint"), indent=2),
         )
 
-    def test_lint_uses_the_trusted_baseline(self) -> None:
-        baseline = "lint-baseline.toml"
-        config = self.repository_config().replace(
-            'adapter = "lint"\n',
-            f'adapter = "lint"\nbaseline = "{baseline}"\nload_path = ["candidate-lisp"]\n',
-        )
-        self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
-        self.add_file("a.py", "import os\n")
-        self.add_file(baseline, baseline_text([], check="lint", metric_version="lint/1"))
-        self.write_config(config)
-        revision = self.directory_revision()
-        self.add_file("candidate-lisp/README.md", "# Candidate load path\n")
-        self.commit_all("Track the load directory in the candidate's comparison base")
-
-        env = self.default_tool_env()
-        result, document = self.run_json(env=env)
-        self.assertEqual(result.returncode, 1, output(result))
-        finding, = report_rows(self.check_by_id(document, "lint"), "findings")
-        self.add_file(baseline, baseline_text(
-            [{"subject": finding["subject"], "reason": "candidate allowance"}],
-            check="lint", metric_version="lint/1",
-        ))
-        trusted_root = Path(revision)
-        validation = PolicyValidation(candidate_root=self.repo)
-        parsed = load_config(trusted_root, validation=validation).checks["lint"]
-        spec = parsed.spec
-        assert isinstance(spec, LintSpec)
-        self.assertEqual(spec.load_path, ("candidate-lisp",))
-        self.assertEqual(parsed.baseline, trusted_root / baseline)
-
-        result, document = self.trust_json(revision, env=env)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(self.protected(document, baseline)["status"], "blocked")
-        lint = self.check_by_id(document, "lint")
-        self.assertEqual(lint["outcome"], "fail")
-        trusted_finding, = report_rows(lint, "findings")
-        self.assertEqual(trusted_finding["subject"], finding["subject"])
-        self.assertFalse(trusted_finding["covered_by_baseline"])
-
-        candidate_result, _ = self.run_json(env=env)
-        self.assertEqual(candidate_result.returncode, 0, output(candidate_result))
 
 
 class TrustedPartialRunTests(TrustCase):
-    def two_check_config(self, extra_run: str = '["python3", "-c", "print(1)"]') -> str:
+    def two_check_config(self) -> str:
         return BASE_CONFIG.replace(
             'checks = ["smoke"]', 'checks = ["smoke", "extra"]'
         ) + (
             '\n[checks.extra]\n'
             'adapter = "command"\n'
             'enforcement = "enforced"\n'
-            f'run = {extra_run}\n'
+            'run = ["python3", "-c", "raise SystemExit(1)"]\n'
         )
 
     def test_trusted_only_run_is_partial_and_uses_the_trusted_policy(self) -> None:
-        self.write_config(
-            self.two_check_config('["python3", "-c", "raise SystemExit(1)"]')
-        )
+        self.write_config(self.two_check_config())
         revision = self.directory_revision()
         trusted_sha = hashlib.sha256(
             (Path(revision) / "quality-gate.toml").read_bytes()
@@ -2207,9 +1258,7 @@ class TrustedPartialRunTests(TrustCase):
         )
 
     def test_trusted_only_run_ignores_a_candidate_policy_that_drops_the_check(self) -> None:
-        self.write_config(
-            self.two_check_config('["python3", "-c", "raise SystemExit(1)"]')
-        )
+        self.write_config(self.two_check_config())
         revision = self.directory_revision()
         trusted_sha = hashlib.sha256(
             (Path(revision) / "quality-gate.toml").read_bytes()
@@ -2226,19 +1275,6 @@ class TrustedPartialRunTests(TrustCase):
         self.assertEqual(self.protected(document, "quality-gate.toml")["status"], "blocked")
         self.assertEqual(self.check_by_id(document, "extra")["outcome"], "fail")
 
-    def test_only_still_excludes_prune(self) -> None:
-        self.write_config(self.two_check_config())
-        revision = self.directory_revision()
-        for extra_args in ((), ("--policy-from", revision)):
-            with self.subTest(extra_args=extra_args):
-                result = self.run_qg(
-                    "check", "--only", "smoke", "--prune", "smoke", *extra_args
-                )
-                text = output(result)
-                self.assertEqual(result.returncode, 2, text)
-                self.assertIn("--only", text)
-                self.assertIn("--prune", text)
-                self.assertNotIn("check: inventory", text)
 
 
 class ChangedSourceCharsTrustTests(TrustCase):
@@ -2304,26 +1340,6 @@ class CandidateHeaderTrustTests(TrustCase):
         self.assertNotEqual(result.returncode, 2, output(result))
         self.assertEqual(document["repository"], self.repo.name)
         self.assertFalse(document["dirty"])
-
-
-class CandidatePruneMessageTrustTests(TrustCase):
-    def test_prune_messages_name_the_candidate_baseline(self) -> None:
-        self.add_file("b.py", "print('b')\n")
-        self.write_config(with_clones(baseline=True))
-        self.write_clones_baseline(bound=5)
-        revision = self.directory_revision()
-        environment = self.clone_env()
-        baseline = self.repo.resolve() / "quality-gate-clones.toml"
-        arguments = (
-            "check", "--prune", "all", "--diff-base", "HEAD",
-            "--policy-from", revision,
-        )
-        first = self.run_qg(*arguments, env=environment)
-        self.assertEqual(first.returncode, 0, output(first))
-        self.assertIn(f"baseline updated at {baseline}", output(first))
-        second = self.run_qg(*arguments, env=environment)
-        self.assertEqual(second.returncode, 0, output(second))
-        self.assertIn(f"baseline unchanged at {baseline}", output(second))
 
 
 class RefusedProtectedPathTrustTests(TrustCase):

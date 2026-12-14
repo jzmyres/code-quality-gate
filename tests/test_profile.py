@@ -535,45 +535,7 @@ run = ["missing-command", "{files}"]
         self.assertEqual(document["decision"], "error")
         self.assertRegex(report_text(document, "error"), r"lint.*python.*2 files detected")
 
-    def test_layer_order_compares_a_policy_that_predates_the_profile(self) -> None:
-        from support import report_value
 
-        advisory = '''
-[checks.existing-debt]
-adapter = "command"
-enforcement = "advisory"
-layer = "architecture"
-run = ["python3", "-c", "raise SystemExit(1)"]
-'''
-        self.write_config(PROFILE_POLICY.replace('"lint", ', "").replace(
-            "threshold = 6", "threshold = 8",
-        ) + advisory + '''
-[checks.retired]
-adapter = "old_adapter"
-enforcement = "enforced"
-''')
-        self.commit_all("Base policy predates the profile")
-        self.write_config(PROFILE_POLICY + advisory.replace('"advisory"', '"enforced"').replace(
-            "raise SystemExit(1)", "print('fixed')",
-        ))
-        self.commit_all("Candidate policy adopts the profile and enforces the advisory")
-
-        result, document = self.run_json("--only", "existing-debt", "--diff-base", "HEAD^")
-        order = document["layer_order"]
-        self.assertEqual(report_value(order, "status"), "pass", output(result))
-        self.assertEqual(report_value(order, "growth"), [])
-        self.assertEqual(
-            report_value(order, "removed_checks"), ["retired (adapter old_adapter no longer registered)"]
-        )
-        self.assertEqual(result.returncode, 0, output(result))
-
-    def test_tighter_threshold_is_allowed_and_reversing_direction_is_rejected(self) -> None:
-        tighter = PROFILE_POLICY.replace("threshold = 6", "threshold = 5")
-        self.write_config(tighter)
-        self.assertEqual(load_config(self.repo).checks["crap"].threshold, 5)
-        self.write_config(tighter.replace("threshold = 5", 'threshold = 5\ndirection = "min"'))
-        with self.assertRaisesRegex(ConfigError, r"checks.crap.*5.*min.*standard.*6"):
-            load_config(self.repo)
 
     def test_a_tighter_crap_threshold_loads(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 5"))

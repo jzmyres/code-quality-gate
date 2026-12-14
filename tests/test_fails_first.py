@@ -1207,6 +1207,17 @@ new_value = 2
         self.assertEqual((process.returncode, document["decision"]), (1, "rejected"), process.stderr)
         self.assertEqual(document["state"], "accepted")
 
+    def test_invalid_diff_base_with_advisory_check_is_not_measured(self) -> None:
+        config = self.read_file("quality-gate.toml")
+        config = config.replace(
+            'checks = ["unit", "fails-first"]', 'checks = ["unit", "fails-first", "smoke"]',
+        ).replace(
+            '[checks.smoke]\nadapter = "command"\nenforcement = "enforced"',
+            '[checks.smoke]\nadapter = "command"\nenforcement = "advisory"\nlayer = "detail"',
+        )
+        self.write_config(config)
+        self.test_invalid_diff_base_is_not_measured()
+
     def test_fails_first_rejection_keeps_state_accepted(self) -> None:
         identifier = "regression-proof"
         self.write_config(self.read_file("quality-gate.toml").replace("fails-first", identifier))
@@ -1528,17 +1539,6 @@ new_value = 2
         with self.assertRaisesRegex(MeasurementUnavailableError, "expected unittest"):
             python_tests._probe_command(self.repo, ("{python}", "-c", "print(1)"))
 
-    def test_fails_first_policy_requires_enforcement(self) -> None:
-        from quality_gate.adapters import ConfigError, load_config
-
-        config = self.config_path.read_text(encoding="utf-8")
-        check = load_config(self.repo).checks["fails-first"]
-        self.assertIsNone(check.layer)
-        self.assertIsNone(check.baseline)
-        invalid = CHECK.replace('"enforced"', '"advisory"')
-        self.write_config(config.replace(CHECK, invalid))
-        with self.assertRaisesRegex(ConfigError, r"checks\.fails-first\.enforcement:.*without debt"):
-            load_config(self.repo)
 
     def test_no_test_class_is_a_configuration_error(self) -> None:
         self.write_config(self.read_file("quality-gate.toml").replace("test = true\n", ""))

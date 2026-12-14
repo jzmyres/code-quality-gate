@@ -111,7 +111,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
         )
     findings = [
         FindingResult(
-            subject=row.subject, value=row.value, bound=None, threshold=0, baseline_reason=None,
+            subject=row.subject, value=row.value, threshold=0,
             blocking=check.enforcement == "enforced", location=row.location,
             measurement=row.measurement, locations=row.locations,
         )

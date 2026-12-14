@@ -1,20 +1,20 @@
 """Exercise the unified lint check against the tools used by the shipped policy."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
+from support import BASE_CONFIG, GATE, FixtureCase, output
 from support_lint import LINT_CONFIG, LISP_SOURCE
 from support_trust import TrustCase, with_protect
 
 from quality_gate.adapters import load_config
-from quality_gate.policy import ConfigError, PolicyValidation
+from quality_gate.policy import ConfigError
 
 __all__ = ()
 
 
-def config(options: str = "") -> str:
+def config() -> str:
     return BASE_CONFIG.replace(
         'checks = ["smoke"]', 'checks = ["smoke", "lint"]',
-    ) + LINT_CONFIG + options + """
+    ) + LINT_CONFIG + """
 [classes.elisp]
 code = true
 description = "Elisp fixture"
@@ -176,27 +176,6 @@ _label(enabled=_Ticket(enabled=True).enabled)
         self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
         self.assertIn("bash: not measured (no lint reader)", result.stderr)
 
-    def test_baseline_covers_a_diagnostic_after_it_moves(self) -> None:
-        from support import report_array, report_rows, report_value
-
-        self.add_file("a.py", "import os\n")
-        result, document = self.run_json(env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
-        findings = self.check_by_id(document, "lint")["findings"]
-        entries = [
-            {"subject": row["subject"], "reason": "existing lint diagnostic"} for row in report_rows(findings)
-        ]
-        self.add_file("lint-baseline.toml", baseline_text(entries, check="lint", metric_version="lint/1"))
-        self.write_config(config('baseline = "lint-baseline.toml"\n'))
-        loaded = load_config(self.repo, validation=PolicyValidation(parse_candidate_inputs=False))
-        self.assertEqual(loaded.checks["lint"].baseline, self.repo / "lint-baseline.toml")
-        self.add_file("a.py", "\nimport os\n")
-        result, document = self.run_json(env=self.default_tool_env())
-        check = self.check_by_id(document, "lint")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(report_value(report_array(check, "measurement", "diagnostics")[0], "line"), 2)
-        self.assertEqual(len(report_array(check, "findings")), 3)
-        self.assertTrue(all(row["covered_by_baseline"] for row in report_rows(check, "findings")))
 
     def test_missing_and_failing_ruff_name_the_tool_and_file(self) -> None:
         from support import report_text

@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import types
 import unittest
 from pathlib import Path
@@ -22,7 +21,6 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
-    baseline_text,
     copy_tree_writable,
     output,
 )
@@ -47,11 +45,8 @@ class _CrapMeasurement(TypedDict):
 class _CrapFinding(TypedDict):
     subject: str
     value: float
-    bound: float | None
     threshold: float | None
-    baseline_reason: str | None
     blocking: bool
-    covered_by_baseline: bool
     measurement: NotRequired[_CrapMeasurement]
 
 
@@ -69,10 +64,7 @@ def _crap_finding(value: object) -> TypeGuard[_CrapFinding]:
         isinstance(value, dict)
         and isinstance(value.get("subject"), str)
         and isinstance(value.get("value"), (int, float))
-        and isinstance(value["bound"], (int, float, type(None)))
-        and isinstance(value["baseline_reason"], (str, type(None)))
         and isinstance(value.get("blocking"), bool)
-        and isinstance(value.get("covered_by_baseline"), bool)
         and ("measurement" not in value or _crap_measurement(value["measurement"]))
     )
 
@@ -95,32 +87,7 @@ class PythonCrapTests(FixtureCase):
             "    def test_ok(self):\n        self.assertTrue(True)\n"
         )
 
-    def declare_crap_baseline(self) -> None:
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
-        )
-        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
 
-    def baseline_at_mark(self, bound: float) -> None:
-        self.add_default_test()
-        self.add_file(
-            "pkg/untested.py",
-            "def five(value):\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    return value\n",
-        )
-        self.declare_crap_baseline()
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text(
-                [{"subject": "pkg/untested.py:five", "bound": bound, "reason": "worklist"}],
-                check="crap", metric_version="python-lines/1",
-            ),
-        )
 
     def run_crap(
         self, *, env: dict[str, str] | None = None
@@ -239,24 +206,6 @@ class PythonCrapTests(FixtureCase):
         self.assertGreater(value, 6.0)
         self.assertIn(f"value {value!r} exceeds threshold 6.0", result.stderr)
 
-    def test_crap_rejects_a_baseline_from_the_other_coverage_mode(self) -> None:
-        self.add_file("pkg/one.py", "def one():\n    return 1\n")
-        self.add_default_test()
-        for mode, expected, actual in (
-            ("branch", "python-lines-branches/1", "python-lines/1"),
-            ("line", "python-lines/1", "python-lines-branches/1"),
-        ):
-            with self.subTest(mode=mode):
-                baseline = baseline_text([], check="crap", metric_version=actual)
-                self.add_file("quality-gate-crap.toml", baseline)
-                config = crap_config(baseline="quality-gate-crap.toml").replace(
-                    "[checks.tests.python]", f'[checks.tests.python]\ncoverage = "{mode}"',
-                )
-                self.write_config(config)
-                result, _ = self.run_json(env=self.default_tool_env())
-                self.assertNotEqual(result.returncode, 0, output(result))
-                self.assertIn(expected, result.stderr)
-                self.assertIn(actual, result.stderr)
 
     def test_branch_mode_without_arcs_is_an_error(self) -> None:
         from quality_gate.coverage_tool import CoverageMode, coverage_config_text, import_coverage
@@ -460,30 +409,7 @@ class PythonCrapTests(FixtureCase):
         )
         self.assertEqual(document["decision"], "accepted")
 
-    def test_baseline_exactly_at_its_mark_passes(self) -> None:
-        self.baseline_at_mark(30)
-        result, document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["outcome"], "fail")
-        self.assertTrue(check["satisfied"])
-        finding = self.findings(check)["pkg/untested.py:five"]
-        self.assertEqual(finding["value"], 30.0)
-        self.assertEqual(finding["bound"], 30)
-        self.assertEqual(finding["baseline_reason"], "worklist")
-        self.assertTrue(finding["covered_by_baseline"])
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
 
-    def test_baseline_one_tenth_above_fails(self) -> None:
-        self.baseline_at_mark(29.9)
-        result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(check["outcome"], "fail")
-        self.assertIn("value 30.0 exceeds threshold 0.0", result.stderr)
-        self.assertIn("baseline bound 29.9", result.stderr)
-        finding = self.findings(check)["pkg/untested.py:five"]
-        self.assertEqual(finding["value"], 30.0)
-        self.assertEqual(finding["bound"], 29.9)
-        self.assertTrue(finding["blocking"])
 
     def test_never_imported_file_scores_at_zero_coverage(self) -> None:
         self.write_config(crap_config(tests_pattern=r"^Ran (\d+) tests? in [0-9.]+s$"))
@@ -569,46 +495,6 @@ class PythonCrapTests(FixtureCase):
         finding = self.findings(check)["pkg/pragma_text.py:with_text"]
         self.assertNotIn(2, finding["measurement"]["excluded_lines"])
 
-    def test_entry_outside_the_measured_files_is_unmeasured_and_kept(
-        self,
-    ) -> None:
-        self.add_default_test()
-        self.declare_crap_baseline()
-        subject = "tests/test_sample.py:removed"
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text(
-                [
-                    {
-                        "subject": subject,
-                        "bound": 99,
-                        "expires": "2999-01-01",
-                        "reason": "the file is not selected any more",
-                    }
-                ],
-                check="crap",
-                metric_version="python-lines/1",
-            ),
-        )
-        result, document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertTrue(check["satisfied"])
-        self.assertEqual(check["resolved_baseline_entries"], [])
-        self.assertEqual(
-            check["unmeasured_baseline_entries"], [subject]
-        )
-        self.assertIn(f"unmeasured {subject}", result.stderr)
-        result = self.run_qg(
-            "check", "--prune", "crap", env=self.default_tool_env()
-        )
-        self.assertEqual(result.returncode, 0, output(result))
-        loaded = tomllib.loads(self.read_file("quality-gate-crap.toml"))
-        self.assertEqual(loaded["check"], "crap")
-        self.assertEqual(loaded["metric_version"], "python-lines/1")
-        entry = loaded["entry"][0]
-        self.assertEqual(entry["subject"], subject)
-        self.assertEqual(str(entry["expires"]), "2999-01-01")
-        self.assertEqual(entry["bound"], 99)
 
     def test_no_files_selected_fails(self) -> None:
         self.add_default_test()
@@ -631,14 +517,6 @@ class PythonCrapTests(FixtureCase):
         self.assertIn("no files selected", result.stderr)
         self.assertIn("zero inputs is not a pass", result.stderr)
 
-    def test_malformed_baseline_is_an_error(self) -> None:
-        self.add_default_test()
-        self.declare_crap_baseline()
-        self.add_file("quality-gate-crap.toml", "[entry\n")
-        result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("invalid baseline", result.stderr)
 
     def test_failed_tests_make_crap_unsupported(self) -> None:
         self.write_config(crap_config())
@@ -1645,7 +1523,6 @@ class CrapRunTests(unittest.TestCase):
             evidence=("tests", "crap"),
             spec=CrapSpec("tests"),
             threshold=6,
-            baseline=None,
         )
 
     def context(self) -> types.SimpleNamespace:

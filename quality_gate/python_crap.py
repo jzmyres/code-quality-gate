@@ -1339,7 +1339,6 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
         start,
         record=CrapRecord(
             findings=measurement.findings,
-            domain_for=lambda _entries: crap.crap_domain(selected),
             nouns=("functions", "function"),
             measurement=_measurement_with_mode(
                 crap.report(measurement.findings, is_private_component), settings

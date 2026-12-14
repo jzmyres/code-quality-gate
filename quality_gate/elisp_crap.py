@@ -29,7 +29,7 @@ from .gate_result import (
 )
 from .json_input import JsonObject, load_json
 from .languages import LISP, CrapDriver, CrapSpec
-from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, SubjectPathRule
+from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
 from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
 
@@ -393,14 +393,8 @@ def _required(
                      evidence=RatchetEvidence(reason=reason))
 
 
-def _domain(context: AdapterContext, selected: list[str], entries: list[BaselineEntry]) -> crap.Domain:
-    """Use the longest inventory path when paths and subject names can contain colons."""
-    mark_step("Elisp measured domain")
-    return crap.named_subject_domain(context.inventory_files, selected, entries)
-
-
 def _finish_scores(
-    context: AdapterContext, start: float, selected: list[str], scores: crap.Scores,
+    context: AdapterContext, start: float, scores: crap.Scores,
 ) -> CheckResult:
     if scores.failures:
         return _failed_measurement(context, start, scores.failures, scores=scores)
@@ -410,7 +404,6 @@ def _finish_scores(
         start,
         record=CrapRecord(
             findings=scores.findings,
-            domain_for=lambda entries: _domain(context, selected, entries),
             nouns=("functions", "functions"),
             measurement=measurement_payload(crap.report(scores.findings, _is_private_name)),
         ),
@@ -448,14 +441,13 @@ def _run_crap(context: AdapterContext) -> CheckResult:
     assert definitions is not None
     mark_step("Elisp attribution")
     scores = _analyse(context.root, definitions, evidence)
-    return _finish_scores(context, start, selected, scores)
+    return _finish_scores(context, start, scores)
 
 
 DRIVER = CrapDriver(
     requires_suite_coverage=LISP,
     metric_version="elisp-edebug/1",
     measure=_run_elisp_crap,
-    subject_path_rule=SubjectPathRule.EXISTING_FILE_PREFIX,
     coverage_scored_functions=True,
     can_skip_empty_selection=_has_edebug_evidence,
 )

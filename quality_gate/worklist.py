@@ -1,104 +1,32 @@
-"""The churn x current-value worklist for baseline debt."""
+"""The advisory worklist."""
 from __future__ import annotations
 
 import contextlib
 import json
 import sys
-from .checks import CheckInventory, CheckSelectionPlan
-from .policy import PolicyValidation
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
-from . import gate_result, policy
-from .adapters import config_from_document
+from . import gate_result
 from .checks import (
+    CheckInventory,
+    CheckSelectionPlan,
+    advisory_results,
     inventory_check,
     needed_order,
     require_distinct,
     run_policy_checks,
-    advisory_results,
-    revision_advisories,
 )
-from .gate_result import (
-    SUBJECT_FIELD,
-    CheckResult,
-    WorklistRow,
-    WorklistRowReport,
-    load_check_baseline,
-    rank_worklist_rows,
-    worklist_file_churn,
-    worklist_location_file,
-    worklist_max_bound,
-)
-from .policy import (
-    CheckDef,
-    Config,
-    GateError,
-    LAYER_ORDER,
-    UsageError,
-)
-from .ratchet import BaselineEntry, FindingResult, RatchetResult
+from .gate_result import SUBJECT_FIELD, CheckResult
+from .policy import CheckDef, Config, GateError, LAYER_ORDER, UsageError
 from .runner import COMPLETED
-from .tools import default_lock_path, load_tools
-from .trust import POLICY_NAME, revision_config, revision_staging_area
-
-class _NoteReport(TypedDict):
-    check: str
-    subject: str
-    reason: str
-    file: NotRequired[str]
-
-
-class _SlackReport(TypedDict):
-    check: str
-    subject: str
-    bound: float
-    value: float
-    slack: float
-
-
-@dataclass(frozen=True)
-class _Note:
-    check: str
-    subject: str
-    reason: str
-    file: str | None = None
-
-    def to_json(self) -> _NoteReport:
-        document = _NoteReport(check=self.check, subject=self.subject, reason=self.reason)
-        if self.file is not None:
-            document["file"] = self.file
-        return document
-
-
-@dataclass(frozen=True)
-class _Slack:
-    check: str
-    subject: str
-    bound: float
-    value: float
-
-    def amount(self) -> float:
-        return self.value - self.bound
-
-    def to_json(self) -> _SlackReport:
-        return _SlackReport(check=self.check, subject=self.subject, bound=self.bound,
-                            value=self.value, slack=self.amount())
-
-
-def _qualifies(check: CheckDef) -> bool:
-    return check.baseline is not None and check.threshold is not None
 
 
 def _worklist_check_problem(check: CheckDef) -> str | None:
     if check.enforcement == "advisory":
         return None
-    if check.baseline is None:
-        return "expected a baseline, got none"
-    if check.threshold is None:
-        return "expected a metric with a threshold, got none"
-    return None
+    return f"expected advisory enforcement, got {check.enforcement}"
 
 
 def _requested_check(config: Config, identifier: str) -> CheckDef:
@@ -149,152 +77,6 @@ def _first_failure(
     return None
 
 
-def _finding_file(finding: FindingResult) -> str:
-    if finding.locations:
-        return finding.locations[0].path
-    return worklist_location_file(finding.location)
-
-
-def _churn(root: Path, file: str, cache: dict[str, int | None]) -> int | None:
-    if file not in cache:
-        cache[file] = worklist_file_churn(root, file)
-    return cache[file]
-
-
-def _debt_only(entries: list[BaselineEntry]) -> list[BaselineEntry]:
-    return [entry for entry in entries if not entry.accepted]
-
-
-def _debt_entries(
-    entries: list[BaselineEntry], threshold: float | None
-) -> list[BaselineEntry]:
-    return [
-        entry
-        for entry in _debt_only(entries)
-        if worklist_max_bound(entry.direction, entry.bound, threshold)
-    ]
-
-
-def _findings_by_subject(
-    findings: list[FindingResult],
-) -> dict[str, FindingResult]:
-    return {finding.subject: finding for finding in findings}
-
-
-def _missing_entry_note(
-    check_id: str, entry: BaselineEntry, classifications: tuple[tuple[list[str], str], ...],
-) -> _Note:
-    for subjects, reason in classifications:
-        if entry.subject in subjects:
-            return _Note(check_id, entry.subject, reason)
-    raise GateError(f"{check_id}: {entry.subject}: missing ratchet classification")
-
-
-@dataclass(frozen=True, kw_only=True)
-class _WorklistFinding:
-    finding: FindingResult | None
-    ratchet: RatchetResult
-    churn: dict[str, int | None]
-
-
-def _entry_row(
-    root: Path,
-    check_id: str,
-    entry: BaselineEntry,
-    *,
-    finding_context: _WorklistFinding,
-) -> tuple[WorklistRow | None, _Note | None]:
-    finding = finding_context.finding
-    if entry.subject not in finding_context.ratchet.measured:
-        ratchet = finding_context.ratchet
-        return None, _missing_entry_note(
-            check_id, entry, ((ratchet.unmeasured, "unmeasured"), (ratchet.resolved, "no longer exists")),
-        )
-    if finding is None:
-        raise GateError(f"{check_id}: {entry.subject}: measured subject has no finding")
-    file = _finding_file(finding)
-    count = _churn(root, file, finding_context.churn)
-    if count is None:
-        return None, _Note(check_id, entry.subject, "churn not measured", file)
-    return (
-        WorklistRow(
-            check_id,
-            entry.subject,
-            count,
-            entry.bound,
-            finding.value,
-            finding.location,
-        ),
-        None,
-    )
-
-
-def _check_debt(
-    root: Path,
-    check: CheckDef,
-    result: CheckResult,
-    churn: dict[str, int | None],
-) -> tuple[list[WorklistRow], list[_Note]]:
-    ratchet = result.ratchet
-    if ratchet is None:
-        return [], []
-    assert check.threshold is not None
-    entries = _debt_entries(ratchet.entries, check.threshold)
-    findings = _findings_by_subject(ratchet.findings)
-    rows: list[WorklistRow] = []
-    notes: list[_Note] = []
-    for entry in entries:
-        row, note = _entry_row(
-            root,
-            check.id,
-            entry,
-            finding_context=_WorklistFinding(
-                finding=findings.get(entry.subject), ratchet=ratchet, churn=churn
-            ),
-        )
-        if row is not None:
-            rows.append(row)
-        if note is not None:
-            notes.append(note)
-    return rows, notes
-
-
-def _collect(
-    root: Path,
-    selected: list[CheckDef],
-    results: dict[str, CheckResult],
-) -> tuple[list[WorklistRow], list[_Note]]:
-    rows: list[WorklistRow] = []
-    notes: list[_Note] = []
-    churn: dict[str, int | None] = {}
-    for check in selected:
-        check_rows, check_notes = _check_debt(
-            root, check, results[check.id], churn
-        )
-        rows.extend(check_rows)
-        notes.extend(check_notes)
-    return rows, notes
-
-
-def _collect_slack(
-    selected: list[CheckDef], results: dict[str, CheckResult],
-) -> tuple[list[_Slack], list[_Note]]:
-    slack: list[_Slack] = []
-    notes: list[_Note] = []
-    for check in selected:
-        ratchet = results[check.id].ratchet
-        if ratchet is not None:
-            classifications = ((ratchet.resolved, "no longer exists"), (ratchet.unmeasured, "not measured"))
-            for entry in _debt_only(ratchet.entries):
-                if entry.direction == "min":
-                    value = ratchet.measured.get(entry.subject)
-                    if value is None:
-                        notes.append(_missing_entry_note(check.id, entry, classifications))
-                    else:
-                        slack.append(_Slack(check.id, entry.subject, entry.bound, value))
-    return slack, notes
-
-
 @dataclass(frozen=True)
 class _Advisory:
     check: str
@@ -305,25 +87,16 @@ class _Advisory:
 
 class _WorklistReport(TypedDict):
     schema: int
-    accepted: dict[str, int]
-    rows: list[WorklistRowReport]
-    slack: list[_SlackReport]
-    notes: list[_NoteReport]
-    advisory_findings: NotRequired[list[gate_result.FindingDocument]]
+    advisory_findings: list[gate_result.FindingDocument]
 
 
 @dataclass
 class _Worklist:
-    rows: list[WorklistRow]
-    slack: list[_Slack]
-    notes: list[_Note]
     advisory: list[_Advisory]
-    accepted: dict[str, int]
 
     def to_json(self) -> _WorklistReport:
         return _WorklistReport(
-            schema=1, accepted=self.accepted, rows=[row.to_json() for row in self.rows],
-            slack=[item.to_json() for item in self.slack], notes=[note.to_json() for note in self.notes],
+            schema=1,
             advisory_findings=[item.report for item in self.advisory],
         )
 
@@ -344,17 +117,9 @@ def _worklist_measurement(
 
 
 def _worklist_report(
-    root: Path, selected: list[CheckDef], results: dict[str, CheckResult],
+    selected: list[CheckDef], results: dict[str, CheckResult],
 ) -> _Worklist:
-    ranked = [check for check in selected if _qualifies(check)]
-    rows, notes = _collect(root, ranked, results)
-    slack, slack_notes = _collect_slack(ranked, results)
-    advisory = _worklist_advisories(selected, results)
-    accepted = {
-        check.id: sum(entry.accepted for entry in ratchet.entries)
-        for check in selected if (ratchet := results[check.id].ratchet) is not None
-    }
-    return _Worklist(rank_worklist_rows(rows), slack, notes + slack_notes, advisory, accepted)
+    return _Worklist(_worklist_advisories(selected, results))
 
 
 def _worklist_advisories(
@@ -362,8 +127,6 @@ def _worklist_advisories(
 ) -> list[_Advisory]:
     rows = []
     for check in selected:
-        if check.enforcement != "advisory":
-            continue
         for finding in gate_result.advisory_findings(measured[check.id]):
             report = {"check": check.id, **finding}
             rows.append(_Advisory(str(report["check"]), str(report.get(SUBJECT_FIELD, "finding")),
@@ -371,67 +134,27 @@ def _worklist_advisories(
     return rows
 
 
-def _note_text(note: _Note) -> str:
-    if note.file is None:
-        return note.reason
-    return f"{note.reason} ({note.file})"
-
-
-def _print_report(report: _Worklist) -> None:
-    print("worklist: churn x current value")
-    print(
-        f"{'CHURN':>5} {'BOUND':>7} {'VALUE':>7} {'CHURNxVALUE':>12}  "
-        "CHECK  SUBJECT  LOCATION"
-    )
-    for row in report.rows:
-        assert row.bound is not None
-        print(
-            f"{row.churn:>5} {row.bound:>7.1f} {row.value:>7.1f} "
-            f"{row.product():>12.1f}  {row.check}  {row.subject}  "
-            f"{row.location}"
-        )
-    _print_slack(report.slack)
-    _print_notes(report.notes)
+def _print_report(
+    report: _Worklist, status: gate_result.LayerReport, *, json_output: bool,
+) -> None:
+    if json_output:
+        print(json.dumps({**report.to_json(), **status}, indent=2, allow_nan=False))
+        return
+    if status:
+        print(f"active layer: {status['active_layer'] or 'none'}")
+    print("worklist: advisory findings")
     for finding in report.advisory:
         print(f"{finding.check}: {finding.subject}: {finding.message}")
-    for check, count in report.accepted.items():
-        if count:
-            print(f"{check}: {count} accepted entries")
-
-
-def _print_slack(slack: list[_Slack]) -> None:
-    if not slack:
-        return
-    print("")
-    print("Minimum bounds:")
-    print(f"{'BOUND':>7} {'VALUE':>7} {'SLACK':>7}  CHECK  SUBJECT")
-    for item in slack:
-        print(f"{item.bound:>7.1f} {item.value:>7.1f} {item.amount():>7.1f}  "
-              f"{item.check}  {item.subject}")
-
-
-def _print_notes(notes: list[_Note]) -> None:
-    if not notes:
-        return
-    print("")
-    print("Not ranked:")
-    for note in notes:
-        print(f"  {note.check}: {note.subject}: {_note_text(note)}")
-
-
-def _print_layer_status(status: gate_result.LayerReport) -> None:
-    print(f"active layer: {status['active_layer'] or 'none'}")
 
 
 def _default_worklist(
     root: Path, config: Config,
 ) -> tuple[list[CheckDef], list[CheckResult], gate_result.LayerReport]:
-    baselines = gate_result.baseline_entries(config)
     measured: dict[str, CheckResult] = {}
-    rows = gate_result.layer_ledger(config, baselines, [])
+    rows = gate_result.layer_ledger(config, [])
     for index, layer in enumerate(LAYER_ORDER):
         measured.update((result.id, result) for result in advisory_results(root, config, layer=layer))
-        rows = gate_result.layer_ledger(config, baselines, list(measured.values()))
+        rows = gate_result.layer_ledger(config, list(measured.values()))
         row = rows[index]
         if row.unmeasured_advisory:
             missing = ", ".join(row.unmeasured_advisory)
@@ -451,200 +174,33 @@ def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None
     ]
 
 
-def _worklist_output(
-    root: Path, config: Config, check_ids: list[str],
-) -> tuple[int, _Worklist | None, gate_result.LayerReport]:
-    require_distinct("worklist", check_ids)
-    try:
-        if check_ids:
-            selected = [_requested_check(config, name) for name in check_ids]
-            measured: list[CheckResult] = []
-            status: gate_result.LayerReport = {}
-        else:
-            selected, measured, status = _default_worklist(root, config)
-        results = _worklist_measurement(root, config, selected, measured)
-        report = _worklist_report(root, selected, results)
-        for layer in status.get("layers", []):
-            report.accepted.update(layer["accepted"])
-        return 0, report, status
-    except UsageError:
-        raise
-    except (GateError, OSError) as error:
-        print(f"worklist: {error}", file=sys.stderr)
-        return 1, None, {}
+def _requested_selection(
+    config: Config, check_ids: list[str],
+) -> tuple[list[CheckDef], list[CheckResult], gate_result.LayerReport]:
+    """Resolve named checks without measuring them or computing a layer status."""
+    selected = [_requested_check(config, name) for name in check_ids]
+    status: gate_result.LayerReport = {}
+    return selected, [], status
 
 
 def command_worklist(
     root: Path, config: Config, check_ids: list[str], *, json_output: bool
 ) -> int:
-    """Print prioritized debt from selected checks, with optional structured output."""
+    """Print advisory findings from selected checks, with optional structured output."""
     output = contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
-    with output:
-        code, document, status = _worklist_output(root, config, check_ids)
-    if code:
-        return code
-    assert document is not None
-    if json_output:
-        print(json.dumps({**document.to_json(), **status}, indent=2, allow_nan=False))
-    else:
-        if status:
-            _print_layer_status(status)
-        _print_report(document)
-    return code
-
-
-class _DebtRowReport(TypedDict):
-    subject: str
-    bound: float
-    threshold: float | None
-    reason: str
-
-
-class _CheckDebtReport(TypedDict):
-    id: str
-    baseline: str
-    entries: int
-    debt: int
-    accepted: int
-    rows: list[_DebtRowReport]
-
-
-class _DebtReport(TypedDict):
-    schema: int
-    revision: str | None
-    checks: list[_CheckDebtReport]
-    debt: int
-
-
-@dataclass(frozen=True)
-class _DebtRow:
-    subject: str
-    bound: float
-    threshold: float | None
-    reason: str
-
-    def to_json(self) -> _DebtRowReport:
-        return _DebtRowReport(subject=self.subject, bound=self.bound,
-                              threshold=self.threshold, reason=self.reason)
-
-
-@dataclass(frozen=True)
-class _CheckDebt:
-    id: str
-    baseline: str
-    entries: int
-    accepted: int
-    rows: tuple[_DebtRow, ...]
-
-    @property
-    def debt(self) -> int:
-        return len(self.rows)
-
-    def to_json(self) -> _CheckDebtReport:
-        return _CheckDebtReport(
-            id=self.id, baseline=self.baseline, entries=self.entries,
-            debt=self.debt, accepted=self.accepted, rows=[row.to_json() for row in self.rows],
-        )
-
-
-def _read_debt_baselines(
-    config: Config, names: dict[str, str], revision: str | None,
-) -> gate_result.Baselines:
-    baselines = {}
-    for check in config.checks.values():
-        if check.baseline is None:
-            continue
-        try:
-            baselines[check.id] = load_check_baseline(check)
-        except GateError as error:
-            baseline = names[check.id]
-            location = f"{revision}:{baseline}" if revision else baseline
-            raise UsageError(f"{location}: {error}") from error
-    return baselines
-
-
-def _check_debts(config: Config, names: dict[str, str], baselines: gate_result.Baselines) -> list[_CheckDebt]:
-    reports = []
-    for identifier, entries in baselines.items():
-        check = config.checks[identifier]
-        rows = tuple(
-            _DebtRow(entry.subject, entry.bound, check.threshold, entry.reason)
-            for entry in _debt_entries(entries, check.threshold)
-        )
-        accepted = sum(entry.accepted for entry in entries)
-        reports.append(_CheckDebt(identifier, names[identifier], len(entries), accepted, rows))
-    return reports
-
-
-def _debt_total(reports: list[_CheckDebt]) -> int:
-    return sum(report.debt for report in reports)
-
-
-def _print_debt_report(reports: list[_CheckDebt]) -> None:
-    for report in reports:
-        print(
-            f"{report.id}: {report.debt} debt entries of {report.entries}, {report.accepted} accepted"
-        )
-    print(f"debt: {_debt_total(reports)} entries")
-
-
-def _debt_document(
-    revision: str | None, reports: list[_CheckDebt]
-) -> _DebtReport:
-    return _DebtReport(schema=1, revision=revision, checks=[report.to_json() for report in reports],
-                       debt=_debt_total(reports))
-
-
-def _read_debt(
-    root: Path, revision: str | None,
-) -> tuple[str | None, Config, dict[str, str], gate_result.Baselines]:
-    if revision is None:
-        path = root / POLICY_NAME
-        try:
-            decoded_policy = policy.read_policy(path)
-        except FileNotFoundError as error:
-            raise UsageError(f"{path}: expected a readable configuration file, got {error}") from error
-        config = config_from_document(
-                     root,
-                     path,
-                     decoded_policy,
-                     validation=PolicyValidation(parse_candidate_inputs=False))
-        names = policy.raw_baselines(decoded_policy)
-        if any(check.enforcement == "advisory" for check in config.checks.values()):
-            config = config_from_document(root, path, decoded_policy)
-        return None, config, names, _read_debt_baselines(config, names, None)
-    with revision_staging_area() as temporary:
-        sha, config, names = revision_config(root, revision, temporary)
-        return sha, config, names, _read_debt_baselines(config, names, f"{revision} ({sha})")
-
-
-def _debt_advisories(root: Path, sha: str | None, config: Config) -> list[CheckResult]:
-    if not any(check.enforcement == "advisory" for check in config.checks.values()):
-        return []
-    load_tools(default_lock_path())
-    if sha is not None:
-        return revision_advisories(root, sha, config)
-    return advisory_results(root, config)
-
-
-def command_debt(root: Path, revision: str | None, *, json_output: bool) -> int:
-    """Report debt at the requested policy revision or the current checkout."""
     try:
-        sha, config, names, baselines = _read_debt(root, revision)
-        with contextlib.redirect_stdout(sys.stderr):
-            measured = _debt_advisories(root, sha, config)
-        rows = gate_result.layer_ledger(config, baselines, measured)
-    except GateError as error:
-        print(f"debt: {error}", file=sys.stderr)
-        return error.exit_code
-    reports = _check_debts(config, names, baselines)
-    status = gate_result.layer_report(rows)
-    if json_output:
-        print(json.dumps({**_debt_document(sha, reports), **status}, indent=2, allow_nan=False))
-    else:
-        _print_layer_status(status)
-        for row in rows:
-            for identifier, findings in row.advisory_findings.items():
-                print(f"{identifier}: {findings} advisory findings")
-        _print_debt_report(reports)
+        with output:
+            require_distinct("worklist", check_ids)
+            if check_ids:
+                selected, measured, status = _requested_selection(config, check_ids)
+            else:
+                selected, measured, status = _default_worklist(root, config)
+            results = _worklist_measurement(root, config, selected, measured)
+            report = _worklist_report(selected, results)
+    except UsageError:
+        raise
+    except (GateError, OSError) as error:
+        print(f"worklist: {error}", file=sys.stderr)
+        return 1
+    _print_report(report, status, json_output=json_output)
     return 0

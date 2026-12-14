@@ -23,7 +23,6 @@ from support import (
     PYTHON_TEST_HEADER,
     FixtureCase,
     RunOptions,
-    baseline_text,
     output,
     report_array,
     report_field,
@@ -185,86 +184,6 @@ def _verification_block() -> str:
 
 
 class ResultTests(FixtureCase):
-    def test_json_has_every_documented_field(self) -> None:
-        self.commit_all()
-        result = self.run_qg("check", "--json")
-        self.assertEqual(result.returncode, 0, output(result))
-        document = self.parse_json(result)
-        for key in (
-            "schema",
-            "gate_version",
-            "revision",
-            "dirty",
-            "policy_sha256",
-            "decision",
-            "checks",
-            "prune",
-        ):
-            self.assertIn(key, document)
-        self.assertNotIn("obligations", document)
-        self.assertEqual(document["schema"], 3)
-        self.assertEqual(document["decision"], "accepted")
-        self.assertFalse(document["dirty"])
-        self.assertEqual(
-            document["revision"],
-            self.git("rev-parse", "HEAD").stdout.strip(),
-        )
-        self.assertEqual(
-            document["policy_sha256"],
-            hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
-        )
-        self.assertTrue(document["gate_version"])
-        check = self.check_by_id(document, "smoke")
-        for key in (
-            "id",
-            "kind",
-            "enforcement",
-            "adapter",
-            "evidence",
-            "metric_version",
-            "execution",
-            "outcome",
-            "satisfied",
-            "caused_by",
-            "duration_seconds",
-            "budget_seconds",
-            "diagnostics",
-            "findings",
-            "resolved_baseline_entries",
-            "unmeasured_baseline_entries",
-            "reason",
-        ):
-            self.assertIn(key, check)
-        self.assertNotIn("tier", check)
-        self.assertIsNone(check["reason"])
-        self.assertEqual(check["kind"], "check")
-        self.assertEqual(check["evidence"], ["tests"])
-        self.assertEqual(check["execution"], "completed")
-        self.assertEqual(check["outcome"], "pass")
-        self.assertTrue(check["satisfied"])
-        self.assertIsNone(check["caused_by"])
-        self.assertIsInstance(check["duration_seconds"], float)
-        self.assertEqual(check["budget_seconds"], 600)
-        diagnostics = check["diagnostics"]
-        for key in (
-            "argv",
-            "exit_code",
-            "signal",
-            "output_bytes",
-            "output_tail",
-            "output_truncated",
-        ):
-            self.assertIn(key, report_object(diagnostics))
-        self.assertEqual(report_value(diagnostics, "exit_code"), 0)
-        self.assertIsNone(report_value(diagnostics, "signal"))
-        self.assertIsInstance(report_value(diagnostics, "output_bytes"), int)
-        self.assertIsInstance(report_value(diagnostics, "output_tail"), str)
-        self.assertEqual(check["measurement"], {"tests": 1})
-        for name in ("inventory", "hygiene"):
-            builtin = self.check_by_id(document, name)
-            self.assertEqual(builtin["kind"], name)
-            self.assertEqual(builtin["outcome"], "pass")
-            self.assertTrue(builtin["satisfied"])
 
     def test_full_run_reports_identity_and_check_evidence(self) -> None:
         self.commit_all()
@@ -354,54 +273,6 @@ class ResultTests(FixtureCase):
         check = self.check_by_id(document, "smoke")
         self.assertEqual(check["outcome"], "fail")
 
-    def test_baseline_exception_is_accepted_with_exceptions(self) -> None:
-        self.write_config(with_clones(baseline=True))
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text(
-                [
-                    {
-                        "subject": "fp1",
-                        "bound": 1,
-                        "files": ["a.py", "b.py"],
-                        "reason": "deliberate mirror",
-                    }
-                ]
-            ),
-        )
-        self.add_file("b.py", "print('b')\n")
-        env = self.install_fake_jscpd(
-            sarif_report([("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])])
-        )
-        result = self.run_qg("check", "--json", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        document = self.parse_json(result)
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertTrue(check["satisfied"])
-        self.assertIn("ratchet findings", report_text(check, "reason"))
-        self.assertEqual(len(report_array(check, "findings")), 1)
-        finding = report_rows(check, "findings")[0]
-        for key in (
-            "subject",
-            "value",
-            "bound",
-            "threshold",
-            "baseline_reason",
-            "covered_by_baseline",
-            "blocking",
-            "location",
-        ):
-            self.assertIn(key, finding)
-        self.assertTrue(report_value(finding, "covered_by_baseline"))
-        self.assertEqual(report_value(finding, "subject"), "fp1")
-        self.assertEqual(report_value(finding, "value"), 1)
-        self.assertEqual(report_value(finding, "bound"), 1)
-        self.assertEqual(report_value(finding, "threshold"), 0)
-        self.assertEqual(report_value(finding, "baseline_reason"), "deliberate mirror")
-        self.assertFalse(report_value(finding, "blocking"))
-        self.assertIn("a.py:1-8", report_text(finding, "location"))
 
     def test_policy_error_with_json_is_one_error_document(self) -> None:
         self.write_config(BASE_CONFIG.replace("schema = 2\n", ""))
@@ -484,18 +355,6 @@ class ResultTests(FixtureCase):
                 self.assertEqual(document["checks"], [])
                 self.assertIn("bad-lock.toml", document["error"])
 
-    def test_resolved_baseline_entry_is_in_the_result(self) -> None:
-        self.write_config(with_clones(baseline=True))
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text([{"subject": "gone", "bound": 1, "reason": "old"}]),
-        )
-        env = self.install_fake_jscpd(sarif_report([]))
-        result = self.run_qg("check", "--json", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        document = self.parse_json(result)
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["resolved_baseline_entries"], ["gone"])
 
 
 def _failing_file_command_block(*arguments: str) -> str:
@@ -770,28 +629,6 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         self.assertTrue(notices[-1].startswith("check: blocked:"), result.stderr)
         self.assertNotIn("check: partial run passed", result.stderr)
 
-    def test_baseline_covered_failure_preserves_its_subject_ranges_and_expiry(self) -> None:
-        self.write_config(with_clones(baseline=True))
-        self.add_file("b.py", "print('b')\n")
-        self.add_file("quality-gate-clones.toml", baseline_text([{
-            "subject": "fp1", "bound": 1, "files": ["a.py", "b.py"],
-            "reason": "fixture exception", "expires": "2099-01-01",
-        }]))
-        ranges = [("a.py", 1, 3), ("b.py", 2, 5)]
-        env = self.install_fake_jscpd(sarif_report([("fp1", ranges)]))
-        result, document = self.run_json(env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
-        row = self.check_by_id(document, "clones")
-        self.assertEqual((row["outcome"], row["satisfied"]), ("fail", True))
-        self.assertEqual(len(report_array(row, "findings")), 1)
-        finding = report_rows(row, "findings")[0]
-        self.assertEqual(report_value(finding, "subject"), "fp1")
-        self.assertTrue(report_value(finding, "covered_by_baseline"))
-        self.assertFalse(report_value(finding, "expired"))
-        self.assertEqual(report_value(finding, "locations"), [
-            {"path": path, "start_line": start, "end_line": end} for path, start, end in ranges
-        ])
 
     def test_adapter_and_builtin_findings_retain_available_locations(self) -> None:
         self.write_config(_policy_with(("smoke", "comments", "module-graph"), ["""

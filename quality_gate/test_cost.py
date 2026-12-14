@@ -18,25 +18,21 @@ from .gate_result import (
     TestResultRow,
     evaluate_ratchet,
     finish_ratchet,
-    load_check_baseline,
     not_measured,
 )
 from .policy import (
-    BaselineEntry,
     CheckDef,
     DETAIL_LAYER,
     GateError,
     NumberBounds,
     ParsedSpec,
     RawTable,
-    SubjectPathRule,
-    baseline_path,
     config_error,
     policy_number,
     string,
     suite_language,
 )
-from .ratchet import Domain, Finding, RatchetCriteria, evaluate
+from .ratchet import Finding, RatchetCriteria, evaluate
 from .runner import temporary_directory
 from .test_results import Outcome, reported_test_rows, suite_driver
 
@@ -62,12 +58,10 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
                 path, f"{key}.max_changed_test_cost_medians",
                 f"a number at most {ceiling}", repr(changed_ceiling),
             )
-    if raw.get("direction", "max") != "max":
-        raise config_error(path, f"{key}.direction", "max", repr(raw["direction"]))
     requires = string(raw, "requires", path, f"{key}.requires") if "requires" in raw else None
     return ParsedSpec(
         _TestCostSpec(changed_ceiling), "test-cost/4", ("static",),
-        threshold=ceiling, baseline=baseline_path(raw, root, path, key), requires=requires,
+        threshold=ceiling, requires=requires,
     )
 
 
@@ -247,9 +241,6 @@ class _ConfirmedCosts:
         self.reasons.append(reason)
         self.unmeasured.add(row["subject"])
 
-    def entries_with_evidence(self, entries: list[BaselineEntry]) -> list[BaselineEntry]:
-        return [entry for entry in entries if entry.subject not in self.unmeasured]
-
     def report(self, prefix: str) -> None:
         counts = self.counts
         print(
@@ -291,17 +282,16 @@ def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | N
 class _CostLimits:
     median_cpu: float | None
     changed_ceiling: float | None
-    entries: list[BaselineEntry]
 
     def violations(self, context: AdapterContext, rows: list[_Cost]) -> set[str]:
         findings = [_finding(row, self.changed_ceiling) for row in rows]
         check = context.check
         assert check.threshold is not None
         preview = evaluate(
-            findings, self.entries, domain=Domain.all(),
+            findings,
             criteria=RatchetCriteria(
                 threshold=check.threshold, enforcement="enforced", prefix=context.prefix,
-                adapter=check.adapter, direction=check.direction, descriptor=check.descriptor, report=False,
+                adapter=check.adapter, descriptor=check.descriptor, report=False,
             ),
         )
         return {finding.subject for finding in preview.findings if finding.blocking}
@@ -387,25 +377,14 @@ class _CostEvidence:
         }
 
 
-def _baseline_domain(suites: list[_SuiteCosts], entries: list[BaselineEntry]) -> Domain:
-    complete = {suite.name: suite.unmeasured for suite in suites if suite.complete}
-    covered = []
-    for entry in entries:
-        suite, _, name = entry.subject.partition(":")
-        if suite in complete and name not in complete[suite]:
-            covered.append(entry.subject)
-    return Domain.of_subjects(covered, "measured test identities")
-
-
 def _report_unmeasured(
     context: AdapterContext, start: float, reason: str, record: RatchetRecord,
 ) -> CheckResult:
     check, prefix = context.check, context.prefix
     result = not_measured(check, start, prefix, reason)
     result.measurement = record.measurement
-    result.unmeasured_baseline_entries = [entry.subject for entry in record.entries]
     if record.findings:
-        ratchet, _ = evaluate_ratchet(record.findings, record.entries, check, prefix, record.domain)
+        ratchet, _ = evaluate_ratchet(record.findings, check, prefix)
         if ratchet is not None:
             result.findings = ratchet.findings
     return result
@@ -434,14 +413,11 @@ def _confirmed_record(
 ) -> tuple[RatchetRecord, list[str]]:
     costs = evidence.costs()
     changed = sorted((row for row in costs if "in_run_cost_medians" in row), key=lambda row: row["subject"])
-    entries = load_check_baseline(context.check)
-    limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, entries)
+    limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling)
     confirmation = _confirm(context, changed, limits, deadline) if changed else _ConfirmedCosts()
     confirmation.report(context.prefix)
     record = RatchetRecord(
         findings=[_finding(row, limits.changed_ceiling) for row in costs if "alone" not in row],
-        entries=entries,
-        domain=_baseline_domain(evidence.suites, confirmation.entries_with_evidence(entries)),
         measurement=measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
     )
     return record, confirmation.reasons
@@ -468,10 +444,9 @@ def _run(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "test_cost",
-    ("max_test_cost_medians", "max_changed_test_cost_medians", "baseline", "requires"),
+    ("max_test_cost_medians", "max_changed_test_cost_medians", "requires"),
     _parse_spec,
     _run,
-    default_direction="max",
     subject_noun="test",
     requires_tests=True,
     depends_on_prior_suite_coverage=False,
@@ -483,5 +458,4 @@ ADAPTER = AdapterDescriptor(
     can_skip_empty_selection=lambda _context: True,
     layer=DETAIL_LAYER,
     sampled=True,
-    subject_path_rule=SubjectPathRule.NONE,
 )

@@ -84,11 +84,10 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
             rows=map(_swallowed_occurrence, findings), errors=[error.text for error in errors],
         ),
     )
-    match result.baseline_path, result.outcome:
-        case None, "fail":
-            result.reason = "\n".join(
-                f"{row.path}:{row.line}: {row.language}: {row.construct}" for row in findings
-            )
+    if result.outcome == "fail":
+        result.reason = "\n".join(
+            f"{row.path}:{row.line}: {row.language}: {row.construct}" for row in findings
+        )
     return result
 
 
@@ -97,7 +96,7 @@ _swallowed_errors_spec = partial(occurrence_spec, metric_version="swallowed-erro
 
 ADAPTER = AdapterDescriptor(
     "swallowed_errors",
-    ("baseline",),
+    (),
     _swallowed_errors_spec,
     _run_swallowed_errors,
     runs_suite=False,
@@ -106,6 +105,5 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "swallowed_errors", required=True, coverage_priority=24, detector=True),
-    default_direction="max",
     layer=policy.DETAIL_LAYER,
 )

@@ -10,7 +10,6 @@ Standard profile: required; threshold 0; judges test files; skips `code = false`
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
     budget_seconds = 900                 # optional
     reasons.budget_seconds = "allow up to 15 minutes for the configured command"
-    # baseline = "quality-gate-lint.toml"
 
 The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
 uses the language registry to gather diagnostics. For Python it runs pinned Ruff with an explicit
@@ -25,9 +24,8 @@ selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only 
 contains Emacs Lisp files. The runner reports `bash: not measured (no lint reader)`
 once when the selection contains shell files.
 
-Lint uses a threshold of zero and supports an optional baseline with metric version `lint/1`.
-With a trusted policy, the gate resolves the baseline from the policy root and validates
-`load_path` against the candidate tree.
+Lint uses a threshold of zero and metric version `lint/1`. With a trusted policy, the gate
+validates `load_path` against the candidate tree.
 The report lists each diagnostic's repository-relative path, line, rule and message. An empty
 selection fails. A tool that cannot run or returns invalid output fails the check with its name and
 input paths. A tool run with zero diagnostics passes. Lint supplies static evidence.
@@ -42,15 +40,15 @@ definitions to five arguments (`PLR0913`), and requires contract docstrings on p
 classes, methods and functions (`D100`–`D103`). Boolean flags in overloads and dataclass
 constructors are keyword-only. The sole per-file ignore is `D103` for `quality_gate/cli.py`,
 where the argparse entry point delegates to the command dispatcher and argparse supplies
-the command help. The self policy uses no lint baseline.
+the command help.
 
 ## Policy
 
 * The shipped Ruff configuration enables `FBT`, `PLR0913` with a five-argument limit and
   `D100`–`D103`. The argparse boundary in `quality_gate/cli.py` has a per-file `D103`
   ignore. Overloads and dataclass constructors follow the regular keyword-only Boolean rule.
-* `lint` is a `detail` check with threshold 0 and an optional `baseline`
-  using metric version `lint/1`. It selects files from the classes listing it
+* `lint` is a `detail` check with threshold 0 and metric version `lint/1`.
+  It selects files from the classes listing it
   and uses the language registry. Python runs pinned Ruff with an explicit
   config path and JSON output. `ruff_config` optionally selects a root-level
   `ruff.toml`, `.ruff.toml`, or `pyproject.toml`. When Python inputs are
@@ -61,8 +59,7 @@ the command help. The self policy uses no lint baseline.
   The optional `load_path` lists repository-relative directories in lookup
   order. The optional `budget_seconds` is a positive integer. The defaults
   are an empty load path and 900 seconds.
-  With a trusted policy, baseline resolution uses the policy root and
-  `load_path` validation uses the candidate tree.
+  With a trusted policy, `load_path` validation uses the candidate tree.
   A tool that cannot run or produces malformed output fails with its name and
   input paths. A tool that reports zero diagnostics passes. An empty file
   selection fails.

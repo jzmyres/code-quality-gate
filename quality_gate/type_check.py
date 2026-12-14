@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from . import policy, ratchet
+from . import policy
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -47,8 +47,6 @@ def _run(context: AdapterContext) -> CheckResult:
     return finish_diagnostics(
         source, batch,
         summary=f"{len(batch.diagnostics)} type diagnostics measured",
-        entries=[],
-        domain=ratchet.Domain.all(),
     )
 
 
@@ -73,7 +71,6 @@ ADAPTER = AdapterDescriptor(
     _types_spec,
     _run,
     location_coverage="complete",
-    default_direction="max",
     budget=spec_budget,
     runs_suite=False,
     judges_tests=True,

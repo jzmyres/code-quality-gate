@@ -120,10 +120,8 @@ def _finish(
         result = _unsupported(context, start, "no shell subjects measured by Bash tracing")
         result.measurement = measurement_payload(report)
         return result
-    traced = sorted(set(selected).difference(measured.unmeasured))
     return finish_crap_ratchet(context.check, context.prefix, start, record=CrapRecord(
         findings=scores.findings,
-        domain_for=lambda entries: crap.named_subject_domain(context.inventory_files, traced, entries),
         nouns=("shell subjects", "shell subject"), measurement=measurement_payload(report),
     ))
 

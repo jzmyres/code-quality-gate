@@ -1,25 +1,21 @@
-"""Policy and baseline fixtures for verification checks."""
+"""Policy fixtures for verification checks."""
 from __future__ import annotations
 
 import json
 
-from support import PYTHON_COMMON_RULE_LINES, baseline_text
+from support import PYTHON_COMMON_RULE_LINES
 
 __all__ = ()
 
 
-BASELINE = "quality-gate-verification.toml"
 
 
-METRIC_VERSION = "verification/1"
 
 
-ADOPTION_REASON = "measured at adoption (M2c, 2026-10-25)"
 
 
 def verification_config(
     *,
-    baseline: str | None = None,
     requires: str | None = "tests",
 ) -> str:
     lines = [
@@ -63,8 +59,6 @@ def verification_config(
     ]
     if requires is not None:
         lines.append(f"requires = {json.dumps(requires)}")
-    if baseline is not None:
-        lines.append(f'baseline = "{baseline}"')
     lines.extend(
         [
             "",
@@ -81,27 +75,3 @@ def verification_config(
     )
     lines.extend(PYTHON_COMMON_RULE_LINES)
     return "\n".join(lines)
-
-
-def verification_baseline(entries: list[dict[str, object]]) -> str:
-    return baseline_text(
-        entries, check="verification", metric_version=METRIC_VERSION
-    )
-
-
-def executed_entry(bound: int) -> dict[str, object]:
-    return {
-        "subject": "tests:tests:executed",
-        "bound": bound,
-        "reason": ADOPTION_REASON,
-    }
-
-
-def exclusion_entry(
-    relative: str, metric: str, bound: int
-) -> dict[str, object]:
-    return {
-        "subject": f"exclusions:{relative}:{metric}",
-        "bound": bound,
-        "reason": ADOPTION_REASON,
-    }

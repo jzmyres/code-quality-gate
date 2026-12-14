@@ -17,16 +17,14 @@ It uses the inventory language and the same registry as source comments.
 A parse error or an unavailable driver produces an `error` outcome and names the file.
 For a deliberate file exception, give the exact repository-relative path a
 reasoned rule in a class that omits the check. Source comments and directives
-have no effect on findings. An optional reasoned baseline can cover existing
-occurrences up to their stored counts. See the [policy schema](#swallowed-errors-policy).
+have no effect on findings. See the [policy schema](#swallowed-errors-policy).
 
 ## Swallowed errors policy
 
 The `swallowed_errors` adapter belongs to the `detail` layer and measures every
-file in the classes that list its check. It accepts the common check keys and
-an optional `baseline`. Its metric version is `swallowed-errors/1` and it
-applies a fixed maximum threshold of zero. The result reports violations in
-`findings` with or without a baseline. Each finding contains the locations of
+file in the classes that list its check. It accepts the common check keys, uses metric version
+`swallowed-errors/1`, and applies a fixed threshold of zero. The result reports violations in
+`findings`. Each finding contains the locations of
 matching occurrences, and `measurement.findings` lists the individual constructs.
 
 ```toml

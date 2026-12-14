@@ -8,7 +8,6 @@ from operator import itemgetter
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from .json_input import JsonObject, JsonValue, array, field, mapping
-from .policy import direction_named
 
 
 class LocationRange(TypedDict):
@@ -50,7 +49,6 @@ class MapNode(TypedDict):
     crap: dict[str, _Record]
     findings: dict[str, _FindingOverlay]
     clone_groups: NotRequired[_Record]
-    baseline_entries: NotRequired[_Record]
     churn: NotRequired[_Record]
     hotspot: NotRequired[_Record]
     metrics: NotRequired[dict[str, _Metric]]
@@ -291,7 +289,7 @@ def _layer_members(row: JsonObject) -> list[str]:
     return [field(check, str, "layers.checks") for check in array(row["checks"], "layers.checks")]
 
 
-_PROBLEM_KINDS = ("blocking", "baselined")
+_PROBLEM_KINDS = ("blocking",)
 
 
 def finding_counts(rows: Iterable[MapFinding]) -> dict[str, int]:
@@ -393,29 +391,13 @@ def _problem_count(counts: dict[str, int]) -> _Metric:
 NEAR_FRACTION = 0.8
 
 
-def _finding_direction(finding: JsonObject) -> str:
-    """Read a saved finding's direction; the writer records only min, so an absent key means max."""
-    raw = finding.get("direction", "max")
-    direction = direction_named(raw)
-    if direction is None:
-        raise ValueError(
-            f"checks.findings.direction: finding {finding.get('subject')!r} "
-            f"expected max or min, got {raw!r}"
-        )
-    return direction
-
-
 def _headroom_band(finding: JsonObject) -> str | None:
-    direction = _finding_direction(finding)
     value, threshold = finding.get("value"), finding.get("threshold")
     if not isinstance(value, (int, float)) or not isinstance(threshold, (int, float)):
         return None
     if value == threshold:
         return "at"
-    if direction == "min":
-        near = threshold < value <= threshold / NEAR_FRACTION
-    else:
-        near = NEAR_FRACTION * threshold <= value < threshold
+    near = NEAR_FRACTION * threshold <= value < threshold
     return "near" if near else None
 
 

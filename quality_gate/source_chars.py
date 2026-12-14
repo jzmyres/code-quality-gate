@@ -31,7 +31,6 @@ from .gate_result import (
     RatchetRecord,
     configuration_error,
     finish_ratchet,
-    load_check_baseline,
     ratchet_error,
 )
 from .policy import (
@@ -39,24 +38,16 @@ from .policy import (
     GateError,
     ParsedSpec,
     RawTable,
-    baseline_path,
     optional_boolean,
     optional_string,
     string_list,
 )
-from .ratchet import Domain, Finding, Location
+from .ratchet import Finding, Location
 from .runner import mark_step
 
 METRIC_VERSION = "source-chars/1"
 ALLOW_NAMES = ("tab", "lf", "crlf", "form-feed-at-line-start")
 DENY_NAMES = ("nul", "bare-cr", "esc", "del", "c1", "bidi")
-_SUBJECT_CODES = (
-    tuple(range(0x20))
-    + (0x7F,)
-    + tuple(range(0x80, 0xA0))
-    + tuple(range(0x202A, 0x202F))
-    + tuple(range(0x2066, 0x206A))
-)
 _CONTEXT = r"|(?<=[^\n])\x0c|\r(?!\n)"
 _REJECTED = re.compile(
     r"[\x00-\x08\x0b\x0e-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069]"
@@ -98,7 +89,6 @@ def _parse_spec(
     """Validate source selection controls and any allowed code points in policy."""
     _validated_names(raw, "allow", ALLOW_NAMES, path, full_key)
     _validated_names(raw, "deny", DENY_NAMES, path, full_key)
-    baseline = baseline_path(raw, root, path, full_key)
     scope = optional_string(raw, "scope", "all", path, full_key)
     if scope not in ("all", "changed"):
         raise ConfigError(f"{path}: {full_key}.scope: expected one of all, changed; got {scope!r}")
@@ -112,7 +102,6 @@ def _parse_spec(
         METRIC_VERSION,
         ("static",),
         threshold=0,
-        baseline=baseline,
         diff_reference=spec.base if spec.scope == "changed" else None,
     )
 
@@ -252,35 +241,6 @@ def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
     return findings
 
 
-def _unscanned(findings: list[Finding]) -> set[str]:
-    return {
-        finding.location
-        for finding in findings
-        if finding.kind == "not-scanned"
-    }
-
-
-def _domain_subjects(files: list[str], unscanned: set[str]) -> list[str]:
-    """The subjects the scan covered; a file it never read covers only itself.
-
-    A file that was not read cannot prove a character absent, so its
-    character subjects stay outside the domain and their baseline entries
-    are reported unmeasured and kept instead of resolved.
-    """
-    subjects: list[str] = []
-    for relative in files:
-        if relative in unscanned:
-            subjects.append(_subject(relative, "not-scanned"))
-            continue
-        subjects.extend(
-            _subject(relative, _label(code)) for code in _SUBJECT_CODES
-        )
-        subjects.extend(
-            (_subject(relative, "decode"), _subject(relative, "not-scanned"))
-        )
-    return subjects
-
-
 def _changed_files(root: Path, spec: _SourceCharsSpec, base: DiffBase) -> list[str]:
     names = live_diff_paths(root, base.commit, "source-character change selection", include_deleted=False)
     if spec.include_untracked:
@@ -314,27 +274,17 @@ def _run_source_chars(context: AdapterContext) -> CheckResult:
     check = context.check
     start = time.monotonic()
     try:
-        selected, findings, base = _source_chars_measurement(context)
+        _selected, findings, base = _source_chars_measurement(context)
     except ConfigError as error:
         return configuration_error(check, start, context.prefix, error)
     except GateError as error:
         return ratchet_error(check, start, context.prefix, error)
-    mark_step("baseline loading")
-    try:
-        entries = load_check_baseline(check)
-    except GateError as error:
-        return ratchet_error(check, start, context.prefix, error)
-    mark_step("source character domain analysis")
-    domain = Domain.of_subjects(
-        _domain_subjects(selected, _unscanned(findings)),
-        "the selected source files and code points",
-    )
     result = finish_ratchet(
         check,
         context.prefix,
         start,
-        f"{len(findings)} character subjects within baseline",
-        record=RatchetRecord(findings=findings, entries=entries, domain=domain),
+        f"{len(findings)} character subjects measured",
+        record=RatchetRecord(findings=findings),
     )
     result.measurement = (
         None if base is None else {"base": base.measurement()}
@@ -344,7 +294,7 @@ def _run_source_chars(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "source_chars",
-    ("scope", "base", "include_untracked", "allow", "deny", "baseline"),
+    ("scope", "base", "include_untracked", "allow", "deny"),
     _parse_spec,
     _run_source_chars,
     location_coverage="complete",

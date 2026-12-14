@@ -11,7 +11,6 @@ from support import (
     FixtureCase,
     _add_check_to_class,
     assert_base_measurement,
-    baseline_text,
     output,
 )
 
@@ -22,35 +21,23 @@ from quality_gate.source_chars import _measure_source_chars
 __all__ = ()
 
 
-BASELINE = "quality-gate-source-chars.toml"
 METRIC_VERSION = "source-chars/1"
 ALLOW = '["tab", "lf", "crlf", "form-feed-at-line-start"]'
 DENY = '["nul", "bare-cr", "esc", "del", "c1", "bidi"]'
 
 
-def source_chars_config(*, extra: str = "", baseline: bool = False) -> str:
+def source_chars_config(*, extra: str = "") -> str:
     text = _add_check_to_class(BASE_CONFIG, "python", "source-chars")
     return text + (
         "\n[checks.source-chars]\n"
         'adapter = "source_chars"\n'
         'enforcement = "enforced"\n'
-        + (f'baseline = "{BASELINE}"\n' if baseline else "")
         + f"{extra}"
     )
 
 
-def source_chars_baseline(entries: list[dict[str, object]]) -> str:
-    return baseline_text(
-        entries, check="source-chars", metric_version=METRIC_VERSION
-    )
 
 
-def character_entry(subject: str) -> dict[str, object]:
-    return {
-        "subject": subject,
-        "bound": 1,
-        "reason": "measured source character at adoption",
-    }
 
 
 class MeasurementTests(FixtureCase):
@@ -215,9 +202,6 @@ class SourceCharsCheckTests(FixtureCase):
         super().setUp()
         self.write_config(source_chars_config())
 
-    def declare_baseline(self) -> None:
-        self.add_file(BASELINE, source_chars_baseline([]))
-        self.write_config(source_chars_config(baseline=True))
 
     def run_source_check(
         self, *args: str
@@ -283,39 +267,7 @@ class SourceCharsCheckTests(FixtureCase):
         finding = self.finding(check, "pkg/mod.py:decode")
         self.assertEqual(finding["location"], "pkg/mod.py:byte 10")
 
-    def test_baseline_entry_accepts_exactly_its_subject(self) -> None:
-        self.declare_baseline()
-        self.add_file("pkg/mod.py", b"VALUE = 1\x00\n")
-        self.add_file(
-            BASELINE,
-            source_chars_baseline([character_entry("pkg/mod.py:U+0000")]),
-        )
-        result, document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
-        self.assertTrue(check["satisfied"])
-        nul = self.finding(check, "pkg/mod.py:U+0000")
-        self.assertTrue(nul["covered_by_baseline"])
 
-        self.add_file("pkg/mod.py", b"VALUE = 1\x00\x1b\n")
-        result, document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertTrue(self.finding(check, "pkg/mod.py:U+0000")["covered_by_baseline"])
-        self.assertFalse(self.finding(check, "pkg/mod.py:U+001B")["covered_by_baseline"])
-
-    def test_baseline_entry_accepts_a_decode_subject(self) -> None:
-        self.declare_baseline()
-        self.add_file("pkg/mod.py", b"VALUE = 1\n\xff\n")
-        self.add_file(
-            BASELINE,
-            source_chars_baseline([character_entry("pkg/mod.py:decode")]),
-        )
-        result, document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
-        finding = self.finding(check, "pkg/mod.py:decode")
-        self.assertTrue(finding["covered_by_baseline"])
 
     def test_a_tracked_symlink_to_a_directory_is_reported_not_an_error(self) -> None:
         (self.repo / "pkg").mkdir()
@@ -330,41 +282,7 @@ class SourceCharsCheckTests(FixtureCase):
         )
         self.assertEqual(document["decision"], "rejected")
 
-    def test_a_not_scanned_file_keeps_its_character_baseline_unmeasured(self) -> None:
-        self.declare_baseline()
-        outside = self.base / "outside.py"
-        outside.write_bytes(b"MARKER = 1\x1b\n")
-        (self.repo / "pkg").mkdir()
-        (self.repo / "pkg" / "link.py").symlink_to(outside)
-        self.add_file(
-            BASELINE,
-            source_chars_baseline([
-                character_entry("pkg/link.py:not-scanned"),
-                character_entry("pkg/link.py:U+001B"),
-            ]),
-        )
-        result, _document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["unmeasured_baseline_entries"], ["pkg/link.py:U+001B"])
-        self.assertEqual(check["resolved_baseline_entries"], [])
-        self.assertTrue(
-            self.finding(check, "pkg/link.py:not-scanned")["covered_by_baseline"]
-        )
 
-    def test_baseline_bound_rejects_an_increased_count(self) -> None:
-        self.declare_baseline()
-        self.add_file("pkg/mod.py", b"\x00\x00\n")
-        self.add_file(
-            BASELINE,
-            source_chars_baseline([character_entry("pkg/mod.py:U+0000")]),
-        )
-        result, document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        finding = self.finding(check, "pkg/mod.py:U+0000")
-        self.assertEqual(finding["value"], 2)
-        self.assertEqual(finding["bound"], 1)
-        self.assertFalse(finding["covered_by_baseline"])
 
     def test_changed_scope_honours_tracked_and_untracked_files(self) -> None:
         self.add_file("pkg/tracked.py", "VALUE = 1\n")
@@ -424,12 +342,3 @@ class SourceCharsCheckTests(FixtureCase):
                 self.assertEqual(document["decision"], "error")
                 self.assertIn("--diff-base", report_text(document, "error"))
                 self.assertEqual(check["outcome"], "error")
-
-    def test_malformed_baseline_is_an_error_not_a_pass(self) -> None:
-        self.declare_baseline()
-        self.add_file(BASELINE, "not = a valid [ baseline\n")
-        result, document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("invalid baseline", report_text(check, "reason"))

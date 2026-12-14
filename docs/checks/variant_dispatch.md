@@ -13,7 +13,7 @@ Standard profile: required, detector; threshold 0; skips test files; skips `code
 `variant-dispatch` refuses the same vocabulary of names written in two places: two functions
 dispatching on it, a function and a table, or two tables, so every vocabulary lives in one declared
 table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/3`
-and its evidence is `static`. Tree scope can use a reasoned baseline to ratchet existing findings.
+and its evidence is `static`.
 
 The inventory classifies each source's language, and that language's driver record selects its reader. An owner is a named function or a
 module-level table. Shell dispatch at file scope has a single synthetic owner named `<module>`.
@@ -88,9 +88,8 @@ The finding uses this format.
     vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
 
 `measurement.code` is `vocabulary-literal`. The measurement includes `literal`, `owner` with
-`path`, `line` and `name`, and `message`. With a baseline, matching uses of a literal from the
-same table in one file share a subject and the bound counts occurrences. The message locates
-the first use in the group and `locations` lists all affected lines.
+`path`, `line` and `name`, and `message`. Matching uses of a literal from the same table in one
+file share a subject. The message locates the first use in the group and `locations` lists all affected lines.
 
 Each language's driver record names its `table_scope`. A use in a `repository` language (Python
 and Emacs Lisp) is owned by the first `repository` declaration of the literal in path and line
@@ -162,7 +161,7 @@ expressions in those positions for independent vocabulary uses. Its measurement 
 
     vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
 
-For a tree baseline, the subject binds the use path, finding code, literal, and table path
-and name. Its value counts matching occurrences and its message names the first one. In
-changed scope, the adapter reports a use when its line or the owning declaration is touched.
+In tree scope, the subject binds the use path, finding code, literal, and table path and name.
+Its value counts matching occurrences and its message names the first one. In changed scope,
+the adapter reports a use when its line or the owning declaration is touched.
 Ownership of a shared spelling follows the using language's `table_scope`, as described above.

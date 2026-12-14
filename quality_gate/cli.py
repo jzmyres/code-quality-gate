@@ -23,7 +23,7 @@ from .files import (
 )
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
 from .outline import command_outline
-from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
+from .policy import HYGIENE, INVENTORY, Config, GateError, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
@@ -36,7 +36,7 @@ from .tools import (
     tool_cache_override,
 )
 from .trust import Trust, prepare_trust
-from .worklist import command_debt, command_worklist
+from .worklist import command_worklist
 
 _CHECK_COMMAND = "check"
 _SURVEY_COMMAND = "survey"
@@ -130,19 +130,10 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="run only these checks and their prerequisites as a partial run",
     )
-    check.add_argument(
-        "--prune",
-        metavar="ID|all",
-        action="append",
-        default=[],
-        help="tighten a check's baseline after it passes (repeatable; all selects every baseline)",
-    )
-    check.add_argument("--record", metavar="LAYER", help="record new exceptions for one debt layer")
-    check.add_argument("--reason", metavar="TEXT", help="reason for each exception added by --record")
     _add_policy_from_argument(check)
     _add_allow_protected_argument(check)
     worklist = commands.add_parser(
-        "worklist", help="rank baseline debt by churn x current value"
+        "worklist", help="report advisory findings by layer"
     )
     worklist.add_argument(
         "--json",
@@ -153,20 +144,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "check_ids",
         metavar="CHECK",
         nargs="*",
-        help="check id (default: every check with a baseline)",
-    )
-    debt = commands.add_parser(
-        "debt", help="report stored baseline debt and advisory findings"
-    )
-    debt.add_argument(
-        "--revision",
-        metavar="REV",
-        help="read the policy and baselines at this commit",
-    )
-    debt.add_argument(
-        "--json",
-        action="store_true",
-        help="write one JSON debt document to stdout",
+        help="check id (default: every advisory check in the active layer)",
     )
     survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
     survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
@@ -202,11 +180,7 @@ class _Options:
     progress: bool = False
     json: bool = False
     only: list[str] | None = None
-    prune: list[str] = field(default_factory=list)
-    record: str | None = None
-    reason: str | None = None
     check_ids: list[str] = field(default_factory=list)
-    revision: str | None = None
     snapshot: str = ""
     section: int | None = None
     module: str | None = None
@@ -217,7 +191,7 @@ class _Options:
         if self.command != _CHECK_COMMAND:
             return None
         return requested_scope(
-            full=self.full, only=self.only, base=self.base, prune=bool(self.prune), preflight=self.preflight,
+            full=self.full, only=self.only, base=self.base, preflight=self.preflight,
         )
 
 
@@ -293,14 +267,10 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
         config,
         options=checks.CheckOptions(
             json_output=args.json,
-            prune_ids=args.prune,
             only_ids=args.only,
             scope=scope,
             map_path=args.map_path,
             progress=args.progress,
-            record=(args.record, args.reason)
-            if args.record is not None and args.reason is not None
-            else None,
         ),
     )
 
@@ -329,16 +299,12 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
     try:
         trust = _load_trust(root, args, invocation)
         trust.resolved_tools = resolved_tools
-        if args.prune and not trust.config.policy_from_trusted_directory:
-            trust.close()
-            raise UsageError("--prune: put the reviewed replacement policy in the trusted directory first")
         return checks.command_check(
             root,
             trust.config,
             trust=trust,
             options=checks.CheckOptions(
                 json_output=args.json,
-                prune_ids=args.prune,
                 only_ids=args.only,
                 scope=invocation.scope,
                 map_path=args.map_path,
@@ -371,11 +337,6 @@ _TRUSTED_COMMANDS = {
 }
 
 
-def _reject_affected_prune(args: _Options) -> None:
-    if args.base is not None and args.prune:
-        raise UsageError("qg.py: --base: cannot be combined with --prune")
-
-
 def _reject_preflight_options(args: _Options) -> None:
     if not args.preflight:
         return
@@ -383,8 +344,6 @@ def _reject_preflight_options(args: _Options) -> None:
         "--base": args.base is not None,
         "--full": args.full,
         "--only": args.only is not None,
-        "--prune": bool(args.prune),
-        "--record": args.record is not None,
     }
     for flag, present in conflicts.items():
         if present:
@@ -398,46 +357,8 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
     if invocation.scope is None:
         return
     _reject_preflight_options(args)
-    _validate_record_options(args)
     if args.full and (args.only is not None or args.base is not None):
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")
-    _reject_partial_options(args)
-
-
-def _validate_record_options(args: _Options) -> None:
-    if args.record is None:
-        if args.reason is not None:
-            raise UsageError("qg.py: --reason: requires --record")
-        return
-    _reject_record_conflicts(args)
-    if not args.full:
-        raise UsageError("qg.py: --record: requires --full")
-    if not (args.reason or "").strip():
-        raise UsageError("qg.py: --record: requires a non-empty --reason")
-
-
-def _reject_record_conflicts(args: _Options) -> None:
-    if args.record not in LAYER_ORDER:
-        raise UsageError(
-            f"qg.py: --record: unknown layer {args.record!r}; expected {', '.join(LAYER_ORDER)}"
-        )
-    conflicts = {
-        "--base": args.base is not None,
-        "--only": args.only is not None,
-        "--policy-from": args.policy_from is not None,
-        "--prune": bool(args.prune),
-    }
-    for flag, present in conflicts.items():
-        if present:
-            raise UsageError(f"qg.py: --record: cannot be combined with {flag}")
-
-
-def _reject_partial_options(args: _Options) -> None:
-    _reject_affected_prune(args)
-    if not args.only:
-        return
-    if args.prune:
-        raise UsageError("qg.py: --only: cannot be combined with --prune")
 
 
 def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
@@ -448,8 +369,6 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
         raise UsageError(
             "qg.py: --allow-protected: expected --policy-from"
         )
-    if args.command == "debt":
-        return command_debt(root, args.revision, json_output=args.json)
     config = load_config(root)
     invocation.loaded_digest = config.policy_sha256
     load_tools(default_lock_path())

@@ -3,7 +3,7 @@
 Standard profile: required; no threshold; skips test files; skips `code = false` files.
 
 The standard profile requires a test check for every detected language with a suite driver.
-A check is enforced and has no threshold or baseline. Each check names exactly one runner
+A test check is enforced. Each check names exactly one runner
 in a sub-table, either `[checks.<id>.python]` or `[checks.<id>.lisp]`. Runner settings and any
 reasons for numeric settings go inside that sub-table.
 

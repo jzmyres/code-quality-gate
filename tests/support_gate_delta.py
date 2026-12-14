@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import datetime
 import json
 import shutil
 import subprocess
@@ -13,11 +12,11 @@ from unittest import mock
 
 import support
 from support import (
-    GATE, PYTHON_TEST_HEADER, TOOLS_LOCK, baseline_text, fixture_mapping, output, report_array,
+    GATE, PYTHON_TEST_HEADER, TOOLS_LOCK, fixture_mapping, output, report_array,
     report_rows, report_text, report_value,
 )
 
-from quality_gate import checks, gate_result, module_graph, resources, tools
+from quality_gate import checks, module_graph, resources, tools
 from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 
@@ -171,7 +170,6 @@ CHARACTERS = """
 [checks.chars]
 adapter = "source_chars"
 enforcement = "enforced"
-baseline = "character-baseline.toml"
 """
 
 EXPECTED_CASES = {
@@ -180,7 +178,6 @@ EXPECTED_CASES = {
     "last-caller-deletion",
     "new-cycle-through-untouched-nodes",
     "runtime-data-reads",
-    "ratchet-expiry",
     "policy-change",
     "tool-change",
     "gate-change",
@@ -192,8 +189,8 @@ EXPECTED_CASES = {
 _SCOPE_FIELDS = {"scope", "base", "resolved_base", "changed_paths", "widening_reasons"}
 _CHECK_FIELDS = {
     "id", "kind", "enforcement", "adapter", "evidence", "metric_version", "execution", "outcome",
-    "satisfied", "caused_by", "budget_seconds", "findings", "resolved_baseline_entries",
-    "unmeasured_baseline_entries", "reason", "location_coverage", "tool",
+    "satisfied", "caused_by", "budget_seconds", "findings",
+    "reason", "location_coverage", "tool",
 }
 _GRAPH_DETAIL = {
     "module_count": "modules",
@@ -617,29 +614,7 @@ class GateDeltaFixture:
             any("runtime dependencies" in reason for reason in _strings(report["widening_reasons"]))
         )
 
-    def seed_ratchet_expiry(self) -> Callable[..., _CheckRun]:
-        self.test.write_config(CONFIG.split("[checks.chars]", 1)[0] + CHARACTERS
-                          + "[checks.tests]" + CONFIG.split("[checks.tests]", 1)[1])
-        self.test.add_file("pkg/b.py", "# " + chr(27) + "\n")
-        entry = {"subject": "pkg/b.py:U+001B", "bound": 1, "reason": "fixture", "expires": "2020-01-02"}
-        baseline = baseline_text([entry], check="chars", metric_version="source-chars/1")
-        self.test.add_file("character-baseline.toml", baseline)
-        self.accept_base(expect=lambda before: self.test.assertEqual(
-            before["decision"], "accepted_with_exceptions",
-        ))
-        return self.run_gate
 
-    def owner_case_ratchet_expiry(self) -> None:
-        evaluate = gate_result.evaluate
-        with mock.patch.object(gate_result, "evaluate", side_effect=lambda *args, **kwargs: evaluate(
-            *args, **kwargs, today=datetime.date(2020, 1, 1),
-        )):
-            self.seed_ratchet_expiry()
-        report = self.compare_rejected_candidate("ratchet-expiry")
-        self.test.assertEqual(report["changed_paths"], [])
-        finding, = report_rows(self.test.check_by_id(report, "chars"), "findings")
-        self.test.assertTrue(finding["expired"])
-        self.test.assertTrue(finding["blocking"])
 
     def seed_policy_change(self) -> Callable[..., _CheckRun]:
         def accepted(before: dict[str, object]) -> None:

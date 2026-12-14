@@ -27,26 +27,21 @@ from .gate_result import (
     RatchetEvidence,
     budget_detail,
     evaluate_ratchet,
-    load_check_baseline,
     ratchet_result,
 )
 from .json_input import load_json
 from .policy import (
-    BASELINE_FILES,
     DEFAULT_MAX_BYTES,
     RATCHET_BUDGET_SECONDS,
-    BaselineEntry,
     CheckDef,
     GateError,
     IntegerBounds,
     ParsedSpec,
     RawTable,
-    SubjectPathRule,
     UnsupportedError,
-    baseline_path,
     integer,
 )
-from .ratchet import Domain, Finding, Location, RatchetResult
+from .ratchet import Finding, Location, RatchetResult
 from .runner import (
     COMPLETED,
     EXECUTION_ERROR,
@@ -84,7 +79,7 @@ class _CloneSpec:
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    """Validate the clone threshold and optional baseline before invoking the detector."""
+    """Validate the clone threshold before invoking the detector."""
     min_tokens = integer(
         raw,
         _MIN_TOKENS_FIELD,
@@ -92,13 +87,11 @@ def _parse_spec(
         f"{full_key}.min_tokens",
         bounds=IntegerBounds(default=DEFAULT_MIN_TOKENS, minimum=1),
     )
-    baseline = baseline_path(raw, root, path, full_key)
     return ParsedSpec(
         _CloneSpec(min_tokens),
         "jscpd-clone-occurrences/1",
         ("duplication",),
         threshold=0,
-        baseline=baseline,
     )
 
 
@@ -724,8 +717,7 @@ def _refuse_directives(root: Path, files: list[str]) -> None:
     count = len(matches)
     noun = "directive" if count == 1 else "directives"
     raise GateError(
-        f"{relative}:{line}: {directive} is not allowed; a clone is accepted only "
-        f"through a baseline entry with a reason (found {count} ignore {noun})"
+        f"{relative}:{line}: {directive} is not allowed (found {count} ignore {noun})"
     )
 
 
@@ -824,21 +816,11 @@ def _print_clone_summary(prefix: str, findings: list[Finding]) -> None:
     if findings:
         noun = "clone" if len(findings) == 1 else "clones"
         print(
-            f"{prefix}: {len(findings)} {noun} within baseline",
+            f"{prefix}: {len(findings)} {noun} measured",
             flush=True,
         )
     else:
         print(f"{prefix}: 0 clones", flush=True)
-
-
-def _clone_domain(entries: list[BaselineEntry], selected: list[str]) -> Domain:
-    chosen = set(selected)
-    subjects = [
-        entry.subject
-        for entry in entries
-        if chosen.issuperset(entry.extras.get(BASELINE_FILES, ()))
-    ]
-    return Domain.of_subjects(subjects, "the selected files")
 
 
 def _run_clones(context: AdapterContext) -> CheckResult:
@@ -866,12 +848,7 @@ def _run_clones(context: AdapterContext) -> CheckResult:
         spec.min_tokens,
         config.max_bytes,
     )
-    return _finish_clones(
-               check,
-               start,
-               prefix,
-               measurement,
-               selected=selected)
+    return _finish_clones(check, start, prefix, measurement)
 
 
 def _finish_clones(
@@ -879,29 +856,12 @@ def _finish_clones(
     start: float,
     prefix: str,
     measurement: _CloneMeasurement,
-    *,
-    selected: list[str],
 ) -> CheckResult:
     if measurement.error is not None:
         return _clone_failure(check, start, prefix, measurement)
-    try:
-        mark_step("baseline loading")
-        entries = load_check_baseline(check)
-    except GateError as error:
-        print(f"{prefix}: {error}", file=sys.stderr)
-        return _clone_result(
-            check,
-            start,
-            completion=_CloneCompletion(
-                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR,
-                diagnostics=measurement.diagnostics, reason=str(error),
-            ),
-        )
     return _clone_ratchet(
                check,
                measurement,
-               entries,
-               selected=selected,
                output=_CloneOutput(start=start, prefix=prefix))
 
 
@@ -914,19 +874,13 @@ class _CloneOutput:
 def _clone_ratchet(
     check: CheckDef,
     measurement: _CloneMeasurement,
-    entries: list[BaselineEntry],
     *,
-    selected: list[str],
     output: _CloneOutput,
 ) -> CheckResult:
-    mark_step("clone domain analysis")
-    domain = _clone_domain(entries, selected)
     ratchet, failure = evaluate_ratchet(
         measurement.findings,
-        entries,
         check,
         output.prefix,
-        domain,
     )
     if ratchet is None:
         return _clone_result(
@@ -971,13 +925,12 @@ def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: _Clo
 
 ADAPTER = AdapterDescriptor(
     "clones",
-    (_MIN_TOKENS_FIELD, "baseline"),
+    (_MIN_TOKENS_FIELD,),
     _parse_spec,
     _run_clones,
     location_coverage="complete",
     subject_noun="clone",
     failure_wording=OCCURRENCE_FAILURE_WORDING,
-    extras=("files",),
     runs_suite=False,
     judges_tests=True,
     judges_non_code=True,
@@ -993,6 +946,5 @@ ADAPTER = AdapterDescriptor(
     layer=policy.INTERFACE_LAYER,
     reports_clone_groups=True,
     can_skip_empty_selection=lambda _context: True,
-    subject_path_rule=SubjectPathRule.LISTED_FILES,
     full_measurement_reason="the pinned detector requires the complete clone corpus",
 )

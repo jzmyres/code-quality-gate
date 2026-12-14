@@ -3,37 +3,30 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, TypedDict, Unpack
 
-from . import output_patterns, policy, ratchet
+from . import output_patterns, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
 from .files import format_class_names
 from .gate_result import (
     FAIL,
     NAME_FIELD,
     CheckResult,
-    RatchetRecord,
     TestEvidence,
     TimedCheck,
     check_result,
-    configuration_error,
-    finish_ratchet,
-    load_check_baseline,
     tests_result,
 )
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
     CheckDef,
-    GateError,
     IntegerBounds,
     ParsedSpec,
     RawTable,
-    SubjectPathRule,
     UnsupportedError,
     UsageError,
-    baseline_path,
     config_error,
     integer,
     string,
@@ -478,49 +471,11 @@ def _run_command(context: AdapterContext) -> CheckResult:
     )
 
 
-def _command_with_baseline_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    parsed = _parse_spec(raw, root, path, key)
-    baseline = baseline_path(raw, root, path, key)
-    if baseline is None:
-        return parsed
-    if raw.get("direction") == "min":
-        raise config_error(path, f"{key}.direction", "'max'", "'min'")
-    return replace(parsed, threshold=0, baseline=baseline)
-
-
-def _run_command_with_baseline(context: AdapterContext) -> CheckResult:
-    check = context.check
-    if check.baseline is None:
-        return _run_command(context)
-    start = time.monotonic()
-    try:
-        entries = load_check_baseline(check)
-    except GateError as error:
-        return configuration_error(check, start, context.prefix, error)
-    result = _run_command(context)
-    if not result.completed_with_verdict():
-        return result
-    findings = [ratchet.Finding("command", 1, "")] if result.outcome == FAIL else []
-    measured = finish_ratchet(
-        check,
-        context.prefix,
-        start,
-        "command measured",
-        record=RatchetRecord(findings=findings, entries=entries, domain=ratchet.Domain.all()),
-    )
-    result.ratchet = measured.ratchet
-    result.findings = measured.findings
-    result.resolved_baseline_entries = measured.resolved_baseline_entries
-    result.outcome = measured.outcome
-    result.satisfied = measured.is_satisfied()
-    return result
-
-
 ADAPTER = AdapterDescriptor(
     "command",
-    ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern", "layer", "baseline"),
-    _command_with_baseline_spec,
-    _run_command_with_baseline,
+    ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern", "layer"),
+    _parse_spec,
+    _run_command,
     no_tests_hint=" (no tests_pattern)",
     budget=spec_budget,
     runs_suite=True,
@@ -529,7 +484,6 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(required=False, repository_wide=True),
     layer="configured",
-    subject_path_rule=SubjectPathRule.NONE,
     full_measurement_reason="command runtime dependencies have no measurement contract",
     can_skip_empty_selection=_uses_file_selection,
 )

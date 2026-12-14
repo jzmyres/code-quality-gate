@@ -10,7 +10,7 @@ from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import MeasurementUnavailableError
 from .gate_result import NAME_FIELD, CheckResult, RatchetRecord, configuration_error, finish_ratchet
 from .languages import FunctionShape, ShapeIndexes
-from .ratchet import Domain, Finding, Location
+from .ratchet import Finding, Location
 from .runner import mark_step
 
 
@@ -32,12 +32,10 @@ def _findings(
 
 def _run(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
-    measured: set[str] = set()
     findings: list[Finding] = []
     try:
         mark_step("test-only analysis")
         for subjects, indexes in shape.current_shape_indexes(context):
-            measured.update(path for path in subjects if not indexes[path].is_test)
             findings.extend(_findings(subjects, indexes))
     except (policy.GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return configuration_error(context.check, start, context.prefix, error)
@@ -45,8 +43,6 @@ def _run(context: AdapterContext) -> CheckResult:
         context.check, context.prefix, start, f"{len(findings)} test-only definitions",
         record=RatchetRecord(
             findings=findings,
-            entries=[],
-            domain=Domain.of_files(sorted(measured), "the measured production files"),
             measurement={"test_only": len(findings)},
         ),
     )
@@ -62,7 +58,6 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
-    default_direction="max",
     profile_rule=ProfileRule(0, "shape_facts", required=False, detector=True),
     layer="elimination",
 )

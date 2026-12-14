@@ -99,8 +99,7 @@ suppressed it.
   dynamic namespace access, another local binding remains, or a module or builtin binding can supply
   the value.
 
-There is no suppression list and no baseline: a surviving mutant is answered with a test or by
-fixing a generation rule here.
+A surviving mutant is answered with a test or by fixing a generation rule here.
 
 The test files for a function are the Python files the required `tests` check with a Python runner discovers whose parsed source names the function or imports the function's module in any form:
 `import pkg.mod`, `import pkg.mod as m`, `from pkg import mod`, `from pkg.mod import name` and
@@ -214,7 +213,7 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
 ## Policy
 
 * `mutation` replaces the `python_mutation` identifier, which is an unknown adapter.
-  It measures Python, Emacs Lisp, and shell through the language registry. It requires `base` and has no `baseline` key. `scope`, when present, is
+  It measures Python, Emacs Lisp, and shell through the language registry. It requires `base`. `scope`, when present, is
   `changed`; `mutant_seconds` (default 10), `function_mutants` (default 20) and
   `run_seconds` (default 300) are positive integers. Each mutant is a single source span
   replacement in a repository copy. `requires` names an earlier test-producing check.

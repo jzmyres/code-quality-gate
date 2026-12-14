@@ -229,6 +229,5 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(
         0, "speculative_generality", required=True, coverage_priority=23, detector=True,
     ),
-    default_direction="max",
     layer=policy.SHAPE_LAYER,
 )

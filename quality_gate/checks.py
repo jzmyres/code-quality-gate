@@ -6,7 +6,6 @@ and exit-status selection.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import io
 import json
 import os
@@ -16,7 +15,6 @@ import sys
 import tempfile
 import time
 from collections.abc import Buffer, Callable, Iterable, Iterator
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import groupby
@@ -43,7 +41,6 @@ from .adapters import (
 from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
-    DiffBase,
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
@@ -65,13 +62,11 @@ from .files import (
     resolve_scope as resolve_scope,
 )
 from .gate_result import (
-    FAIL,
     KIND_FIELD,
     NOT_APPLICABLE,
     PATH_FIELD,
     check_result,
     check_unsatisfied,
-    load_check_baseline,
     measurement_payload,
     tail_diagnostics,
 )
@@ -93,48 +88,18 @@ from .policy import (
 from .policy import (
     GateError as GateError,
 )
-from .ratchet import (
-    RUN_DATE,
-    UNSELECTED_SUBJECTS,
-    BaselineEntry,
-    BaselineScope,
-    FindingResult,
-    RatchetResult,
-    baseline_scope,
-    baseline_subject_is_ineligible,
-    pruned_entries,
-    recorded_entries,
-    resolve_stale,
-    stale_findings,
-)
-from .ratchet import (
-    write_baseline as write_baseline,
-)
 from .runner import (
-    BLOCKED,
     COMPLETED,
     EXECUTION_ERROR,
     REJECTED,
     CheckDeadline,
     RunTimeoutError,
     check_deadline,
-    execution_outcome,
     make_directories_writable,
-    publication_directory,
     temporary_directory,
 )
 from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path
-from .trust import (
-    RevisionPolicyError,
-    RevisionPolicyView,
-    Trust,
-    first_parent,
-    layer_diff_base,
-    read_revision_config,
-    revision_has_policy,
-    revision_staging_area,
-    revision_tree,
-)
+from .trust import Trust
 
 RUN_ALLOWANCE_SECONDS = 300
 _FILES_MEASURED = "files"
@@ -383,11 +348,8 @@ class _ResultEvidence:
 
 @dataclass(frozen=True, kw_only=True)
 class _FinalizeSelection:
-    prune_ids: list[str]
     selected: list[str] | None
     scope: CheckScope
-    baselines: gate_result.Baselines | None
-    layer_order: gate_result.LayerOrderReport
     preflight: gate_result.PreflightReport | None = None
     changed_only: _ChangedOnly | None = None
 
@@ -401,7 +363,6 @@ class _FinalizeSelection:
 
 @dataclass(frozen=True, kw_only=True)
 class _RunSelection:
-    requested: list[str]
     only_ids: list[str] | None
     scope: CheckScope
     json_output: bool
@@ -409,90 +370,22 @@ class _RunSelection:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _PruneCompletion:
-    code: int
-    json_output: bool
-    trust: Trust | None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _PrunePublication:
-    writes: list[bool]
-    trust: Trust | None
-    entries: gate_result.Baselines
-
-
-@dataclass(frozen=True, kw_only=True)
 class CheckOptions:
     """Represent parsed command controls for output, selection and mutation."""
     json_output: bool = False
-    prune_ids: list[str] | None = None
     only_ids: list[str] | None = None
     scope: CheckScope | None = None
     map_path: str | None = None
     progress: bool = False
-    record: tuple[str, str] | None = None
 
 
 _DEFAULT_CHECK_OPTIONS = CheckOptions()
-
-
-_PRUNE_TARGETS: ContextVar[frozenset[str]] = ContextVar("qg_prune_targets", default=frozenset())
-
-
-def _resolve_stale_baseline(context: AdapterContext, result: CheckResult, scope: BaselineScope) -> bool:
-    if context.check.id not in _PRUNE_TARGETS.get():
-        return False
-    if result.outcome == NOT_APPLICABLE:
-        result.ratchet = RatchetResult(
-            [], [], result.unmeasured_baseline_entries, scope.entries, {}, "pass",
-            satisfied=True, exceptions=False,
-        )
-    if result.ratchet is None:
-        return False
-    resolve_stale(result.ratchet, scope.stale, context.prefix)
-    result.resolved_baseline_entries = result.ratchet.resolved
-    return True
-
-
-def _apply_stale_baseline(context: AdapterContext, result: CheckResult, scope: BaselineScope) -> None:
-    if not scope.stale or _resolve_stale_baseline(context, result, scope):
-        return
-    findings = stale_findings(context.check, context.prefix, scope.stale)
-    result.findings = [*result.findings, *findings]
-    if result.ratchet is not None:
-        result.ratchet.findings.extend(findings)
-        result.ratchet.satisfied = False
-        result.ratchet.outcome = FAIL
-    if result.outcome in (gate_result.PASS, NOT_APPLICABLE):
-        result.outcome = FAIL
-    result.satisfied = False
 
 
 def _measure_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult:
     assert descriptor.run is not None
     result = _empty_class_result(context, descriptor)
     return descriptor.run(context) if result is None else result
-
-
-def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult:
-    check = context.check
-    try:
-        entries = load_check_baseline(check)
-    except GateError:
-        return _measure_adapter(context, descriptor)
-    selected, _ = select_files(context.config, check, context.files, context.classes)
-    scope = baseline_scope(context.root, descriptor, entries, set(selected))
-    effective = replace(check, effective_baseline=tuple(scope.entries))
-    token = UNSELECTED_SUBJECTS.set(scope.unselected)
-    try:
-        result = _measure_adapter(replace(context, check=effective), descriptor)
-    finally:
-        UNSELECTED_SUBJECTS.reset(token)
-    if result.outcome == NOT_APPLICABLE:
-        result.unmeasured_baseline_entries = [entry.subject for entry in scope.entries]
-    _apply_stale_baseline(context, result, scope)
-    return result
 
 
 def _selected_languages(context: AdapterContext) -> dict[str | None, list[str]]:
@@ -581,9 +474,7 @@ def _adapter_runner(
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
     )
-    use_tree_baseline = check.baseline is not None and descriptor.measures == "tree"
-    measure = _measure_baseline if use_tree_baseline else _measure_adapter
-    result = measure(context, narrowing.descriptor(check.id, descriptor))
+    result = _measure_adapter(context, narrowing.descriptor(check.id, descriptor))
     missing_readers = [
         *_report_missing_readers(context, descriptor), *_report_source_gaps(context, descriptor),
         *_report_reader_gaps(context, result),
@@ -657,18 +548,6 @@ def _builtin_result(
         satisfied=ok,
         reason=None if ok else diagnostics.output_tail,
         diagnostics=diagnostics,
-    )
-
-
-def _prune_option_error(
-    config: Config, requested: list[str], message: str
-) -> tuple[int, gate_result.RunDocument]:
-    print(message, file=sys.stderr)
-    return 2, gate_result.error_document(
-        config.path,
-        message,
-        loaded_digest=config.policy_sha256,
-        prune=gate_result.PruneReport(requested=requested, performed=False, reason=message),
     )
 
 
@@ -1080,135 +959,6 @@ def run_policy_checks(
     return results
 
 
-def _report_pruned(
-    check: CheckDef,
-    destination: Path,
-    entries: list[BaselineEntry],
-    publication: _PrunePublication,
-    *,
-    changed: bool,
-) -> None:
-    publication.writes.append(changed)
-    publication.entries[check.id] = entries
-    if not changed:
-        print(f"check: {check.id}: baseline unchanged at {destination}")
-    elif entries:
-        print(f"check: {check.id}: baseline updated at {destination}")
-    else:
-        print(f"check: {check.id}: baseline is now empty at {destination}")
-    if check_descriptor(check).sampled:
-        print(f"check: {check.id}: bounds kept because the measurement varies between runs")
-
-
-def _prune_refusal(prune_id: str, requested: list[str]) -> gate_result.PruneReport:
-    reason = "the check did not pass; nothing written"
-    print(
-        f"check: {prune_id}: prune refused because the check did not "
-        "pass; nothing written",
-        file=sys.stderr,
-    )
-    return gate_result.PruneReport(requested=requested, performed=False, reason=reason)
-
-
-def _prune_check_result(
-    results: list[CheckResult], prune_id: str
-) -> CheckResult:
-    return next(item for item in results if item.id == prune_id)
-
-
-def _prune_allowed(results: list[CheckResult], target: CheckResult) -> bool:
-    return (
-        not any(result.configuration_error for result in results)
-        and target.is_satisfied()
-        and target.ratchet is not None
-    )
-
-
-def _write_requested_prunes(
-    config: Config,
-    requested: list[str],
-    results: list[CheckResult],
-    *,
-    publication: _PrunePublication,
-) -> gate_result.PruneReport:
-    failure = _first_measurement_failure(results)
-    if failure is not None:
-        return _prune_refusal(failure.id, requested)
-    targets = _expand_prune_ids(config, requested)
-    refusal = _prune_targets_refusal(results, targets, requested)
-    if refusal is not None:
-        return refusal
-    return _write_prune_set(requested, _prune_plan(config, results, targets), publication)
-
-
-def _write_prune_set(
-    requested: list[str], plan: list[tuple[CheckDef, Path, list[BaselineEntry]]],
-    publication: _PrunePublication,
-) -> gate_result.PruneReport:
-    for check, destination, entries in plan:
-        try:
-            if publication.trust is None:
-                before = None
-                with contextlib.suppress(GateError):
-                    before = read_regular(destination.parent, destination.name)
-                written = write_baseline(
-                    destination, entries, check_id=check.id, metric_version=check.metric_version,
-                )
-                updated = before != written
-            else:
-                updated = publication.trust.publish_prune(check.id, entries)
-        except GateError as error:
-            print(f"check: {check.id}: {error}", file=sys.stderr)
-            changed = any(publication.writes)
-            reason = str(error)
-            return gate_result.PruneReport(
-                requested=requested, performed=changed, reason=f"{check.id}: {reason}" if changed else reason,
-            )
-        _report_pruned(check, destination, entries, publication, changed=updated)
-    return gate_result.PruneReport(requested=requested, performed=True, reason=None)
-
-
-def _prune_targets_refusal(
-    results: list[CheckResult], ids: list[str], requested: list[str]
-) -> gate_result.PruneReport | None:
-    if "all" in requested:
-        failure = _first_unsatisfied(results)
-        if failure is not None:
-            return _prune_refusal(failure.id, requested)
-    for identifier in ids:
-        if not _prune_allowed(results, _prune_check_result(results, identifier)):
-            return _prune_refusal(identifier, requested)
-    return None
-
-
-def _first_measurement_failure(results: list[CheckResult]) -> CheckResult | None:
-    for result in results:
-        outcome = execution_outcome(result.execution)
-        if any((outcome.error, outcome.budget, outcome.signal)):
-            return result
-    return None
-
-
-def _first_unsatisfied(results: list[CheckResult]) -> CheckResult | None:
-    for result in results:
-        if not result.is_satisfied():
-            return result
-    return None
-
-
-def _prune_plan(
-    config: Config, results: list[CheckResult], ids: list[str],
-) -> list[tuple[CheckDef, Path, list[BaselineEntry]]]:
-    plan = []
-    for identifier in ids:
-        check = config.checks[identifier]
-        ratchet = _prune_check_result(results, identifier).ratchet
-        assert check.baseline is not None and ratchet is not None
-        entries = pruned_entries(ratchet, sampled=check_descriptor(check).sampled)
-        plan.append((check, check.baseline, entries))
-    return plan
-
-
 def _builtin_failures(results: list[CheckResult]) -> list[str]:
     return [
         result.id
@@ -1238,8 +988,7 @@ def _failure_entries(results: list[CheckResult]) -> list[tuple[str, list[str] | 
 
 
 def _rejection_lines(
-    results: list[CheckResult], guidance: Guidance, *,
-    layer_failed: bool = False,
+    results: list[CheckResult], guidance: Guidance,
 ) -> list[str]:
     """Report consequences and fix guidance before the rejection verdict."""
     entries = _failure_entries(results)
@@ -1251,8 +1000,6 @@ def _rejection_lines(
         else:
             consequences.append(f"{name} because {', '.join(caused_by)}")
     lines = []
-    if layer_failed:
-        roots.append("layer order")
     if consequences:
         lines.append(f"check: consequences ({'; '.join(consequences)})")
     lines.extend(fix_lines(guidance, results))
@@ -1272,7 +1019,6 @@ def _result_document(
     *,
     evidence: _ResultEvidence,
     selection: _FinalizeSelection,
-    prune: gate_result.PruneReport,
 ) -> gate_result.RunDocument:
     document = gate_result.run_document(root, config.policy_sha256)
     document.update(gate_result.RunDocument(
@@ -1283,46 +1029,12 @@ def _result_document(
             for name, item in config.classes.items()
         },
         checks=[result.to_json() for result in evidence.results],
-        prune=prune,
     ))
     if selection.preflight is not None:
         document[_PREFLIGHT] = selection.preflight
     elif selection.selected is not None:
         document["selected"] = list(selection.selected)
     return document
-
-
-def _prune_id_problem(config: Config, prune_id: str) -> str | None:
-    if prune_id == "all":
-        return None
-    if prune_id not in config.checks:
-        return (
-            f"check: unknown check {prune_id!r}; known checks: "
-            f"{', '.join(config.checks) or 'none'}"
-        )
-    if config.checks[prune_id].baseline is None:
-        return f"check: {prune_id}: no baseline to prune"
-    return None
-
-
-def _prune_request_problem(config: Config, requested: list[str]) -> str | None:
-    for identifier in requested:
-        problem = _prune_id_problem(config, identifier)
-        if problem is not None:
-            return problem
-    return None
-
-
-def _expand_prune_ids(config: Config, requested: list[str]) -> list[str]:
-    return list(dict.fromkeys(
-        choice for identifier in requested for choice in _prune_choices(config, identifier)
-    ))
-
-
-def _prune_choices(config: Config, identifier: str) -> list[str]:
-    if identifier == "all":
-        return [check.id for check in config.checks.values() if check.baseline is not None]
-    return [identifier]
 
 
 def _inventory_row(
@@ -1412,17 +1124,6 @@ DECISION_MESSAGES = {
 }
 
 
-def _print_layer_order(document: gate_result.RunDocument) -> bool:
-    order = document["layer_order"]
-    for removed in order["removed_checks"]:
-        print(f"check: layer order removed check: {removed}", file=sys.stderr)
-    for growth in order["growth"]:
-        print(f"check: layer order refused: {growth}", file=sys.stderr)
-    if order["reason"] is not None:
-        print(f"check: layer order comparison skipped ({order['reason']})", file=sys.stderr)
-    return _layer_comparison_failed(order)
-
-
 def _print_failing_layers(document: gate_result.RunDocument) -> None:
     failing = [str(row["name"]) for row in document["layers"] if row["failing"]]
     if len(failing) > 1:
@@ -1444,7 +1145,6 @@ def _print_check_report(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
-    layer_failed = _print_layer_order(document)
     if decision == REJECTED:
         _print_failing_layers(document)
     if notices:
@@ -1453,19 +1153,19 @@ def _print_check_report(
         print(f"check: error: {document.get(EXECUTION_ERROR)}", file=sys.stderr)
     elif decision == REJECTED:
         print(
-            *_rejection_lines(results, document["guidance"], layer_failed=layer_failed),
+            *_rejection_lines(results, document["guidance"]),
             sep="\n", file=sys.stderr,
         )
     else:
         _print_pass_summary(decision, results)
 
 
-def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.PruneReport) -> int:
+def _decision_exit_code(decision: str) -> int:
     if decision == EXECUTION_ERROR:
         return 2
     if decision not in DECISION_MESSAGES:
         return 1
-    return 1 if prune_ids and not prune["performed"] else 0
+    return 0
 
 
 def _check_decision(
@@ -1527,8 +1227,7 @@ def _finalize_check(
     configuration_error: str | None,
 ) -> tuple[int, gate_result.RunDocument]:
     scope = selection.scope
-    prune_document = gate_result.PruneReport(requested=selection.prune_ids, performed=False, reason=None)
-    exit_code = _decision_exit_code(evidence.decision, [], prune_document)
+    exit_code = _decision_exit_code(evidence.decision)
     if scope.name == "targeted":
         _bounded_results(evidence.results, scope, config)
     document = _result_document(
@@ -1536,7 +1235,6 @@ def _finalize_check(
         config,
         evidence=evidence,
         selection=selection,
-        prune=prune_document,
     )
     if configuration_error is not None:
         document["error"] = configuration_error
@@ -1591,26 +1289,6 @@ def _changed_input_reasons(
     ]
 
 
-def _baseline_inputs(check: CheckDef) -> list[tuple[str, Path]]:
-    """Watch a declared baseline both as its own path and as the target it resolves to."""
-    if check.baseline is None:
-        return []
-    declared = check.baseline.parent.resolve() / check.baseline.name
-    return [("its baseline", declared), ("its baseline", check.baseline.resolve())]
-
-
-def _expired_entry_reasons(check: CheckDef, day: datetime.date) -> list[str]:
-    """Name the check's baseline entries whose expiry date is before DAY, or why they cannot be read."""
-    try:
-        entries = load_check_baseline(check)
-    except GateError as error:
-        return [f"its baseline could not be read: {error}"]
-    return [
-        f"its baseline entry {entry.subject} expired on {entry.expires.isoformat()}"
-        for entry in entries if entry.expires is not None and entry.expires < day
-    ]
-
-
 def _shared_inputs(config: Config) -> list[tuple[str, Path]]:
     """Label the inputs every preflight narrowing depends on: the policy, tool lock and gate itself."""
     return [
@@ -1646,7 +1324,7 @@ def _suite_plan(root: Path, config: Config, covered: list[str], narrowed: _Chang
 
 
 def _changed_only_plan(
-    root: Path, config: Config, covered: list[str], scope: CheckScope, day: datetime.date,
+    root: Path, config: Config, covered: list[str], scope: CheckScope,
 ) -> tuple[_ChangedOnly, list[gate_result.PreflightWidened]]:
     """Choose the covered file-local checks a preflight measures on the changed paths only."""
     changed = scope.changed
@@ -1658,10 +1336,7 @@ def _changed_only_plan(
         check = config.checks[check_id]
         if not check_descriptor(check).file_local:
             continue
-        reasons = [
-            *_changed_input_reasons(root, [*shared, *_baseline_inputs(check)], changed),
-            *_expired_entry_reasons(check, day),
-        ]
+        reasons = _changed_input_reasons(root, shared, changed)
         if reasons:
             widened.append(gate_result.PreflightWidened(id=check_id, reason="; ".join(reasons)))
         else:
@@ -1670,7 +1345,7 @@ def _changed_only_plan(
 
 
 def _preflight_plan(
-    root: Path, config: Config, scope: CheckScope, day: datetime.date,
+    root: Path, config: Config, scope: CheckScope,
 ) -> tuple[list[str], gate_result.PreflightReport, _ChangedOnly]:
     """Split the policy's checks into those a preflight runs and those it names as not covered."""
     closures = _requirement_closures(config)
@@ -1683,7 +1358,7 @@ def _preflight_plan(
             covered.append(check_id)
         else:
             not_covered.append(gate_result.PreflightUncovered(id=check_id, reason=reason))
-    changed_only, widened = _changed_only_plan(root, config, covered, scope, day)
+    changed_only, widened = _changed_only_plan(root, config, covered, scope)
     report = gate_result.PreflightReport(
         not_covered=not_covered,
         changed_only=list(changed_only.checks),
@@ -1721,22 +1396,18 @@ def _check_command(
     files, classes, code = _run_builtins(root, config, results, progress)
     if selection.selected is not None and "module-graph" not in selection.selected:
         validate_contract_selection(config, classes)
-    token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
-    try:
-        run_policy_checks(
-            workspace=CheckInventory(
-                root=root, config=config, files=files, classes=classes, inventory_code=code,
-            ),
-            selection=CheckSelectionPlan(
-                selected_ids=selected,
-                base_override=selection.scope.judged,
-                changed_only=selection.changed_only,
-            ),
-            results=results,
-            progress=progress,
-        )
-    finally:
-        _PRUNE_TARGETS.reset(token)
+    run_policy_checks(
+        workspace=CheckInventory(
+            root=root, config=config, files=files, classes=classes, inventory_code=code,
+        ),
+        selection=CheckSelectionPlan(
+            selected_ids=selected,
+            base_override=selection.scope.judged,
+            changed_only=selection.changed_only,
+        ),
+        results=results,
+        progress=progress,
+    )
 
 
 @contextlib.contextmanager
@@ -1777,96 +1448,22 @@ def _advisory_selection(config: Config, layer: str | None) -> list[CheckDef]:
 
 
 def advisory_results(
-    root: Path, config: Config, *, base_override: DiffBaseOverride | None = None, layer: str | None = None,
+    root: Path, config: Config, *, layer: str | None = None,
 ) -> list[CheckResult]:
-    """Measure advisory findings for the debt and worklist reports."""
+    """Measure advisory findings for the worklist report."""
     selected = _advisory_selection(config, layer)
     if not selected:
         return []
     order = needed_order(config, selected)
-    if base_override is None:
-        base_override = resolve_diff_base(root)
+    base_override = resolve_diff_base(root)
     base_override.pin(root, _policy_diff_references(config, order))
     _, files, classes, code = inventory_check(root, config)
     if code:
-        raise GateError(f"advisory debt: cannot measure {root}: inventory failed")
+        raise GateError(f"advisory findings: cannot measure {root}: inventory failed")
     return run_policy_checks(
         workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
         selection=CheckSelectionPlan(selected_ids=order, base_override=base_override),
     )
-
-
-def revision_advisories(root: Path, sha: str, config: Config) -> list[CheckResult]:
-    """Measure advisory evidence against the policy and files at the specified commit."""
-    if not any(check.enforcement == "advisory" for check in config.checks.values()):
-        return []
-    with revision_tree(root, sha) as checkout, revision_staging_area() as temporary:
-        _, historical, _, _ = read_revision_config(
-            root,
-            sha,
-            temporary,
-            view=RevisionPolicyView(sha=sha, candidate_root=checkout, mode="advisories"),
-        )
-        if not _advisory_selection(historical, None):
-            return []
-        parent = first_parent(checkout, sha)
-        choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
-        return advisory_results(checkout, replace(historical, root=checkout), base_override=choice)
-
-
-def _order_result(
-    *, base: DiffBase | None = None, reason: str | None = None,
-    bounds: gate_result.BoundChanges | None = None, removed: dict[str, str] | None = None,
-    status: Literal["pass", "not_measured"] = "pass",
-) -> gate_result.LayerOrderReport:
-    bounds = bounds or gate_result.BoundChanges(growth=[], metric_changes=[])
-    return gate_result.LayerOrderReport(
-        status="fail" if bounds.growth else status, base=base.measurement() if base is not None else None,
-        reason=reason, growth=bounds.growth,
-        removed_checks=[f"{name} ({detail})" for name, detail in (removed or {}).items()],
-        metric_changes=bounds.metric_changes,
-    )
-
-
-def _layer_comparison_failed(order: gate_result.LayerOrderReport) -> bool:
-    return order["status"] == "fail" or (order["reason"] is not None and order["base"] is not None)
-
-
-def _compare_layer_order(
-    root: Path, base: DiffBase, config: Config, baselines: gate_result.Baselines,
-) -> gate_result.LayerOrderReport:
-    if not revision_has_policy(root, base.commit):
-        return _order_result(base=base)
-    removed: dict[str, str] = {}
-    try:
-        with revision_staging_area() as temporary:
-            _, previous, _, removed = read_revision_config(
-                root, base.commit, temporary,
-                view=RevisionPolicyView(sha=base.commit, mode="layer_order"),
-            )
-            stored = gate_result.baseline_entries(previous)
-            bounds = gate_result.compare_layer_bounds(previous, stored, config, baselines)
-    except GateError as error:
-        if isinstance(error, RevisionPolicyError):
-            removed = error.removed_checks
-        return _order_result(base=base, reason=str(error), removed=removed, status="not_measured")
-    return _order_result(base=base, bounds=bounds, removed=removed)
-
-
-def _has_debt_checks(config: Config) -> bool:
-    return any(check.baseline is not None or check.enforcement == "advisory"
-               for check in config.checks.values())
-
-
-def _layer_comparison_base(
-    root: Path, config: Config, baselines: gate_result.Baselines | None, choice: DiffBaseOverride,
-) -> DiffBase | gate_result.LayerOrderReport:
-    base, unavailable = layer_diff_base(root, choice)
-    if base is None:
-        return _order_result(reason=unavailable if _has_debt_checks(config) else None)
-    if baselines is None:
-        return _order_result(base=base, reason="candidate baselines are invalid")
-    return base
 
 
 def _attach_run_measurements(
@@ -1892,59 +1489,37 @@ def _run_check_engine(
     results: list[CheckResult],
     progress: CheckProgress = _NO_PROGRESS,
 ) -> tuple[int, gate_result.RunDocument]:
-    requested = selection.requested
     scope = selection.scope
-    problem = _prune_request_problem(config, requested)
-    if problem is not None:
-        progress.plan([])
-        code, document = _prune_option_error(config, requested, problem)
-        gate_result.add_scope(document, scope)
-        return code, document
     selected: list[str] | None
     preflight: gate_result.PreflightReport | None = None
     changed_only: _ChangedOnly | None = None
-    day = datetime.date.today()
     if scope.name == _PREFLIGHT:
-        selected, preflight, changed_only = _preflight_plan(root, config, scope, day)
+        selected, preflight, changed_only = _preflight_plan(root, config, scope)
     else:
         selected = _selected_check_ids(config, selection.only_ids)
     scope.judged.pin(root, _policy_diff_references(config, selected))
-    scope.evaluation_date = day.isoformat()
-    token = RUN_DATE.set(day)
-    try:
-        with _check_output(json_output=selection.json_output):
-            baselines = None
-            with contextlib.suppress(GateError):
-                baselines = gate_result.baseline_entries(config)
-            comparison = _layer_comparison_base(root, config, baselines, scope.judged)
-            if isinstance(comparison, DiffBase):
-                assert baselines is not None
-                order = _compare_layer_order(root, comparison, config, baselines)
-            else:
-                order = comparison
-            finalize_selection = _FinalizeSelection(
-                prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
-                preflight=preflight, changed_only=changed_only,
-            )
-            _check_command(root, config, results, selection=finalize_selection, progress=progress)
-            _assign_causes(config, results)
-            unevaluated = finalize_selection.unevaluated
-            decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
-            code, document = _finalize_check(
-                root,
-                config,
-                selection=finalize_selection,
-                evidence=_ResultEvidence(decision=decision, results=results),
-                configuration_error=configuration_error,
-            )
-            code = _finish_check_layers(
-                config, results, document, code=code, selection=finalize_selection,
-            )
-            document["history"] = measure_history(root, config.history, document["revision"], results)
-            _attach_run_measurements(root, document, results, selection=selection)
-            return code, document
-    finally:
-        RUN_DATE.reset(token)
+    with _check_output(json_output=selection.json_output):
+        finalize_selection = _FinalizeSelection(
+            selected=selected, scope=scope,
+            preflight=preflight, changed_only=changed_only,
+        )
+        _check_command(root, config, results, selection=finalize_selection, progress=progress)
+        _assign_causes(config, results)
+        unevaluated = finalize_selection.unevaluated
+        decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
+        code, document = _finalize_check(
+            root,
+            config,
+            selection=finalize_selection,
+            evidence=_ResultEvidence(decision=decision, results=results),
+            configuration_error=configuration_error,
+        )
+        code = _finish_check_layers(
+            config, results, document, code=code, selection=finalize_selection,
+        )
+        document["history"] = measure_history(root, config.history, document["revision"], results)
+        _attach_run_measurements(root, document, results, selection=selection)
+        return code, document
 
 
 def _finish_check_layers(
@@ -1955,19 +1530,8 @@ def _finish_check_layers(
     code: int,
     selection: _FinalizeSelection,
 ) -> int:
-    order = selection.layer_order
-    rows = gate_result.layer_ledger(config, selection.baselines or {}, results)
+    rows = gate_result.layer_ledger(config, results)
     gate_result.add_layer_report(document, rows)
-    document["layer_order"] = order
-    if code == 2:
-        return code
-    if selection.scope.judged.error is not None and order["reason"] is not None:
-        document["decision"] = EXECUTION_ERROR
-        document["error"] = order["reason"]
-        return 2
-    if _layer_comparison_failed(order):
-        document["decision"] = REJECTED
-        return 1
     return code
 
 
@@ -1986,214 +1550,23 @@ def _publish_check(
                 reasons = ", ".join(document["widening_reasons"])
                 print(f"check: targeted widening ({reasons})", flush=True)
             _print_check_report(document, results, notices)
-            _print_record_report(document.get(gate_result.MAP_RECORD_SCOPE))
-
-
-def _print_record_report(record: gate_result.RecordReport | None) -> None:
-    if record is None:
-        return
-    for identifier, count in record["entries"].items():
-        noun = "entry" if count == 1 else "entries"
-        print(f"check: {identifier}: recorded {count} {noun}", flush=True)
 
 
 def _check_scope(
-    root: Path, scope: CheckScope | None, only: list[str] | None, prune: list[str], *, recording: bool,
+    root: Path, scope: CheckScope | None, only: list[str] | None,
 ) -> CheckScope:
     if scope is None:
-        scope = requested_scope(only=only, prune=bool(prune), full=recording)
+        scope = requested_scope(only=only)
         resolve_scope(root, scope, None, None)
-    if recording:
-        return replace(scope, name=gate_result.MAP_RECORD_SCOPE)
-    return replace(scope, name="prune") if prune else scope
+    return scope
 
 
 def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
-    requested = options.prune_ids or []
-    scope = _check_scope(
-        root, options.scope, options.only_ids, requested, recording=options.record is not None,
-    )
+    scope = _check_scope(root, options.scope, options.only_ids)
     return _RunSelection(
-        requested=requested, only_ids=options.only_ids, scope=scope,
+        only_ids=options.only_ids, scope=scope,
         json_output=options.json_output, map_requested=options.map_path is not None,
     )
-
-
-def _finish_prune(
-    config: Config,
-    requested: list[str],
-    results: list[CheckResult],
-    document: gate_result.RunDocument,
-    *,
-    completion: _PruneCompletion,
-) -> int:
-    code = completion.code
-    if not requested:
-        return code
-    if code == 2:
-        document["prune"]["reason"] = document.get(_RUN_ERROR_FIELD, "check failed")
-        return code
-    if document["decision"] == BLOCKED:
-        document["prune"]["reason"] = "protected inputs were not authorized"
-        return code
-    order = document["layer_order"]
-    publication = _PrunePublication(writes=[], trust=completion.trust, entries={})
-    with _check_output(json_output=completion.json_output):
-        if _layer_comparison_failed(order):
-            document["prune"]["reason"] = "layer order unavailable or refused"
-            return code
-        document["prune"] = _write_requested_prunes(config, requested, results, publication=publication)
-    return _pruned_result(
-               config,
-               requested,
-               results,
-               document,
-               publication=publication)
-
-
-def _pruned_result(
-    config: Config,
-    requested: list[str],
-    results: list[CheckResult],
-    document: gate_result.RunDocument,
-    *,
-    publication: _PrunePublication,
-) -> int:
-    prune = document["prune"]
-    if any(publication.writes):
-        baselines = gate_result.baseline_entries(config) | publication.entries
-        rows = gate_result.layer_ledger(config, baselines, results)
-        gate_result.add_layer_report(document, rows)
-    if prune["performed"] and prune["reason"] is not None:
-        return 2
-    return _decision_exit_code(document["decision"], requested, prune)
-
-
-def _record_ratchet(check: CheckDef, result: CheckResult, reason: str) -> list[BaselineEntry]:
-    if result.ratchet is None:
-        raise GateError(f"{check.id}: missing ratchet measurement")
-    descriptor = check.descriptor
-    assert descriptor is not None
-    try:
-        return recorded_entries(result.ratchet, reason, extras=descriptor.extras)
-    except GateError as error:
-        raise GateError(f"{check.id}: {error}") from error
-
-
-def _require_recordable_result(result: CheckResult) -> None:
-    if not result.completed_with_verdict():
-        raise GateError(f"{result.id}: incomplete measurement ({result.outcome})")
-    for finding in result.findings:
-        subject = finding.subject if isinstance(finding, FindingResult) else finding.get("rule")
-        if isinstance(subject, str) and baseline_subject_is_ineligible(result.metric_version, subject):
-            raise GateError(f"{result.id}: {subject!r} cannot be recorded in a baseline")
-
-
-def _recordable_check(check: CheckDef | None, result: CheckResult) -> CheckDef | None:
-    _require_recordable_result(result)
-    if check is not None and check.baseline is not None:
-        return check
-    if gate_result.advisory_findings(result):
-        raise GateError(f"{result.id}: has findings but no baseline key in the policy")
-    return None
-
-
-def _record_candidates(
-    config: Config, layer: str, reason: str, results: list[CheckResult],
-) -> gate_result.Baselines:
-    by_id = {result.id: result for result in results}
-    candidates = {}
-    for identifier, assigned in gate_result.configured_layers(config).items():
-        if assigned == layer:
-            result = by_id[identifier]
-            check = _recordable_check(config.checks.get(identifier), result)
-            if check is None:
-                continue
-            additions = _record_ratchet(check, result, reason)
-            if additions:
-                candidates[identifier] = additions
-    return candidates
-
-
-def _stage_record(
-    check: CheckDef, measured: list[BaselineEntry], additions: list[BaselineEntry],
-    staging: contextlib.ExitStack,
-) -> tuple[Path, Path, Path, bytes]:
-    destination = check.baseline
-    assert destination is not None
-    original = read_regular(destination.parent, destination.name)
-    if original is None:
-        raise GateError(f"{check.id}: expected an existing regular baseline at {destination}")
-    directory = Path(staging.enter_context(publication_directory(
-        prefix=f".{destination.name}.", dir=destination.parent,
-    )))
-    backup, replacement = directory / "original", directory / "recorded"
-    os.link(destination, backup, follow_symlinks=False)
-    if gate_result.load_check_baseline(check) != measured:
-        raise GateError(f"{check.id}: baseline changed after measurement")
-    write_baseline(
-        replacement, [*measured, *additions], check_id=check.id, metric_version=check.metric_version,
-    )
-    return destination, backup, replacement, original
-
-
-def _write_recorded(
-    config: Config, results: list[CheckResult], candidates: gate_result.Baselines,
-) -> None:
-    stale_baselines = []
-    for result in results:
-        subjects = result.stale_baseline_subjects()
-        if subjects:
-            stale_baselines.append(
-                f"{result.id} ({result.baseline_path}): expected zero stale entries, "
-                f"found {len(subjects)}: {', '.join(subjects)}"
-            )
-    if stale_baselines:
-        raise GateError("prune stale baseline entries before recording: " + "\n".join(stale_baselines))
-    with contextlib.ExitStack() as staging:
-        plan = []
-        for result in results:
-            if result.id in candidates:
-                assert result.ratchet is not None
-                plan.append(_stage_record(config.checks[result.id], result.ratchet.entries,
-                                          candidates[result.id], staging))
-        _publish_recorded(plan)
-
-
-def _publish_recorded(plan: list[tuple[Path, Path, Path, bytes]]) -> None:
-    with contextlib.ExitStack() as rollback:
-        for destination, backup, replacement, original in plan:
-            if (not os.path.samestat(destination.lstat(), backup.lstat())
-                    or read_regular(destination.parent, destination.name) != original):
-                raise GateError(f"{destination}: baseline changed before publication")
-            os.replace(replacement, destination)
-            rollback.callback(os.replace, backup, destination)
-        rollback.pop_all()
-
-
-def _finish_record(
-    config: Config,
-    request: tuple[str, str],
-    results: list[CheckResult],
-    document: gate_result.RunDocument,
-    *,
-    code: int,
-) -> int:
-    layer, reason = request
-    record = gate_result.RecordReport(layer=layer, entries={}, reason=None)
-    document["record"] = record
-    if code == 2:
-        record["reason"] = document["error"]
-        return code
-    try:
-        candidates = _record_candidates(config, layer, reason, results)
-        _write_recorded(config, results, candidates)
-    except (GateError, OSError, UnicodeError) as error:
-        record["reason"] = str(error)
-        print(f"check: record {layer}: {error}", file=sys.stderr)
-        return 1
-    record["entries"] = {identifier: len(entries) for identifier, entries in candidates.items()}
-    return 0
 
 
 def _publish_check_map(document: gate_result.RunDocument, path: str | None) -> None:
@@ -2214,7 +1587,6 @@ def command_check(
     """Run policy checks and publish the chosen report, returning the corresponding process status."""
     selection = _check_selection(root, options)
     json_output = selection.json_output
-    record = options.record
     results: list[CheckResult] = []
     notices: list[str] = []
     progress = CheckProgress(enabled=options.progress)
@@ -2228,18 +1600,6 @@ def command_check(
             if trust is not None:
                 code, document = trust.finish(code, document, notices=notices)
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
-        if record is None:
-            code = _finish_prune(
-                config,
-                selection.requested,
-                results,
-                document,
-                completion=_PruneCompletion(
-                    code=code, json_output=json_output, trust=trust,
-                ),
-            )
-        else:
-            code = _finish_record(config, record, results, document, code=code)
         _publish_check_map(document, options.map_path)
     except GateError:
         progress.end(EXECUTION_ERROR)

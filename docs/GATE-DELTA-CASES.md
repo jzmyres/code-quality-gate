@@ -2,7 +2,7 @@
 
 The owner decision requires each change below to follow a passing explicit full run on the base.
 The targeted run executes first. The comparison full run uses the same candidate and judged
-diff. Both runs reevaluate ratchet decisions.
+diff. Both runs reevaluate findings against their configured thresholds.
 
 The preflight answer is what `check --preflight --diff-base` gives for the case's candidate under
 the case's policy with a module graph check before the suite, as consuming repositories have.
@@ -20,7 +20,6 @@ is only caught or not caught.
 | `last-caller-deletion` | Removing the last production caller leaves an untouched function uncalled. | Caught: `shape` reports `UNCALLED pkg/a.py:helper`. |
 | `new-cycle-through-untouched-nodes` | One changed source closes a cycle containing untouched dependencies. | Caught: `graph` reports the cycle with `component [pkg/a.py, pkg/b.py, pkg/c.py]`. |
 | `runtime-data-reads` | An ignored runtime file changes under an empty Git path union. Both the suite and the command that read it fail. | Not caught: no test imports the ignored file `state.txt`, so the preflight runs no test, and it does not run `lint`, the command that reads the file. |
-| `ratchet-expiry` | An unchanged character finding outlives its baseline exception. | Caught: `chars` reports the character finding `pkg/b.py:U+001B` with `expired: true`. |
 | `policy-change` | The gate measures with the current effective policy. | Not caught: the new rule is on `lint`, which the preflight does not run, and the checks it runs pass under the changed policy. |
 | `tool-change` | The tool lock changes independently of the policy. | Not caught: the changed lock pins `ruff` for `lint`, which the preflight does not run, and the checks it runs pass. |
 | `gate-change` | The gate program changes independently of the policy and tools. | Not caught: the preflight judges the consumer's diff under its pinned gate, so the changed gate source in `gate/` does not run. The new gate is judged by its own full check and by the consumer's full gate after the pin bump. |

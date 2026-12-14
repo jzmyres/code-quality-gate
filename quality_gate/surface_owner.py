@@ -8,16 +8,13 @@ from pathlib import Path
 from . import languages, policy, ratchet
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import CheckResult, RatchetRecord, finish_ratchet, load_check_baseline, ratchet_error
+from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
 from .languages import shape_suites as _shape_suites
-from .policy import GateError, ParsedSpec, RawTable, baseline_path
+from .policy import GateError, ParsedSpec, RawTable
 
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    """Accept a baseline for the zero shared-surfaces threshold."""
-    return ParsedSpec(
-        None, "surface-owner/1", ("static",), threshold=0, baseline=baseline_path(raw, root, path, key),
-    )
+    return ParsedSpec(None, "surface-owner/1", ("static",), threshold=0)
 
 
 def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Finding]:
@@ -104,10 +101,9 @@ def _read_surfaces(
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    """Report one ratcheted finding for each surface used by multiple production files."""
+    """Report one finding for each surface used by multiple production files."""
     _spec, start, selected, _classes = adapter_selection(context)
     try:
-        entries = load_check_baseline(context.check)
         driver_for = languages.driver_lookup(
             context.language_drivers, ADAPTER.name, lambda record: record.surfaces,
         )
@@ -118,7 +114,7 @@ def _run(context: AdapterContext) -> CheckResult:
     return finish_ratchet(
         context.check, context.prefix, start, f"{len(findings)} shared external surfaces measured",
         record=RatchetRecord(
-            findings=findings, entries=entries, domain=ratchet.Domain.all(),
+            findings=findings,
             measurement={"not_measured": []},
         ),
     )
@@ -126,11 +122,10 @@ def _run(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "surface_owner",
-    ("baseline",),
+    (),
     _parse_spec,
     _run,
     location_coverage="complete",
-    default_direction="max",
     runs_suite=False,
     judges_tests=False,
     judges_non_code=False,

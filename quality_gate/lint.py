@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from . import policy, ratchet, static_findings
+from . import policy, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -25,12 +25,10 @@ from .gate_result import (
     RatchetRecord,
     TimedCheck,
     finish_ratchet,
-    load_check_baseline,
     tests_result,
 )
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
-    BaselineEntry,
     GateError,
     IntegerBounds,
     ParsedSpec,
@@ -111,27 +109,25 @@ type DiagnosticDriver[Spec] = Callable[[Path, list[str], Spec], list[Diagnostic]
 
 
 class _DiagnosticBatch(NamedTuple):
-    """Keep the tool diagnostics and the sources the tool could not measure."""
+    """Keep the tool diagnostics."""
 
     diagnostics: list[Diagnostic]
-    unavailable: set[str]
 
 
 def collect[Spec](
     root: Path, spec: Spec, sources: Mapping[str, str | None],
     driver_for: Callable[[str | None], DiagnosticDriver[Spec]],
 ) -> _DiagnosticBatch:
-    """Collect diagnostics and retain unmeasured paths for baseline resolution."""
+    """Collect diagnostics."""
     diagnostics: list[Diagnostic] = []
-    unavailable: set[str] = set()
     for language, paths in partition_languages(sources).items():
         try:
             driver = driver_for(language)
         except MeasurementUnavailableError:
-            unavailable.update(paths)
+            continue
         else:
             diagnostics.extend(driver(root, paths, spec))
-    return _DiagnosticBatch(sorted(diagnostics), unavailable)
+    return _DiagnosticBatch(sorted(diagnostics))
 
 
 def _report(prefix: str, diagnostics: list[Diagnostic]) -> Measurement:
@@ -147,9 +143,9 @@ def _report(prefix: str, diagnostics: list[Diagnostic]) -> Measurement:
 
 def finish_diagnostics(
     source: TimedCheck, batch: _DiagnosticBatch, *,
-    summary: str, entries: list[BaselineEntry], domain: ratchet.Domain,
+    summary: str,
 ) -> CheckResult:
-    """Report tool diagnostics and evaluate their occurrences against the measured baseline."""
+    """Report tool diagnostics and evaluate their occurrences against the threshold."""
     findings = static_findings.aggregate(
         source.check.adapter, (_occurrence(row) for row in batch.diagnostics),
     )
@@ -160,15 +156,13 @@ def finish_diagnostics(
         summary,
         record=RatchetRecord(
             findings=findings,
-            entries=entries,
-            domain=domain,
             measurement=_report(source.prefix, batch.diagnostics),
         ),
     )
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    """Measure tool diagnostics and compare them with the configured lint baseline."""
+    """Measure tool diagnostics and compare them with the threshold."""
     driver_for: Callable[[str | None], DiagnosticDriver[LintSpec]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
@@ -180,14 +174,11 @@ def _run(context: AdapterContext) -> CheckResult:
         if spec.ruff_config is not None and "python" in sources.values():
             _validate_ruff_config(context, spec.ruff_config)
         batch = collect(context.root, spec, sources, driver_for)
-        entries = load_check_baseline(context.check)
     except GateError as error:
         return tests_result(str(error), source=source)
     return finish_diagnostics(
         source, batch,
         summary=f"{len(batch.diagnostics)} lint diagnostics measured",
-        entries=entries,
-        domain=static_findings.measured_subjects(entries, batch.unavailable, ":lint/"),
     )
 
 
@@ -252,11 +243,10 @@ def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 
 ADAPTER = AdapterDescriptor(
     "lint",
-    ("baseline", "load_path", "budget_seconds", "ruff_config"),
+    ("load_path", "budget_seconds", "ruff_config"),
     _lint_spec,
     _run,
     location_coverage="complete",
-    default_direction="max",
     budget=spec_budget,
     parse_candidate_inputs=True,
     runs_suite=False,

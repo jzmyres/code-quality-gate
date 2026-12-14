@@ -12,7 +12,6 @@ Standard profile: required; threshold 0; judges test files; judges `code = false
     include_untracked = true            # used when scope = "changed"
     allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]
     deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]
-    baseline = "quality-gate-source-chars.toml"  # optional; must name an existing file
 
 `source-chars` reads the files of every class that lists it and scans their actual characters. Only a
 regular file is read: a tracked symlink, FIFO, socket or device is reported as `PATH:not-scanned` and is
@@ -30,8 +29,7 @@ Each finding has a `subject` of `PATH:U+XXXX`, a `value` equal to the total numb
 `location` of `PATH:LINE:COLUMN` for the first occurrence, a `measurement` containing that first
 occurrence's `path`, `line`, `column` and `codepoint`, and `locations` merging consecutive lines
 with occurrences into `start_line`–`end_line` ranges. A `PATH:not-scanned` finding has the path as
-its `location` and no line, and its `measurement` holds only that path. The threshold is `0`, so a new
-subject needs a baseline entry:
+its `location` and no line, and its `measurement` holds only that path. The threshold is `0`:
 
     check = "source-chars"
     metric_version = "source-chars/1"
@@ -42,6 +40,5 @@ subject needs a baseline entry:
     reason = "Emacs page separators in a fixture, not control data"
 
 A file that does not decode as UTF-8 is a finding, never a pass. It uses the subject
-`PATH:decode`, reports the first invalid byte offset and its line and column, and can be baselined
-like any other subject. Do not baseline a bare CR that changes line-ending behaviour: replace it
+`PATH:decode` and reports the first invalid byte offset and its line and column. Replace a bare CR
 with an explicit escape or remove it.

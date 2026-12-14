@@ -28,7 +28,7 @@ def _parse(
     spec = driver.parse(fields, root, path, runner_key)
     if spec.runner_language != language:
         raise ValueError(f"{runner_key}: driver returned suite policy for {spec.runner_language}")
-    policy.validate_threshold_reasons(fields, path, runner_key, historical=False)
+    policy.validate_threshold_reasons(fields, path, runner_key)
     return policy.ParsedSpec(
         spec, "test-count/1", ("tests",), suite_coverage=driver.instrumented_languages,
     )

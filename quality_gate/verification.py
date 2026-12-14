@@ -17,7 +17,6 @@ from .gate_result import (
     RatchetEvidence,
     RatchetRecord,
     finish_ratchet,
-    load_check_baseline,
     ratchet_error,
     ratchet_result,
 )
@@ -28,13 +27,11 @@ from .policy import (
     GateError,
     ParsedSpec,
     RawTable,
-    SubjectPathRule,
-    baseline_path,
     string,
     suite_language,
     test_check_dependencies,
 )
-from .ratchet import BaselineEntry, Domain, Finding, Location
+from .ratchet import Finding, Location
 from .runner import Diagnostics, mark_step
 from .test_results import suite_driver
 
@@ -47,17 +44,15 @@ class _VerificationSpec:
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    """Validate the verification baseline and required suite evidence from policy."""
+    """Validate the required suite evidence from policy."""
     requires: str | None = None
     if "requires" in raw:
         requires = string(raw, "requires", path, f"{full_key}.requires")
-    baseline = baseline_path(raw, root, path, full_key)
     return ParsedSpec(
         _VerificationSpec(requires),
         "verification/1",
         (),
         threshold=0,
-        baseline=baseline,
         requires=requires,
     )
 
@@ -333,36 +328,19 @@ def _verification_findings(
     return findings
 
 
-def _verification_baseline(check: CheckDef, findings: list[Finding]) -> list[BaselineEntry]:
-    """Load exemptions while keeping unrun test files ineligible for baseline coverage."""
-    required = {finding.subject for finding in findings if finding.kind == "not-run"}
-    return [entry for entry in load_check_baseline(check) if entry.subject not in required]
-
-
 def _verification_ratchet(
     context: AdapterContext,
     findings: list[Finding],
-    readers: Mapping[str, SuppressionsReader],
     start: float,
 ) -> CheckResult:
     check, prefix = context.check, context.prefix
-    mark_step("baseline loading")
-    entries = _verification_baseline(check, findings)
-    mark_step("verification domain analysis")
-    reader_languages = ", ".join(name.capitalize() for name in sorted(readers)) or "source"
-    domain = Domain.of_subjects(
-        [finding.subject for finding in findings],
-        f"the measured {reader_languages} files and test checks",
-    )
     return finish_ratchet(
         check,
         prefix,
         start,
-        f"{len(findings)} subjects within baseline",
+        f"{len(findings)} subjects measured",
         record=RatchetRecord(
             findings=findings,
-            entries=entries,
-            domain=domain,
         ),
     )
 
@@ -392,18 +370,17 @@ def _run_verification(context: AdapterContext) -> CheckResult:
         findings = _verification_findings(context, files, start)
         if isinstance(findings, CheckResult):
             return findings
-        return _verification_ratchet(context, findings, readers, start)
+        return _verification_ratchet(context, findings, start)
     except GateError as error:
         return ratchet_error(check, start, context.prefix, error)
 
 
 ADAPTER = AdapterDescriptor(
     "verification",
-    ("requires", "baseline"),
+    ("requires",),
     _parse_spec,
     _run_verification,
     location_coverage="partial",
-    default_direction="max",
     requires_tests=True,
     runs_suite=False,
     judges_tests=True,
@@ -411,7 +388,6 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
     layer=policy.DETAIL_LAYER,
-    subject_path_rule=SubjectPathRule.EXCLUSIONS_FILE,
     declared_after="excluded_lines",
     declaration_order_reason=(
         "verification counts the exclusions of every CRAP check, so it must come after them"

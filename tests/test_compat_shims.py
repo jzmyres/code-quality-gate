@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows, report_text, report_value
+from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value
 
 from quality_gate import adapters, compat_shims, elisp_lang, python_lang, shell_lang, shell_syntax
 
@@ -219,39 +219,6 @@ reason = "A supported public name"
         self.assertIn("sample.py:3: unknown aliases missing: target not measured",
                       report_text(unreadable, "reason"))
 
-    def test_policy_exception_and_baseline(self) -> None:
-        self.write_config(CONFIG + '''baseline = "gate-baseline.toml"
-
-[classes.public]
-code = true
-description = "Public entry point"
-checks = ["smoke"]
-
-[[rule]]
-pattern = "public.py"
-class = "public"
-reason = "A supported public name"
-''')
-        source = "def old(): pass\nnew = old  # compat_shims: ignore\n"
-        self.add_file("public.py", source)
-        self.add_file("sample.py", source)
-        options = {"check": CHECK, "metric_version": "compat-shims/1"}
-        self.add_file("gate-baseline.toml", baseline_text([], **options))
-        finding, = report_rows(self.check_shims(1), "findings")
-        self.assertIn("sample.py", report_text(finding, "subject"))
-        self.add_file("gate-baseline.toml", baseline_text([
-            {"subject": finding["subject"], "bound": 1, "reason": "Existing public alias"},
-        ], **options))
-        self.add_file("sample.py", "\n" + source)
-        self.assertTrue(self.check_shims(0)["satisfied"])
-        self.add_file("sample.py", source + "new = old\n")
-        self.assertFalse(self.check_shims(1)["satisfied"])
-        path = "sample.py"
-        self.add_file(path, source + "unknown = missing\n")
-        check = self.check_shims(1)
-        self.assertFalse(check["satisfied"])
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn(f"{path}:3: unknown aliases missing: target not measured", report_text(check, "reason"))
 
 
 

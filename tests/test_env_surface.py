@@ -15,7 +15,6 @@ from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
-    baseline_text,
     only_finding,
     output,
     report_text,
@@ -27,7 +26,6 @@ from support_json import report_object, report_rows
 from quality_gate import adapters, env_surface, policy, runner, shell_lang, shell_syntax
 from quality_gate.adapters import load_config
 from quality_gate.languages import EnvironmentFinding
-from quality_gate.ratchet import FindingResult
 
 __all__ = ()
 
@@ -41,7 +39,7 @@ def fixture_source(language: str) -> str:
 
 
 class EnvSurfaceTests(FixtureCase):
-    def configure(self, allow: str = "[]", *, shell: bool = False, baseline: bool = False) -> None:
+    def configure(self, allow: str = "[]", *, shell: bool = False) -> None:
         self.write_config(BASE_CONFIG.replace(
             'checks = ["smoke"]', 'checks = ["smoke", "env_surface"]',
         ) + f'''
@@ -49,31 +47,13 @@ class EnvSurfaceTests(FixtureCase):
 adapter = "env_surface"
 enforcement = "enforced"
 allow = {allow}
-''' + ('baseline = "environment.toml"\n' if baseline else "") + ('''
+''' + ('''
 [[rule]]
 pattern = "*.sh"
 class = "python"
 reason = "selected shell fixture"
 ''' if shell else ""))
 
-    def baseline_context(self, source: str, *, baseline: bool = False) -> adapters.AdapterContext:
-        self.configure(baseline=baseline)
-        self.add_file("a.py", source)
-        findings, errors = env_surface.measure(self.repo, ["a.py"])
-        self.assertEqual(errors, [])
-        finding, = findings
-        subject = env_surface._env_occurrence(finding).subject("environment")
-        if baseline:
-            self.add_file("environment.toml", baseline_text(
-                [{"subject": subject, "bound": 1, "reason": "Existing environment access"}],
-                check="env_surface", metric_version="env-surface/1",
-            ))
-        config = load_config(self.repo)
-        return adapters.AdapterContext(
-            self.repo, config, config.checks["env_surface"], ["a.py"], {"a.py": "python"},
-            "check: env_surface", {}, self.base, language_drivers=adapters.language_drivers(),
-            inventory_files=["a.py"],
-        )
 
     def inventory(self, expected: int) -> dict[str, object]:
         self.git("add", "-A")
@@ -442,36 +422,18 @@ def local(argv):
             {"name": "XDG_CACHE_HOME", "path": "a.py", "line": 3, "access": "write"},
         ])
 
-    def test_env_surface_accepts_an_occurrence_at_the_baseline_bound(self) -> None:
-        context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n', baseline=True)
-        result = env_surface._run_env_surface(context)
-        self.assertTrue(result.satisfied)
-        finding, = result.findings
-        assert isinstance(finding, FindingResult)
-        self.assertTrue(finding.covered_by_baseline)
-        self.assertEqual((finding.value, finding.bound), (1, 1))
 
-    def test_env_surface_rejects_an_occurrence_beyond_the_baseline_bound(self) -> None:
-        access = 'os.getenv("LEGACY_OPTION")\n'
-        context = self.baseline_context("import os\n" + access, baseline=True)
-        self.add_file("a.py", "import os\n" + access * 2)
-        with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            result = env_surface._run_env_surface(context)
-        self.assertEqual(result.outcome, "fail")
-        self.assertFalse(result.satisfied)
-        self.assertEqual(len(result.findings), 1)
-        finding, = result.findings
-        assert isinstance(finding, FindingResult)
-        self.assertTrue(finding.blocking)
-        self.assertEqual((finding.value, finding.bound), (2, 1))
-        self.assertEqual(
-            (report_value(finding.measurement, "path"), report_value(finding.measurement, "name")),
-            ("a.py", "LEGACY_OPTION"),
-        )
-        self.assertIn("at a.py:2", stderr.getvalue())
+
 
     def test_env_surface_reports_a_read_error_with_a_baseline(self) -> None:
-        context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n')
+        self.configure()
+        self.add_file("a.py", 'import os\nos.getenv("LEGACY_OPTION")\n')
+        config = load_config(self.repo)
+        context = adapters.AdapterContext(
+            self.repo, config, config.checks["env_surface"], ["a.py"], {"a.py": "python"},
+            "check: env_surface", {}, self.base, language_drivers=adapters.language_drivers(),
+            inventory_files=["a.py"],
+        )
         (self.repo / "a.py").unlink()
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             result = env_surface._run_env_surface(context)

@@ -9,8 +9,8 @@ Standard profile: required; threshold 0; judges test files; skips `code = false`
     enforcement = "enforced"
 
 Add this check and list it in your Python classes at your next gate pin bump. The standard
-profile requires it for Python. It belongs to the `interface` layer, has threshold zero, and
-accepts no baseline. The Python driver runs pinned mypy with `--strict`, reads the mypy JSON output
+profile requires it for Python. It belongs to the `interface` layer and has threshold zero.
+The Python driver runs pinned mypy with `--strict`, reads the mypy JSON output
 in full, and reports each error's path, line, code and message. A launch or output error fails the
 check and names mypy and the input files. The driver reports calls to `typing.cast` with code
 `cast` and calls to `getattr` and `hasattr` with a string-literal attribute name with code
@@ -20,7 +20,7 @@ check and names mypy and the input files. The driver reports calls to `typing.ca
 
 * `types` belongs to the `interface` layer and measures Python with pinned mypy
   1.18.2 in strict mode. The gate loads only the four verified tool packages
-  into isolated Python. The threshold is zero and the adapter accepts no baseline.
+  into isolated Python. The threshold is zero.
   Its measurement uses the same diagnostic and unmeasured fields as lint, with the
   mypy error code in `rule`. Calls to `typing.cast` use rule `cast`. Calls to `getattr`
   or `hasattr` with a string-literal attribute name use rule `dynamic-attribute`.

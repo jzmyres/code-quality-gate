@@ -23,7 +23,7 @@ from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
-from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, config_error, describe, string
+from .policy import GateError, ParsedSpec, RawTable, check_keys, config_error, describe, string
 from .python_syntax import read_python
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
@@ -558,8 +558,7 @@ def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
     computed = raw.get("allow_computed_python", False)
     if not isinstance(computed, bool):
         raise config_error(path, f"{key}.allow_computed_python", "a boolean", describe(computed))
-    return ParsedSpec(_EnvSurfaceSpec(allowed, computed), "env-surface/1", ("static",), threshold=0,
-                      baseline=baseline_path(raw, root, path, key))
+    return ParsedSpec(_EnvSurfaceSpec(allowed, computed), "env-surface/1", ("static",), threshold=0)
 
 
 def _env_occurrence(row: EnvironmentFinding) -> static_findings.Occurrence:
@@ -603,7 +602,7 @@ def _measure_environment(
 
 ADAPTER = AdapterDescriptor(
     "env_surface",
-    ("allow", "allow_computed_python", "baseline"),
+    ("allow", "allow_computed_python"),
     _env_surface_spec,
     _run_env_surface,
     runs_suite=False,

@@ -4,9 +4,8 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
 from pathlib import Path
-from typing import Callable, ClassVar, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_checkable
 
 from . import ratchet
 from .files import (
@@ -28,9 +27,7 @@ from .policy import (
     ParsedSpec,
     PolicyParser,
     RawTable,
-    SubjectPathRule,
     SuiteSpec,
-    baseline_path,
     config_error,
     read_scalar,
     test_check_dependencies,
@@ -121,14 +118,11 @@ class AdapterDescriptor:
     display: Callable[[float], str] = ratchet.baseline_number
     subject_noun: str = ""
     failure_wording: str = "metric"
-    default_direction: str | None = None
-    extras: tuple[str, ...] = ()
     requires_adapter: str | None = None
     requires_suite_coverage: str | None = None
     suite_coverage_runners: Mapping[str, str] = field(default_factory=dict)
     requires_tests: bool = False
     budget: Callable[[AdapterSpec], int] | None = None
-    entry_direction: Callable[[str, str], str] | None = None
     parse_candidate_inputs: bool = False
     parser_validates_keys: bool = False
     no_tests_hint: str = ""
@@ -142,12 +136,10 @@ class AdapterDescriptor:
     change_check: bool = False
     sampled: bool = False
     run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None = None
-    subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
     full_measurement_reason: str | None = None
     read_only_graph: bool = False
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
-    relocatable_subject_family: str | None = None
     explicit_suite_only: bool = False
     depends_on_prior_suite_coverage: bool = True
     provides_suite_coverage: bool = False
@@ -181,12 +173,6 @@ class AdapterDescriptor:
     def budget_seconds(self, spec: AdapterSpec) -> int:
         """Return the configured execution limit or the standard budget."""
         return RATCHET_BUDGET_SECONDS if self.budget is None else self.budget(spec)
-
-    def direction_for_subject(self, subject: str, configured: str) -> str:
-        """Apply any subject-specific direction before comparing the measurement to its bounds."""
-        if self.entry_direction is not None:
-            return self.entry_direction(subject, configured)
-        return self.default_direction or configured
 
     def required_checks(
         self, requires: str | None, earlier: list[CheckDef]
@@ -245,7 +231,6 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
 
 
 def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
-    allowed_rules = tuple(SubjectPathRule)
     checks: tuple[tuple[Callable[[], bool], str], ...] = (
         (
             lambda: isinstance(vars(descriptor).get("profile_rule"), ProfileRule),
@@ -254,11 +239,6 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
         (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
         (lambda: descriptor.budget is None or callable(descriptor.budget), "budget must be callable"),
         (lambda: descriptor.measures in ("tree", "history"), "measures must be 'tree' or 'history'"),
-        (
-            lambda: descriptor.subject_path_rule in allowed_rules,
-            "unknown subject_path_rule {descriptor.subject_path_rule!r}, "
-            f"expected one of {', '.join(allowed_rules)}",
-        ),
         (
             lambda: not (descriptor.file_local and descriptor.needs_suite),
             "file_local cannot be combined with a test suite or its evidence",
@@ -303,45 +283,6 @@ def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | Non
     if isinstance(name, AdapterDescriptor):
         return name
     return ADAPTERS.get(name) if name is not None else None
-
-
-class _RatchetOptions(TypedDict):
-    threshold: float
-    enforcement: str
-    prefix: str
-    domain: ratchet.Domain
-    today: NotRequired[date | None]
-    direction: NotRequired[str]
-
-
-class _BaselineOptions(TypedDict):
-    check_id: str
-    metric_version: str
-    allowed_extras: NotRequired[tuple[str, ...]]
-    direction: NotRequired[str]
-
-
-def evaluate(findings: list[ratchet.Finding], entries: list[ratchet.BaselineEntry], *,
-             adapter: str | AdapterDescriptor, **options: Unpack[_RatchetOptions]) -> ratchet.RatchetResult:
-    """Apply the adapter's threshold and subject rules to measured findings."""
-    criteria = ratchet.RatchetCriteria(
-        threshold=options["threshold"], enforcement=options["enforcement"], prefix=options["prefix"],
-        direction=options.get("direction", "max"), adapter=adapter, descriptor=adapter_for(adapter),
-    )
-    return ratchet.evaluate(
-        findings, entries, domain=options["domain"], today=options.get("today"), criteria=criteria
-    )
-
-
-def load_baseline(path: Path, *, adapter: str | AdapterDescriptor | None = None,
-                  **options: Unpack[_BaselineOptions]) -> list[ratchet.BaselineEntry]:
-    """Read baseline entries using the adapter's subject rules."""
-    metric = ratchet.BaselineMetric(
-        check_id=options["check_id"], metric_version=options["metric_version"],
-        allowed_extras=options.get("allowed_extras", ()), direction=options.get("direction", "max"),
-        descriptor=adapter_for(adapter),
-    )
-    return ratchet.load_baseline(path, metric=metric)
 
 
 def adapter_names() -> tuple[str, ...]:
@@ -447,11 +388,8 @@ class ElispTestsSpec(SuiteSpec):
 def occurrence_spec(
     raw: RawTable, root: Path, path: Path, key: str, *, metric_version: str,
 ) -> ParsedSpec:
-    """Read the baseline for a static occurrence check with a zero threshold."""
-    return ParsedSpec(
-        None, metric_version, ("static",), threshold=0,
-        baseline=baseline_path(raw, root, path, key),
-    )
+    """Read the zero threshold for a static occurrence check."""
+    return ParsedSpec(None, metric_version, ("static",), threshold=0)
 
 
 def unavailable_measurement(kind: str, language: str | None) -> MeasurementUnavailableError:

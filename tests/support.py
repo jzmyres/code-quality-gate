@@ -18,7 +18,7 @@ import tempfile
 import textwrap
 import traceback
 import unittest
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
@@ -235,8 +235,6 @@ def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
 def with_clones(
     classes: str = '["python"]',
     min_tokens: int = 50,
-    *,
-    baseline: bool = False,
 ) -> str:
     text = BASE_CONFIG
     for name in json.loads(classes):
@@ -247,37 +245,9 @@ def with_clones(
         'enforcement = "enforced"\n'
         f"min_tokens = {min_tokens}\n"
         'reasons.min_tokens = "exercise the configured minimum clone size"\n'
-        + ('baseline = "quality-gate-clones.toml"\n' if baseline else "")
     )
 
 
-def baseline_text(
-    entries: Sequence[Mapping[str, object]],
-    *,
-    check: str = "clones",
-    metric_version: str = "jscpd-clone-occurrences/1",
-) -> str:
-    lines: list[str] = [
-        f'check = "{check}"',
-        f'metric_version = "{metric_version}"',
-        "",
-    ]
-    for entry in entries:
-        subject = entry.get("subject", entry.get("fingerprint", ""))
-        bound = entry.get("bound", entry.get("count", 1))
-        lines.append("[[entry]]")
-        lines.append(f"subject = {json.dumps(subject)}")
-        lines.append(f"bound = {bound}")
-        if "expires" in entry:
-            lines.append(f'expires = {entry["expires"]}')
-        if "files" in entry:
-            paths = entry["files"]
-            assert isinstance(paths, (list, tuple))
-            files = ", ".join(f'"{item}"' for item in paths)
-            lines.append(f"files = [{files}]")
-        lines.append(f'reason = "{entry.get("reason", "")}"')
-        lines.append("")
-    return "\n".join(lines)
 
 
 def sarif_report(clones: list[tuple[str, list[tuple[str, int, int]]]]) -> dict[str, object]:
@@ -1049,7 +1019,7 @@ def fixture_check(name: str = "fixture", adapter: str = "command", spec: Adapter
     from quality_gate.adapters import adapter_for
     from quality_gate.policy import CheckDef
 
-    return CheckDef(name, adapter, "enforced", "fixture/1", (), spec, threshold, None,
+    return CheckDef(name, adapter, "enforced", "fixture/1", (), spec, threshold, (),
                     descriptor=adapter_for(adapter))
 
 
@@ -1124,7 +1094,6 @@ def stub_check_result(
         duration_seconds=0.0,
         budget_seconds=budget_seconds,
         threshold=check.threshold,
-        baseline_path=check.baseline,
         measurement=measurement_payload(measurement),
         **fields,
     )

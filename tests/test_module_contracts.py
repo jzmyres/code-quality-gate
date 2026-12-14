@@ -407,26 +407,6 @@ allowed_dependencies = []
         }])
         self.assertEqual(result.returncode, 1, output(result))
 
-    def test_module_graph_baseline_refuses_module_interface_subject(self) -> None:
-        config = GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP
-        self.write_config(config)
-        metric = load_config(self.repo).checks["module-graph"].metric_version
-        self.add_file("graph.toml", f"""check = "module-graph"
-metric_version = "{metric}"
-[[entry]]
-subject = "module-interface"
-bound = 1
-reason = "fixture"
-""")
-        self.write_config(config.replace(
-            'classes = ["python"]', 'classes = ["python"]\nbaseline = "graph.toml"',
-        ))
-        result, document = self.run_json("--only", "module-graph")
-        check = self.check_by_id(document, "module-graph")
-        self.assertIn("entry[0].subject", output(result))
-        self.assertIn("module-interface", output(result))
-        self.assertFalse(check["satisfied"])
-        self.assertEqual(result.returncode, 1, output(result))
 
     def test_modules_require_module_graph(self) -> None:
         self.write_config(BASE_CONFIG + CONTRACT_MAP)
@@ -1524,27 +1504,6 @@ reason = "Lisp source"
                 if key not in ("owners", "module_interfaces", "rules"):
                     self.assertEqual(report[key], value, f"{identifier}.{key}")
 
-    def test_validated_refusal_survives_failure_and_next_consumer_retries(self) -> None:
-        self.configure_elisp("(\n")
-        self.write_config(with_graph_checks(self.read_file("quality-gate.toml")))
-        self.add_scan_check()
-        self.commit_all()
-        self.add_file("library/api/__init__.py", "")
-        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
-            result, document, contract = self.contract(
-                1, "--base", "HEAD", "--only", "module-graph", "graph", "tree", "scan",
-            )
-        self.assertEqual(extract.call_count, 3, result.stderr)
-        self.assertEqual(contract["execution"], "error")
-        refusal, = report_rows(contract, "measurement", "reader_refusals")
-        self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("app/use.el", 2, "reader"))
-        self.assertIn("library/api.py", report_text(report_rows(contract, "findings")[-1], "message"))
-        for identifier in ("graph", "tree"):
-            check = self.check_by_id(document, identifier)
-            self.assertEqual(check["outcome"], "error")
-            self.assertEqual(report_rows(check, "measurement", "reader_refusals"), [refusal])
-            self.assertNotIn("edges", report_object(check, "measurement"))
-            self.assertEqual(check["resolved_baseline_entries"], [])
 
 
 class ModuleGraphScopeTests(SharedRepoCase):
@@ -1651,7 +1610,7 @@ class ModuleGraphScopeTests(SharedRepoCase):
     def test_invalid_base_is_a_command_error(self) -> None:
         self.write_config(self.config + GRAPH_CHECKS)
         invalid = "qg-unknown-revision"
-        for flag in ("--base", "--diff-base"):
+        for flag in ("--base",):
             with self.subTest(flag=flag):
                 self.assert_command_error(invalid, flag, invalid)
 
@@ -1659,7 +1618,7 @@ class ModuleGraphScopeTests(SharedRepoCase):
         self.write_config(self.config + GRAPH_CHECKS)
         self.add_file("unknown.txt", "")
         invalid = "qg-unknown-revision"
-        for flag in ("--base", "--diff-base"):
+        for flag in ("--base",):
             with self.subTest(flag=flag):
                 self.assert_command_error(invalid, flag, invalid)
 

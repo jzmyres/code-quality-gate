@@ -86,7 +86,7 @@ class ChangeCostTests(FixtureCase):
             code, document = checks._run_check_engine(
                 self.repo,
                 config,
-                selection=checks._RunSelection(requested=[], only_ids=None, scope=scope, json_output=False),
+                selection=checks._RunSelection(only_ids=None, scope=scope, json_output=False),
                 results=[],
             )
         extract.assert_not_called()

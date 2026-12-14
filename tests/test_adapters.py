@@ -14,7 +14,7 @@ import sys
 import tempfile
 import tokenize
 import unittest
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -24,34 +24,21 @@ from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
-    baseline_text,
     fixture_check,
     fixture_config,
     fixture_context,
     report_rows,
     report_value,
     stub_check_result,
-    with_clones,
 )
-from support_adapters import (
-    FLOOR_CONFIG,
-    FLOOR_STUB,
-    STUB_PROFILE_RULE,
-    StubSpec,
-    floor_entry_direction,
-    parse_stub,
-    run_stub,
-)
+from support_adapters import STUB_PROFILE_RULE, StubSpec, parse_stub, run_stub
 from support_python_tests import tests_config
 
 from quality_gate import (
     adapters,
     checks,
-    clones,
     command,
     compat_shims,
-    elisp_crap,
-    elisp_lang,
     elisp_tests,
     files,
     gate_result,
@@ -63,17 +50,14 @@ from quality_gate import (
     python_tests,
     ratchet,
     secrets,
-    source_chars,
-    speculative_generality,
     static_findings,
     swallowed_errors,
     trust,
-    worklist,
 )
 from quality_gate.adapter_core import occurrence_spec
 from quality_gate.coverage_tool import CoverageMode
-from quality_gate.adapters import _evaluate, _load_baseline, load_config
-from quality_gate.runner import Diagnostics, RunResult
+from quality_gate.adapters import load_config
+from quality_gate.runner import RunResult
 
 __all__ = ()
 
@@ -91,7 +75,6 @@ STUB = adapters.AdapterDescriptor(
     measures="tree",
     display=lambda value: f"{value:.2f}",
     budget=lambda spec: 3,
-    entry_direction=floor_entry_direction,
     layer="detail",
     profile_rule=STUB_PROFILE_RULE,
 )
@@ -388,34 +371,6 @@ reasons.min_cross_module_changes = "configure the retired check on main"
         ):
             load_config(self.repo)
 
-    def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
-        name = "swallowed_errors"
-        config_text = STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
-        self.write_config(config_text.replace(STUB_COUNT, ""))
-        path = "a.py"
-        self.add_file(path, "try:\n    work()\nexcept:\n    pass\n")
-        config = load_config(self.repo)
-        classes = {path: "python"}
-        context = adapters.AdapterContext(
-            self.repo, config, config.checks["stub"], [path], classes, name, {}, self.repo,
-            language_drivers=adapters.language_drivers(),
-            inventory_files=[path],
-        )
-        result = swallowed_errors._run_swallowed_errors(context)
-        self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
-
-        self.write_config(config_text.replace(STUB_COUNT, 'baseline = "baseline.toml"\n'))
-        self.add_file("baseline.toml", baseline_text(
-            [], check="stub", metric_version="swallowed-errors/1",
-        ))
-        config = load_config(self.repo)
-        context = dataclasses.replace(context, config=config, check=config.checks["stub"])
-        (self.repo / "baseline.toml").unlink()
-        with contextlib.redirect_stderr(io.StringIO()):
-            result = swallowed_errors._run_swallowed_errors(context)
-        self.assertFalse(result.satisfied)
-        self.assertIn("baseline.toml", result.reason or "")
 
     def crap_policy(self) -> policy.Config:
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
@@ -622,123 +577,12 @@ requires = "python-suite"
         self.assertIsNotNone(measured.ratchet, measured.reason)
         self.assert_no_cover_findings(measured, {})
 
-    def assert_declarations(self, actual: Mapping[str, str], expected: Mapping[str, str]) -> None:
-        self.assertEqual(set(actual), set(expected))
-        self.assertEqual(list(actual), list(expected), "baseline declaration order")
-        for identifier, value in expected.items():
-            self.assertEqual(actual[identifier], value, identifier)
 
-    def write_debt_policy(self, source: str, names: Mapping[str, str]) -> bytes:
-        text = FLOOR_CONFIG.split("[checks.floor]")[0]
-        declaration = FLOOR_CONFIG[FLOOR_CONFIG.index("[checks.floor]"):]
-        for identifier, spelling in names.items():
-            text += "\n" + declaration.replace("[checks.floor]", f"[checks.{identifier}]").replace(
-                '"floor.toml"', json.dumps(spelling),
-            )
-            self.add_file(spelling, baseline_text([], check=identifier, metric_version="stub/1"))
-        raw = (f"# {source}\n" + text).encode("utf-8")
-        self.config_path.write_bytes(raw)
-        return raw
 
-    def debt_report(self, revision: str | None) -> tuple[int, str, str]:
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = worklist.command_debt(self.repo, revision, json_output=True)
-        return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_missing_policy_preserves_each_callers_diagnostic(self) -> None:
-        self.config_path.unlink()
-        with self.assertRaises(FileNotFoundError) as read_error:
-            self.config_path.read_bytes()
-        with self.assertRaises(policy.ConfigError) as load_error:
-            load_config(self.repo)
-        self.assertEqual(
-            str(load_error.exception), f"{self.config_path}: expected a configuration file, got missing",
-        )
-        code, stdout, stderr = self.debt_report(None)
-        self.assertEqual((code, stdout), (2, ""), stderr)
-        self.assertEqual(
-            stderr,
-            f"debt: {self.config_path}: expected a readable configuration file, got {read_error.exception}\n",
-        )
 
-    def test_unreadable_policy_preserves_the_shared_diagnostic(self) -> None:
-        self.config_path.unlink()
-        self.config_path.mkdir()
-        with self.assertRaises(IsADirectoryError) as read_error:
-            self.config_path.read_bytes()
-        expected = f"{self.config_path}: expected a readable configuration file, got {read_error.exception}"
-        with self.assertRaises(policy.ConfigError) as load_error:
-            load_config(self.repo)
-        self.assertEqual(str(load_error.exception), expected)
-        code, stdout, stderr = self.debt_report(None)
-        self.assertEqual((code, stdout), (2, ""), stderr)
-        self.assertEqual(stderr, f"debt: {expected}\n")
 
-    def assert_debt_delegation(
-        self, revision: str | None, raw: bytes, label: str, names: Mapping[str, str],
-        reader_calls: Sequence[tuple[object, ...]],
-    ) -> None:
-        with (
-            mock.patch.object(policy, "read_policy", wraps=policy.read_policy) as reader,
-            mock.patch.object(policy, "decode_policy", wraps=policy.decode_policy) as decode,
-            mock.patch.object(policy, "raw_baselines", wraps=policy.raw_baselines) as discover,
-        ):
-            code, stdout, stderr = self.debt_report(revision)
-        self.assertEqual(code, 0, stderr)
-        self.assertEqual(reader.call_args_list, reader_calls)
-        self.assertEqual(reader.call_count, len(reader_calls))
-        decode.assert_called_once_with(raw, label)
-        discover.assert_called_once()
-        rows = json.loads(stdout)["checks"]
-        self.assertEqual([row["id"] for row in rows], list(names))
-        self.assert_declarations({row["id"]: row["baseline"] for row in rows}, names)
 
-    def test_policy_sources_share_decoding_and_preserve_baseline_declarations(self) -> None:
-        revision_names = {"floor": "./rev//z.toml", "rev-only": "rev/./a.toml"}
-        revision_raw = self.write_debt_policy("requested revision", revision_names)
-        self.commit_all()
-        sha = self.git("rev-parse", "HEAD").stdout.strip()
-        trusted_names = {"floor": "./trusted//z.toml", "trusted-only": "trusted/./a.toml"}
-        trusted_raw = self.write_debt_policy("trusted source", trusted_names)
-        self.add_file("tools.lock.toml", "")
-        self.commit_all()
-        trusted_root = self.trusted_directory("HEAD")
-        working_names = {"floor": "./current//z.toml", "current-only": "current/./a.toml"}
-        working_raw = self.write_debt_policy("working tree", working_names)
-        with (
-            mock.patch.dict(adapters.ADAPTERS, {FLOOR_STUB.name: FLOOR_STUB}),
-            mock.patch.object(policy, "read_policy", wraps=policy.read_policy) as reader,
-            mock.patch.object(policy, "decode_policy", wraps=policy.decode_policy) as decode,
-        ):
-            config = load_config(self.repo)
-            reader.assert_called_once_with(self.config_path)
-            decode.assert_called_once_with(working_raw, str(self.config_path))
-            self.assertEqual(list(config.checks), list(working_names))
-            decode.reset_mock()
-            with mock.patch.object(policy, "raw_baselines", wraps=policy.raw_baselines) as discover:
-                prepared = trust.prepare_trust(self.repo, str(trusted_root), [])
-                self.addCleanup(prepared.close)
-            decode.assert_called_once_with(trusted_raw, f"{self.config_path} at {trusted_root}")
-            discover.assert_called_once()
-            self.assert_declarations(policy.raw_baselines(discover.call_args.args[0]), trusted_names)
-            staged = prepared.rev_config.path.parent
-            self.assertEqual(prepared.rev_config.path.read_bytes(), trusted_raw)
-            self.assertEqual(
-                {path.relative_to(staged).as_posix() for path in staged.rglob("*.toml")},
-                {"quality-gate.toml", *(Path(name).as_posix() for name in trusted_names.values())},
-            )
-            for identifier, spelling in trusted_names.items():
-                self.assertEqual(
-                    prepared.rev_config.checks[identifier].baseline, staged / spelling, identifier,
-                )
-                self.assertEqual(
-                    (staged / spelling).read_bytes(), (trusted_root / spelling).read_bytes(), identifier,
-                )
-            self.assert_debt_delegation(None, working_raw, str(self.config_path), working_names,
-                                        [mock.call(self.config_path)])
-            self.assert_debt_delegation(sha, revision_raw, f"{sha} ({sha}):quality-gate.toml",
-                                        revision_names, [])
 
     def test_effective_policy_keeps_the_digest_of_the_bytes_decoded(self) -> None:
         trusted_raw = (BASE_CONFIG + "\n# trusted source\n").encode("utf-8")
@@ -766,45 +610,7 @@ requires = "python-suite"
                 self.addCleanup(prepared.close)
                 self.assertEqual(prepared.config.policy_sha256, hashlib.sha256(effective).hexdigest())
 
-    def test_raw_baselines_leave_malformed_declarations_to_validation(self) -> None:
-        names = {"floor": "./baselines//floor.toml"}
-        raw = self.write_debt_policy("raw declarations", names)
-        raw = raw.replace(b"[checks.floor]", b"[checks]\nscalar = false\n\n[checks.floor]")
-        raw += (
-            b'\n[checks.invalid]\nadapter = "floor-stub"\n'
-            b'enforcement = "enforced"\ncount = 4\n'
-            b'reasons.count = "report four tests from the invalid baseline fixture"\nbaseline = 42\n'
-        )
-        self.config_path.write_bytes(raw)
-        document = policy.decode_policy(raw, str(self.config_path))
-        self.assert_declarations(policy.raw_baselines(document), names)
-        with self.assertRaisesRegex(policy.ConfigError, r"checks\.scalar"):
-            load_config(self.repo)
-        self.config_path.write_bytes(raw.replace(b"scalar = false\n", b""))
-        with mock.patch.dict(adapters.ADAPTERS, {FLOOR_STUB.name: FLOOR_STUB}):
-            with self.assertRaisesRegex(policy.ConfigError, r"checks\.invalid\.baseline"):
-                load_config(self.repo)
 
-    def test_invalid_policy_bytes_report_the_selected_source(self) -> None:
-        for raw in (b"\xff", b"[invalid"):
-            with self.subTest(raw=raw):
-                self.config_path.write_bytes(raw)
-                self.commit_all()
-                sha = self.git("rev-parse", "HEAD").stdout.strip()
-                trusted_root = self.trusted_directory(sha, name=f"trusted-{sha}")
-                with self.assertRaises(policy.ConfigError) as invalid:
-                    load_config(self.repo)
-                self.assertIn(f"{self.config_path}: expected valid TOML", str(invalid.exception))
-                with self.assertRaises(policy.UsageError) as usage:
-                    trust.prepare_trust(self.repo, str(trusted_root), [])
-                self.assertIn(
-                    f"{self.config_path} at {trusted_root}: expected valid TOML", str(usage.exception),
-                )
-                labels = {None: str(self.config_path), sha: f"{sha} ({sha}):quality-gate.toml"}
-                for revision, label in labels.items():
-                    code, stdout, stderr = self.debt_report(revision)
-                    self.assertEqual((code, stdout), (2, ""), stderr)
-                    self.assertIn(f"{label}: expected valid TOML", stderr)
 
     def test_lint_uses_the_registered_driver(self) -> None:
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')
@@ -845,28 +651,6 @@ class AdapterRegistrationTests(unittest.TestCase):
             with self.subTest(adapter=name):
                 self.assertEqual(descriptor.measures, "tree")
 
-    def test_descriptors_declare_their_result_facts(self) -> None:
-        from support_crap import crap_descriptor
-
-        self.assertEqual(
-            {
-                name for name, descriptor in adapters.ADAPTERS.items()
-                if descriptor.reports_function_measurements
-            },
-            {"crap"},
-        )
-        self.assertEqual(
-            {name for name in ("bash", "lisp", "python") if crap_descriptor(name).coverage_scored_functions},
-            {"lisp", "python"},
-        )
-        self.assertEqual(
-            {
-                name: descriptor.relocatable_subject_family
-                for name, descriptor in adapters.ADAPTERS.items()
-                if descriptor.relocatable_subject_family is not None
-            },
-            {"untyped_interior": "untyped-interior", "variant_dispatch": "variant"},
-        )
 
     def test_descriptors_declare_their_full_measurement_reason(self) -> None:
         expected_phrases = {
@@ -898,32 +682,7 @@ class AdapterRegistrationTests(unittest.TestCase):
             {"module_graph"},
         )
 
-    def test_lint_registration(self) -> None:
-        descriptor = adapters.ADAPTERS["lint"]
-        assert descriptor.parse is not None
-        parsed = descriptor.parse({}, GATE, GATE / "quality-gate.toml", "checks.lint")
-        self.assertEqual(descriptor.layer, "detail")
-        self.assertEqual(parsed.threshold, 0)
-        self.assertIn("baseline", descriptor.keys)
-        self.assertFalse(descriptor.runs_suite)
-        self.assertEqual(descriptor.location_coverage, "complete")
-        self.assertTrue({"elisp_compile", "elisp_checkdoc"}.isdisjoint(adapters.ADAPTERS))
 
-    def test_source_finding_registration(self) -> None:
-        for name, parser, layer, supports_baseline in (
-            ("compat_shims", compat_shims._compat_shims_spec, "interface", True),
-            ("speculative_generality", speculative_generality._speculative_generality_spec, "shape", False),
-            ("swallowed_errors", swallowed_errors._swallowed_errors_spec, "detail", True),
-        ):
-            with self.subTest(adapter=name):
-                descriptor = adapters.ADAPTERS[name]
-                self.assertIs(descriptor.parse, parser)
-                parsed = parser({}, GATE, GATE / "quality-gate.toml", f"checks.{name}")
-                self.assertEqual(descriptor.layer, layer)
-                self.assertEqual((parsed.threshold, parsed.evidence), (0, ("static",)))
-                if supports_baseline:
-                    self.assertIn("baseline", descriptor.allowed_keys())
-                self.assertEqual(descriptor.direction_for_subject("sample.py", "min"), "max")
 
     def test_shim_occurrence_uses_names_and_preserves_location(self) -> None:
         row = compat_shims.Finding("source.py", 3, "new", "old")
@@ -948,41 +707,7 @@ class AdapterRegistrationTests(unittest.TestCase):
         fields = {field.name for field in dataclasses.fields(adapters.AdapterDescriptor)}
         self.assertFalse({"minimum_emacs_version", "emacs_version", "minimum_python_version"} & fields)
 
-    def test_fixed_or_configured_defaults_register_without_subject_rule(self) -> None:
-        from quality_gate import adapter_core
 
-        for default in (None, "max", "min"):
-            with self.subTest(default=default), mock.patch.dict(adapters.ADAPTERS):
-                descriptor = dataclasses.replace(
-                    FLOOR_STUB,
-                    default_direction=default, entry_direction=None,
-                )
-                self.assertIs(adapter_core.register_adapter(descriptor), descriptor)
-                self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
-                self.assertEqual(descriptor.default_direction, default)
-                for configured in ("max", "min"):
-                    self.assertEqual(
-                        descriptor.direction_for_subject("any-subject", configured),
-                        default or configured,
-                    )
-
-    def test_shipped_adapters_register_unchanged(self) -> None:
-        descriptors = tuple(adapters.ADAPTERS.values())
-        with mock.patch.dict(adapters.ADAPTERS, clear=True):
-            for descriptor in descriptors:
-                with self.subTest(adapter=descriptor.name):
-                    self.assertIs(adapters._register_adapter(descriptor), descriptor)
-                    self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
-            self.assertEqual(adapters._adapter_names(), tuple(item.name for item in descriptors))
-        self.assertEqual(adapters.ADAPTERS["command"].no_tests_hint, " (no tests_pattern)")
-        self.assertTrue(adapters.ADAPTERS["tests"].parse_candidate_inputs)
-        self.assertEqual(adapters.ADAPTERS["crap"].requires_adapter, "tests")
-        self.assertEqual(adapters.ADAPTERS["clones"].failure_wording, "occurrences")
-        self.assertEqual(adapters.ADAPTERS["clones"].subject_noun, "clone")
-        self.assertIs(adapters.ADAPTERS["clones"].run, clones._run_clones)
-        self.assertIs(adapters.ADAPTERS["source_chars"].run, source_chars._run_source_chars)
-        self.assertIsNone(adapters.ADAPTERS["verification"].entry_direction)
-        self.assertIs(adapters.language_drivers()["lisp"].api_shape, elisp_lang.measure_api_shape)
 
     def assert_rejected(self, descriptor: adapters.AdapterDescriptor, field: str) -> None:
         before = tuple(adapters.ADAPTERS.items())
@@ -1047,12 +772,6 @@ class AdapterRegistrationTests(unittest.TestCase):
             self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
             provider.assert_not_called()
 
-    def test_registration_refuses_an_unknown_subject_path_rule(self) -> None:
-        descriptor = dataclasses.replace(STUB, name="subject-path-fixture")
-        rule = "unknown-subject-path-rule"
-        object.__setattr__(descriptor, "subject_path_rule", rule)
-        with mock.patch.dict(adapters.ADAPTERS):
-            self.assert_rejected(descriptor, rule)
 
 
 class CheckDependencyTests(unittest.TestCase):
@@ -1234,58 +953,9 @@ class StubAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "inventory_files"):
             inspect.signature(adapters.AdapterContext).bind(*args)
 
-    def test_elisp_crap_uses_the_longest_inventory_path_for_baseline_subjects(self) -> None:
-        selected_path = "lisp/calc.el"
-        unselected_path = "lisp/calc.el:variant.el"
-        context = adapters.AdapterContext(
-            self.root,
-            fixture_config(self.root),
-            fixture_check(),
-            [selected_path],
-            {},
-            "elisp-crap",
-            {},
-            self.root,
-            language_drivers=adapters.language_drivers(),
-            inventory_files=[selected_path, unselected_path],
-        )
-        selected = f"{selected_path}:compute"
-        unselected = f"{unselected_path}:compute"
-        entries = [ratchet.BaselineEntry(subject, 1, "reviewed") for subject in (selected, unselected)]
-        domain = elisp_crap._domain(context, [selected_path], entries)
-        self.assertEqual(domain.subjects, (selected,))
 
-    def test_clone_baseline_sees_inventory_outside_the_planned_inputs(self) -> None:
-        (self.root / "README.md").write_text("Fixture documentation.\n", encoding="utf-8")
-        (self.root / "quality-gate-clones.toml").write_text(
-            baseline_text([{
-                "subject": "fp-present", "files": ["a.py", "README.md"], "reason": "reviewed",
-            }]),
-            encoding="utf-8",
-        )
-        config = self.config(with_clones(baseline=True))
-        check = config.checks["clones"]
-        classes = {"a.py": "python", "README.md": "doc"}
-        measurement = clones._CloneMeasurement([], Diagnostics(), "completed")
-        with (
-            mock.patch.object(clones, "_measure_clones", return_value=measurement) as measure,
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            result = checks._run_check(
-                check,
-                workspace=checks._CheckWorkspace(
-                    root=self.root, config=config, files=sorted(classes), classes=classes
-                ),
-                destination=checks._CheckDestination(prefix="check: clones", evidence_dir=self.root),
-            )
-        measure.assert_called_once()
-        self.assertEqual(measure.call_args.args[1], {"a.py": "python"})
-        self.assertEqual(result.resolved_baseline_entries, [])
-        self.assertEqual(result.unmeasured_baseline_entries, ["fp-present"])
 
     def test_only_exact_files_argument_expands_the_inventory(self) -> None:
-        import json
 
         for argument, suite in (
             ("{files}", False),
@@ -1392,28 +1062,7 @@ class StubAdapterTests(unittest.TestCase):
             [row["subject"] for row in report_rows(verification.to_json(), "findings")],
         )
 
-    def test_built_in_adapter_without_a_baseline_accepts_no_entries(self) -> None:
-        text = with_clones().replace(
-            'baseline = "quality-gate-clones.toml"\n', ""
-        )
-        config = self.config(text)
-        check = config.checks["clones"]
-        self.assertIsNone(check.baseline)
-        self.assertEqual(gate_result.load_check_baseline(check), [])
 
-    def test_built_in_adapter_with_an_existing_baseline_loads_it(self) -> None:
-        (self.root / "quality-gate-clones.toml").write_text(
-            baseline_text(
-                [{"subject": "fp1", "bound": 1, "reason": "reviewed"}]
-            ),
-            encoding="utf-8",
-        )
-        config = self.config(with_clones(baseline=True))
-        entries = gate_result.load_check_baseline(config.checks["clones"])
-        self.assertEqual(
-            [(entry.subject, entry.bound, entry.reason) for entry in entries],
-            [("fp1", 1, "reviewed")],
-        )
 
     def test_any_adapter_can_report_its_tool_identity(self) -> None:
         config = self.config(STUB_CONFIG)
@@ -1428,118 +1077,11 @@ class StubAdapterTests(unittest.TestCase):
         self.assertEqual(document["tool"], result.tool)
         self.assertNotIn("emacs_version", document)
 
-    def test_subject_labels_come_from_the_descriptor(self) -> None:
-        for noun, existing, new in (
-            ("", "existing", "added"),
-            ("widget", "widget existing", "new widget added"),
-        ):
-            descriptor = dataclasses.replace(STUB, name=f"subject-{noun or 'empty'}", subject_noun=noun)
-            adapters._register_adapter(descriptor)
-            self.addCleanup(adapters._remove_adapter, descriptor.name)
-            for adapter in (descriptor, descriptor.name):
-                with self.subTest(noun=noun, adapter=adapter):
-                    errors = io.StringIO()
-                    with contextlib.redirect_stderr(errors):
-                        result = _evaluate(
-                            [
-                                ratchet.Finding("existing", 2, "file:1"),
-                                ratchet.Finding("added", 2, "file:2"),
-                            ],
-                            [ratchet.BaselineEntry("existing", 1, "accepted")],
-                            threshold=0, enforcement="enforced", prefix="check: stub",
-                            adapter=adapter, domain=ratchet.Domain.all(),
-                        )
-                    self.assertFalse(result.satisfied)
-                    self.assertEqual(
-                        errors.getvalue(),
-                        f"check: stub: {existing}: value 2.00 exceeds threshold 0.00"
-                        " and baseline bound 1.00 at file:1\n"
-                        f"check: stub: {new}: value 2.00 exceeds threshold 0.00"
-                        " at file:2\n",
-                    )
 
-    def test_verification_judges_every_subject_as_a_ceiling(self) -> None:
-        finding = ratchet.Finding("tests:tests:executed", 5, "test summary", kind="metric")
-        result = _evaluate(
-            [finding],
-            [ratchet.BaselineEntry("tests:tests:executed", 4, "floor")],
-            threshold=0,
-            enforcement="enforced",
-            prefix="check: verification",
-            adapter="verification",
-            domain=ratchet.Domain.all(),
-        )
-        self.assertEqual(result.entries[0].direction, "max")
-        self.assertEqual(result.findings[0].direction, "max")
-        self.assertTrue(result.findings[0].blocking)
 
-    def test_descriptor_subject_rule_covers_floor_kind(self) -> None:
-        entry = ratchet.BaselineEntry("floor-subject", 4, "floor")
-        result = _evaluate(
-            [ratchet.Finding("floor-subject", 5, "file:1", kind="floor")],
-            [entry],
-            threshold=0,
-            enforcement="enforced",
-            prefix="check: stub",
-            adapter=STUB,
-            domain=ratchet.Domain.all(),
-        )
-        self.assertEqual(result.findings[0].direction, "min")
-        self.assertFalse(result.findings[0].blocking)
 
-    def test_fixed_descriptor_default_drives_loading_and_evaluation(self) -> None:
-        descriptor = dataclasses.replace(
-            FLOOR_STUB, default_direction="min", entry_direction=None,
-        )
-        adapters._register_adapter(descriptor)
-        self.addCleanup(adapters._remove_adapter, descriptor.name)
-        path = self.root / "floor.toml"
-        path.write_text(
-            baseline_text(
-                [{"subject": "anything", "bound": 4, "reason": "floor"}],
-                check="floor", metric_version="stub/1",
-            ),
-            encoding="utf-8",
-        )
-        entries = _load_baseline(
-            path, check_id="floor", metric_version="stub/1",
-            adapter=descriptor, direction="max",
-        )
-        self.assertEqual(entries[0].direction, "min")
-        result = _evaluate(
-            [ratchet.Finding("anything", 3, "file:1")], entries,
-            threshold=0, enforcement="enforced", prefix="check: floor",
-            adapter=descriptor, domain=ratchet.Domain.all(), direction="max",
-        )
-        self.assertEqual(result.entries[0].direction, "min")
-        self.assertEqual(result.findings[0].direction, "min")
-        self.assertFalse(result.satisfied)
 
-    def test_finding_without_entry_uses_the_subject_rule(self) -> None:
-        result = _evaluate(
-            [ratchet.Finding("floor-subject", 5, "file:1", kind="metric")], [],
-            threshold=0, enforcement="enforced", prefix="check: stub",
-            adapter=STUB, domain=ratchet.Domain.all(), direction="max",
-        )
-        self.assertEqual(result.findings[0].direction, "min")
-        self.assertEqual(result.unmeasured, ["floor-subject"])
-        self.assertFalse(result.satisfied)
 
-    def test_prune_keeps_a_minimum_metric_at_its_measured_value(self) -> None:
-        result = _evaluate(
-            [ratchet.Finding("floor-subject", 5, "file:1", kind="floor")],
-            [ratchet.BaselineEntry("floor-subject", 4, "floor")],
-            threshold=0,
-            enforcement="enforced",
-            prefix="check: stub",
-            adapter=STUB,
-            domain=ratchet.Domain.all(),
-        )
-        self.assertEqual(result.findings[0].direction, "min")
-        self.assertTrue(result.findings[0].covered_by_baseline)
-        self.assertEqual(
-            [entry.bound for entry in ratchet.pruned_entries(result)], [5]
-        )
 
 
 if __name__ == "__main__":

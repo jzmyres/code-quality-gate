@@ -21,14 +21,14 @@ as `sample--update`. A leading dash or underscore, a double dash, and a
 prefix are markers of private intent. For example, `sample-internal-update`
 must use the `sample--` prefix.
 
-The interface-layer check fails on any finding, and has no baseline. Findings
+The interface-layer check fails on any finding. Findings
 give the path, line, name, and rule. See the [policy schema](#names-policy).
 
 ## Names policy
 
 `names` is a static check in the `interface` layer. It uses metric version
 `names/1`, a fixed maximum threshold of zero, and the common check keys.
-The adapter accepts no baseline. All configured `names` checks share one
+All configured `names` checks share one
 top-level policy table. Both keys are required when the adapter is configured.
 
 ```toml

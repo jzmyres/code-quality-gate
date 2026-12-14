@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
@@ -41,7 +40,6 @@ from .gate_result import (
     RatchetEvidence,
     configuration_error,
     evaluate_ratchet,
-    load_check_baseline,
     ratchet_result,
 )
 from .graph_evidence import Edge, ImportBinding
@@ -60,8 +58,8 @@ from .languages import (
 )
 from .languages import shape_suites as _shape_suites
 from .module_graph import edge_driver, read_graph
-from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, baseline_path, optional_string
-from .ratchet import Domain, Finding, FindingResult, Location
+from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, optional_string
+from .ratchet import Finding, Location
 from .runner import mark_step
 from .shape import (
     CALLER_FIELD,
@@ -76,7 +74,6 @@ from .shape import (
 )
 
 METRIC_VERSION = "variant-dispatch/3"
-_FAMILY = "variant"
 _VSD_HEADER = (
     'VSD variant-dispatch: {literals} are listed in {count} places: {places}\n'
     "Declare this vocabulary once, in one table, and read every per-variant "
@@ -108,7 +105,7 @@ _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBindi
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    """Validate the comparison scope and optional vocabulary baseline for the adapter."""
+    """Validate the comparison scope for the adapter."""
     scope = optional_string(raw, "scope", TREE_SCOPE, path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
@@ -118,11 +115,8 @@ def _parse_spec(
     spec = _VariantSpec(
         scope, optional_string(raw, "base", "HEAD", path, full_key)
     )
-    baseline = baseline_path(raw, root, path, full_key)
-    if baseline is not None and scope != TREE_SCOPE:
-        raise ConfigError(f"{path}: {full_key}.baseline: expected scope = 'tree'")
     return ParsedSpec(
-        spec, METRIC_VERSION, ("static",), threshold=0, baseline=baseline,
+        spec, METRIC_VERSION, ("static",), threshold=0,
         diff_reference=spec.base if scope == CHANGED_SCOPE else None,
     )
 
@@ -436,21 +430,6 @@ def _measure(
     return candidates, len(shapes.owners), base
 
 
-def _variant_occurrence(candidate: _Candidate) -> static_findings.Occurrence:
-    detail = candidate.finding.measurement or {}
-    locations = candidate.finding.locations or ()
-    identity: static_findings.FindingIdentity = detail
-    if OWNERS_FIELD in detail:
-        identity = sorted(
-            (owner.path, owner.name, owner.kind, tuple(sorted(owner.literals)))
-            for owner in candidate.owners
-        )
-    elif candidate.finding.kind == _VOCABULARY_LITERAL:
-        owner, = candidate.owners
-        identity = (_VOCABULARY_LITERAL, str(detail["literal"]), owner.path, owner.name)
-    return static_findings.Occurrence(locations[0].path, identity, locations, detail)
-
-
 def _individual_findings(candidates: list[_Candidate]) -> list[Finding]:
     findings = []
     literals: dict[str, Finding] = {}
@@ -467,25 +446,10 @@ def _individual_findings(candidates: list[_Candidate]) -> list[Finding]:
     return findings
 
 
-def _finding_domain(candidates: list[_Candidate], *, tree_baseline: bool) -> tuple[list[Finding], Domain]:
-    if tree_baseline:
-        occurrences = map(_variant_occurrence, candidates)
-        return static_findings.aggregate(_FAMILY, occurrences), Domain.all()
+def _finding_domain(candidates: list[_Candidate]) -> list[Finding]:
     findings = _individual_findings(candidates)
-    subjects = [finding.subject for finding in findings]
     findings.sort(key=lambda finding: finding.subject)
-    return findings, Domain.of_subjects(subjects, "the measured owners and vocabularies")
-
-
-def _print_literal_violations(
-    prefix: str, candidates: list[_Candidate], findings: list[FindingResult],
-) -> None:
-    violations = {row.subject for row in findings if not row.covered_by_baseline}
-    for candidate in candidates:
-        finding = candidate.finding
-        if finding.kind == _VOCABULARY_LITERAL:
-            if _variant_occurrence(candidate).subject(_FAMILY) in violations:
-                print(f"{prefix}: {finding.subject}", file=sys.stderr)
+    return findings
 
 
 def _finish(
@@ -493,10 +457,8 @@ def _finish(
     measured: tuple[list[_Candidate], int, DiffBase | None],
 ) -> CheckResult:
     candidates, count, base = measured
-    findings, domain = _finding_domain(candidates, tree_baseline=check.baseline is not None)
-    ratchet, failure = evaluate_ratchet(
-        findings, load_check_baseline(check), check, context.prefix, domain
-    )
+    findings = _finding_domain(candidates)
+    ratchet, failure = evaluate_ratchet(findings, check, context.prefix)
     measurement: dict[str, int | dict[str, str]] = {OWNERS_FIELD: count}
     if base is not None:
         measurement["base"] = base.measurement()
@@ -511,8 +473,6 @@ def _finish(
             f"{context.prefix}: {count} owners measured",
             flush=True,
         )
-    if check.baseline is not None:
-        _print_literal_violations(context.prefix, candidates, ratchet.findings)
     return ratchet_result(
         check,
         start,
@@ -559,7 +519,7 @@ def _variant_edges(
 
 ADAPTER = AdapterDescriptor(
     "variant_dispatch",
-    ("scope", "base", "baseline"),
+    ("scope", "base"),
     _parse_spec,
     _run_variant_dispatch,
     location_coverage="complete",
@@ -569,5 +529,4 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27, detector=True),
     layer=policy.INTERFACE_LAYER,
-    relocatable_subject_family=_FAMILY,
 )

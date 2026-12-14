@@ -78,8 +78,6 @@ from .runner import COMPLETED, RunLimits, run, temporary_directory
 from .shell_syntax import GRAPH_SHELL_PARSER
 
 _adapter_names = adapter_core.adapter_names
-_evaluate = adapter_core.evaluate
-_load_baseline = adapter_core.load_baseline
 _register_adapter = adapter_core.register_adapter
 _remove_adapter = adapter_core.remove_adapter
 bounded_graph_report = module_graph.bounded_report
@@ -308,7 +306,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
                 shell_crap.run_shell_crap,
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
             ),
-            subject_path_rule=policy.SubjectPathRule.EXISTING_FILE_PREFIX,
         ),
         None,
         shell_lang.measure_swallowed_errors,
@@ -429,7 +426,7 @@ def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.Che
         id="module-graph", adapter=descriptor.name, enforcement="enforced",
         metric_version=graph.metric_version, evidence=graph.evidence,
         spec=graph.spec,
-        threshold=graph.threshold, baseline=None, descriptor=descriptor, layer=descriptor.layer,
+        threshold=graph.threshold, descriptor=descriptor, layer=descriptor.layer,
         classes=tuple(classes),
     )
 

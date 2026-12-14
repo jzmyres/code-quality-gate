@@ -14,7 +14,6 @@ import stat
 import sys
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePath, PurePosixPath
@@ -454,7 +453,6 @@ def live_diff_paths(root: Path, commit: str, operation: str, *, include_deleted:
 
 ScopeReport = TypedDict("ScopeReport", {
     "scope": str,
-    "evaluation_date": str | None,
     "base": str | None,
     "resolved_base": str | None,
     "diff_base": dict[str, str] | None,
@@ -462,6 +460,12 @@ ScopeReport = TypedDict("ScopeReport", {
     "changed_paths": list[str] | None,
     "widening_reasons": list[str],
 }, total=False)
+
+
+FULL_SCOPE = "full"
+PARTIAL_SCOPE = "partial"
+TARGETED_SCOPE = "targeted"
+PREFLIGHT_SCOPE = "preflight"
 
 
 @dataclass
@@ -474,13 +478,11 @@ class CheckScope:
     reason: str | None = None
     reasons: list[str] = field(default_factory=list)
     judged: DiffBaseOverride = field(default_factory=DiffBaseOverride)
-    evaluation_date: str | None = None
 
     def report(self) -> ScopeReport:
         """Emit the requested base and effective changed-file scope for the run document."""
         return {
             "scope": self.name,
-            "evaluation_date": self.evaluation_date,
             "base": self.reference,
             "resolved_base": self.commit,
             "diff_base": self.judged.base.measurement() if self.judged.base else None,
@@ -544,25 +546,22 @@ def requested_scope(
     full: bool = False,
     only: list[str] | None = None,
     base: str | None = None,
-    prune: bool = False,
     preflight: bool = False,
 ) -> CheckScope:
-    """Derive the initial evaluation scope from CLI selectors and prune intent."""
+    """Derive the initial evaluation scope from CLI selectors."""
     if preflight:
-        return CheckScope("preflight")
-    if prune:
-        return CheckScope("prune")
+        return CheckScope(PREFLIGHT_SCOPE)
     if full:
-        return CheckScope("full")
+        return CheckScope(FULL_SCOPE)
     if only is not None:
-        return CheckScope("partial", base)
-    return CheckScope("targeted", base if base is not None else "main")
+        return CheckScope(PARTIAL_SCOPE, base)
+    return CheckScope(TARGETED_SCOPE, base if base is not None else "main")
 
 
 def resolve_scope(root: Path, scope: CheckScope, explicit_base: str | None, judged: str | None) -> None:
     """Resolve the judged commit and changed files, widening when Git evidence is incomplete."""
     scope.judged = resolve_diff_base(root, judged)
-    if scope.name == "preflight":
+    if scope.name == PREFLIGHT_SCOPE:
         _resolve_preflight_scope(root, scope, judged)
         return
     if scope.reference is None:
@@ -788,37 +787,6 @@ def read_regular(root: Path, relative: str) -> bytes | None:
     finally:
         if parent >= 0:
             os.close(parent)
-
-
-def replace_measured_file(root: Path, relative: str, raw: bytes, expected: str) -> bool:
-    """Replace an unchanged regular input via its open parent, preserving a byte no-op."""
-    try:
-        parent = parent_fd(root, relative)
-        try:
-            name = PurePosixPath(relative).name
-            nonregular = f"{name}: expected a regular baseline"
-            prior = _read_regular_at(parent, name, nonregular=nonregular)
-            if hashlib.sha256(prior).hexdigest() != expected:
-                raise GateError(f"{name}: baseline changed after measurement")
-            if prior == raw:
-                return False
-            temporary = f".{name}.{os.urandom(12).hex()}"
-            handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
-            try:
-                with os.fdopen(handle, "wb") as stream:
-                    stream.write(raw)
-                if _read_regular_at(parent, name, nonregular=nonregular) != prior:
-                    raise GateError(f"{name}: baseline changed before replacement")
-                os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
-            except BaseException:
-                with suppress(OSError):
-                    os.unlink(temporary, dir_fd=parent)
-                raise
-            return True
-        finally:
-            os.close(parent)
-    except OSError as error:
-        raise GateError(f"{relative}: cannot replace measured file: {error}") from error
 
 
 def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:

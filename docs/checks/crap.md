@@ -12,7 +12,6 @@ enforcement = "enforced"
 requires = "tests"
 threshold = 6
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
-baseline = "quality-gate-crap.toml"
 
 [checks.crap.python]
 ```
@@ -20,7 +19,7 @@ baseline = "quality-gate-crap.toml"
 `requires` names an earlier `tests` check that can supply coverage for the named language.
 An unknown, later or incompatible reference is a configuration error. If the suite fails, CRAP
 reports `unsupported` with `coverage unreliable: CHECK did not pass`.
-The finite `threshold` defaults to 6. An optional `baseline` names an existing file.
+The finite `threshold` defaults to 6.
 
 ## Scoring
 
@@ -110,7 +109,7 @@ covered and branch scoring counts every branch. In line mode nothing changes. Th
 `measurement` carries `coverage_mode`.
 
 The metric version follows the required suite's mode: `python-lines/1` for line and
-`python-lines-branches/1` for branch, so a baseline recorded in one mode is refused in the other.
+`python-lines-branches/1` for branch.
 Loading the combined data refuses unusable evidence: data with no measured file (a missing, emptied or
 vanished file loads as empty) fails the check with an error naming the combined data file, and so does
 branch-mode data without arcs. A check that fails with partly scored functions still carries
@@ -152,8 +151,7 @@ and `hits` the sum reached. The adapter passes these counts to the
 `no Edebug stop point in this definition`.
 
 Each finding's `measurement` contains `cc`, `points` and `hits`, and the
-metric version is `elisp-edebug/1`. The measured domain is the selected files, so resolved baseline
-entries and `--prune` follow the same ratchet rules as Python CRAP.
+metric version is `elisp-edebug/1`.
 
 ## Bash
 

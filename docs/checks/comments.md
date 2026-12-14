@@ -43,7 +43,7 @@ check configuration and result.
 ## Source comments policy
 
 The `comments` adapter reads every file in the classes that list its check.
-It accepts the common check keys and an optional `baseline`, and uses a fixed table of
+It accepts the common check keys and uses a fixed table of
 [tool-required lines](#source-comments).
 
 ```toml
@@ -103,8 +103,8 @@ driver reads `Hash.Line` and `Text` from every object with a `Hash` key and
 treats omitted `Text` as an empty comment body. The shell exception applies to
 a line-1 shebang that matches the allowed form.
 
-The result reports forbidden comments in `findings` with or without a baseline.
+The result reports forbidden comments in `findings`.
 Each finding contains the locations of matching occurrences. The
 `measurement.findings` list records the individual comments in path and line
 order. The check passes when every reader succeeds and all occurrences are
-within the threshold of zero or their baseline bounds.
+within the threshold of zero.

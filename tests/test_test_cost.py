@@ -6,7 +6,6 @@ import json
 import subprocess
 import sys
 import textwrap
-import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -452,40 +451,6 @@ class TestCostTests(FixtureCase):
         self.assertIn("unknown key", result.stderr)
         self.assertIn("max_test_cpu_seconds", result.stderr)
 
-    def test_prune_removes_resolved_entries_and_keeps_the_surviving_bound(self) -> None:
-        """Keep the accepted bound when one CPU measurement comes in below it."""
-        baseline = "quality-gate-test-cost.toml"
-        self._configure(extra=f'baseline = "{baseline}"\n', run=_UNITTEST_RUN)
-        self._add_timed_cases(1.0, 2.0, 3.0)
-        subject = "tests:test_sample.Sample.test_case_2"
-        self.add_file(baseline, textwrap.dedent(f"""\
-            check = "test-cost"
-            metric_version = "test-cost/4"
-
-            [[entry]]
-            subject = "tests:test_sample.Sample.test_case_0"
-            bound = 2.0
-            reason = "Resolved fixture entry"
-
-            [[entry]]
-            subject = "{subject}"
-            bound = 2.0
-            reason = "Surviving fixture entry"
-            """))
-        result, document = self.run_json("--prune", "test-cost", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
-        cost = self.check_by_id(document, "test-cost")
-        finding, = [row for row in report_rows(cost, "findings") if row["subject"] == subject]
-        self.assertEqual(finding["value"], 1.5)
-        self.assertFalse(finding["blocking"])
-        self.assertEqual(tomllib.loads(self.read_file(baseline))["entry"], [
-            {"subject": subject, "bound": 2.0, "reason": "Surviving fixture entry"},
-        ])
-        self.assertIn("bounds kept because the measurement varies between runs", result.stderr)
-        self._add_timed_cases(1.0, 2.0, 5.0)
-        cost = self._measure(1)
-        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
-        self.assertEqual(finding["subject"], subject)
 
     def test_only_new_test_uses_the_stricter_diff_ceiling(self) -> None:
         """Keep the ordinary ceiling for an unchanged sibling."""

@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from support import (
-    BASE_CONFIG, FixtureCase, baseline_text, output, report_array, report_object, report_rows,
-)
+from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows
 
 __all__ = ()
 
@@ -226,20 +224,6 @@ class SurfaceOwnerTests(FixtureCase):
         finding, = report_rows(self._check_surfaces(1), "findings")
         self.assertEqual(finding["subject"], "state path 'shared'")
         self.assertEqual(finding["location"], "first.py:5, first.py:8, second.py:2")
-
-    def test_baseline_accepts_existing_owners_and_blocks_another_module(self) -> None:
-        self.write_config(_POLICY + 'baseline = "surface-baseline.toml"\n')
-        self.add_file("surface-baseline.toml", baseline_text([
-            {"subject": "command 'shared'", "bound": 1, "reason": "An existing shared command"},
-        ], check="surface-owner", metric_version="surface-owner/1"))
-        self.add_file("first.py", 'import subprocess\nsubprocess.run(["shared", "--one"])\n')
-        self.add_file("second.py", 'import subprocess\nsubprocess.run(["shared", "--two"])\n')
-        accepted, = report_rows(self._check_surfaces(0), "findings")
-        self.assertTrue(accepted["covered_by_baseline"])
-        self.add_file("third.el", '(call-process "shared" nil nil nil "--three")\n')
-        blocked, = report_rows(self._check_surfaces(1), "findings")
-        self.assertEqual(blocked["value"], 2)
-        self.assertTrue(blocked["blocking"])
 
     def _python_run(self, program: str, text: str | None, indent: str = "") -> str:
         suffix = f', input="{text}\\n", text=True' if text is not None else ""
@@ -523,73 +507,6 @@ class SurfaceOwnerTests(FixtureCase):
                 {"path": "launcher.py", "start_line": line, "end_line": line} for line in lines
             ])
 
-    def test_duplicate_blocks_when_command_baseline_covers_ownership(self) -> None:
-        self.write_config(_POLICY + 'baseline = "surface-baseline.toml"\n')
-        self.add_file("surface-baseline.toml", baseline_text([
-            {"subject": "command 'shared'", "bound": 1, "reason": "An existing shared command"},
-        ], check="surface-owner", metric_version="surface-owner/1"))
-        for name in ("first.py", "second.py"):
-            self.add_file(name, _PYTHON["command"])
-        check = self._check_surfaces(1)
-        duplicate = "duplicate launch ('shared', '--flag')"
-        self.assertEqual(self._subjects(check), ["command 'shared'", duplicate])
-        self.assertTrue(self._by_subject(check, "command 'shared'")["covered_by_baseline"])
-        self.assertTrue(self._by_subject(check, duplicate)["blocking"])
-
-    def test_duplicate_baseline_entry_is_refused_on_load(self) -> None:
-        self.write_config(_POLICY + 'baseline = "surface-baseline.toml"\n')
-        subject = "duplicate launch ('absent-model',)"
-        self.add_file("surface-baseline.toml", baseline_text([
-            {"subject": subject, "bound": 1, "reason": "A duplicate launch"},
-        ], check="surface-owner", metric_version="surface-owner/1"))
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "surface-owner")
-        self.assertNotEqual(result.returncode, 0, output(result))
-        self.assertIn(subject, result.stderr)
-        check = self.check_by_id(report, "surface-owner")
-        self.assertEqual(check["outcome"], "error")
-        self.assertEqual(self._subjects(check), [])
-
-    def test_recording_refuses_duplicate_and_leaves_baselines(self) -> None:
-        policy = _POLICY.replace(
-            'checks = ["smoke", "surface-owner"]', 'checks = ["smoke", "other", "surface-owner"]',
-        ) + 'baseline = "surface-baseline.toml"\n\n[checks.other]\nadapter = "command"\n'
-        policy += (
-            'enforcement = "enforced"\nlayer = "architecture"\nbaseline = "other.toml"\n'
-            'run = ["python3", "-c", "raise SystemExit(1)"]\n'
-        )
-        self.write_config(policy)
-        self.add_file("surface-baseline.toml", baseline_text(
-            [], check="surface-owner", metric_version="surface-owner/1",
-        ))
-        self.add_file("other.toml", baseline_text([], check="other", metric_version="command-exit/1"))
-        self.add_file("roles.py", (
-            "import subprocess\ndef build():\n"
-            '    subprocess.run(["model"], input="build-request", text=True)\n'
-            "def review():\n"
-            '    subprocess.run(["model"], input="review-request", text=True)\n'
-        ))
-        self.commit_all()
-        before = {
-            name: (self.repo / name).read_bytes()
-            for name in ("surface-baseline.toml", "other.toml", "quality-gate.toml")
-        }
-        result, report = self.run_json(
-            "--full", "--record", "architecture", "--reason", "seed debt",
-        )
-        self.assertNotEqual(result.returncode, 0, output(result))
-        self.assertIn("duplicate launch ('model',)", result.stderr)
-        self.assertEqual(
-            self._subjects(self.check_by_id(report, "surface-owner")), ["duplicate launch ('model',)"],
-        )
-        self.assertEqual(report_object(report, "record", "entries"), {})
-        self.assertEqual(
-            {
-                name: (self.repo / name).read_bytes()
-                for name in ("surface-baseline.toml", "other.toml", "quality-gate.toml")
-            },
-            before,
-        )
 
 
 if __name__ == "__main__":

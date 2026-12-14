@@ -15,15 +15,12 @@ from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, P
 from .files import MeasurementUnavailableError
 from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
 from .policy import (
-    BaselineEntry,
     NumberBounds,
     ParsedSpec,
     RawTable,
-    baseline_path,
     policy_number,
     string,
 )
-from .ratchet import Domain as Domain
 from .ratchet import Finding as Finding
 from .ratchet import Location
 from .runner import EXECUTION_ERROR
@@ -65,7 +62,6 @@ def _parse(
         version(None) if callable(version) else version,
         ("crap",),
         threshold=threshold,
-        baseline=baseline_path(raw, root, path, key),
         requires=requires,
         descriptor=_with_driver(ADAPTER, driver),
     )
@@ -79,7 +75,6 @@ def _with_driver(
     return replace(
         descriptor,
         requires_suite_coverage=driver.requires_suite_coverage,
-        subject_path_rule=driver.subject_path_rule,
         coverage_scored_functions=driver.coverage_scored_functions,
         provides_suite_coverage=driver.provides_suite_coverage,
         declaration_evidence=driver.declaration_evidence,
@@ -107,25 +102,6 @@ def _run(context: AdapterContext) -> CheckResult:
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
     return {policy.crap_language(context.check): ()}
-
-
-def crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
-    """Resolve a baseline subject only when its source is inside the measured selection."""
-    if by_subject:
-        return Domain.of_subjects(selected, "the selected files")
-    return Domain.of_files(selected)
-
-
-def named_subject_domain(
-    inventory: list[str], selected: list[str], entries: list[BaselineEntry],
-) -> Domain:
-    """Resolve baseline subjects when both a file path and a function name can contain colons."""
-    subjects = []
-    for entry in entries:
-        candidates = [name for name in inventory if entry.subject.startswith(f"{name}:")]
-        if candidates and max(candidates, key=len) in selected:
-            subjects.append(entry.subject)
-    return crap_domain(subjects, by_subject=True)
 
 
 def instrumentation_failure(
@@ -281,7 +257,7 @@ def _display(value: float) -> str:
 
 ADAPTER = AdapterDescriptor(
     "crap",
-    ("requires", "threshold", "baseline"),
+    ("requires", "threshold"),
     None,
     _run,
     location_coverage="complete",

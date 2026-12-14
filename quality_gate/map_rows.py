@@ -22,11 +22,7 @@ _ACTIVE_LAYER = "active_layer"
 _API = "api"
 _AT = "at"
 _BASE = "base"
-_BASELINED = "baselined"
-_BASELINE_ENTRIES = "baseline_entries"
-_BASELINE_REASON = "baseline_reason"
 _BLOCKING = "blocking"
-_BOUND = "bound"
 _CHECKS = "checks"
 _CHECK_FINDINGS = "check_findings"
 _CHECK_GROUPS = "check_groups"
@@ -35,7 +31,6 @@ _CHURN = "churn"
 _CLASSES = "classes"
 _CLONE_GROUPS = "clone_groups"
 _COUPLING = "coupling"
-_COVERED_BY_BASELINE = "covered_by_baseline"
 _COVERAGE = "coverage"
 _CRAP = "crap"
 _DECISION = "decision"
@@ -84,7 +79,6 @@ _USES = "uses"
 _VALUE = "value"
 _WIDENING_REASONS = "widening_reasons"
 
-_BASELINE_ENTRIES_LABEL = "Baseline entries"
 _UNLOCATED_FINDINGS_LABEL = "Unlocated findings"
 
 _LAYER_ORDER_REASON = ", and fixing higher layers first often removes problems below."
@@ -105,8 +99,7 @@ _GLOSSARY = (
     *((name, name[0].upper(), f"Number of {name} problems in this module.") for name in LAYER_ORDER),
     (_AT, "At", "Number of measurements exactly at a check's limit."),
     (_NEAR, "Near",
-     f"Number of measurements below a maximum by at most {round((1 - NEAR_FRACTION) * 100)}% "
-     f"or above a minimum by at most {round((1 / NEAR_FRACTION - 1) * 100)}%."),
+     f"Number of measurements below a maximum by at most {round((1 - NEAR_FRACTION) * 100)}%."),
     (_UNTESTED, "Unt", "Number of functions with measured test coverage of zero."),
     (None, _DASH, "Not measured, or the layer has no checks."),
 )
@@ -122,20 +115,18 @@ _METRICS = (
     (_LINES, "Lines", None),
 )
 _FINDING_COUNTS = (
-    (_BLOCKING, _BLOCKING), (_BASELINED, _BASELINED), (_MEASUREMENT, "measurements"),
+    (_BLOCKING, _BLOCKING), (_MEASUREMENT, "measurements"),
 )
 _FINDING_METADATA = (
-    _SUBJECT, _VALUE, _BOUND, _THRESHOLD, _BASELINE_REASON, _COVERED_BY_BASELINE,
-    _BLOCKING, _LOCATION, "expired", _LOCATIONS,
+    _SUBJECT, _VALUE, _THRESHOLD, _BLOCKING, _LOCATION, _LOCATIONS,
 )
 _NODE_EVIDENCE = (
     _OWNERSHIP, _SIZE, _PUBLIC_DEFINITIONS, _FAN_IN, _LINES, _CRAP,
-    _CHURN, _HOTSPOT, _CLONE_GROUPS, _BASELINE_ENTRIES, _START_LINE, _END_LINE,
+    _CHURN, _HOTSPOT, _CLONE_GROUPS, _START_LINE, _END_LINE,
 )
 _RECORD_FIELDS = (
     ("Unresolved edges", _UNRESOLVED_EDGES), ("Inventory", _INVENTORY),
-    (_BASELINE_ENTRIES_LABEL, _BASELINE_ENTRIES), (_UNLOCATED_FINDINGS_LABEL, _UNLOCATED_FINDINGS),
-    ("Fix guidance", _GUIDANCE),
+    (_UNLOCATED_FINDINGS_LABEL, _UNLOCATED_FINDINGS), ("Fix guidance", _GUIDANCE),
 )
 _RUN_FIELDS = (
     _RESULT_SCOPE, _BASE, _RESOLVED_BASE, _POLICY_DIFF_BASES, _WIDENING_REASONS,
@@ -443,7 +434,7 @@ def _without_path(subject: str, location: _Data) -> str:
 
 def _measure_label(check: str, finding: _Data) -> str:
     limits = []
-    for key in (_THRESHOLD, _BOUND):
+    for key in (_THRESHOLD,):
         if (limit := finding.get(key).number()) is not None:
             limits.append(f"{key} {_number(limit)}")
     value = finding.get(_VALUE).number()
@@ -494,12 +485,9 @@ def _finding(view: _View, check: str, item: _Data) -> None:
         ("status", kind or None), ("name", _measure_label(check, finding) or None),
         ("detail", _finding_detail(finding, location)), kind="finding", **_location_node(location),
     )
-    covered = finding.get(_COVERED_BY_BASELINE).flag()
     body.line(("name", "Check"), ("value", check))
     _finding_message(body, finding)
     body.line(("name", "Status"), ("status", kind))
-    baseline = True if kind == _BASELINED else bool(covered)
-    body.line(("name", "Baseline covers finding"), ("value", _scalar(baseline)))
     for span in locations or [location]:
         body.line(("name", "Source"), ("detail", _location(span)))
     _finding_details(body, finding)
@@ -509,7 +497,7 @@ def _partition(items: list[_Data]) -> tuple[list[_Data], list[_Data]]:
     problems: list[_Data] = []
     measurements: list[_Data] = []
     for item in items:
-        group = problems if item.get("kind").text() in (_BLOCKING, _BASELINED) else measurements
+        group = problems if item.get("kind").text() == _BLOCKING else measurements
         group.append(item)
     return problems, measurements
 
@@ -930,10 +918,9 @@ def _check_counts(record: _Data) -> tuple[str, str]:
     return heading or "0 findings", _check_count_detail(*counts)
 
 
-def _check_count_detail(blocking: int | None, baselined: int | None, measurements: int | None) -> str:
-    problems = None if blocking is None or baselined is None else blocking + baselined
-    return (f"{_count(problems, 'problem')} · {_number(blocking)} blocking · "
-            f"{_number(baselined)} baselined · {_count(measurements, _MEASUREMENT)}")
+def _check_count_detail(blocking: int | None, measurements: int | None) -> str:
+    return (f"{_count(blocking, 'problem')} · {_number(blocking)} blocking · "
+            f"{_count(measurements, _MEASUREMENT)}")
 
 
 def _for_check(record: _Data, check: str) -> list[_Data]:
@@ -960,14 +947,6 @@ def _check_report(view: _View, report: _Data, reason: str | None) -> None:
     _evidence_fields(view, report, shown)
 
 
-def _check_baselines(view: _View, snapshot: _Data, check: str) -> None:
-    baselines = snapshot.get(_BASELINE_ENTRIES)
-    _evidence(view, _BASELINE_ENTRIES_LABEL, _Data(
-        None if baselines.value is None else [item.value for item in _for_check(baselines, check)],
-        baselines.label,
-    ))
-
-
 def _check(view: _View, snapshot: _Data, check: str, report: _Data) -> None:
     state = snapshot.get(_CHECK_STATES).get(check)
     status, reason = state.get(_STATE).text(), state.get("reason").string()
@@ -983,7 +962,6 @@ def _check(view: _View, snapshot: _Data, check: str, report: _Data) -> None:
     _guidance(body, guidance)
     body.line(("name", "Findings"), ("count", body_counts))
     _check_report(body, report, reason)
-    _check_baselines(body, snapshot, check)
     _check_findings(body, snapshot, check)
 
 
@@ -1155,8 +1133,7 @@ def _total(values: list[int | None]) -> int | None:
 
 def _layer_debt(totals: _Data, checks: list[str], omissions: dict[str, str]) -> str:
     counts = [
-        None if check in omissions else _total([totals.get(check).get(kind).integer()
-                                                for kind in (_BLOCKING, _BASELINED)])
+        None if check in omissions else totals.get(check).get(_BLOCKING).integer()
         for check in checks
     ]
     return _debt_count(_known_total(counts), counts.count(None))
@@ -1342,8 +1319,7 @@ def _plan_reason(reason: _Data) -> str:
     if count == 0:
         return f"{reason.get('kind').text()}  {description}"
     singular = {
-        "baseline entries": "baseline entry", "blocking findings": "blocking finding",
-        "advisory findings": "advisory finding",
+        "blocking findings": "blocking finding", "advisory findings": "advisory finding",
     }.get(description, description)
     return _count(count, singular, description)
 

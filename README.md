@@ -1,11 +1,11 @@
 # code-quality-gate
 
 A reusable, offline code-quality gate for repositories that want every file classified, every
-reason recorded, every check declared by policy, and every metric exception explicit and ratcheted.
+reason recorded, and every check declared by policy.
 Its core is one standard-library Python 3.12 command plus pinned external tools; the Python test
 and CRAP adapters also load the pinned coverage wheel from the tools cache. A consuming repository pins it as a git
-submodule and keeps its own `quality-gate.toml` and baselines. The authoritative policy, baseline and
-result contract is [`docs/SCHEMA.md`](docs/SCHEMA.md); the trust-root contract for
+submodule and keeps its own `quality-gate.toml`. The policy and result contract is
+[`docs/SCHEMA.md`](docs/SCHEMA.md). The trust-root contract for
 `check --policy-from` is [`docs/TRUST.md`](docs/TRUST.md); this README explains how to use it.
 
 See [docs/checks/](docs/checks/) for each check's documentation.
@@ -16,13 +16,11 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
 * **hygiene** - tracked ignored files require an explicit publication policy, forbidden
   paths and oversized files fail, and enumeration errors fail;
 * **checks** - checks are declared in policy and run in policy order; adapters measure, the core decides;
-* **one reasoned ratchet** - measured checks fail by default, and a baseline entry can accept a
-  measured subject outside its threshold only with a non-empty reason and an optional expiry;
 * **tools** - external tools are pinned by version, URL, archive SHA-256 and payload SHA-256,
   and fetched explicitly;
 * **result** - `check --json` writes one machine-readable schema-3 result that separates execution,
-  the adapter's raw outcome and policy satisfaction, and carries diagnostics and prune
-  reporting; `--policy-from` adds a `trust` object and result schema 4.
+  the adapter’s raw outcome and policy satisfaction, and carries diagnostics.
+  `--policy-from` adds a `trust` object and result schema 4.
 
 Test runs and per-function CRAP scores are measured evidence. Each [CRAP check](docs/checks/crap.md)
 uses `adapter = "crap"` and names one language sub-table.
@@ -37,6 +35,10 @@ The archived implementation can be inspected with
 `git show archive/result-reuse-2026-10-30:PATH`, or by checking out that tag.
 The archived owners adapter can be inspected with
 `git show archive/owners-2026-10-31:PATH`.
+The baseline ratchet archive tag is `archive/baseline-ratchet-2026-12-12`.
+Restore its tree with `git checkout archive/baseline-ratchet-2026-12-12` or check out
+commit `654d8e7e64a49ee09ff7436ad16680b6a87c2cd8` directly. See the
+[removal audit](docs/RATCHET-REMOVAL.md) for the deleted definitions.
 The agent learned memory can be restored with
 `git checkout archive/learned-memory-2026-11-11 -- .agents`.
 
@@ -52,8 +54,8 @@ its path.
 **Policy.** `quality-gate.toml` declares the classes and rules that classify every file, `[code]`
 detection, an optional `[modules]` ownership and interface map, and one `[checks.ID]` table per
 configured check naming its adapter, enforcement and that
-adapter's keys (for a measuring adapter, its threshold and baseline), while the baseline files hold
-the reasoned exceptions and `[protect]` adds further paths the trust root guards. The shape is in
+adapter’s keys, including its threshold when applicable. `[protect]` adds further paths the trust
+root guards. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
 
 **Tools.** `tools fetch` installs the pinned tools once, and every later run is offline and verifies
@@ -62,7 +64,7 @@ each install before it is used. See [tools](#tools).
 **Run.** `python3 -I qg.py check` runs inventory, hygiene, and the
 configured checks in policy order,
 with `--json` for one result document and `--only` for a partial run; a caller that must not trust
-the candidate passes `--policy-from DIR` so the policy, baselines, tools lock and protected paths come
+the candidate passes `--policy-from DIR` so the policy, tools lock and protected paths come
 from a trusted directory outside the candidate. See [check](#check) and [Trust root](#trust-root).
 
 **Result.** The run reports a decision, an exit code and, with `--json`, one machine-readable result
@@ -93,7 +95,7 @@ Policy loading fails if a required adapter lacks its standard coverage or
 if a check loosens a standard threshold. A code file that no required per-file check measures fails with its
 file, class and language (`unknown language` when none is detected). A coverage error names the adapter and, when applicable,
 the language and file count, and the first unselected file with its class. A threshold error
-names the check, configured threshold and standard. A reasoned baseline can accept existing debt.
+names the check, configured threshold and standard.
 Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
 
 For `variant_dispatch`, `speculative_generality`, `shape`, `swallowed_errors`, and `compat_shims`,
@@ -104,10 +106,7 @@ false-alarm count, and fixes for each review. When a new false alarm is found, a
 It stays open until a fix records the gate commit and the ID of a unittest that reproduces the
 false alarm.
 
-With `--policy-from` the trusted policy must cover the candidate tree. The profile applies only
-to the policy judging the current tree. A layer-order comparison can load a policy that predates
-the profile. Historical input errors yield `layer_order.status` of `not_measured` and appear in
-`layer_order.reason`.
+With `--policy-from` the trusted policy must cover the candidate tree.
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `types` check assigned
 to their Python classes. They also need an enforced [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-boundaries)
@@ -127,8 +126,7 @@ contains a language it covers, the check fails and names the classes and the det
 
 ### Upgrading consumer pins for module contracts
 
-At the next gate pin bump, delete `[checks.module-contracts]` and update any module graph baseline
-header to `module-graph/4`. With a `[modules]` declaration, set the graph's enforcement to
+At the next gate pin bump, delete `[checks.module-contracts]`. With a `[modules]` declaration, set the graph’s enforcement to
 `"enforced"` and include every class that contains owned code. Update the policy
 selected by `--policy-from` together with the gate pin.
 
@@ -161,7 +159,7 @@ in `runner.py` and depends on `policy`. Each check module defines its adapter de
 its parser and runner, `adapter_core.py` supplies their shared types and registration validation,
 `adapters.py` assembles the descriptors in the supported-adapter registry, `files.py` resolves the repository and runs inventory
 and hygiene,
-`tools.py` owns the pinned tool lock and extraction, `ratchet.py` owns baseline decisions and pruning,
+`tools.py` owns the pinned tool lock and extraction, `ratchet.py` evaluates measured findings against thresholds,
 `clones.py` measures jscpd clones, `suites.py` dispatches test runners, and `python_tests.py` and
 `covrun.py` run tests under coverage,
 `python_crap.py` joins coverage with `ast` complexity, `shell_crap.py` scores Bash trace evidence
@@ -185,8 +183,8 @@ Define a new check's `ADAPTER` in its own module and add it to the tuple in `ada
 
 An adapter is a descriptor, not a branch in the core. It declares its name, configuration keys and
 parser, run function, location coverage, number display, subject noun, failure wording,
-direction rule, extra baseline keys ("extra trusted inputs"), baseline handling, budget and whether it
-runs a test suite or other repository code (`runs_suite`). Checks with `runs_suite` run alone.
+and budget. It also declares whether the check runs a test suite or other repository code
+(`runs_suite`). Checks with `runs_suite` run alone.
 The parser declares each configured check's evidence. A check produces tests exactly when that evidence
 includes `tests`.
 The registry is the only list of supported adapters. A test adapter reports how many tests ran and
@@ -208,16 +206,10 @@ and `-Infinity` are invalid JSON too. Each reader reports these through its exis
 so a later object member cannot erase an earlier failure or measurement.
 
 The descriptor's `subject_noun` labels subjects in failure messages: `"clone"` gives
-`clone X` for an existing baseline entry and `new clone X` for a new subject. The default
-empty noun prints the bare subject. Its `failure_wording` defaults to `"metric"` for
-`value X exceeds threshold Y` (or minimum-bound wording). The `"occurrences"` form used
+`new clone X` for subject X. The default empty noun prints the bare subject. Its
+`failure_wording` defaults to `"metric"` for `value X exceeds threshold Y`. The `"occurrences"` form used
 by clones prints `occurs X time(s), exceeding threshold Y`. These choices come from
 the descriptor, including when it is registered under another name.
-
-An adapter's baseline entries and findings use the same direction for each subject. A descriptor can
-declare `entry_direction(subject, configured)` to choose it; otherwise its `default_direction` applies,
-or the policy's configured `direction` when no descriptor default is set. This subject rule is the
-only source of direction for loading, merging, evaluation and pruning.
 
 ## Quick start in a consuming repository
 
@@ -461,10 +453,6 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --only lint clones
     python3 -I qg.py check --preflight --diff-base REV
     python3 -I qg.py check --preflight --diff-base REV --policy-from DIR
-    python3 -I qg.py check --prune clones
-    python3 -I qg.py check --prune clones --prune verification
-    python3 -I qg.py check --prune all
-    python3 -I qg.py check --prune all --policy-from DIR
     python3 -I qg.py check --policy-from DIR
     python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
 
@@ -497,12 +485,10 @@ A plain `qg.py check` gives the tree's compliance status in the JSON result's
 `state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
 the fails-first change check is `not_applicable` and diff-sensitive state checks
 use their configured bases. `--base` sets the scope reference independently.
-The debt order uses the same override and defaults to HEAD on a dirty tree. With baseline or advisory
-checks and no judged base on a clean tree, the result says the rule was not measured. When findings
-fail in multiple layers, the check summary identifies the first failing layer and names the later
-layers whose findings wait for it. A targeted pass has the same
-decision as full verification with the same current inputs, judged change, and ratchet
-evaluation date. Trusted full verification requires an explicit `--full` run in the trusted
+When findings fail in multiple layers, the check summary identifies the first failing layer
+and names the later layers whose findings wait for it. A targeted pass has the same decision as
+full verification with the same current inputs and judged change. Trusted full verification
+requires an explicit `--full` run in the trusted
 runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
 
 When a finalized check has a resolved base, `change_cost` reports additions and removals
@@ -530,9 +516,7 @@ requirements in policy order. It remains partial when combined with `--base`, wh
 scope reference for diagnostics, or with `--policy-from DIR`, which evaluates the selected checks
 under the trusted policy, or under the changed policy when `--allow-protected` authorizes it. The
 suite runner uses the policy's configured arguments in both cases. An unknown or repeated check id
-is a usage error. `--full` excludes `--only` and `--base`. `--only` also excludes `--prune`.
-Pruning uses complete measurements and reports `scope: prune`, including when combined with
-`--full`.
+is a usage error. `--full` excludes `--only` and `--base`.
 
 `make preflight DIFF_BASE=<sha>` runs a quick subset of the gate that can fail fast and never passes
 a change by itself.
@@ -544,7 +528,7 @@ adapter runs one or requires test or suite evidence, or when any check it requir
 described below.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
-`--base`, `--full`, `--only`, `--prune` or `--record`; each is a usage error naming both flags
+`--base`, `--full` or `--only`. Each conflict names both flags
 before any check runs. With `--policy-from DIR` the plan and every check use the trusted policy, or
 the changed policy when `--allow-protected` authorizes it. A preflight
 never decides `accepted` or `accepted_with_exceptions`. Its result has `preflight.not_covered`, one
@@ -555,14 +539,10 @@ failed is reported in its own check row instead. Its passing summary line starts
 
 A file-local check reads each file alone with only policy inputs: `comments`, `names`,
 `source_chars`, `swallowed_errors` and `untyped_interior`. In a preflight it measures only the
-changed files, and the result lists it in `preflight.changed_only`. Baseline entries for the files
-it did not measure are not reported as stale. It runs on every file instead, and the result lists
-`{id, reason}` in `preflight.widened`, when the changed paths include the policy file, the tool
-lock, a file under the gate's `quality_gate/` directory or the gate's checkout inside the
-repository, or the check's baseline file or the file it links to, or when the check's baseline
-has an entry that expired before today or cannot be read. The reason names each path, entry
-subject or read error. `changed_only` and `widened` describe the plan; a check that an inventory
-failure skipped reports that in its own check row.
+changed files, and the result lists it in `preflight.changed_only`.
+It measures every file and records `{id, reason}` in `preflight.widened` when the changed paths
+include the policy, tool lock, gate source or gate checkout. The reason names each path.
+These fields describe the plan. If inventory failed, the check's own row records the skip.
 
 A preflight runs a `tests` check with a Python runner only on the files that reach the change. It selects the
 files the check selects that are changed paths or that transitively import a changed path through
@@ -588,13 +568,13 @@ Ownership is static: a test that reaches changed code without a static import, f
 a subprocess or a data file, is not selected. The full gate is the final check.
 
 Gate-authored Git inspection suppresses optional Git writes, including index
-stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their
+stat refreshes. This guarantee excludes policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
-`checks` and `prune`; a `decision = "error"` document also has `error`, a
+`checks`. A `decision = "error"` document also has `error`, a
 `check --only` document has `selected`, and a finalized `check --preflight` document has
 `preflight`.
 
@@ -603,7 +583,7 @@ checks, in that order. Each check has `id`,
 `kind` (`inventory`, `hygiene` or `check`), `enforcement`, `adapter`,
 `evidence` (the evidence names the adapter produces), `metric_version`, `execution`, `outcome`,
 `satisfied`, `caused_by`, `duration_seconds`, `budget_seconds`, `diagnostics`, `findings`,
-`resolved_baseline_entries`, `unmeasured_baseline_entries`, `location_coverage` and `reason` (a structured explanation of
+`location_coverage` and `reason` (a structured explanation of
 a non-passing adapter verdict, null otherwise); a measuring check may also carry a `measurement`
 object (for example `{"tests": 12}`). Any adapter can report its measured tool identity as
 `tool`, an object with string `name` and `version` fields; it is absent when no identity is reported.
@@ -616,9 +596,8 @@ the contract has `caused_by = ["inventory"]`.
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
 The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.
 Later bounded and proof adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
-policy requirement is met after baselines and enforcement: a finding inside a valid baseline keeps
-`outcome = "fail"` and sets `satisfied = true`. Advisory checks do not block the whole-tree
-judgement. Missing evidence is `unsupported`, never `pass`. The policy checks have one wall-clock
+policy requirement is met. A completed advisory failure keeps `outcome = "fail"` and does
+not block the whole-tree judgement. Missing evidence is `unsupported`. The policy checks have one wall-clock
 run limit: the sum of every check's configured budget (command, Python test and Emacs Lisp checks use
 their configured budgets; clone, CRAP and verification checks each have 600 seconds) plus a
 300-second allowance. Module graph extraction and contract evaluation share one 600-second
@@ -659,13 +638,12 @@ has to parse stderr to learn why a check failed.
 A `--only` result's `selected` lists the selected check ids in policy order, including
 prerequisites.
 
-A finding has `subject`, its raw `value`, `bound` (or null when no baseline entry exists), `threshold`,
-`baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`, `locations` and `expired`; baseline
-errors carry `error`. Python CRAP findings carry `cc`, `statements`, `executed` and `excluded_lines` in
-`measurement`; Emacs Lisp CRAP findings carry `cc`, `points` and `hits`. Unrounded values are compared: exactly at a bound passes, and a value `0.1` above the
-bound fails.
+A numeric finding has `subject`, `value`, `threshold`, `blocking`, `location` and `locations`.
+Python CRAP findings carry `cc`, `statements`, `executed` and `excluded_lines` in `measurement`.
+Emacs Lisp CRAP findings carry `cc`, `points` and `hits`. The gate compares unrounded values.
+A value at its threshold passes.
 
-Test failure findings use value `1` and threshold `0` and are blocking, with no baseline.
+Test failure findings use value `1` and threshold `0` and are blocking.
 Their display location is `unittest` for Python or the configured suite path for ERT.
 Source spans are unavailable, so `locations` is null. Failure details stay in the check's log.
 
@@ -673,76 +651,30 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 
 The gate uses the same order for every repository.
 
-1. **Elimination**. The enforced `test-only` check reports definitions that have test consumers
-   and no production use. [Test-only definitions](docs/checks/test_only.md)
+1. **Elimination**. The enforced `test-only` check reports definitions reachable from tests
+   whose production callers are also test-only. [Test-only definitions](docs/checks/test_only.md)
 2. **Architecture** (`module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`module_depth`, `variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
    [Module depth](docs/checks/module_depth.md) reports how much callable behavior each declared module exposes relative to its production size.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
-5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
+5. **Detail** (CRAP, verification, comments, source characters and lint). These checks measure the code left after the earlier fixes.
 
-Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
-The active layer is the first with stored baseline debt or advisory debt findings. The order is
-advice for prioritizing work. Reductions can land in any layer regardless of earlier debt.
-Test runners and secrets
-are correctness checks. A command check with a baseline or advisory enforcement declares its
-layer in policy.
-[Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
+The active layer is the first with advisory findings. The order prioritizes work. Test runners
+and secrets are correctness checks. A command check with advisory enforcement declares its
+layer in policy. [Layer ledger](docs/SCHEMA.md#fixed-debt-burn-down-order)
 
 ### worklist
 
     python3 -I qg.py worklist
     python3 -I qg.py worklist --json
-    python3 -I qg.py worklist crap
-    python3 -I qg.py --repo /path/to/repo worklist crap elisp-crap
+    python3 -I qg.py worklist CHECK
 
-`worklist` ranks debt in the active layer by default.
-With check IDs it covers the specified checks.
-Each selected advisory check also reports its findings. For
-each selected check it runs the check and every check it requires, with each prerequisite before
-the check that needs it, using the same policy order and producer selection as `check`: every
-earlier test producer verification needs (all of them when `requires` is omitted), with every
-Python `crap` check listed before verification. The checks run in the repository itself, as with `check`,
-and may write what `check` writes.
-The worklist no longer runs its checks in a temporary copy.
+`worklist` reports advisory findings in the active layer by default. With check IDs it covers the
+specified checks. It runs selected checks and their prerequisites in the repository, in policy
+order. `--json` writes one structured report. See the [worklist result schema](docs/SCHEMA.md#result-worklist---json).
 
-The report lists every `max` debt entry whose
-bound is above the check's threshold, ranked by churn times the current measured value, highest first.
-Churn is the complete number of commits `git log --follow` reports for the file in the finding's
-location; the filename is treated literally. A row gives churn, bound, current value, churn x value,
-subject and location. Unrounded values are compared; the human report displays them to one decimal.
-
-Alongside that debt, the report lists each measured `min` debt entry's bound, current value and slack
-(current value minus bound). These floors do not need a source location or a churn count. `--json`
-adds a `slack` array containing `check`, `subject`, `bound`, `value` and `slack` for each floor.
-It also reports accepted entry counts by check ID in `accepted`.
-
-The ratchet distinguishes entries outside the measured domain from subjects absent from a completed
-measurement. A missing `max` subject outside the domain is a note reading `unmeasured`; an absent
-subject is a note reading `no longer exists`. A floor outside the measured domain is a note reading
-`not measured`. A finding whose file Git cannot follow is a note reading `churn not measured`.
-`--json` writes one machine-readable document of rows and notes; its schema is in `docs/SCHEMA.md`.
-
-The command exits 0 after writing the report. It exits 1, ranking nothing, when a selected check or one
-it requires does not pass, or when Git fails or its output is truncated; the error names the problem. It exits 2 for an unknown or repeated check id, or a check with no baseline
-or threshold, unless the check is advisory.
-
-### debt
-
-    python3 -I qg.py debt
-    python3 -I qg.py debt --json
-    python3 -I qg.py --repo /path/to/repo debt --revision HEAD~5
-
-`debt` reports stored baselines and the findings of advisory checks. It reads the working tree by
-default. With `--revision REV`, it reads policy and baseline contents from Git and measures advisory
-checks in a temporary checkout of that commit. A policy with no advisory checks requires only policy
-and baseline reads. Advisory checks run their prerequisites to measure findings.
-
-The human report names the active layer and gives debt and accepted counts for each baseline.
-The JSON result has an ordered `layers` ledger and `active_layer`, which is null when the ledger has no debt.
-Its baseline summary lists the maximum debt bounds that still excuse a finding.
-A read, parse or staging failure reports the affected input and exits 2 with no result on stdout.
-[Debt result schema](docs/SCHEMA.md#result-debt---json)
+The command exits 0 after writing the report, 1 when a required check fails, and 2 when a check
+ID is unknown, repeated or names an enforced check.
 
 ### Locations
 
@@ -759,38 +691,10 @@ outside the repository. Command checks, inventory and hygiene have no complete s
 
 Each result's `location_coverage` is `complete`, `partial` or `none`. A finding's `locations` is an
 array of `{path, start_line, end_line}` ranges, or null when its locations are incomplete.
-`covered_by_baseline` describes the whole-tree ratchet.
 
 Every check carries `caused_by`: the list of root check ids for a consequence, or
 null for a root and for a satisfied entry. A satisfied check has null there even when it has a
 `requires` check.
-
-`prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
-`--prune ID` to select baselines by check ID, or use `--prune all` to select every configured baseline.
-Prune removes resolved entries in every layer and tightens selected bounds for measurements
-that are repeatable on the same tree. Each selected check must be satisfied, and `all` also
-requires every other check to be satisfied.
-The gate validates the entire request before writing, so a failed check refuses all requested prunes.
-The gate requires successful check execution and candidate identity sampling before writing any baseline.
-An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
-and leaves `decision` reporting the gate evaluation. If a write itself fails, earlier writes in the
-same request may already have completed. Trusted prune uses the policy and proof declarations
-from `DIR` and writes only the candidate baselines.
-
-Layer order is advice. The candidate's `layers` and `active_layer` show where work ranks, and
-the gate accepts baseline removals and tighter bounds in any layer. The `layer_order` comparison
-uses the stored baselines at `--diff-base` or at HEAD on a dirty tree. Its `status` is `fail` when
-`growth` names a loosened bound or a changed bound direction on an existing entry. New entries
-follow the baseline trust and authorization rules. `base` gives the compared commit and source
-when available. When both baselines use different metric versions, the gate skips that check
-and lists its `id`, `base_version`, and
-`head_version` in `metric_changes`. It reads common policy keys and stored baseline headers
-without running historical advisory checks. `removed_checks` lists historical checks with
-unregistered adapters. Base policy and baseline read errors set `status` to `not_measured`,
-appear in `reason`, and reject the run. Otherwise, the status is `pass` when there is no growth.
-An invalid explicit base is a usage error when the comparison needs a base. Authorized protected
-edits also go through the comparison. A base policy's keys that the current gate does not read
-are ignored. The working tree and `--policy-from` policies are validated in full and reject them.
 
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
@@ -799,15 +703,13 @@ inventory, hygiene or any enforced check is not satisfied,
 `partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
 checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and the enforced
 checks it ran, and `accepted_with_exceptions` (exit 0) when every enforced check is
-satisfied but at least one finding passes only through a baseline entry or an advisory check does
-not pass, and `accepted` (exit 0) otherwise. The checks
-that ran and the layer-order rule determine its rejection. With `--json`,
+satisfied and an advisory check fails, and `accepted` (exit 0) otherwise. With `--json`,
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.
 
 ### Trust root
 
-`check --policy-from DIR` evaluates the working tree against the policy, baselines, tools lock and
+`check --policy-from DIR` evaluates the working tree against the policy, tools lock and
 `[protect] paths` from an absolute path to a trusted directory instead of the candidate's copies. The
 directory is an extracted tree outside the candidate; it is the only trusted source. Any other value,
 including a revision or a relative path, is a usage error naming it. A missing directory or one inside
@@ -818,25 +720,15 @@ outside the candidate and make it read-only:
     git -C TRUSTED_REPO archive REV | tar -x -C DEST
     chmod -R a-w DEST
 
-A candidate cannot commit a protected change the trusted gate did not apply. An unauthorized
-candidate baseline edit can only tighten: a removed `max` entry takes effect, and a removed `min`
-floor keeps the trusted entry. An entry that tightens one field and loosens another takes effect only
-in the tightened field, so the loosened part is not applied. A baseline whose every candidate entry is
-at least as strict as its trusted entry in every field is `tightened` and does not block; one whose
-added or loosened entries, or malformed content, the run did not apply is `blocked` and lists the
-unapplied entries in `ignored_entries`, and so is a byte change with identical entries, such as a
-comment, which has none. An unauthorized change to the policy, the tools lock or any other
-protected path makes the decision `blocked` (exit 1) too, naming the path, while `--allow-protected
-PATH` accepts a reviewed replacement and reports it as authorized. With an authorized policy, only that
-policy is checked against the candidate's files; the trusted policy then sets only the protected scope.
-A policy that names a baseline file the candidate lacks is refused (exit 2) naming the check, the key
-and the repository-relative path, with or without `--allow-protected` for that file, as it is without a
-trust root; an authorized candidate policy that removes the key may delete the file in the same change.
+An unauthorized change to the policy, the tools lock or any other protected path makes
+the decision `blocked` (exit 1) and names the path. `--allow-protected PATH` accepts a reviewed
+replacement and reports it as authorized. The protected scope includes paths from the trusted
+policy and paths added by an authorized replacement.
 Protected candidate files must be reached without following a symlink. The trusted directory compares
 files and globs only, so the caller checks a submodule pin. The gate records protected-input, tool-payload
 and gate-program identities before the checks and again after them, re-enumerating the protected scope
 (including ignored untracked files); an added, removed or changed protected path makes the decision `error`
-(exit 2). A trusted prune validates that identity before making any baseline writes.
+(exit 2).
 It refuses to run from a gate program inside the candidate root. A trust result reports `trust.path`
 and `trust.digest`. The full contract is [`docs/TRUST.md`](docs/TRUST.md); the result fields are in
 [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's pinned gate
@@ -926,7 +818,7 @@ the graph reports findings.
 
 The `repo-map/3` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
-global layer debt, clone groups, and the baseline entries reported by the result. Its
+layer counts and clone groups reported by the result. Its
 module → file → function tree includes the full check inventory with file classes and line counts.
 It carries findings with source spans and measured CRAP, cyclomatic
 complexity and coverage. The map reads measurement fields declared by each adapter. Paths and
@@ -962,9 +854,8 @@ and `changes_with`, and the snapshot carries `module_rows` and ordered `coupling
 
 Each check's `findings` array supplies its finding total. A finding appears once per distinct
 file it names and once per function overlapping any of its spans in that file. Findings without
-locations appear in `unlocated_findings`. The result's blocking and baseline flags set each row's
-`kind` to `blocking`, `baselined`, or `measurement`. For rows without those flags, the check's
-raw failure verdict identifies a problem, including findings from a failing advisory check.
+locations appear in `unlocated_findings`. The result’s blocking flag sets each row’s
+`kind` to `blocking` or `measurement`. For rows without the flag, a raw failure counts as blocking.
 Files and modules report counts by kind. A finding contributes once to each module it touches,
 and to its check's layer count for each owning module. Files with no owner go under
 `unassigned`. The saved result supplies file paths from ownership, graph evidence, selections,
@@ -979,7 +870,7 @@ If any row lacks the flag, the module reports `not measured` and lists the check
 rows in sorted order. A module with no function rows reports zero.
 
 The `plan` lists the gate's layers in order and marks each `done`, `active`, or `waiting`.
-Check entries report counts and reasons for failures and baseline debt. A check that could not
+Check entries report counts and reasons for failures and advisory findings. A check that could not
 measure reports the gate's reason, such as the need for a diff base. The active layer has a ranked
 worklist, and each check shows up to five top items. The plan uses the worklist's churn × current
 value ranking. Fresh results save the complete rename-following churn for those items. Older
@@ -1012,13 +903,10 @@ a guidance table for the gate to run.
 ### Exit codes
 
 * `0` - the command passed, possibly with exceptions;
-* `1` - a check failed, a missing tool made a check unsupported, a
-  baseline was malformed, a requested prune was refused or failed, or a trust run is `blocked` by an
+* `1` - a check failed, a missing tool made a check unsupported, or a trust run is `blocked` by an
   unauthorized protected path;
-* `2` - missing or invalid configuration (including a `baseline` key naming a file that does not
-  exist, a baseline header that does not match the policy, or two checks sharing a baseline path),
-  invalid command line, a repository that is not the top level of a
-  git work tree, an unknown inventory class or check id for pruning, a malformed tool lock, a missing
+* `2` - missing or invalid configuration, invalid command line, a repository that is not the top
+  level of a git work tree, an unknown inventory class, a malformed tool lock, a missing
   `--policy-from` trusted directory, a trusted directory inside the candidate, a gate program inside
   the candidate, a protected input, tool payload or gate file that changed during the run, a run or
   test temporary directory that cannot be removed, or an invalid outline snapshot or node.
@@ -1071,7 +959,6 @@ and the allowed keys. The complete shape is:
     enforcement = "enforced"
     min_tokens = 50                       # optional; this is the default
     reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
-    baseline = "quality-gate-clones.toml" # optional; must name an existing file
 
     [checks.source-chars]
     adapter = "source_chars"
@@ -1081,7 +968,6 @@ and the allowed keys. The complete shape is:
     include_untracked = true              # optional; used with changed
     # allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]
     # deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]
-    baseline = "quality-gate-source-chars.toml"  # optional; must name an existing file
 
     [checks.tests]
     adapter = "tests"
@@ -1100,7 +986,6 @@ and the allowed keys. The complete shape is:
     requires = "tests"                    # an earlier tests check with a Python runner id
     threshold = 6                         # optional; finite; this is the default
     reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
-    baseline = "quality-gate-crap.toml"   # optional; must name an existing file
 
     [checks.crap.python]
 
@@ -1139,7 +1024,6 @@ and the allowed keys. The complete shape is:
     adapter = "verification"
     enforcement = "enforced"
     requires = "tests"                    # optional; an earlier test-producing check
-    baseline = "quality-gate-verification.toml"  # optional; must name an existing file
 
     [protect]                             # optional; used only with --policy-from
     paths = ["ruff.toml", "Makefile", ".github/workflows/*.yml"]
@@ -1152,10 +1036,10 @@ and the allowed keys. The complete shape is:
     [[rule]]
     pattern = "*.toml"
     class = "config"
-    reason = "configuration and baselines"
+    reason = "configuration"
 
 This example is a shape, not a universal inventory: delete a rule if your repository has no matching
-file, and add a rule for every other file it does have (for example a README, a Makefile, or a baseline).
+file, and add a rule for every other file it does have (for example a README or a Makefile).
 The configuration file itself is enumerated, so it needs a rule too.
 
 Give each explicitly configured nonzero numeric key in a check or in `[history]`
@@ -1189,10 +1073,7 @@ Notes:
   not a pass. A command check without `tests_pattern` produces `static` evidence; with a one-group
   `tests_pattern` it produces `tests` evidence, counts executed tests as `ran - skipped`, and fails when
   none executed. Its recorded ran and skipped counts are available to verification.
-* A clone check's files come from the classes that list it. Clone baselines use the generic ratchet
-  format below; the old top-level `[clones]` table and the old `[[clone]]` baseline are gone.
-* A `source_chars` check may name a `baseline` path, which must exist; without one it accepts no
-  baseline entries. Its files come from the classes that list it. The character table is fixed;
+* Clone and source character checks take their files from the classes that list them. The character table is fixed;
   `allow` and `deny` may restate it but cannot change it. `scope` defaults
   to `all`; `changed` uses `base` (default `HEAD^`) and includes untracked files unless
   `include_untracked = false`. A file that is not valid UTF-8 reports `PATH:decode`. For a
@@ -1217,28 +1098,27 @@ Notes:
   or `N*popen`, and any `--px`, are usage errors.
 * A `crap` check names exactly one language sub-table: `python`, `lisp` or `bash`.
   At check level, `requires` names an earlier `tests` check, `threshold` is finite and defaults
-  to 6, and an optional `baseline` names an existing file. A check takes its files from the classes
+  to 6. A check takes its files from the classes
   that list it.
 * The Lisp runner needs a repository-relative `suite` file. The `load_path` and
   `budget_seconds` settings are optional. Its measured files come from the classes that list it.
-* `lint` selects files from the classes that list it. It accepts `baseline`, `budget_seconds`,
+* `lint` selects files from the classes that list it. It accepts `budget_seconds`,
   and the Emacs Lisp setting `load_path`.
 * Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner. For Lisp and Bash, every selected file's class
   must also list the required test check.
-* A `shape` check takes no `baseline` key: every finding is enforced. It requires `base`
+* A `shape` check measures findings against threshold zero. It requires `base`
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
   0.95). Its files come from the classes that list it, minus test files, and CPF's limit is the
   `threshold` of the Python or Lisp `crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
   judged commit and its source.
-* A `mutation` check enforces every finding and accepts no `baseline` key. `scope` is
+* A `mutation` check enforces every finding. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
   and `run_seconds` (default 300) are positive integers. Its files come from the classes that list
   it, excluding test files. `requires` names the test check that covers those files.
-* A `variant_dispatch` check supports a reasoned `baseline` for `tree` scope. `scope` is
+* A `variant_dispatch` check uses threshold zero. `scope` is
   `tree` (the default) or `changed`; `base` defaults to `HEAD` and is used with `changed`.
-* A `verification` check may name a `baseline` path, which must exist; without one it accepts no
-  baseline entries. Its optional `requires` names an earlier check with `tests` evidence:
+* A `verification` check’s optional `requires` names an earlier check with `tests` evidence:
   `tests`, or a `command` with `tests_pattern`.
   A reference to a check without test evidence is a configuration error; for a command the error
   identifies its missing `tests_pattern`. Without `requires` every earlier test-producing check is used. It
@@ -1266,11 +1146,7 @@ Notes:
   counted separately as `exclusions:FILE:file-suppression`: Ruff's `# ruff: noqa`, with or without
   codes, `# ruff: file-ignore[...]`, Flake8's `# flake8: noqa` forms, and isort's `# isort: skip_file`
   (also recognized by Ruff). Directives are recognized in comment tokens, so text inside strings does
-  not count. An added file-wide suppression fails unless a baseline entry covers
-  its count; removing all such suppressions from the file resolves that entry. Replacing inline
-  suppressions with a file-wide directive cannot use the inline baseline entry.
-* A check's optional `direction` is `max` (the default: the value must not exceed its bound and
-  tightening lowers it) or `min` (the value must not fall below its bound and tightening raises it).
+  not count. Inline and file-wide suppressions each have a threshold of zero.
 * `[protect] paths` is a list of repository-relative paths or `fnmatch` globs that `--policy-from`
   treats as protected inputs. The list always comes from the trusted directory, so a candidate cannot
   unprotect a path; without `--policy-from` it is parsed and ignored. The trusted directory compares
@@ -1278,108 +1154,6 @@ Notes:
   and the lint check
   passes `--config ruff.toml`: a candidate cannot weaken lint policy, and Ruff cannot discover a
   different configuration file elsewhere.
-
-## The generic ratchet
-
-An adapter that measures subjects returns findings with a `subject`, a numeric `value` and a
-`location`. The policy gives the check's `threshold` (clones use `0`, so the value is the number of
-extra occurrences) and, for measuring adapters, an optional `baseline` path. A check with no entries
-needs no `baseline` key: without it the check accepts no baseline entries. A baseline begins with the
-check's identity and then holds `[[entry]]` tables:
-
-    check = "clones"
-    metric_version = "jscpd-clone-occurrences/1"
-
-    [[entry]]
-    subject = "76c7cbddc2677be2"
-    bound = 1
-    files = ["src/a.el", "src/b.el"]
-    reason = "the two front ends deliberately mirror each other"
-    accepted = true
-    expires = 2026-12-31
-
-* `check` and `metric_version` must match the policy's check id and metric version. A missing or
-  mismatched header is a configuration error; migration is a hand edit.
-* `--record` and `--prune` write exactly this layout: the two header keys, one blank line, then the
-  entries. The writer adds no comment lines.
-* Two checks may not name the same baseline path, including `./PATH` aliases. That is a configuration
-  error, because pruning one would drop the other's subjects.
-* A `baseline` key must name a real file; one naming a missing file is a configuration error when
-  the policy loads, naming the check, the key and the path. A consumer whose policy still
-  names a missing file must first update to a gate where the key is optional, then delete the key,
-  and only then take this version. An existing file may start with only its header.
-* `subject` identifies the measured thing (a clone fingerprint, a Python function identity, or a file's
-  `PATH:<module>` outside-function subject).
-* `bound` is the largest value a `max` entry accepts and the smallest value a `min` entry
-  accepts. It must be finite (`inf` and `nan` are errors), and is compared unrounded; exactly at the
-  bound passes.
-* An entry and its finding use the adapter's direction for their subject, whether or not a finding
-  exists yet. The adapter's per-subject rule, descriptor default or check's configured `direction`
-  decides it. Evaluation, pruning and the trusted merge all use that same direction.
-* An entry without `accepted` records debt. Its `reason` is optional and may be empty.
-* `accepted = true` records a deliberate bound, such as an achieved minimum floor. It requires a
-  `reason` containing non-whitespace text. `accepted = false` and other values are refused.
-  An accepted bound looser than its subject's threshold requires an `expires` date.
-  Accepted entries appear in per-check `accepted` counts and are excluded from debt totals and
-  worklist rows. Both kinds bound their subjects in the same way. Prune preserves the entry kind
-  and reason of every entry it keeps. The writer emits `accepted` only when true and `reason` only
-  when non-empty.
-* Otherwise, `expires` is optional. A TOML date before today no longer covers its subject and is
-  reported as expired. An entry expiring today still covers today.
-* Extra informational keys declared by the adapter descriptor are lists of strings and are
-  preserved by prune, for example clone `files`. Empty-reason diagnostics list present,
-  nonempty extras in the descriptor's declared order.
-
-Thresholds, baseline bounds and measured values must be finite: a non-finite threshold or bound is a
-configuration error, and a non-finite measured value makes the check `unsupported`. JSON output is
-written with `allow_nan=False`.
-
-A `max` finding without a baseline entry passes at or below its threshold; an entry is needed only
-above it. A `min` metric needs an entry: without one it is unmeasured and fails, whatever its value.
-A finding above its `max` threshold passes if its value is within the subject's unexpired
-baseline bound. A `min` finding passes if its value is at or above the subject's unexpired
-baseline bound. Such a finding keeps its raw value and is
-reported with `covered_by_baseline = true`, `blocking = false`, and check `satisfied = true` even
-though its raw `outcome` may remain `fail`. A finding outside both fails, naming subject, value,
-threshold or bound, and location. A baseline that is absent means no exception is accepted; a file
-with only the header and no entries is allowed. For verification's `max` metrics, whose threshold is
-0, a missing entry therefore accepts only 0.
-
-Resolution requires a complete scan. Each adapter reports the subject domain it measured completely: for
-CRAP the selected files, and for clones the selected files each baseline entry names. A `max` entry
-in that domain resolves when its subject was not found above the threshold; prune drops it. A measured
-`min` entry never resolves by itself; prune raises its floor to the measured value. Any subject absent
-from a completely measured domain resolves and is pruned, whatever its direction. An entry outside the
-domain whose files still exist is reported as `unmeasured` in `unmeasured_baseline_entries` and kept.
-An entry naming a file that no longer exists blocks the check as a `stale baseline entry`.
-The diagnostic names the baseline file and subject. Run `python3 -I qg.py check --prune <check id>`
-or `python3 -I qg.py check --prune all` to remove stale entries when the check otherwise passes.
-Stale entries can be removed in any layer.
-
-Because the clone fingerprint covers the clone's token sequence, changing the duplicated code makes
-the old entry resolve and the new clone fail until a human accepts it.
-
-`--prune` drops resolved entries and tightens bounds for repeatable measurements to the measured
-value (lowers a `max` ceiling, raises a `min` floor). It keeps surviving bounds for sampled
-measurements, such as test cost, because values can vary between runs on the same tree.
-It never weakens a bound or adds an entry, and it refuses (exit 1, writing
-nothing) while that check is not satisfied. A baseline whose entries all resolve keeps its header and
-no entries, and prune says the baseline is now empty.
-
-To seed the detail layer, configure an existing baseline file for each check with findings in
-that layer. A file with just the matching `check` and `metric_version` headers is enough.
-
-```sh
-python3 -I qg.py check --full --record detail --reason "Seed existing detail debt"
-python3 -I qg.py check --full
-```
-
-`--record` runs the full gate and adds an entry at the measured bound for each new finding
-in the selected layer. Each entry gets the given reason. Existing entries keep their bounds
-and reasons. If an existing entry no longer covers a finding, a check with findings lacks a
-baseline, or a finding lacks a measured subject or required field, the whole recording is
-refused. The command reports the number of entries added to each check. Hand edits are also
-supported. See the [baseline format and recording rules](docs/SCHEMA.md#recording-a-debt-layer).
 
 ## Pinned tools and this repository
 
@@ -1422,9 +1196,8 @@ mismatches. Offline check tests seed local installs, verify descriptor-relative 
 handling, and exercise the write-free `-BI` invocation from a fresh copy of the gate.
 Tool-use tests prove that a tampered Ruff or coverage install is `unsupported` before it runs
 and that a full run leaves the coverage install unchanged. Contract tests cover result typing,
-diagnostics, baseline identity and domain rules, prune reporting and
-round-trips, the bounded runner's group kill and output cap, JSON usage errors, and the trust root's
-baseline, policy, protected-path, prune and identity rules.
+diagnostics, the bounded runner’s group kill and output cap, JSON usage errors, removed-input
+refusals, and the trust root’s policy, protected-path and identity rules.
 
 ## Mutation-testing the gate
 
@@ -1445,9 +1218,9 @@ expected failures or unexpected successes, and it must run at least one test; ot
 fails before any mutant runs. Its test IDs give suite order and its reached events give each target's
 reaching tests. The runner exposes the current test ID through the environment, so hits from child
 processes are attributed to the test that started them; a hit that cannot be attributed is recorded
-as unattributed. The declared decisions in `tests/mutate_gate.py` cover baseline bounds, threshold
-and expiry comparisons, minimum bounds, prune refusal and exit status, gate decisions, trust-root
-identity and protection, the rule that an ERT run must execute a test, and the rule that a test suite
+as unattributed. The declared decisions in `tests/mutate_gate.py` cover threshold
+comparisons, gate decisions, trust-root identity and protection, the rule that an ERT run must
+execute a test, and the rule that a test suite
 may not leave temporary paths. They use comparison flips, boolean negation, an opposite boolean return,
 and removal of a raise. This is a selected set of faults,
 not an exhaustive measurement of every possible change.
@@ -1522,7 +1295,7 @@ fetches its own pinned tools and runs `make -k check` with `DIFF_BASE` set to th
 pushed commit's first parent. Earlier commits in the push were judged by their
 own landing gates. If the pushed commit has no parent, CI fails and names the
 commit. Approval lets the candidate program and policy run together when a push
-introduces a baseline format or metric version the base program cannot read.
+introduces a policy or metric change the base program cannot read.
 
 **Owner's one-time setup.** In GitHub, go to **Settings → Environments**, create
 the environment `judge-change`, and add yourself under **Required reviewers**.
@@ -1567,16 +1340,9 @@ Reproduce the manual self-check locally with the same tools cache. The workflow 
     python3 -I qg.py tools fetch
     make -k check
 
-For a debt-cleanup session, use the same cache and run:
-
-    make mutation
-
 ## Planned later layers
 
 The core gate is deliberately language-agnostic; adapters measure and the core decides. The test and
-CRAP adapters described above are the first ones. The policy and baseline contract is fixed
+CRAP adapters described above are the first ones. The policy contract is fixed
 at policy schema 2 (result schema 3, or 4 with a trust object) so later evidence, such as property,
 fuzzing, bounded or proof evidence, arrives as adapters without reworking the core.
-
-In every layer, a hand-written accepted entry requires a reason. Pruning removes resolved entries
-and tightens surviving bounds.

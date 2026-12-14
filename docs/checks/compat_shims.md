@@ -21,16 +21,14 @@ diagnostic. Parse failures and missing drivers also produce an `error` outcome
 and name the file.
 For an intentional public name, give its exact repository-relative path a
 reasoned rule in a class that omits the check. Inline comments have no effect.
-A reasoned baseline can cover existing occurrences up to their stored counts.
 See the [policy schema](#compatibility-shims-policy).
 
 ## Compatibility shims policy
 
 The `compat_shims` adapter belongs to the `interface` layer and measures files
-in the classes that list the check. It accepts the common check keys and an
-optional `baseline`. Its metric version is `compat-shims/1` and its fixed
-maximum threshold is zero. The result reports aliases in `findings` with or
-without a baseline. Each finding contains the locations of matching occurrences,
+in the classes that list the check. It accepts the common check keys. Its metric version is
+`compat-shims/1` and its fixed threshold is zero. The result reports aliases in `findings`.
+Each finding contains the locations of matching occurrences,
 and `measurement.findings` lists the individual aliases.
 
 ```toml

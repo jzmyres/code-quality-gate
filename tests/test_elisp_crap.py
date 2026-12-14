@@ -6,12 +6,10 @@ import os
 import shlex
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 
 from support import (
     FixtureCase,
-    baseline_text,
     output,
     report_array,
     report_field,
@@ -128,18 +126,17 @@ EXPECTED_COMPLEXITY = {
 
 
 def crap_config(
-    *, threshold: float | None = 6, requires: str = "legacy-tests", baseline: bool = False,
+    *, threshold: float | None = 6, requires: str = "legacy-tests",
 ) -> str:
     threshold_line = f"threshold = {threshold}\n" if threshold is not None else ""
     if threshold:
         threshold_line += 'reasons.threshold = "exercise the configured CRAP cutoff"\n'
-    baseline_line = 'baseline = "crap.toml"\n' if baseline else ""
     return (config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "crap"]')
             + f'''\n[checks.crap]
 adapter = "crap"
 enforcement = "enforced"
 requires = "{requires}"
-{threshold_line}{baseline_line}[checks.crap.lisp]
+{threshold_line}[checks.crap.lisp]
 ''')
 
 
@@ -408,47 +405,9 @@ reason = "another path to the instrumented file"
                 result.stderr,
             )
 
-    def set_debt_fixture(self) -> None:
-        self.add_file("src/core.el", "(defun never (x) (if x (if x 1 2) 3))\n"
-                      "(defun small () (+ 1 2))\n")
-        self.add_file("tests/suite.el", simple_suite("(should (= (small) 3))"))
 
-    def empty_baseline(self) -> None:
-        self.add_file(
-            "crap.toml",
-            baseline_text([], check="crap", metric_version="elisp-edebug/1"),
-        )
 
-    def write_baseline(self, bound: float) -> None:
-        self.add_file("crap.toml", baseline_text([
-            {"subject": "src/core.el:never", "bound": bound, "reason": "legacy debt"},
-            {"subject": "src/core.el:small", "bound": 5, "reason": "now resolved"},
-            {"subject": "src/core.el:removed", "bound": 10, "reason": "removed"},
-        ], check="crap", metric_version="elisp-edebug/1"))
 
-    def test_ratchet_bounds_and_prune(self) -> None:
-        self.empty_baseline()
-        self.set_debt_fixture()
-        self.write_config(crap_config(threshold=None, baseline=True))
-        result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 1, output(result))
-        findings = by_subject(check)
-        self.assertIn("src/core.el:never", findings, output(result))
-        self.assertEqual(findings["src/core.el:never"]["value"], 12)
-        self.assertIn("value 12.0 exceeds threshold 0.0", result.stderr)
-        for bound, code in ((11.99, 1), (12, 0), (15, 0)):
-            with self.subTest(bound=bound):
-                self.write_baseline(bound)
-                result, _document, check = self.run_crap()
-                self.assertEqual(result.returncode, code, output(result))
-                self.assertEqual(check["satisfied"], code == 0)
-                self.assertEqual(by_subject(check)["src/core.el:never"]["covered_by_baseline"], code == 0)
-        result, document, check = self.run_crap("--prune", "crap")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertTrue(report_value(document, "prune", "performed"))
-        self.assertIn("src/core.el:removed", report_array(check, "resolved_baseline_entries"))
-        entries = tomllib.loads(self.read_file("crap.toml"))["entry"]
-        self.assertEqual([(item["subject"], item["bound"]) for item in entries], [("src/core.el:never", 12)])
 
     def test_threshold_must_be_finite(self) -> None:
         for value in ("nan", "inf", "-inf"):

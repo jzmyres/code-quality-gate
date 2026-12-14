@@ -98,7 +98,7 @@ _compat_shims_spec = partial(occurrence_spec, metric_version="compat-shims/1")
 
 ADAPTER = AdapterDescriptor(
     "compat_shims",
-    ("baseline",),
+    (),
     _compat_shims_spec,
     _run_compat_shims,
     runs_suite=False,
@@ -106,6 +106,5 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5, detector=True),
-    default_direction="max",
     layer=policy.INTERFACE_LAYER,
 )

@@ -26,7 +26,6 @@ from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     CheckDef,
     RawTable,
-    SubjectPathRule,
     test_class_names,
 )
 from .test_results import SuiteDriver, SuiteTranslation, suite_driver
@@ -102,7 +101,6 @@ class CrapDriver:
     measure: Callable[[AdapterContext], CheckResult]
     keys: tuple[str, ...] = ()
     parse: Callable[[RawTable, Path, str, str], CrapSpec] | None = None
-    subject_path_rule: SubjectPathRule = SubjectPathRule.FILE
     coverage_scored_functions: bool = False
     provides_suite_coverage: bool = False
     declaration_evidence: str | None = None

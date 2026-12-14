@@ -8,17 +8,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypedDict
 
-from . import ratchet
 from .adapter_core import AdapterContext
 from .gate_result import (
     measurement_payload,
     CheckResult,
     RatchetRecord,
     finish_ratchet,
-    load_check_baseline,
     ratchet_error,
 )
-from .policy import BaselineEntry, GateError
+from .policy import GateError
 from .ratchet import Finding, Location
 
 
@@ -69,17 +67,6 @@ def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:
     return [_finding(subject, grouped[subject]) for subject in sorted(grouped)]
 
 
-def measured_subjects(
-    entries: Iterable[BaselineEntry], unavailable: set[str], separator: str,
-) -> ratchet.Domain:
-    """Limit resolution to baseline subjects whose source was measured."""
-    if not unavailable:
-        return ratchet.Domain.all()
-    return ratchet.Domain.of_subjects(tuple(
-        entry.subject for entry in entries if entry.subject.rpartition(separator)[0] not in unavailable
-    ))
-
-
 type SourceMeasurement = dict[str, object]
 type ReportFields = Mapping[str, object]
 
@@ -100,16 +87,11 @@ def source_occurrences(
     *,
     evidence: SourceEvidence,
 ) -> CheckResult:
-    """Evaluate source occurrences against the threshold and any configured baseline."""
+    """Evaluate source occurrences against the threshold."""
     if evidence.errors:
         result = ratchet_error(context.check, start, context.prefix, GateError("\n".join(evidence.errors)))
-        if context.check.baseline is None:
-            result.measurement = measurement_payload(measurement)
+        result.measurement = measurement_payload(measurement)
         return result
-    try:
-        entries = load_check_baseline(context.check)
-    except GateError as error:
-        return ratchet_error(context.check, start, context.prefix, error)
     findings = aggregate(family, evidence.rows)
     return finish_ratchet(
         context.check,
@@ -117,7 +99,7 @@ def source_occurrences(
         start,
         f"{len(findings)} distinct source findings measured",
         record=RatchetRecord(
-            findings=findings, entries=entries, domain=ratchet.Domain.all(),
+            findings=findings,
             measurement=measurement_payload(measurement),
         ),
     )

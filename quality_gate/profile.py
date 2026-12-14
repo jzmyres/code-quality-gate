@@ -87,7 +87,7 @@ ALARMS = (
 
 
 def _threshold_error(
-    config: Config, check: CheckDef, key: str, value: str | int | float, standard: str | int | float,
+    config: Config, check: CheckDef, key: str, value: str | int | float | None, standard: str | int | float,
 ) -> ConfigError:
     return ConfigError(f"{config.path}: checks.{check.id}.{key}: {value}, standard is {standard}")
 
@@ -96,12 +96,9 @@ def _validate_thresholds(config: Config, check: CheckDef, rule: ProfileRule) -> 
     threshold = check.threshold
     descriptor = check.descriptor
     assert descriptor is not None
-    direction = descriptor.default_direction or check.direction
     assert rule.threshold is not None
-    if threshold is None or threshold > rule.threshold or direction != "max":
-        raise _threshold_error(
-            config, check, "threshold", f"{threshold} ({direction})", f"{rule.threshold} (max)",
-        )
+    if threshold is None or threshold > rule.threshold:
+        raise _threshold_error(config, check, "threshold", threshold, rule.threshold)
 
 
 def _validate_measurement_cutoffs(config: Config, check: CheckDef, rule: ProfileRule) -> None:

@@ -22,15 +22,12 @@ from .gate_result import (
     CheckResult,
     RatchetRecord,
     finish_ratchet,
-    load_check_baseline,
     ratchet_error,
 )
 from .policy import (
-    BaselineEntry,
     GateError,
     ParsedSpec,
     RawTable,
-    baseline_path,
     config_error,
     string_list,
     validate_exact_path,
@@ -97,40 +94,35 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
         _validate_source(path, f"{key}.sources[{index}]", source)
     return ParsedSpec(
         _Policy(frozenset(boundary), frozenset(sources)), f"{_FAMILY}/1", ("static",),
-        threshold=0, baseline=baseline_path(raw, root, path, key),
+        threshold=0,
     )
 
 
 def _measure(
     context: AdapterContext, selected: list[str], spec: _Policy,
     driver_for: Callable[[str | None], Driver],
-) -> tuple[list[Finding], set[str]]:
+) -> list[Finding]:
     sources = source_languages(context.root, selected, context.config, context.classes)
     findings: list[Finding] = []
-    unavailable: set[str] = set()
     for language, paths in partition_languages(sources).items():
         try:
             driver = driver_for(language)
         except MeasurementUnavailableError:
-            unavailable.update(paths)
             continue
         interior = sorted(set(paths) - spec.boundary)
         if interior:
             findings.extend(driver(context.root, interior, spec.sources))
-    return sorted(findings), unavailable
+    return sorted(findings)
 
 
 def _finish(
     context: AdapterContext, start: float, rows: list[Finding],
-    unavailable: set[str], entries: list[BaselineEntry],
 ) -> CheckResult:
     occurrences = [row.occurrence(f"checks.{context.check.id}") for row in rows]
     return finish_ratchet(
         context.check, context.prefix, start, f"{len(rows)} untyped interior findings measured",
         record=RatchetRecord(
             findings=static_findings.aggregate(_FAMILY, occurrences),
-            entries=entries,
-            domain=static_findings.measured_subjects(entries, unavailable, ":"),
             measurement=measurement_payload({
                 "findings": [item.detail for item in occurrences],
                 "not_measured": [],
@@ -140,18 +132,17 @@ def _finish(
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    """Measure selected Python modules and apply the ordinary source occurrence baseline."""
+    """Measure selected Python modules against the threshold."""
     driver_for: Callable[[str | None], Driver] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
     spec, start, selected, _ = adapter_selection(context)
     assert isinstance(spec, _Policy)
     try:
-        rows, unavailable = _measure(context, selected, spec, driver_for)
-        entries = load_check_baseline(context.check)
+        rows = _measure(context, selected, spec, driver_for)
     except (GateError, OSError, SyntaxError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
-    result = _finish(context, start, rows, unavailable, entries)
+    result = _finish(context, start, rows)
     for finding in result.findings:
         if isinstance(finding, ratchet.FindingResult) and finding.blocking and finding.measurement:
             print(f"{context.prefix}: {finding.measurement['message']}", file=sys.stderr)
@@ -161,11 +152,10 @@ def _run(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "untyped_interior",
-    ("boundary", "sources", "baseline"),
+    ("boundary", "sources"),
     _parse_spec,
     _run,
     location_coverage="complete",
-    default_direction="max",
     runs_suite=False,
     judges_tests=False,
     judges_non_code=False,
@@ -173,5 +163,4 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "untyped_interior", required=True, coverage_priority=26),
     layer=policy.INTERFACE_LAYER,
-    relocatable_subject_family=_FAMILY,
 )

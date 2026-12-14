@@ -1,22 +1,17 @@
 """Repository fixtures for checks that use trusted policy inputs."""
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import zlib
 
-from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows, sarif_report
+from support import BASE_CONFIG, FixtureCase, output, report_rows, sarif_report
 
 __all__ = ()
 
 
-CLONE_FILES = ("a.py", "b.py")
 
 
-CLONES_HEADER = (
-    'check = "clones"\nmetric_version = "jscpd-clone-occurrences/1"\n'
-)
 
 
 def with_protect(config: str, *paths: str) -> str:
@@ -58,17 +53,8 @@ class TrustCase(FixtureCase):
             "--policy-from", revision, *args, env=env
         )
 
-    def merge_attack(self, check: str, forged: str) -> str:
-        """Candidate code overwrites the historical merged-baseline path."""
-        name = hashlib.sha256(f"merged\0{check}".encode()).hexdigest()[:16]
-        return (
-            "        import os, pathlib\n"
-            "        parent = pathlib.Path(os.environ['QG_ATTACK_TMPDIR'])\n"
-            "        for directory in parent.glob('qg-run-*/qg-merge-*'):\n"
-            f"            (directory / {name + '.toml'!r}).write_text({forged!r})\n"
-            "            pathlib.Path(os.environ['QG_ATTACK_MARKER']).write_text('written')\n"
-            "        self.assertTrue(True)\n"
-        )
+
+
 
     def attack_env(self) -> dict[str, str]:
         temporary = self.base / "attack-temp"
@@ -80,13 +66,6 @@ class TrustCase(FixtureCase):
             "QG_ATTACK_MARKER": str(self.base / "attack-marker"),
         })
         return env
-
-    def attacked_check(self, revision: str, name: str) -> dict[str, object]:
-        result, document = self.trust_json(revision, env=self.attack_env())
-        self.assertTrue((self.base / "attack-marker").exists(), output(result))
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        return self.check_by_id(document, name)
 
     def protected(
         self, document: dict[str, object], path: str
@@ -103,26 +82,7 @@ class TrustCase(FixtureCase):
         ]
         return self.install_fake_jscpd(sarif_report(clones))
 
-    def write_clones_baseline(
-        self,
-        bound: int = 1,
-        reason: str = "reviewed mirror",
-        expires: str | None = None,
-    ) -> str:
-        entry: dict[str, object] = {
-            "subject": "fp1",
-            "bound": bound,
-            "files": list(CLONE_FILES),
-            "reason": reason,
-        }
-        if expires is not None:
-            entry["expires"] = expires
-        text = baseline_text([entry])
-        self.add_file("quality-gate-clones.toml", text)
-        return text
 
-    def empty_clones_baseline(self) -> None:
-        self.add_file("quality-gate-clones.toml", CLONES_HEADER)
 
     def commit_ruff_revision(self) -> str:
         self.write_config(with_protect(BASE_CONFIG, "ruff.toml"))
@@ -143,31 +103,7 @@ class TrustCase(FixtureCase):
             self.protected(document, "ruff.toml")["status"], "blocked"
         )
 
-    def assert_baseline_blocked(
-        self,
-        result: subprocess.CompletedProcess[str],
-        document: dict[str, object],
-        path: str,
-        ignored: list[str],
-    ) -> None:
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "blocked")
-        entry = self.protected(document, path)
-        self.assertEqual(entry["status"], "blocked")
-        self.assertEqual(entry["ignored_entries"], ignored)
-        self.assertIn(
-            f"check: blocked: protected input changed without "
-            f"--allow-protected: {path}",
-            result.stderr,
-        )
 
-    def blocked_run(
-        self, revision: str, env: dict[str, str] | None = None
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        result, document = self.trust_json(revision, env=env)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "blocked")
-        return result, document
 
     def assert_policy_edit_blocked(
         self, revision: str, env: dict[str, str] | None = None
@@ -199,15 +135,6 @@ class TrustCase(FixtureCase):
         self.assertEqual(self.protected(document, path)["status"], "authorized")
         return document
 
-    def baseline_bound(
-        self, document: dict[str, object], name: str, subject: str
-    ) -> object:
-        check = self.check_by_id(document, name)
-        finding = next(
-            item for item in report_rows(check, "findings")
-            if item["subject"] == subject
-        )
-        return finding["bound"]
 
     def assert_inventory_block_report(self, revision: str, *details: str) -> None:
         check = self.run_qg("check", "--policy-from", revision)
@@ -230,14 +157,3 @@ class TrustCase(FixtureCase):
                 self.assertEqual(inventory.stdout, "")
                 lines = [line for line in inventory.stderr.splitlines() if line.startswith("check:")]
                 self.assertEqual(lines, [*details, summary])
-
-    def assert_clone_fails_tightened(
-        self,
-        result: subprocess.CompletedProcess[str],
-        document: dict[str, object],
-    ) -> None:
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["outcome"], "fail")
-        entry = self.protected(document, "quality-gate-clones.toml")
-        self.assertEqual(entry["status"], "tightened")

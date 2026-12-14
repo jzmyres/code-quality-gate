@@ -7,11 +7,10 @@ import os
 import sys
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import NoneType
 from typing import (
-    Callable,
     Final,
     Iterable,
     Literal,
@@ -33,8 +32,12 @@ from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
     CheckSelectionReport,
+    FULL_SCOPE,
     GitExecution,
+    PARTIAL_SCOPE,
+    PREFLIGHT_SCOPE,
     ScopeReport,
+    TARGETED_SCOPE,
     run_git,
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, SourceReadError
@@ -60,7 +63,6 @@ from .policy import (
     REASON_FIELD,
     RATCHET_BUDGET_SECONDS,
     RULE_FIELD,
-    BaselineEntry,
     CheckDef,
     Config,
     GateError,
@@ -70,15 +72,10 @@ from .policy import (
     policy_order,
 )
 from .ratchet import (
-    STALE_BASELINE_ENTRY,
-    BaselineMetric,
-    Domain,
     Finding,
     FindingResult,
     RatchetCriteria,
     RatchetResult,
-    load_baseline,
-    tighter_bound,
 )
 from .ratchet import (
     evaluate as evaluate,
@@ -278,8 +275,6 @@ class _CheckReport(_SuiteReportFields):
     budget_seconds: int | None
     diagnostics: DiagnosticReport
     findings: list[FindingDocument]
-    resolved_baseline_entries: list[str]
-    unmeasured_baseline_entries: list[str]
     reason: str | None
     location_coverage: str
     tool: NotRequired[dict[str, str]]
@@ -308,10 +303,7 @@ class CheckResult:
     duration_seconds: float
     budget_seconds: int | None
     findings: Sequence[ResultFinding] = field(default_factory=list)
-    resolved_baseline_entries: list[str] = field(default_factory=list)
-    unmeasured_baseline_entries: list[str] = field(default_factory=list)
     threshold: float | None = None
-    baseline_path: Path | None = None
     ratchet: RatchetResult | None = None
     measurement: Measurement | None = None
     tests_ran: int | None = None
@@ -345,20 +337,9 @@ class CheckResult:
         """Indicate whether execution produced a usable pass or fail measurement."""
         return self.execution == COMPLETED and self.outcome in (PASS, FAIL)
 
-    def stale_baseline_subjects(self) -> list[str]:
-        """List the subjects of missing-file baseline findings."""
-        return [
-            row.subject for row in self.findings
-            if isinstance(row, FindingResult) and row.kind == STALE_BASELINE_ENTRY
-        ]
-
-    def has_stale_baseline(self) -> bool:
-        """Identify a file-bound baseline finding that must block publication."""
-        return bool(self.stale_baseline_subjects())
-
     def enforces_policy(self) -> bool:
         """Determine whether this check's verdict is binding on the gate."""
-        return self.enforcement == "enforced" or self.has_stale_baseline()
+        return self.enforcement == "enforced"
 
     def to_json(self) -> _CheckReport:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
@@ -377,8 +358,6 @@ class CheckResult:
             budget_seconds=self.budget_seconds,
             diagnostics=self.diagnostics.to_json(),
             findings=[_finding_json(item) for item in self.findings],
-            resolved_baseline_entries=list(self.resolved_baseline_entries),
-            unmeasured_baseline_entries=list(self.unmeasured_baseline_entries),
             reason=self.reason,
             location_coverage=self._location_coverage(),
         )
@@ -405,46 +384,14 @@ def _incomplete_locations(result: CheckResult) -> bool:
     )
 
 
-def load_check_baseline(check: CheckDef) -> list[BaselineEntry]:
-    """Return the effective entries or validate the on-disk baseline for a configured check."""
-    if check.effective_baseline is not None:
-        return list(check.effective_baseline)
-    if check.baseline is None:
-        return []
-    descriptor = check.descriptor
-    extras = descriptor.extras if descriptor is not None else ()
-    return load_baseline(
-        check.baseline,
-        metric=BaselineMetric(
-            check_id=check.id,
-            metric_version=check.metric_version,
-            allowed_extras=extras,
-            descriptor=descriptor,
-            direction=check.direction,
-        ),
-    )
-
-
-Baselines = dict[str, list[BaselineEntry]]
-
-
-def configured_layers(config: Config) -> dict[str, str]:
+def _configured_layers(config: Config) -> dict[str, str]:
     """Index effective layer assignments for configured checks."""
     return {check.id: check.layer for check in config.checks.values() if check.layer is not None}
-
-
-def baseline_entries(config: Config) -> Baselines:
-    """Load every configured baseline so a later debt comparison uses one policy snapshot."""
-    return {check.id: load_check_baseline(check)
-            for check in config.checks.values() if check.baseline is not None}
 
 
 def _is_advisory_finding(finding: ResultFinding) -> bool:
     if not isinstance(finding, FindingResult) or finding.error is not None:
         return True
-    if finding.direction == "min":
-        floor = finding.bound if finding.bound is not None else finding.threshold
-        return finding.value < floor
     return finding.value > finding.threshold
 
 
@@ -453,20 +400,11 @@ def advisory_findings(result: CheckResult) -> list[FindingDocument]:
     findings = [item for item in result.findings if _is_advisory_finding(item)]
     if not findings and (result.execution, result.outcome) == (COMPLETED, FAIL):
         return [{SUBJECT_FIELD: "check", "message": result.reason}]
-    return _advisory_documents(findings, result.ratchet)
+    return _advisory_documents(findings)
 
 
-def _covered_by_accepted(finding: ResultFinding, subjects: set[str]) -> bool:
-    return isinstance(finding, FindingResult) and finding.covered_by_baseline and finding.subject in subjects
-
-
-def _advisory_documents(
-    findings: list[ResultFinding], ratchet: RatchetResult | None,
-) -> list[FindingDocument]:
-    accepted = {
-        entry.subject for entry in ratchet.entries if entry.accepted
-    } if ratchet is not None else set()
-    return [_finding_json(item) for item in findings if not _covered_by_accepted(item, accepted)]
+def _advisory_documents(findings: list[ResultFinding]) -> list[FindingDocument]:
+    return [_finding_json(item) for item in findings]
 
 
 class _LayerDebtReport(TypedDict):
@@ -474,8 +412,6 @@ class _LayerDebtReport(TypedDict):
     name: str
     checks: list[str]
     debt: int
-    baseline_entries: dict[str, int]
-    accepted: dict[str, int]
     advisory_findings: dict[str, int]
     unmeasured_advisory: list[str]
     failing: list[str]
@@ -483,25 +419,22 @@ class _LayerDebtReport(TypedDict):
 
 @dataclass(frozen=True)
 class LayerDebt:
-    """Keep baseline, advisory and failure counts for one ordered policy layer."""
+    """Keep advisory and failure counts for one ordered policy layer."""
     name: str
     checks: tuple[str, ...]
-    baseline_entries: dict[str, int]
-    accepted: dict[str, int]
     advisory_findings: dict[str, int]
     unmeasured_advisory: tuple[str, ...]
     failing: tuple[str, ...]
 
     @property
     def debt(self) -> int:
-        """Sum stored and observed debt that contributes to the layer's priority."""
-        return sum(self.baseline_entries.values()) + sum(self.advisory_findings.values())
+        """Sum observed debt that contributes to the layer's priority."""
+        return sum(self.advisory_findings.values())
 
     def to_json(self) -> _LayerDebtReport:
         """Expose layer totals, assigned checks and unmeasured advisory IDs."""
         return _LayerDebtReport(
             name=self.name, checks=list(self.checks), debt=self.debt,
-            baseline_entries=self.baseline_entries, accepted=self.accepted,
             advisory_findings=self.advisory_findings,
             unmeasured_advisory=list(self.unmeasured_advisory), failing=list(self.failing),
         )
@@ -526,8 +459,6 @@ def _layer_members(checks: tuple[str, ...], members: set[str]) -> tuple[str, ...
 @dataclass(frozen=True, kw_only=True)
 class _LayerCounts:
     assigned: dict[str, str]
-    baselines: dict[str, int]
-    accepted: dict[str, int]
     advisory: dict[str, int]
     unmeasured: set[str]
     failing: set[str]
@@ -548,18 +479,15 @@ _DEFAULT_RATCHET_EVIDENCE = RatchetEvidence()
 
 @dataclass(frozen=True, kw_only=True)
 class RatchetRecord:
-    """Bundle measured findings, accepted entries and the domain used to judge them."""
+    """Bundle measured findings for threshold evaluation."""
     findings: list[Finding]
-    entries: list[BaselineEntry]
-    domain: Domain
     measurement: Measurement | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class CrapRecord:
-    """Provide coverage findings and their domain resolver for reporting and baseline evaluation."""
+    """Provide coverage findings for reporting and threshold evaluation."""
     findings: list[Finding]
-    domain_for: Callable[[list[BaselineEntry]], Domain]
     nouns: tuple[str, str]
     measurement: Measurement
 
@@ -586,8 +514,6 @@ def _layer_row(
     checks = tuple(identifier for identifier, layer in counts.assigned.items() if layer == name)
     return LayerDebt(
         name, checks,
-        _layer_counts(checks, counts.baselines),
-        _layer_counts(checks, counts.accepted),
         _layer_counts(checks, counts.advisory),
         _layer_members(checks, counts.unmeasured),
         _layer_members(checks, counts.failing),
@@ -598,17 +524,12 @@ def _unmeasured_advisories(config: Config, advisory: dict[str, int]) -> set[str]
     return {check.id for check in config.checks.values() if check.enforcement == "advisory"} - advisory.keys()
 
 
-def layer_ledger(config: Config, baselines: Baselines, results: list[CheckResult]) -> tuple[LayerDebt, ...]:
-    """Merge stored baseline debt with current measured advisory debt by policy layer."""
-    assigned = configured_layers(config)
-    accepted = {
-        identifier: sum(entry.accepted for entry in entries)
-        for identifier, entries in baselines.items()
-    }
-    stored = {identifier: len(entries) - accepted[identifier] for identifier, entries in baselines.items()}
+def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[LayerDebt, ...]:
+    """Report current measured advisory debt by policy layer."""
+    assigned = _configured_layers(config)
     advisory = _advisory_counts(results)
     counts = _LayerCounts(
-        assigned=assigned, baselines=stored, accepted=accepted, advisory=advisory,
+        assigned=assigned, advisory=advisory,
         unmeasured=_unmeasured_advisories(config, advisory), failing=_failed_with_findings(results),
     )
     return tuple(_layer_row(name, counts=counts) for name in LAYER_ORDER)
@@ -636,108 +557,8 @@ def layer_report(rows: tuple[LayerDebt, ...]) -> LayerReport:
             "layers": [row.to_json() for row in rows]}
 
 
-class _MetricChange(TypedDict):
-    """Identify a check whose base and head baselines use different metrics."""
-    id: str
-    base_version: str
-    head_version: str
-
-
-@dataclass(frozen=True)
-class BoundChanges:
-    """Collect baseline growth and the metric changes that skipped comparison."""
-    growth: list[str]
-    metric_changes: list[_MetricChange]
-
-
-def _baseline_growth(
-    check: str, layer: str, entry: BaselineEntry, new: BaselineEntry | None,
-) -> str | None:
-    if new is None:
-        return None
-    label = f"{check}: {entry.subject} ({layer})"
-    if new.direction != entry.direction:
-        return f"{label}: baseline direction changed"
-    if tighter_bound(entry.bound, new.bound, entry.direction) == new.bound:
-        return None
-    return f"{label}: baseline bound {entry.bound:g} to {new.bound:g}; a baseline bound cannot grow"
-
-
-def _new_fingerprints(
-    entries: dict[str, BaselineEntry], other: dict[str, BaselineEntry], family: str,
-) -> dict[str, list[BaselineEntry]]:
-    fingerprints: dict[str, list[BaselineEntry]] = defaultdict(list)
-    for subject in entries.keys() - other.keys():
-        path, _, identity = subject.rpartition(":")
-        if path and identity.startswith(f"{family}/"):
-            fingerprints[identity].append(entries[subject])
-    return fingerprints
-
-
-def _relocated_bounds(
-    family: str, before: dict[str, BaselineEntry], after: dict[str, BaselineEntry],
-) -> dict[str, BaselineEntry]:
-    removed = _new_fingerprints(before, after, family)
-    added = _new_fingerprints(after, before, family)
-    return {
-        old[0].subject: new[0]
-        for identity, old in removed.items()
-        if len(old) == 1 and len(new := added.get(identity, [])) == 1
-        and replace(new[0], subject=old[0].subject, bound=old[0].bound, direction=old[0].direction) == old[0]
-    }
-
-
-def _candidate_bounds_by_subject(
-    prior: CheckDef, check: CheckDef,
-    previous: list[BaselineEntry], candidate: list[BaselineEntry],
-) -> dict[str, BaselineEntry]:
-    after = {entry.subject: entry for entry in candidate}
-    descriptor = prior.descriptor
-    family = descriptor.relocatable_subject_family if descriptor is not None else None
-    if prior.adapter == check.adapter and family is not None:
-        before = {entry.subject: entry for entry in previous}
-        after.update(_relocated_bounds(family, before, after))
-    return after
-
-
-def _check_baseline_growth(
-    prior: CheckDef, previous: list[BaselineEntry], candidate: dict[str, BaselineEntry],
-) -> list[str]:
-    layer = prior.layer
-    assert layer is not None
-    return [
-        message for entry in previous
-        if (message := _baseline_growth(prior.id, layer, entry, candidate.get(entry.subject))) is not None
-    ]
-
-
-def _metric_change(prior: CheckDef, current: CheckDef) -> _MetricChange | None:
-    if prior.baseline is None or current.baseline is None or prior.metric_version == current.metric_version:
-        return None
-    return {"id": prior.id, "base_version": prior.metric_version, "head_version": current.metric_version}
-
-
-def compare_layer_bounds(
-    base: Config, previous: Baselines, config: Config, current: Baselines,
-) -> BoundChanges:
-    """Find growth in comparable baselines and report checks whose metric changed."""
-    changes = BoundChanges(growth=[], metric_changes=[])
-    for prior in base.checks.values():
-        if prior.layer is None or (check := config.checks.get(prior.id)) is None:
-            continue
-        if (metric_change := _metric_change(prior, check)) is not None:
-            changes.metric_changes.append(metric_change)
-            continue
-        before = previous.get(prior.id, [])
-        candidate = _candidate_bounds_by_subject(prior, check, before, current.get(prior.id, []))
-        changes.growth.extend(_check_baseline_growth(prior, before, candidate))
-    return changes
-
-
 class _CheckFields(TypedDict, total=False):
     findings: Sequence[ResultFinding]
-    resolved_baseline_entries: list[str]
-    unmeasured_baseline_entries: list[str]
     ratchet: RatchetResult | None
     measurement: Measurement | None
     tests_ran: int | None
@@ -779,7 +600,6 @@ def check_result(
         duration_seconds=time.monotonic() - start if start is not None else 0.0,
         budget_seconds=budget_seconds,
         threshold=check.threshold,
-        baseline_path=check.baseline,
         declared_location_coverage=descriptor.location_coverage if descriptor is not None else "none",
         reports_function_measurements=descriptor is not None and descriptor.reports_function_measurements,
         coverage_scored_functions=descriptor is not None and descriptor.coverage_scored_functions,
@@ -789,26 +609,21 @@ def check_result(
 
 def evaluate_ratchet(
     findings: list[Finding],
-    entries: list[BaselineEntry],
     check: CheckDef,
     prefix: str,
-    domain: Domain,
 ) -> tuple[RatchetResult | None, str | None]:
-    """Compare a check's findings with its effective numeric threshold and baseline."""
+    """Compare a check's findings with its effective numeric threshold."""
     assert check.threshold is not None
     mark_step("ratchet evaluation")
     try:
         return (
             evaluate(
                 findings,
-                entries,
-                domain=domain,
                 criteria=RatchetCriteria(
                     threshold=check.threshold,
                     enforcement=check.enforcement,
                     prefix=prefix,
                     adapter=check.adapter,
-                    direction=check.direction,
                     descriptor=check.descriptor,
                 ),
             ),
@@ -831,7 +646,7 @@ def _ratchet_reason(
     if reason is None:
         outcome = ratchet.outcome if ratchet is not None else None
         if outcome not in (None, "pass"):
-            return "ratchet findings did not satisfy the threshold or baseline"
+            return "ratchet findings did not satisfy the threshold"
         return reason
     if execution_outcome(execution).budget:
         return budget_detail(
@@ -859,10 +674,6 @@ def ratchet_result(
         execution=evidence.execution,
         budget_seconds=RATCHET_BUDGET_SECONDS,
         findings=ratchet.findings if ratchet is not None else [],
-        resolved_baseline_entries=ratchet.resolved if ratchet is not None else [],
-        unmeasured_baseline_entries=(
-            ratchet.unmeasured if ratchet is not None else []
-        ),
         satisfied=ratchet.satisfied if ratchet is not None else None,
         ratchet=ratchet,
         measurement=evidence.measurement,
@@ -880,9 +691,7 @@ def finish_ratchet(
     record: RatchetRecord,
 ) -> CheckResult:
     """Evaluate complete occurrence evidence and emit the pass summary when policy is satisfied."""
-    ratchet, failure = evaluate_ratchet(
-        record.findings, record.entries, check, prefix, record.domain
-    )
+    ratchet, failure = evaluate_ratchet(record.findings, check, prefix)
     if ratchet is None:
         return ratchet_result(
             check, start, failure or runner.EXECUTION_ERROR, evidence=RatchetEvidence(reason=failure),
@@ -905,22 +714,15 @@ def finish_crap_ratchet(
     *,
     record: CrapRecord,
 ) -> CheckResult:
-    """Resolve the measured coverage domain before checking scores against their baseline."""
+    """Check coverage scores against their threshold."""
     findings = record.findings
-    try:
-        mark_step("baseline loading")
-        entries = load_check_baseline(check)
-    except GateError as error:
-        result = ratchet_error(check, start, prefix, error)
-        result.measurement = record.measurement
-        return result
     noun = record.nouns[1] if len(findings) == 1 else record.nouns[0]
     result = finish_ratchet(
         check,
         prefix,
         start,
         f"{len(findings)} {noun} within threshold",
-        record=RatchetRecord(findings=findings, entries=entries, domain=record.domain_for(entries)),
+        record=RatchetRecord(findings=findings),
     )
     result.measurement = record.measurement
     return result
@@ -1189,15 +991,8 @@ def _advisory_failed(result: CheckResult) -> bool:
     )
 
 
-def _baseline_exception(result: CheckResult) -> bool:
-    return result.ratchet is not None and result.ratchet.exceptions
-
-
 def _has_exceptions(results: list[CheckResult]) -> bool:
-    return any(
-        _advisory_failed(result) or _baseline_exception(result)
-        for result in results
-    )
+    return any(_advisory_failed(result) for result in results)
 
 
 def _run_passes(results: list[CheckResult]) -> bool:
@@ -1216,30 +1011,6 @@ def decision(
     if unevaluated is not None:
         return unevaluated
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
-
-
-class PruneReport(TypedDict):
-    """Expose requested baseline operations and whether their updates were written."""
-    requested: list[str]
-    performed: bool
-    reason: str | None
-
-
-class RecordReport(TypedDict):
-    """Report new debt entries written for a layer or the reason recording was refused."""
-    layer: str
-    entries: dict[str, int]
-    reason: str | None
-
-
-class LayerOrderReport(TypedDict):
-    """Describe baseline growth and metric changes against the judged revision."""
-    status: Literal["pass", "fail", "not_measured"]
-    base: dict[str, str] | None
-    reason: str | None
-    growth: list[str]
-    removed_checks: list[str]
-    metric_changes: list[_MetricChange]
 
 
 class _WorklistChurn(TypedDict):
@@ -1392,13 +1163,10 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     guidance: Guidance
     history: HistoryMeasurement | HistoryUnavailable
     worklist_churn: _WorklistChurn
-    prune: PruneReport
-    record: RecordReport
     error: str | None
     selected: list[str]
     preflight: PreflightReport
     change_cost: dict[str, int | dict[str, str]]
-    layer_order: LayerOrderReport
     trust: TrustReport
 
 
@@ -1406,7 +1174,6 @@ def add_scope(document: RunDocument, scope: CheckScope) -> None:
     """Attach the effective scope fields and graph evidence mode to the public run document."""
     report = scope.report()
     document["scope"] = report["scope"]
-    document["evaluation_date"] = report["evaluation_date"]
     document["base"] = report["base"]
     document["resolved_base"] = report["resolved_base"]
     document["diff_base"] = report["diff_base"]
@@ -1426,7 +1193,6 @@ def error_document(
     policy: Path | None,
     message: str,
     *,
-    prune: PruneReport | None = None,
     loaded_digest: str | None = None,
 ) -> RunDocument:
     """Construct a standard report for failures that prevent check evaluation."""
@@ -1442,7 +1208,6 @@ def error_document(
         state=runner.EXECUTION_ERROR,
         checks=[],
         history=HistoryUnavailable(status="not measured", reason=message),
-        prune=prune or PruneReport(requested=[], performed=False, reason=None),
         error=message,
     )
 
@@ -1497,10 +1262,9 @@ def _finding_locations[Value, EdgeValue](
 _GRAPH_UNRESOLVED = "unresolved"
 MAP_GRAPH_FIELDS = (GRAPH_MODULES_FIELD, GRAPH_EDGES_FIELD, _GRAPH_UNRESOLVED)
 MAP_CRAP_FIELDS = ("function_measurements",)
-MAP_RECORD_SCOPE: Final = "record"
 MAP_SCOPES = {
-    "full": "full", "prune": "full", MAP_RECORD_SCOPE: "full",
-    "partial": "targeted", "targeted": "targeted", "preflight": "targeted",
+    FULL_SCOPE: "full",
+    PARTIAL_SCOPE: "targeted", TARGETED_SCOPE: "targeted", PREFLIGHT_SCOPE: "targeted",
 }
 
 
@@ -1554,8 +1318,6 @@ class _MapCheck(TypedDict):
     reason: str | None
     measurement: JsonObject
     selection: NotRequired[JsonValue]
-    resolved_baseline_entries: NotRequired[JsonValue]
-    unmeasured_baseline_entries: NotRequired[JsonValue]
     map_adapter: NotRequired[PolicyAdapter | None]
 
 
@@ -1708,29 +1470,26 @@ def _map_locations[Value](finding: Mapping[str, Value]) -> list[_LocationRange]:
 
 
 _BLOCKING = "blocking"
-_BASELINED = "baselined"
 _MEASUREMENT = "measurement"
 _WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
 
 
-class WorklistRowReport(TypedDict):
+class _WorklistRowReport(TypedDict):
     """Expose the priority inputs alongside the calculated worklist score."""
     check: str
     subject: str
     churn: int
-    bound: float | None
     value: float
     churn_x_value: float
     location: str
 
 
 @dataclass(frozen=True)
-class WorklistRow:
+class _WorklistRow:
     """One measured item and the inputs to its cleanup priority."""
     check: str
     subject: str
     churn: int
-    bound: float | None
     value: float
     location: str
 
@@ -1738,33 +1497,28 @@ class WorklistRow:
         """Weight the current value by the number of revisions to the file."""
         return self.churn * self.value
 
-    def to_json(self) -> WorklistRowReport:
+    def to_json(self) -> _WorklistRowReport:
         """Serialize the ranked item in worklist format."""
-        return WorklistRowReport(
+        return _WorklistRowReport(
             check=self.check, subject=self.subject, churn=self.churn,
-            bound=self.bound, value=self.value, churn_x_value=self.product(),
+            value=self.value, churn_x_value=self.product(),
             location=self.location,
         )
 
 
-def rank_worklist_rows(rows: list[WorklistRow]) -> list[WorklistRow]:
+def _rank_worklist_rows(rows: list[_WorklistRow]) -> list[_WorklistRow]:
     """Rank by churn times current value, with a stable check and subject tie-break."""
     return sorted(rows, key=lambda row: (-row.product(), row.check, row.subject))
 
 
-def worklist_max_bound(direction: str, bound: float, threshold: float | None) -> bool:
-    """Decide whether a ceiling is above the threshold and belongs in the worklist."""
-    return direction == "max" and (threshold is None or bound > threshold)
-
-
-def worklist_location_file(location: str) -> str:
+def _worklist_location_file(location: str) -> str:
     """Recover the first path from the legacy worklist display location."""
     first = location.split(";", 1)[0].strip()
     path, separator, _line = first.rpartition(":")
     return path if separator else first
 
 
-def worklist_file_churn(root: Path, file: str, revision: str | None = None) -> int | None:
+def _worklist_file_churn(root: Path, file: str, revision: str | None = None) -> int | None:
     """Count complete rename-following Git history for one literal path."""
     command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
     result = run_git(
@@ -1782,8 +1536,6 @@ def worklist_file_churn(root: Path, file: str, revision: str | None = None) -> i
 def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
     if finding.get(_BLOCKING) is True:
         return _BLOCKING
-    if finding.get("covered_by_baseline") is True:
-        return _BASELINED
     if _BLOCKING not in finding and outcome == FAIL:
         return _BLOCKING
     return _MEASUREMENT
@@ -1808,27 +1560,19 @@ def _map_findings(check: _MapCheck) -> list[_MapFinding]:
     ]
 
 
-def _rankable_baseline[Value](finding: Mapping[str, Value], direction: str) -> bool:
-    bound, threshold = finding.get("bound"), finding.get("threshold")
-    return (
-        isinstance(bound, (int, float)) and isinstance(threshold, (int, float))
-        and worklist_max_bound(direction, bound, threshold)
-    )
-
-
-def _rankable_finding[Value](finding: Mapping[str, Value], kind: str, direction: str) -> bool:
+def _rankable_finding[Value](finding: Mapping[str, Value], kind: str) -> bool:
     if not isinstance(finding.get(SUBJECT_FIELD), str) or type(finding.get("value")) not in (int, float):
         return False
     if kind == _BLOCKING:
         return runner.EXECUTION_ERROR not in finding
-    return kind == _BASELINED and _rankable_baseline(finding, direction)
+    return False
 
 
 def _ranked_path[Value](finding: Mapping[str, Value], locations: list[_LocationRange]) -> str | None:
     if locations:
         return locations[0]["path"]
     display = finding.get("location")
-    return worklist_location_file(display) if isinstance(display, str) and display else None
+    return _worklist_location_file(display) if isinstance(display, str) and display else None
 
 
 def _worklist_paths(checks: Iterable[CheckResult]) -> set[str]:
@@ -1837,8 +1581,7 @@ def _worklist_paths(checks: Iterable[CheckResult]) -> set[str]:
         for raw in check.findings:
             finding = _finding_json(raw)
             kind = _finding_kind(finding, check.outcome)
-            direction = raw.direction if isinstance(raw, FindingResult) else "max"
-            if _rankable_finding(finding, kind, direction):
+            if _rankable_finding(finding, kind):
                 path = _ranked_path(finding, _map_locations(finding))
                 if path:
                     paths.add(path)
@@ -1851,7 +1594,7 @@ def measure_worklist_churn(root: Path, revision: str | None, checks: Iterable[Ch
     errors: dict[str, str] = {}
     for path in sorted(_worklist_paths(checks)):
         try:
-            files[path] = worklist_file_churn(root, path, revision)
+            files[path] = _worklist_file_churn(root, path, revision)
         except GateError as error:
             errors[path] = str(error)
     return {"files": files, "errors": errors}
@@ -1930,21 +1673,12 @@ def _node_overlays(node: _Node, adapters: dict[str, PolicyAdapter | None]) -> No
         for item in overlay["items"]
     ]
     node["clone_groups"] = _located_overlay(clones)
-    node["baseline_entries"] = _located_overlay(_located_baselines(node))
 
 
 def _located_overlay(rows: list[_Record]) -> _Record:
     if not rows:
         return _map_missing("no located evidence in result for this node")
     return {"status": "measured", "items": rows}
-
-
-def _located_baselines(node: _Node) -> list[_Record]:
-    return [
-        {"check": check, **item}
-        for check, overlay in node["findings"].items()
-        for item in overlay["items"] if item["finding"].get("baseline_reason") is not None
-    ]
 
 
 def _overlaps(location: _LocationRange, function: _FunctionNode) -> bool:
@@ -2377,19 +2111,6 @@ def _survey_module_definitions(sources: list[list[str] | None]) -> _Record:
     return _public_definitions(names)
 
 
-def _map_baselines(check: _MapCheck) -> list[_Record]:
-    rows: list[_Record] = [
-        dict(check=check["id"], status="reported", finding=finding,
-             kind=_finding_kind(finding, check["outcome"]))
-        for finding in check["findings"] if finding.get("baseline_reason") is not None
-    ]
-    statuses = (("resolved_baseline_entries", "resolved"), ("unmeasured_baseline_entries", "not measured"))
-    for key, status in statuses:
-        rows.extend({"check": check["id"], "status": status, SUBJECT_FIELD: subject}
-                    for subject in _map_list(check.get(key, []), str, key))
-    return rows
-
-
 def _clone_groups(checks: list[_MapCheck]) -> list[_Record]:
     return [
         dict(check=check["id"], finding=row, kind=_finding_kind(row, check["outcome"]))
@@ -2491,29 +2212,20 @@ def _plan_churn(source: _MapInput) -> tuple[dict[str, int], _Record]:
     return {}, dict(source=None, reason=history["reason"])
 
 
-def _rank_direction(check: _MapCheck, finding: JsonObject, subject: str) -> str:
-    if isinstance(direction := finding.get("direction"), str):
-        return direction
-    descriptor = check.get("map_adapter")
-    return descriptor.direction_for_subject(subject, "max") if descriptor is not None else "max"
-
-
-def _ranked_item(check: str, subject: str, finding: JsonObject, path: str, count: int) -> WorklistRow:
-    bound, location = finding.get("bound"), finding.get("location")
-    return WorklistRow(
-        check, subject, count, bound if isinstance(bound, (int, float)) else None,
+def _ranked_item(check: str, subject: str, finding: JsonObject, path: str, count: int) -> _WorklistRow:
+    location = finding.get("location")
+    return _WorklistRow(
+        check, subject, count,
         _map_number(finding, "value"), location if isinstance(location, str) else path,
     )
 
 
 def _plan_ranked_item(
     check: _MapCheck, row: _MapFinding, churn: dict[str, int],
-) -> WorklistRow | None:
+) -> _WorklistRow | None:
     finding = row["finding"]
     subject = finding.get(SUBJECT_FIELD)
-    if not isinstance(subject, str) or not _rankable_finding(
-        finding, row["kind"], _rank_direction(check, finding, subject)
-    ):
+    if not isinstance(subject, str) or not _rankable_finding(finding, row["kind"]):
         return None
     path = _ranked_path(finding, row["locations"])
     if path is None or (count := churn.get(path)) is None:
@@ -2523,26 +2235,24 @@ def _plan_ranked_item(
 
 def _plan_rankings(
     check: _MapCheck, rows: list[_MapFinding], churn: dict[str, int],
-) -> list[WorklistRow]:
-    return rank_worklist_rows([
+) -> list[_WorklistRow]:
+    return _rank_worklist_rows([
         item for row in rows if (item := _plan_ranked_item(check, row, churn)) is not None
     ])
 
 
-def _plan_count(layer: JsonObject, field: str, check: str) -> int:
-    counts = mapping(layer.get(field, {}), f"layers.{field}")
+def _plan_count(layer: JsonObject, check: str) -> int:
+    counts = mapping(layer.get("advisory_findings", {}), "layers.advisory_findings")
     return _map_integer(counts, check) if check in counts else 0
 
 
 def _plan_counted_reasons(identifier: str, counts: dict[str, int], layer: JsonObject) -> list[PlanReason]:
     blocking = counts[_BLOCKING]
-    baselined = max(counts[_BASELINED], _plan_count(layer, "baseline_entries", identifier))
-    advisory = _plan_count(layer, "advisory_findings", identifier) - blocking
+    advisory = _plan_count(layer, identifier) - blocking
     return [
         PlanReason(kind=kind, count=count, reason=reason)
         for kind, count, reason in (
             (_BLOCKING, blocking, "blocking findings"),
-            ("baseline", baselined, "baseline entries"),
             ("advisory", advisory, "advisory findings"),
         ) if count > 0
     ]
@@ -2587,7 +2297,7 @@ _PLAN_TOP_ITEMS = 5
 
 
 def _plan_check(
-    identifier: str, reasons: list[PlanReason], ranked: list[WorklistRow],
+    identifier: str, reasons: list[PlanReason], ranked: list[_WorklistRow],
 ) -> PlanCheck:
     return {
         "check": identifier,
@@ -2602,7 +2312,7 @@ def _plan_check(
 class _PlanEvidence:
     checks: dict[str, _MapCheck]
     counts: dict[str, dict[str, int]]
-    ranked: dict[str, list[WorklistRow]]
+    ranked: dict[str, list[_WorklistRow]]
 
 
 def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _PlanEvidence) -> list[PlanCheck]:
@@ -2618,7 +2328,7 @@ def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _Plan
 
 def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list[RankedMapRow]:
     rows = [row for identifier in identifiers for row in evidence.ranked.get(identifier, [])]
-    return [{**mapping(row.to_json(), "plan.layers.worklist")} for row in rank_worklist_rows(rows)]
+    return [{**mapping(row.to_json(), "plan.layers.worklist")} for row in _rank_worklist_rows(rows)]
 
 
 class _MapPlan(TypedDict):
@@ -2738,7 +2448,6 @@ def _project_map(
         "layers": layers,
         "plan": plan,
         "clone_groups": _clone_groups(checks),
-        "baseline_entries": [row for check in checks for row in _map_baselines(check)],
         INVENTORY: parsed.inventory,
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
         **edges,

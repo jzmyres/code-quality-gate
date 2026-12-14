@@ -592,8 +592,7 @@ class PackageOrigin(unittest.TestCase):
             {key: value for key, value in finding.items() if key != "measurement"} for finding in findings
         ], [{
             "subject": test_id, "value": 1, "threshold": 0, "blocking": True,
-            "bound": None, "baseline_reason": None, "covered_by_baseline": False,
-            "expired": False, "location": "unittest", "locations": None,
+            "location": "unittest", "locations": None,
         } for test_id, _, _ in failures])
         for finding, (_, outcome, text) in zip(findings, failures, strict=True):
             measurement = report_object(finding, "measurement")
@@ -1566,7 +1565,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             evidence=("tests",),
             spec=self.spec,
             threshold=None,
-            baseline=None,
         )
 
     def finish_suite(self, combined: str, root: Path, data_dir: Path) -> CheckResult:

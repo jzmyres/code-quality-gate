@@ -1,12 +1,12 @@
 # Schema reference (policy version 2, result version 3, trust result version 4)
 
-This is the authoritative contract for the gate's policy, baseline and result
+This is the authoritative contract for the gate's policy and result
 formats. The files in `plans/` are historical records; where they disagree with
 this document, this document wins. The trust-root semantics behind
 `--policy-from` are specified in [`TRUST.md`](TRUST.md).
 
 Policy version 2 is a breaking change from version 1: policy files declare
-`schema = 2`, baselines begin with the check identity header, and the result
+`schema = 2`, and the result
 separates execution, the adapter's raw outcome and policy satisfaction. Result
 documents declare `schema = 3`, which adds `caused_by` to every check, naming the root check ids a failure follows from or null for a root
 and for a satisfied entry. A result produced with `--policy-from` adds a
@@ -78,7 +78,6 @@ classes = ["python"]
 [checks.lint]
 adapter = "lint"
 enforcement = "enforced"
-# baseline = "quality-gate-lint.toml"
 # load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
 # budget_seconds = 900                # optional
 
@@ -99,7 +98,6 @@ adapter = "clones"
 enforcement = "enforced"
 min_tokens = 50               # optional
 reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
-baseline = "quality-gate-clones.toml"
 
 [checks.tests]
 adapter = "tests"
@@ -129,7 +127,6 @@ enforcement = "enforced"
 requires = "tests"            # an earlier tests check with a Python runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
-baseline = "quality-gate-crap.toml"
 
 [checks.crap.python]
 
@@ -139,7 +136,6 @@ enforcement = "enforced"
 requires = "legacy-tests"     # an earlier tests check with a Lisp runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
-baseline = "quality-gate-crap-legacy.toml"
 
 [checks.legacy-crap.lisp]
 
@@ -156,7 +152,6 @@ reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 adapter = "verification"
 enforcement = "enforced"
 requires = "tests"            # optional; defaults to every earlier test-producing check
-baseline = "quality-gate-verification.toml"
 
 [protect]                     # optional; used only with --policy-from
 paths = ["ruff.toml", "Makefile", ".github/workflows/*.yml"]
@@ -192,11 +187,7 @@ Rules:
   nonempty array of distinct, exact, case-sensitive repository-relative paths. The paths reject
   glob syntax, empty, `.` and `..` components, and NUL characters. Declaring any capability
   requires `[modules]` and the enforced graph check. An omitted or empty `[capabilities]` declares none.
-* `enforcement` is `enforced` or
-  `advisory`. `direction` is `max` (the default) or `min`: a `max`
-  metric's value must not exceed its bound and tightening lowers the bound,
-  while a `min` metric's value must not fall below its bound and tightening
-  raises it.
+* `enforcement` is `enforced` or `advisory`.
 * Each `[checks.ID]` table and the optional `[history]` table can declare a
   `reasons` table. Give each explicitly set nonzero numeric key a non-empty
   string explaining the value. A zero
@@ -204,13 +195,6 @@ Rules:
   Every reason must refer to an explicitly set nonzero numeric key that requires one.
   For example, `reasons.min_tokens` in `[checks.clones]` records the reason
   for that check's configured `min_tokens`.
-* A baseline path must name an existing file and must be used by exactly one
-  check. A key naming a missing file, or two checks naming the same resolved
-  path, is a configuration error naming the check, the key and the path. A
-  check with no debt has no key, so a refusal means the path is wrong rather
-  than the debt gone. A consumer whose policy still names a missing file must
-  first update to a gate where the key is optional, then delete the key, and
-  only then take this version.
 * Every class named by a rule and every check named by a class must exist.
   Every code class must list at least one check.
 * `[protect]` has one optional key, `paths`, a list of repository-relative
@@ -324,7 +308,7 @@ reproducing test is recorded. The gate's tests verify that every recorded test I
 For an enforced coverage requirement, a missing check, an advisory check, or a class assignment
 that covers none of a detected language's files causes a load error naming the adapter and, when
 applicable, the language and file count. A threshold looser than the standard causes a load error
-naming the check, its value and the standard. Use a baseline for existing debt. The shell has no
+naming the check, its value and the standard. The shell has no
 registered lint driver.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
@@ -335,8 +319,7 @@ the relevant classes, and supply the shared `[names]` table. These requirements 
 repository on its next pin bump.
 
 With `--policy-from`, the gate applies the profile to the trusted policy against the candidate
-inventory. The profile applies only to the policy judging the current tree. Layer-order comparisons
-load historical inputs according to the [fixed debt burn-down order](#fixed-debt-burn-down-order).
+inventory.
 
 A class-scoped check with zero selected files reports `not_applicable`, with `0 files` in its
 reason and `measurement.files = 0` in JSON. This outcome contributes no evidence and does not block
@@ -497,100 +480,6 @@ filesystem. The resulting digest is lowercase hexadecimal. A tree containing
 any other entry type (for example a FIFO, socket or device) is invalid and has
 no payload digest.
 
-## Baseline files
-
-Baseline entries and findings use the same direction for each subject: the adapter descriptor's
-`entry_direction(subject, configured)` rule, then its `default_direction`, then the policy's
-configured `direction`. Loading, merging, evaluation and pruning all use this rule.
-
-A baseline is a TOML file with an identity header and zero or more entries:
-
-```toml
-check = "clones"
-metric_version = "jscpd-clone-occurrences/1"
-
-[[entry]]
-subject = "76c7cbddc2677be2"
-bound = 1
-files = ["src/a.el", "src/b.el"]   # adapter metadata; preserved by prune
-reason = "the two front ends deliberately mirror each other"
-accepted = true
-expires = 2026-12-31
-```
-
-* `check` and `metric_version` are mandatory and must match the policy's
-  check id and metric version. A missing or mismatched header is a
-  configuration error; migration is a hand edit of the baseline.
-* `--record` and `--prune` write exactly this layout: the two header keys, one
-  blank line, then the entries. The writer adds no comment lines.
-* `subject` is the measured thing. Adapters use clone fingerprints, Python
-  function identities such as `PATH:Qualified.name`, `PATH:<lambda@LINE>`
-  for a lambda outside every function, or `PATH:<module>` for code outside
-  every function.
-* `bound` must be finite and is compared unrounded. For a `max` metric it
-  is the largest accepted value; for a `min` metric it is the smallest. Exactly
-  at the bound passes.
-* Omitting `accepted` records debt. Its `reason` is an optional string and may be empty.
-* `accepted = true` records a deliberate bound, such as an achieved minimum floor.
-  It requires a `reason` containing non-whitespace text. A missing or empty reason
-  is a configuration error naming the file, entry and subject. The only allowed
-  value for `accepted` is the TOML boolean `true`. Both entry kinds bound their
-  subjects in the same way.
-  An accepted bound looser than its subject's threshold requires an `expires` date.
-* The writer emits `reason` only when non-empty and `accepted` only when true.
-  `--prune` preserves the reason and kind of surviving entries.
-* Otherwise, `expires` is an optional TOML date. A date equal to today still covers
-  today; only a date before today expires.
-* Each extra metadata key declared by the adapter descriptor (for example clone
-  `files`) is a list of strings and is preserved by `--prune`. Empty-reason
-  diagnostics list present, nonempty extras in the descriptor's declared order.
-* An absent baseline means no exception is accepted. An existing file with
-  only the header is allowed. A `max` metric without an entry passes at or
-  below its threshold. A `min` metric needs an entry: without one it is
-  unmeasured and fails.
-
-Resolution requires a complete scan. An adapter reports the subject domain it
-measured completely (the selected files for CRAP; for clones, the selected
-files each entry's `files` metadata names). A `max` entry in that domain
-resolves when its subject was not found above the threshold; prune drops it. A
-measured `min` entry never resolves by itself; prune raises its floor to the
-measured value. Any subject absent from a completely measured domain resolves
-and is pruned, whatever its direction. An entry outside the domain whose files
-still exist is reported as `unmeasured` and kept. An entry naming a file that
-no longer exists produces a blocking finding with `error: "stale baseline entry"`.
-The diagnostic names the baseline file, subject and `python3 -I qg.py check --prune <check id>`.
-That command and `--prune all` drop stale entries in any layer if the check otherwise passes.
-A baseline whose entries all resolve keeps its header and no entries, and
-prune reports that it is now empty. Delete the policy's `baseline` key and the
-file by hand.
-
-### Recording a debt layer
-
-With the gate and policy available in the consumer repository, run:
-
-```sh
-python3 -I qg.py check --full --record detail --reason "Seed existing detail debt"
-python3 -I qg.py check --full
-```
-
-Supply `--full` and a non-empty `--reason`. Use one of `elimination`, `architecture`,
-`interface`, `shape` or `detail`. Combining `--record` with `--base`, `--only`,
-`--policy-from` or `--prune` is a usage error.
-
-The full gate measures every check. Recording appends each uncovered finding in the named
-layer to its configured baseline file, with the measured value as the bound and the supplied
-text as the reason. Clone entries include the measured file paths. A conflicting existing
-entry, an unmeasured subject, a missing required field, or a check with findings and no
-`baseline` key refuses the entire recording. Every baseline file must already exist.
-The command validates the layer before replacing files and rolls back earlier replacements if
-publication fails. Existing entries and policy are preserved.
-
-Successful recording exits 0 and prints each updated check and its entry count in layer
-order, with checks within the layer in policy order. JSON uses `scope: "record"` and includes a
-`record` object with `layer`, `entries` (check IDs mapped to new-entry counts), and
-`reason` (the refusal message or null). Checks and the gate decision describe the
-pre-write measurement. Run the second command to verify the resulting baselines.
-
 ### Fixed debt burn-down order
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
@@ -600,72 +489,24 @@ the production classes it should measure. It uses the common enforcement key and
 a fixed threshold of zero. Each finding reports the definition's location and a test file that
 uses it. [Test-only check](checks/test_only.md)
 
-The `tests` and `secrets` adapters are correctness checks, and either a
-baseline or advisory enforcement on one of them is a configuration error. A `command` check with a
-baseline or advisory enforcement requires a `layer` key set to one of the five layer names.
+The `tests` and `secrets` adapters are correctness checks and require enforced mode. A command
+check with advisory enforcement requires a `layer` key set to one of the five layer names.
 
-`check --json`, `debt --json` and the default `worklist --json` report `active_layer` and `layers`.
+`check --json` and the default `worklist --json` report `active_layer` and `layers`.
 Each layer has the following fields.
 
 | Field | Meaning |
 | --- | --- |
 | `name` | Fixed layer name. |
 | `checks` | Configured check IDs in this layer. |
-| `baseline_entries` | Count of stored debt entries by check ID, including debt entries at or below a check's threshold and minimum bounds recorded as debt. |
-| `accepted` | Count of accepted entries by check ID. |
-| `advisory_findings` | Count of measured findings by advisory check ID, excluding findings covered by accepted entries. A completed opaque check failure counts as one finding. |
+| `advisory_findings` | Count of measured findings by advisory check ID. A completed opaque check failure counts as one finding. |
 | `unmeasured_advisory` | Advisory check IDs whose findings were unavailable, including checks omitted by a partial run. |
-| `debt` | Sum of the counts in `baseline_entries` and `advisory_findings`. |
+| `debt` | Sum of the advisory finding counts. |
 | `failing` | Check IDs with findings that failed the gate in this run. |
 
 `active_layer` names the first layer whose `debt` is positive, or null when none is recorded.
-The ledger uses the current inputs, or the requested revision for `debt --revision`.
-By default, `worklist` ranks the active layer's debt.
-Pass explicit check IDs to see their ranked entries.
-
-Layer order ranks work. A baseline entry can be removed or its bound tightened in any layer.
-Prune applies measured improvements across the selected layers.
-
-`check --json` includes the following fields under `layer_order`.
-
-| Field | Meaning |
-| --- | --- |
-| `status` | `fail` when `growth` has entries, `not_measured` when the base policy or its baselines cannot be loaded, and `pass` otherwise. |
-| `base` | The judged `commit` and `source`, or null when there is no comparison base. |
-| `growth` | Messages naming the check, subject and layer of each existing entry with a loosened bound or changed bound direction. |
-| `reason` | A diagnostic when comparison is skipped or inputs cannot be read, or null. |
-| `removed_checks` | Historical checks with unregistered adapters, as `ID (adapter NAME no longer registered)`. |
-| `metric_changes` | Skipped checks with different metric versions, as objects with string fields `id`, `base_version`, and `head_version`. |
-
-The comparison uses `--diff-base`, then HEAD on a dirty tree. A base commit without a policy
-permits the candidate baselines. A clean tree with debt checks and no supplied base reports the
-reason for skipping comparison. A policy without debt checks passes silently when no base is
-available. Base policy and baseline read errors reject the run, and an invalid explicit base is
-a usage error when the comparison needs a base. These diagnostics appear in `reason`.
-A base policy's keys that the current gate does not read are ignored; the working tree and
-`--policy-from` policies reject them.
-
-The gate reads common historical check fields and stored baselines without parsing adapter specs
-or measuring advisory findings at the base. The baseline header supplies the base metric version.
-When both checks have baselines and their versions differ, the comparison skips the entire check.
-When versions match, the gate compares the base's existing entries. New entries follow the
-baseline trust and authorization rules. The gate recognizes a path change for an
-unambiguous fingerprint in `untyped_interior` or `variant_dispatch` when the adapter, reason,
-expiry and evidence match. A protected baseline replacement still goes through the growth
-comparison after authorization. Normal policy loading, including `--policy-from`, validates the
-entire policy.
-
-For `comments`, `swallowed_errors`, `compat_shims`, `untyped_interior`,
-`env_surface` and tree-scoped `variant_dispatch`, an optional baseline uses the
-ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
-and a fingerprint of stable finding data. The bound is the count of matching occurrences.
-Moving an occurrence within its file leaves its identity intact.
-
-The `comments`, `swallowed_errors`, `compat_shims` and `env_surface` checks
-report violations in `findings` with or without a baseline. A finding groups
-matching occurrences by subject and reports their count, location ranges, and
-measurement details. For non-Python sources, a reader failure produces an `error`
-outcome with the reader's diagnostic.
+By default, `worklist` reports findings in the active layer. Pass explicit check IDs to select
+specific checks.
 
 ## Progress events
 
@@ -727,18 +568,11 @@ The example shows the configured tests result from the `checks` array.
         "output_truncated": false
       },
       "findings": [],
-      "resolved_baseline_entries": [],
-      "unmeasured_baseline_entries": [],
       "reason": null,
       "location_coverage": "none",
       "measurement": {"tests": 12}
     }
-  ],
-  "prune": {
-    "requested": [],
-    "performed": false,
-    "reason": null
-  }
+  ]
 }
 ```
 
@@ -757,7 +591,7 @@ Top-level keys:
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
   `partial`, `preflight`, `rejected` or `error`. The same decision rule evaluates built-in results
   and checks without the adapter's change-check designation.
-  Change checks and layer order are excluded. This field is required, including in error
+  Change checks are excluded. This field is required, including in error
   documents. A result reader refuses an input with missing `state`.
 * `classes` - the effective policy's class table, keyed by class name. Each entry has a boolean
   `code` flag, an array of configured check IDs in policy order, and a string `description`.
@@ -766,8 +600,7 @@ Top-level keys:
 * `guidance` - required except when `decision` is `error`, when it may be absent.
   `general` contains the bundled `order`, `principles`, and `refused` arrays of strings.
   `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
-  `refused` array, regardless of the check's outcome. It includes the guidance for
-  baselined findings used in the cleanup plan.
+  `refused` array, regardless of the check’s outcome.
 * `selected` - present only on a `check --only` result (including with `--policy-from`). Lists the requested check IDs and
   prerequisites in policy order.
 * `preflight` - present only on a finalized `check --preflight` result (including with
@@ -779,9 +612,7 @@ Top-level keys:
   the changed paths alone, or `[]`. `widened` lists one `{id, reason}` object per file-local check
   that ran on every file, or `[]`. Its reason joins with `; ` one clause per cause:
   `the policy file PATH changed`, `the tool lock PATH changed`, `the gate source PATH changed`,
-  `the gate checkout PATH changed`, `its baseline PATH changed` (for the declared path or the
-  file it links to), `its baseline entry SUBJECT expired on DATE`, or
-  `its baseline could not be read: ERROR`. Both keys describe the plan: a check that an inventory
+  or `the gate checkout PATH changed`. Both keys describe the plan. A check that an inventory
   failure skipped reports that in its own check row. `widened` also lists each suite check that a
   preflight could run on selected files but ran whole. Its reason joins the changed policy,
   tool lock, gate source and gate checkout clauses above with the policy-order clause
@@ -795,7 +626,7 @@ Top-level keys:
   object per suite check that ran on selected files, or `[]`: the sorted file paths handed to its
   runner. The test count is the check result's own.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
-  verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
+  verification,
   `partial` for `--only`, and `preflight` for `--preflight`.
   The requested scope survives widening and errors.
 * `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
@@ -814,13 +645,10 @@ Top-level keys:
   rankable finding's path to its complete rename-following Git revision count, or null when
   Git reports zero revisions. `errors` maps paths whose churn could not be read to their
   Git diagnostics.
-* `layers`, `active_layer`, `layer_order` - the [fixed burn-down ledger and current order result](#fixed-debt-burn-down-order).
+* `layers`, `active_layer` - the [layer ledger](#fixed-debt-burn-down-order).
   They appear on finalized checks.
-* `evaluation_date` - the local date used to evaluate ratchets for this invocation.
-  It is null before evaluation begins.
 * `widening_reasons` - reasons why targeted measurement uses wider work. Each
   invocation measures current inputs, including when the scope path union is empty.
-* `prune` - the prune request, whether it was performed and its refusal reason.
 * `trust` - present only on a `--policy-from` result; see below.
 * `error` - present only on a `decision = "error"` document.
 
@@ -864,17 +692,16 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
     "digest": "9e12...",
     "protected": [
       {
-        "path": "quality-gate-clones.toml",
+        "path": "Makefile",
         "rev_sha256": "c2a2...",
         "candidate_sha256": "d29f...",
-        "status": "tightened",
-        "ignored_entries": []
+        "status": "blocked"
       }
     ],
     "identity_before": {
       "revision": "/trusted/tree",
       "protected": {
-        "quality-gate-clones.toml": {
+        "Makefile": {
           "rev_sha256": "c2a2...",
           "candidate_sha256": "d29f..."
         }
@@ -882,8 +709,7 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
       "effective_inputs": {
         "policy quality-gate.toml": "5a37...",
         "tool lock tools.lock.toml": "8c51...",
-        "tool pins": "a43d...",
-        "baseline quality-gate-clones.toml": "e137..."
+        "tool pins": "a43d..."
       },
       "tools": {
         "ruff": {"version": "0.17.0", "payload_sha256": "720b..."}
@@ -904,14 +730,10 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
   repository-relative; `rev_sha256` and `candidate_sha256` are lowercase
   SHA-256 hex or null when the file is absent (in `identity_after`, `refused`
   means the candidate file could not be read safely). `status` is `unchanged`,
-  `tightened`, `authorized` or `blocked`; an unauthorized changed protected
-  input reports `blocked` and blocks the decision. Every baseline carries
-  `ignored_entries`, the subjects whose candidate entry the run did not apply;
-  it is empty for an unchanged or authorized baseline and for a blocked
-  baseline whose bytes changed while its entries did not.
+  `authorized` or `blocked`. An unauthorized change to a protected input blocks the decision.
 * `identity_before` and `identity_after` record `DIR`'s path as `revision`,
   each protected input's file SHA-256 values, the effective policy, tool lock,
-  tool pins and each in-memory baseline under `effective_inputs`, and the gate
+  and tool pins under `effective_inputs`, and the gate
   program's own per-file SHA-256 values plus one combined `digest`. The `tools`
   section records each tool the run resolves, with its version and
   `payload_sha256` at first resolution in `identity_before` and at the end of
@@ -922,9 +744,7 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
   recorded as `refused`.
   `identity_after` is captured after the checks. A difference in any protected
   or effective input, tool payload or gate file makes the decision `error`
-  (exit 2) naming the changed input. In a trusted prune this snapshot is taken
-  before authorized baseline writes, so trust records the exact measurement
-  inputs. See [prune under the trust root](TRUST.md#prune-under---policy-from).
+  (exit 2) naming the changed input.
 
 Check keys:
 
@@ -939,10 +759,8 @@ Check keys:
 * `outcome` - the adapter's raw verdict: `pass`, `fail`, `not_applicable`,
   `unsupported` or `error`. Bounded and proof adapters later add `proved`, `no_counterexample`
   and `unknown`.
-* `satisfied` - whether the policy requirement is met after baselines and
-  enforcement. A baseline-covered violation keeps `outcome = "fail"` and sets
-  `satisfied = true`. An advisory check that runs may report findings without
-  blocking the whole-tree judgement. A `not_applicable` check has
+* `satisfied` - whether the policy requirement is met. A completed advisory failure keeps
+  `outcome = "fail"` and allows the whole-tree judgement to pass. A `not_applicable` check has
   `satisfied = true` and contributes no evidence.
   When no `--diff-base` was requested, a change check reports `not_applicable`
   with the reason `no diff base: there is no change to judge`. Its result satisfies
@@ -957,8 +775,7 @@ Check keys:
   reports it parses in full (Ruff JSON, mypy JSON and Emacs byte-compile output).
   For other check subprocess output, it captures up to 1 MiB and counts and
   discards any later bytes.
-* `findings`, `resolved_baseline_entries`, `unmeasured_baseline_entries`.
-  Numeric findings for minimum metrics include `direction: "min"`.
+* `findings` records each check's findings.
   Findings from `tests` include `measurement.failure` (the failure
   text or null) and `measurement.outcome` (the native outcome) from the first failing record
   for the subject in run order.
@@ -1051,15 +868,13 @@ pytest-xdist worker ID that ran the test, or null when the controller ran it or 
 A row naming a worker that saved no `.coverage.WORKER_ID` dataset in the data directory fails
 the check with a reason naming the worker and the directory.
 
-A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
-`baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`,
-`locations` and `expired`. `locations` is an array of objects with `path`,
-`start_line` and `end_line`, or null when the source locations are incomplete.
-Baseline errors carry `error`.
+A numeric finding has `subject`, `value`, `threshold`, `blocking`, `location` and `locations`.
+`locations` is an array of objects with `path`, `start_line` and `end_line`, or null when source
+locations are incomplete.
 
 #### Failing-first test evidence
 
-`fails_first` is an enforced adapter with no layer or baseline. Its metric
+`fails_first` is an enforced adapter with no layer. Its metric
 version is `fails-first/1`. Its test classes are the classes whose `test` flag is
 `true`; the policy must declare at least one, or the check is a configuration
 error. The optional `preserving_subjects`
@@ -1285,9 +1100,8 @@ repository-relative `path` and one-based `line`. Each row has `name`, `path`,
 `line`, and `access`. Access is `read`, `write`, or `computed`. A computed row
 has a null `name` because the source provides no literal name. Accesses outside
 the allowlist and computed accesses disallowed by policy count toward the
-threshold or baseline bound. The inventory includes allowed rows. Without a
-baseline it retains rows from files read successfully when other files cause
-an error.
+threshold. The inventory includes allowed rows and retains rows from successfully read files
+when other files cause an error.
 
 A `names` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row includes `name`, `rule`, and `message`.
@@ -1304,23 +1118,20 @@ is empty for the untyped interior check.
 
 A `comments` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row has `path`, `line`, and `text`. The text
-contains the first 60 characters of the forbidden comment. Without a baseline,
+contains the first 60 characters of the forbidden comment.
 measurement rows from successfully parsed files remain when another file fails
 to parse.
 
 A `swallowed_errors` check reports `measurement.findings` in path and line
 order. Each row gives the repository-relative `path`, one-based `line`,
-inventory `language`, and `construct`. Baseline subjects include the path and
-a fingerprint of the language, construct, and measured code. A bound covers
-the number of matching occurrences, so additional occurrences can fail the
-check even when their subject is already present in the baseline.
+inventory `language`, and `construct`. Finding subjects include the path and a fingerprint of
+the language, construct and measured code. Their values count matching occurrences.
 
 A `compat_shims` check reports `measurement.findings` in path and line
 order. Each entry has a repository-relative `path`, one-based `line`,
-`alias`, and `target`. Baseline subjects bind the path and a fingerprint of
-the two names. A bound covers the count of matching pairs. Moving an alias
-within its file preserves its identity. An unresolved target produces an
-`error` outcome even when the file has a baseline entry.
+`alias`, and `target`. Subjects bind the path and a fingerprint of the two names. Values count
+matching pairs. Moving an alias within its file preserves its identity. An unresolved target
+produces an `error` outcome.
 
 A `path_scope` check groups violations in `findings` by repository-relative file
 path and a fingerprint of the offending literal under the `path-scope` family.
@@ -1364,8 +1175,7 @@ Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), 
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.
 Shell CRAP findings carry `measurement` with `cc`, `statements` and `executed`.
 Their metric version is `shell-xtrace/1`. `measurement.unmeasured` records
-`path` and `reason` for each selected file with no Bash trace. These files
-are outside the measured baseline domain.
+`path` and `reason` for each selected file with no Bash trace.
 All three checks retain the numeric `measurement.functions` count and add
 `measurement.function_measurements`, an array with one row per scored subject, including
 subjects within threshold. Each row includes `subject`, `path`, one-based inclusive
@@ -1400,197 +1210,36 @@ check is not satisfied, or when a check reports `execution: "not_run"`.
 A run scoped by `--only` is `rejected` when a built-in or an enforced check is unsatisfied or a check reports
 `execution: "not_run"`, and
 `partial` (exit 0) otherwise. `accepted_with_exceptions` means
-every enforced check is satisfied, but a baseline exception or a non-passing
-advisory check exists. Consumers requiring full verification require `scope: full` and a
+every enforced check is satisfied and a completed advisory check fails. Consumers requiring full
+verification require `scope: full` and a
 `decision` of `accepted` or `accepted_with_exceptions`.
 `blocked` (exit 1, trust runs only) means an unauthorized protected input
-differs from the trusted directory: the policy, the tools lock or another
-protected path, or a baseline whose candidate entries are not all at least as
-strict as the trusted ones, or whose bytes changed while its entries did not.
-For the policy and a baseline the run reports the trusted version it applied; a
+differs from the trusted directory. For policy and tool lock changes, the run reports the trusted
+version it applied. A
 check that reads another protected path reads the candidate's file. The checks
 still ran and are reported. `error` (exit 2) is invalid policy, usage,
 configuration, a run that exceeds its limit, or a protected input, effective input, tool payload
 or gate file that changed during the run.
 
 A budget or signal makes the raw outcome fail, and policy satisfaction then decides
-acceptance. A prune that is
-refused or fails makes the command exit 1 while `decision` still reports the
-gate evaluation.
+acceptance.
 
 ## Result: `worklist --json`
 
-Selected checks and their prerequisites run in the repository itself, as with `check`, and may
-write what `check` writes. The worklist no longer runs its checks in a temporary copy.
+Selected checks and their prerequisites run in the repository, in policy order. The default
+selection reports advisory findings in the first layer with findings. With explicit check IDs,
+the report covers those checks.
 
-`worklist --json` writes exactly one JSON document to stdout. Its schema is 1:
-
-```json
-{
-  "schema": 1,
-  "active_layer": "detail",
-  "layers": [
-    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "detail", "checks": ["crap", "verification"], "debt": 7, "baseline_entries": {"crap": 5, "verification": 2}, "accepted": {"crap": 0, "verification": 0}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
-  ],
-  "accepted": {"crap": 0, "verification": 0},
-  "advisory_findings": [],
-  "rows": [
-    {
-      "check": "crap",
-      "subject": "pkg/alpha.py:alpha",
-      "churn": 2,
-      "bound": 25,
-      "value": 20.0,
-      "churn_x_value": 40.0,
-      "location": "pkg/alpha.py:1-6"
-    }
-  ],
-  "slack": [
-    {
-      "check": "floor",
-      "subject": "floor-subject",
-      "bound": 1,
-      "value": 3,
-      "slack": 2
-    }
-  ],
-  "notes": [
-    {"check": "crap", "subject": "other/existing.py:ghost", "reason": "unmeasured"},
-    {"check": "floor", "subject": "floor-missing", "reason": "not measured"},
-    {"check": "crap", "subject": "pkg/alpha.py:removed", "reason": "no longer exists"},
-    {
-      "check": "crap",
-      "subject": "pkg/ghost.py:ghost",
-      "reason": "churn not measured",
-      "file": "pkg/ghost.py"
-    }
-  ]
-}
-```
-
-`schema` is the integer version `1`. The required arrays `rows`, `slack`, `notes` and
-`advisory_findings` are empty when there are no entries to report. Each advisory finding includes
-its `check` ID. The `accepted` object gives accepted entry counts by check ID for the requested
-checks, or across the full ledger in the default worklist. The default worklist also reports
-`active_layer` and the ordered `layers` ledger.
-The ledger marks any later tree advisory checks skipped after the active layer was found.
-
-`rows` holds only `max` debt entries whose bound is strictly above the check's threshold, whose
-subject is measured and whose finding's file has Git history. Rows are ranked by `churn_x_value`
-descending, with ties ordered by check ID and subject. Maximum bounds at or below the threshold
-do not appear in rows or notes.
-
-| Row field | JSON type | Meaning |
-| --- | --- | --- |
-| `check` | string | Selected check id. |
-| `subject` | string | Baseline subject identifier. |
-| `churn` | integer | Complete number of commits `git log --follow` reports for the finding's file, treating its path literally. |
-| `bound` | number | Baseline maximum allowed value. |
-| `value` | number | Current measured value. |
-| `churn_x_value` | number | `churn * value`, used for ranking. |
-| `location` | string | Finding's display location, such as a file and line range. |
-
-`slack` holds every measured `min` debt entry, independently of the check's threshold. Minimum
-bounds do not appear in `rows` and need neither a source location nor churn. Maximum bounds have no
-`slack` field or entry; their rows report the current value and maximum bound instead.
-
-| Slack entry field | JSON type | Meaning |
-| --- | --- | --- |
-| `check` | string | Selected check id. |
-| `subject` | string | Baseline subject identifier. |
-| `bound` | number | Baseline minimum required value. |
-| `value` | number | Current measured value. |
-| `slack` | number | `value - bound`: the measured room above the minimum floor. |
-
-Numeric values are unrounded. The human report displays bounds, values, products and slack to one
-decimal.
-
-`notes` holds eligible maximum entries and minimum entries that cannot be reported in `rows` or
-`slack`. Every note has `check` (string check id), `subject` (string baseline subject identifier) and
-`reason` (string from the table below). The optional `file` is a string present only for
-`churn not measured`, naming the finding's file.
-
-| Note reason | Meaning |
+| Field | Meaning |
 | --- | --- |
-| `unmeasured` | A missing `max` subject lies outside the adapter's completed measurement domain; its absence is not evidence of deletion. |
-| `not measured` | A missing `min` subject lies outside the adapter's completed measurement domain; no slack is fabricated. |
-| `no longer exists` | A missing subject, for either bound direction, is absent within the adapter's completed measurement domain and is classified as resolved. |
-| `churn not measured` | A current maximum-bound finding exists, but Git reports no commits for its file. |
-
-A missing current finding alone does not mean a subject no longer exists: the ratchet's measurement
-domain determines which of the first three states applies. A Git command that fails makes the command
-exit 1 and write no document.
-
-## Result: `debt --json`
-
-`debt --json` reads the policy and its baselines and measures advisory checks and their
-prerequisites. It writes exactly one JSON document to stdout. Its schema is 1:
-
-```json
-{
-  "schema": 1,
-  "revision": "0123456789abcdef0123456789abcdef01234567",
-  "checks": [
-    {
-      "id": "crap",
-      "baseline": "quality-gate-crap.toml",
-      "entries": 2,
-      "debt": 1,
-      "accepted": 1,
-      "rows": [
-        {
-          "subject": "pkg/alpha.py:alpha",
-          "bound": 8,
-          "threshold": 6,
-          "reason": "measured above the threshold"
-        }
-      ]
-    }
-  ],
-  "debt": 1,
-  "active_layer": "detail",
-  "layers": [
-    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "detail", "checks": ["crap"], "debt": 1, "baseline_entries": {"crap": 1}, "accepted": {"crap": 1}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
-  ]
-}
-```
-
-`revision` is the resolved commit SHA read by `--revision`, or null when the policy and baselines come
-from the working tree. With `--revision`, the report depends only on files committed at that revision:
-no adapter reads a candidate input from the working tree. `checks` follows policy order and holds one
-object per check with a baseline, including a check with no debt. A policy with no baseline has an empty
-`checks` array and `debt` 0. `debt` is the sum of every check's `debt`.
-
-| Check field | JSON type | Meaning |
-| --- | --- | --- |
-| `id` | string | Check id. |
-| `baseline` | string | Baseline path as the policy names it. |
-| `entries` | integer | Number of baseline entries. |
-| `debt` | integer | Number of debt entries eligible for the baseline summary. |
-| `accepted` | integer | Number of accepted entries. |
-| `rows` | array | One object per debt entry, in baseline order. |
-
-The baseline summary lists debt entries with direction `max` when the check has no threshold or
-the bound is strictly above the threshold. The layer ledger counts all stored debt entries.
-Every row has `subject` (string), `bound` (number), `threshold` (number, or null when the check
-has no threshold) and `reason` (string, empty if absent from the entry).
-
-An unreadable revision, a policy or baseline that cannot be read or parsed, or a baseline the policy
-names that is missing at that revision exits 2 with a message naming the revision and path. A baseline
-path with an embedded NUL is rejected the same way in either mode. It never reports zero for an error.
+| `schema` | Worklist result version, `1`. |
+| `advisory_findings` | Findings in check and measurement order, each carrying its `check` ID. |
+| `active_layer`, `layers` | [Layer ledger](#fixed-debt-burn-down-order), present on the default selection. |
 
 ## History measurement
 
 The optional top-level `[history]` policy table configures the `history` report in the gate result.
-The report is independent of enforcement and the debt layers. A survey measures
+The report is independent of enforcement and the layer ledger. A survey measures
 history over up to 500 first-parent commits and uses the defaults below for the
 remaining measurement settings.
 
@@ -1650,7 +1299,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
 | `repository` | The consumer root's directory basename from the run document, or null when absent in the result. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
-| `scope` | `full` for full, prune or record runs, and `targeted` for targeted, partial or preflight runs. |
+| `scope` | `full` for full runs, and `targeted` for targeted, partial or preflight runs. |
 | `result_scope` | The original scope spelling from the gate. |
 | `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |
@@ -1658,7 +1307,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `guidance` | The run's general fix order, principles and refusals, and the adapter guidance for every adapter in `checks`. May be absent when `decision` is `error`. |
 | `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
 | `not_measured` | Rows with `check` and `reason` for applicable checks whose execution or outcome indicates unavailable measurement, and for applicable graph checks that lack an `edges` measurement. A partial measurement can still have measured nodes and edges. |
-| `check_states` | An object keyed by every check ID in `checks`, `failed_checks`, `finding_totals`, `baseline_entries`, `not_run`, `not_measured`, or `layers[].checks`. Each entry has `state` and the gate's `reason` when available. When a check has a report, its adapter declares `change_check`, and a diff base is recorded, `judged_from` contains `diff_base.commit`. The report supplies `pass` or its outcome with underscores replaced by spaces. `failed_checks` supplies `fail` for a passing or absent outcome. A `not_run` row overrides those states, and a `not_measured` row takes precedence over all other sources. With no report or state row, the state is `not measured` and the reason is `no check report in result`. |
+| `check_states` | An object keyed by every check ID in `checks`, `failed_checks`, `finding_totals`, `not_run`, `not_measured`, or `layers[].checks`. Each entry has `state` and the gate's `reason` when available. When a check has a report, its adapter declares `change_check`, and a diff base is recorded, `judged_from` contains `diff_base.commit`. The report supplies `pass` or its outcome with underscores replaced by spaces. `failed_checks` supplies `fail` for a passing or absent outcome. A `not_run` row overrides those states, and a `not_measured` row takes precedence over all other sources. With no report or state row, the state is `not measured` and the reason is `no check report in result`. |
 | `check_groups` | One entry per `plan.layers` entry in plan order, with `layer`, the plan's `status`, and the layer ledger's `debt` and `checks`. `clean` is true when debt is zero and all member checks pass. If layer debt is unavailable in a saved result, `debt` and `clean` carry `status: "not measured"` and its reason. Checks absent from the layer ledger form a final group with `layer: null`, `checks` in check report order, and `clean` true when they all pass. |
 | `unresolved_edges` | Rows with `check` and the unchanged unresolved `edge` record from that check. |
 | `edges` | Combined list of recorded edge rows. History coupling pairs carry `source: "history"`, `left`, `right`, `shared_revisions` and `degree`. Measured module graph pairs also appear in this list. |
@@ -1667,12 +1316,11 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `coupling` | `status: "measured"` with `pairs`, the rows of `edges` with `source: "history"`, sorted by descending `degree` then descending `shared_revisions`. When history is unavailable, this overlay carries the history report's status and reason. |
 | `hotspot_formula` | The formulas by node kind. `file` is `revisions * sum(function complexity)` and `function` is `revisions * complexity`. |
 | `active_layer`, `layers` | The active layer and repository-wide layer ledger from the result. |
-| `finding_totals` | Check IDs mapped to `total`, `blocking`, `baselined`, and `measurement` counts. Totals include every row of the check's `findings` array. |
+| `finding_totals` | Check IDs mapped to `total`, `blocking`, and `measurement` counts. Totals include every row of the check's `findings` array. |
 | `check_findings` | Check IDs mapped to located findings in result order. Each finding appears once as an object with `kind`, the original `finding`, and all its structured `locations`. Findings without a file location appear only in `unlocated_findings`. |
 | `unlocated_findings` | Findings without a file location, each with `check`, `kind`, the original `finding`, and an empty `locations` array. |
 | `plan` | The ordered [clean-up plan](#repository-map-plan) and its ranking evidence. |
 | `clone_groups` | Reported clone groups, each with `check`, `kind`, and the original `finding`. |
-| `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding` and `kind`. A `resolved` or `not measured` entry has its `subject`. |
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code classes and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
@@ -1684,15 +1332,13 @@ Overlay statuses include `measured`, `not measured`, and `not applicable`.
 The `not measured` and `not applicable` statuses carry a string `reason`.
 File and function churn and hotspot overlays use the unavailable `history` report's reason.
 An older result without the field gives the reason `no history measurement in result`.
-Omitted check IDs can only be recovered from the recorded layer ledger, and only baseline
-evidence serialized by the check is available to the projection. An empty evidence array
-reports zero recorded rows, with availability indicated by the corresponding check and overlay.
+The recorded layer ledger identifies omitted checks. An empty evidence array reports zero
+recorded rows, with availability indicated by the corresponding check and overlay.
 Adapter descriptors declare the measurement fields read by the map.
 
-A finding with `blocking: true` has kind `blocking`. Otherwise, `covered_by_baseline: true`
-gives it kind `baselined`. For raw findings without a `blocking` flag, a check's `fail`
-outcome gives its findings kind `blocking`, including advisory findings whose check is
-satisfied. Remaining findings have kind `measurement`.
+A finding with `blocking: true` has kind `blocking`. For raw findings without a `blocking`
+flag, a check’s `fail` outcome gives its findings kind `blocking`, including advisory findings
+whose check is satisfied. Remaining findings have kind `measurement`.
 
 | Node | Field | Contents |
 | --- | --- | --- |
@@ -1705,8 +1351,8 @@ satisfied. Remaining findings have kind `measurement`.
 | Module | `used_by` | `status: "measured"` with `modules`, rows of `module` and summed `count` for incoming cross-module edges with two owners. Rows are ordered by descending count then by module name. When graph edges are unavailable, this overlay carries the status and reason from `module_graph_edges`. |
 | Module | `interface` | Required report-only object with `status: "measured"`, integer `entry_files`, and integer `files` from `measurement.module_interfaces`. The counts satisfy `0 <= entry_files <= files`. Derived modules, including all survey modules, report `status: "not measured"` with reason `no declared entry points` when module ownership is not declared. If the graph check did not run, a check map reports the run's reason. Older saved results with declared ownership and no width measurement report `no interface width in the saved result`. |
 | Module | `public_definitions` | Required report-only object with `status: "measured"`, `names` and an integer `count` when every function row in the module has a `public` flag. `names` is the sorted list of the module's unique public definition names, each the definition's name within its file: the CRAP subject with its `PATH:` prefix removed, the same form in Python and Emacs Lisp. Several rows for one definition, such as one function measured by two checks, contribute one name. `count` is always `len(names)`. A module with no function rows reports empty `names` and zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. Survey names source definitions by the language's public-name rule and reports `not measured` when a source has no public-name rule or the definitions could not be read. |
-| Module, folder, or file | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file, folder, and module it touches, including the `unassigned` bucket. |
-| Module, folder, file, or function | `headroom` | Object with integer `at` and `near` counts and `untested`. Every finding present on the node counts, whatever its kind; a finding without a numeric `value` and `threshold` counts in neither. `at` counts findings whose value equals their threshold. `near` counts findings within 20% of the threshold on the allowed side: for `max`, `0.8 * threshold <= value < threshold`; for `min`, `threshold < value <= threshold / 0.8`. A finding's direction is `min` when its saved record carries `direction: "min"`. The writer records no direction for `max`, so an absent key means `max`; any other value is a projection error. A folder, file or module counts each distinct finding once, as `finding_counts` does. `untested` counts the node's functions whose measured `coverage` is 0. A function counts itself, and a folder, file or module sums over its functions. Each scored subject is a function, including `PATH:<module>`. A node with no function of measured coverage reports `untested` as `{"status": "not measured", "reason": ...}`, never 0. |
+| Module, folder, or file | `finding_counts` | Counts keyed by `blocking` and `measurement`. A finding contributes once per distinct file, folder, and module it touches, including the `unassigned` bucket. |
+| Module, folder, file, or function | `headroom` | Object with integer `at` and `near` counts and `untested`. Every finding present on the node counts, whatever its kind; a finding without a numeric `value` and `threshold` counts in neither. `at` counts findings whose value equals their threshold. `near` counts findings within 20% of the threshold on the allowed side: `0.8 * threshold <= value < threshold`. A folder, file or module counts each distinct finding once, as `finding_counts` does. `untested` counts the node's functions whose measured `coverage` is 0. A function counts itself, and a folder, file or module sums over its functions. Each scored subject is a function, including `PATH:<module>`. A node with no function of measured coverage reports `untested` as `{"status": "not measured", "reason": ...}`, never 0. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | Module | `tree` | File and folder children in name order. A chain of folders with only one folder child is collapsed into a single entry. |
 | Folder or file tree entry | `kind` | `folder` or `file`. |
@@ -1725,14 +1371,14 @@ satisfied. Remaining findings have kind `measurement`.
 | File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
 | File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
 | Module, file, or function | `findings` | Object keyed by check ID. Each entry has `status: "measured"` and `items`. Each item contains `kind`, the original `finding`, all `locations` for the node and the first of those locations in `location`. Each location gives `path`, `start_line`, and `end_line`. A module receives each finding that touches one of its files once, with locations restricted to its files. A function receives each finding with at least one overlapping span once. A missing key means `not measured` for this overlay. |
-| File or function | `clone_groups`, `baseline_entries` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items include the finding fields above and `check`. |
+| File or function | `clone_groups` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items include the finding fields above and `check`. |
 | Module, folder, file, or function | `metrics` | The seven summary overlays below. Each measured overlay has a numeric `value`. An unavailable overlay carries an input reason or names the missing input. |
 | `metrics` | `crap` | The maximum measured CRAP score over a function's CRAP overlays, a file's functions, or a module or folder's files. |
 | `metrics` | `complexity` | The maximum measured `cc` over a function's CRAP overlays, or the sum of measured values over a file's functions or a module or folder's files. |
 | `metrics` | `coverage` | The minimum measured coverage over a function's CRAP overlays, a file's functions, or a module or folder's files. |
 | `metrics` | `churn` | `revisions` from a file or function's `churn` overlay. For a module or folder, `not applicable` with reason `churn is measured per file and function`. |
 | `metrics` | `hotspot` | `score` from a file or function's `hotspot` overlay. Modules and folders sum the measured scores of their files. |
-| `metrics` | `findings` | The sum of blocking and baselined findings. Modules, folders, and files use `finding_counts`. Functions count their own `findings` items. |
+| `metrics` | `findings` | The number of blocking findings. Modules, folders, and files use `finding_counts`. Functions count their own `findings` items. |
 | `metrics` | `lines` | A function's inclusive span length, a file's inventory `lines`, a module's `size.lines`, or the sum of a folder's text file line counts. A folder with unavailable inventory reports a reason. |
 
 When a function or file has no measured CRAP, complexity, or coverage value for a metric,
@@ -1751,7 +1397,7 @@ fields from the result.
 | --- | --- |
 | `active_layer` | The gate result's active layer, or null. |
 | `layers` | Entries in gate order with `name`, `status`, and `checks`. The recorded active layer is `active`. Subsequent layers and earlier layers with issues are `waiting`. Earlier layers without issues are `done`. When the active layer is null, layers with issues are `waiting`, and the others are `done`. |
-| `layers[].checks` | Check entries in the layer's declared check order. Includes failed checks, checks with baseline entries or advisory findings, and checks with recorded unmeasured advisory entries. |
+| `layers[].checks` | Check entries in declared order, including failed checks, advisory findings, and unmeasured advisory checks. |
 | `layers[].worklist` | Ranked entries for the checks in the active layer. Only the active layer has this field. |
 | `plan.layers[].worklist[].findings`, `plan.layers[].checks[].top_items[].findings` | Items from the row's check in `check_findings` whose `subject` and `value` match the row and whose finding `location` or structured location path equals the row's `location`. The array follows result order and is empty when there are zero matches. |
 | `unlayered_checks` | Check entries for failures or debt among checks with no layer assignment. |
@@ -1759,18 +1405,15 @@ fields from the result.
 
 Each check entry gives the check ID in `check`, the sum of its reason counts in
 `count`, a `reasons` array, and up to five ranked `top_items`. Each reason has
-`kind`, `count`, and `reason`. Kinds are `blocking`, `baseline`, `advisory`,
-`not measured`, and `check failure`. Baseline counts use the layer ledger when
-available and include unmeasured or resolved entries still stored in the baseline.
+`kind`, `count`, and `reason`. Kinds are `blocking`, `advisory`, `not measured`, and `check failure`.
 A check that fails without findings or could not measure can have a count of zero.
 For unavailable measurements the reason preserves the gate's diagnostic, which can
 name required inputs such as `--diff-base`.
 
-Ranked items use the [worklist row fields](#result-worklist---json) and its descending
-churn × current value sort. Rows cover measured maximum baseline entries above threshold
-and blocking findings with numeric values and file churn. An unbaselined item has a null
-`bound`. Items whose value or churn is unavailable are represented in the check's reason
-counts. For older results, windowed churn supports ranking for paths in the saved history.
+Ranked items give `check`, `subject`, `churn`, `value`, `churn_x_value` and `location`. They cover
+blocking findings with numeric values and file churn, sorted by descending churn × value.
+Items whose value or churn is unavailable appear in the check’s reason counts. For older
+results, windowed churn supports ranking for paths in the saved history.
 
 ### Repository map outline
 
@@ -1812,7 +1455,7 @@ headings use `name`, `count`, one `value` per board cell in the order of the 2 M
 | `not run` | A check that did not run. |
 | `error` | A check with an execution error. |
 | `unsupported` | A check that reports an unsupported outcome. |
-| `finding` | A blocking, baselined, or measurement finding. |
+| `finding` | A blocking or measurement finding. |
 | `graph` | The graph's position in Design. This row omits `columns` and `layout` and prints no line. |
 
 Addressable rows have one of these `node` objects.
@@ -1879,16 +1522,16 @@ includes the recorded history coupling measurements.
 | | `Next` gives `fix <layer> first` for `plan.active_layer`, followed by up to three of its `top_items` across checks in descending churn × current value order, breaking ties by check and subject. Each item displays `<check> at <location>` and uses its subject when no location is available. With no active layer the value is `nothing measured to fix`. |
 | | If any check is unmeasured, `Not measured` follows Next using the `nv` layout. Its single value is `<k> of <n> checks, most often: <reason>`. The reason is the first line of the most frequent reason, with ties broken by check order. |
 | | `Checks by layer` gives one group per `LAYER_ORDER` layer as `<layer> <passed> of <n> passed`. A layer that lists zero checks displays `<layer> no checks`. A missing layer or missing check list displays `<layer> not measured`. It appends `, <k> not measured` when any layer member has a state other than `pass` or `fail`. |
-| | `Problems by layer` gives `<layer> <count>` in the same order. The count adds the `blocking` and `baselined` counts from `finding_totals` for measured checks. It displays `<n>` when all checks are measured, `at least <n> (<k> not measured)` when only some are measured, and `–` when none are measured or the layer has no checks. |
+| | `Problems by layer` gives `<layer> <count>` in the same order. The count adds the `blocking` count from `finding_totals` for measured checks. It displays `<n>` when all checks are measured, `at least <n> (<k> not measured)` when only some are measured, and `–` when none are measured or the layer has no checks. |
 | | `Limits` gives `<a> at a limit` and `<n> near a limit` from `modules[].headroom`. Each total uses the same three forms as `Problems by layer`, with `<k>` counting the same unmeasured repository checks used for the board's `At` and `Near` cells, including inventory and hygiene. A missing module count displays `–` for that total. The `untested functions` total uses the same three forms with counts from file `headroom` and `<k>` counting files without a measurement. |
 | | `Meaning` reads `a pass means no measured violation; it does not prove the design is good`. The final row, `How to read this map`, folds by default. It explains what checks look for in each layer and why higher layers come first. It then explains each board column in `board_columns` order (`Lines`, `API`, `Uses`, `By`, `E`, `A`, `I`, `S`, `D`, `At`, `Near`, `Unt`) and the `–` marker. |
-| 2 Modules | One ranked row per assigned module. The name and file count are followed by `size.lines`, `API` as `public_definitions.count` over the module's function rows, `uses` and `used by` counts, one count of `blocking` plus `baselined` findings per layer, and `at`, `near`, and `untested` from `headroom`. The seven metric values from `metrics` follow. The fallback bucket appears after the ranked rows under `Not in a module (N files, L lines)`, with the same type of subtree as an assigned module. |
+| 2 Modules | One ranked row per assigned module. The name and file count are followed by `size.lines`, `API` as `public_definitions.count` over the module's function rows, `uses` and `used by` counts, one count of `blocking` findings per layer, and `at`, `near`, and `untested` from `headroom`. The seven metric values from `metrics` follow. The fallback bucket appears after the ranked rows under `Not in a module (N files, L lines)`, with the same type of subtree as an assigned module. |
 | | Board order compares, most significant first: the layer counts in gate order, more first; the API share, public over function rows, higher first; uses plus used-by modules, more first; lines, more first; `at`, `untested`, then `near`, more first; then name ascending. Unmeasured values rank as 0. A layer with an empty `checks` list has a null `value` and displays `no check`. Missing values from sources other than check states display `not measured`. |
 | | Module bodies show `uses`, `used_by`, the tree, and `findings`. File bodies show `imports`, `imported_by`, `changes_with`, functions, the class's checks from `classes.items` and `check_states`, and `findings`. Function bodies show their `findings`. Node evidence shows saved structural and measurement fields, and Details shows remaining module and file fields. |
 | 3 Design | Rows uses `module_rows.rows` and `isolated`, with each member's `size` and `uses`. A component with multiple members is marked `cycle`. History coupling lists `coupling.pairs`. Clone groups uses `clone_groups`. Then one entry per assigned module in board order, with its name, count and sorted `public_definitions.names` (`none` when empty), or its not-measured status and reason. |
-| 4 Checks | Layer headings and member order come from `check_groups`, including the final Not layered group when present. Folded groups include their check IDs. Check headings use `check_states` and `finding_totals`. Check bodies use `checks`, `baseline_entries`, `check_findings`, and matching `unlocated_findings`. Non-passing checks show Why, Fix, and Do not after the heading, from `guidance.adapters`. Passing checks show that guidance in their bodies. |
+| 4 Checks | Layer headings and member order come from `check_groups`, including the final Not layered group when present. Folded groups include their check IDs. Check headings use `check_states` and `finding_totals`. Check bodies use `checks`, `check_findings`, and matching `unlocated_findings`. Non-passing checks show Why, Fix, and Do not after the heading, from `guidance.adapters`. Passing checks show that guidance in their bodies. |
 | | Fix first lists the `top_items` from each check in the active plan layer in order. Order, Principles, and Never use `guidance.general`. |
-| 5 Records | In order, Module graph edges uses `module_graph_edges`, Unresolved edges uses `unresolved_edges`, Inventory uses `inventory`, Baseline entries uses `baseline_entries`, Unlocated findings uses `unlocated_findings`, Fix guidance uses `guidance`, and Classes uses `classes`. Run details displays the revision, diff base, per-check `finding_totals`, scope and base fields, active layer, unreported findings, and hotspot formula. Layer ledger uses `layers`. Clean-up plan uses `plan` for its ordered layers, check reasons, top items, worklist, and churn evidence, and `check_groups` for layer debt. |
+| 5 Records | In order, Module graph edges uses `module_graph_edges`, Unresolved edges uses `unresolved_edges`, Inventory uses `inventory`, Unlocated findings uses `unlocated_findings`, Fix guidance uses `guidance`, and Classes uses `classes`. Run details displays the revision, diff base, per-check `finding_totals`, scope and base fields, active layer, unreported findings, and hotspot formula. Layer ledger uses `layers`. Clean-up plan uses `plan` for its ordered layers, check reasons, top items, worklist, and churn evidence, and `check_groups` for layer debt. |
 
 The addressed node opens at level 0. Without a node option the map root is level 0.
 By default, sections 1–3, layer groups whose `clean` is false, Rows, finding
@@ -1906,10 +1549,7 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
 
 * Policy: `schema = 2`.
 * Result: `schema = 3`; `schema = 4` when `--policy-from` adds `trust`.
-* Baseline: the `check`/`metric_version` header above; no separate baseline
-  schema number.
 * Worklist result: `schema = 1`.
-* Debt result: `schema = 1`.
 * Repository map: `schema = "repo-map/3"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
   `jscpd-clone-occurrences/1`, `python-lines/1`, `python-lines-branches/1`, `elisp-edebug/1`, `shell-xtrace/1`,

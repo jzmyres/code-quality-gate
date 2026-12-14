@@ -5,11 +5,8 @@ import hashlib
 import math
 import tomllib
 from collections.abc import Collection, Iterable, Mapping
-from contextvars import ContextVar
 from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
-from datetime import date
-from enum import StrEnum
 from pathlib import Path
 from typing import Callable, ClassVar, Final, Generic, Literal, Protocol, TypeGuard, TypeVar
 
@@ -28,7 +25,6 @@ SHAPE_LAYER = "shape"
 LAYER_ORDER = ("elimination", "architecture", "interface", SHAPE_LAYER, DETAIL_LAYER)
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
 INTERFACE_LAYER = LAYER_ORDER[2]
-_DIRECTION_KEY = "direction"
 _HISTORY_KEY = "history"
 _SURVEY_HISTORY_COMMITS = 500
 MODULES_KEY = "modules"
@@ -36,7 +32,7 @@ ADAPTER_FIELD = "adapter"
 ENFORCEMENT_FIELD = "enforcement"
 _REASONS_KEY = "reasons"
 CLASSES_KEY = "classes"
-COMMON_CHECK_KEYS = (ADAPTER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY, _REASONS_KEY, CLASSES_KEY)
+COMMON_CHECK_KEYS = (ADAPTER_FIELD, ENFORCEMENT_FIELD, _REASONS_KEY, CLASSES_KEY)
 CODE_KEY = "code"
 CHECKS_KEY = "checks"
 SCHEMA_KEY = "schema"
@@ -105,21 +101,6 @@ class ClassDef:
 
 
 @dataclass(frozen=True)
-class BaselineEntry:
-    """Hold a subject bound with its acceptance status, reason, expiry and evidence."""
-    subject: str
-    bound: float
-    reason: str
-    expires: date | None = None
-    extras: dict[str, list[str]] = dataclass_field(default_factory=dict)
-    direction: str = "max"
-    accepted: bool = False
-
-
-BASELINE_FILES = "files"
-
-
-@dataclass(frozen=True)
 class CheckDef:
     """Represent a validated check entry with its adapter, dependencies and effective limits."""
     id: str
@@ -129,9 +110,6 @@ class CheckDef:
     evidence: tuple[str, ...]
     spec: AdapterSpec
     threshold: float | None
-    baseline: Path | None
-    direction: str = "max"
-    effective_baseline: tuple[BaselineEntry, ...] | None = None
     required: tuple[str, ...] = ()
     layer: str | None = None
     descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
@@ -220,7 +198,6 @@ class ParsedSpec:
     metric_version: str
     evidence: tuple[str, ...]
     threshold: float | None = None
-    baseline: Path | None = None
     requires: str | None = None
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
@@ -228,11 +205,9 @@ class ParsedSpec:
 
 
 def zero_ceiling_spec(
-    raw: RawTable, path: Path, key: str, metric_version: str, *, allow_min: bool = False,
+    raw: RawTable, path: Path, key: str, metric_version: str,
 ) -> ParsedSpec:
-    """Set a zero threshold on static findings and validate the allowed direction."""
-    if raw.get(_DIRECTION_KEY) == "min" and not allow_min:
-        raise config_error(path, f"{key}.direction", "'max'", "'min'")
+    """Set a zero threshold on static findings."""
     return ParsedSpec(None, metric_version, ("static",), threshold=0)
 
 
@@ -272,16 +247,6 @@ type AdapterSpec = _SpecRecord | tuple[_PublicationTree, ...] | None
 type RawTable = dict[str, object]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
-
-
-class SubjectPathRule(StrEnum):
-    """Name the rules for extracting repository paths from baseline entries."""
-
-    FILE = "file"
-    EXISTING_FILE_PREFIX = "existing_file_prefix"
-    EXCLUSIONS_FILE = "exclusions_file"
-    LISTED_FILES = "listed_files"
-    NONE = "none"
 
 
 class PolicyAdapter(Protocol):
@@ -382,21 +347,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def extras(self) -> tuple[str, ...]:
-        """List the extension fields accepted on this adapter's baseline entries."""
-        ...
-
-    @property
-    def subject_path_rule(self) -> SubjectPathRule:
-        """Declare how to extract repository paths from baseline entries."""
-        ...
-
-    @property
-    def default_direction(self) -> str | None:
-        """Provide the comparison direction to use before applying subject-specific rules."""
-        ...
-
-    @property
     def location_coverage(self) -> str:
         """Declare how completely the adapter attaches source locations to its findings."""
         ...
@@ -409,11 +359,6 @@ class PolicyAdapter(Protocol):
     @property
     def coverage_scored_functions(self) -> bool:
         """Declare that the check scores functions using coverage and supplies their history subjects."""
-        ...
-
-    @property
-    def relocatable_subject_family(self) -> str | None:
-        """Name the subject family whose baseline bounds follow moved definitions."""
         ...
 
     @property
@@ -439,10 +384,6 @@ class PolicyAdapter(Protocol):
         """Return the maximum execution allowance for the parsed adapter specification."""
         ...
 
-    def direction_for_subject(self, subject: str, configured: str) -> str:
-        """Resolve the configured comparison direction into the one a particular subject uses."""
-        ...
-
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the policy fields that may appear in this adapter's check table."""
         ...
@@ -464,23 +405,6 @@ class _CandidatePolicyAdapter(Protocol):
 
 def _parses_candidate_inputs(descriptor: PolicyAdapter) -> TypeGuard[_CandidatePolicyAdapter]:
     return descriptor.parse_candidate_inputs
-
-
-def baseline_path(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
-) -> Path | None:
-    """Resolve a declared baseline relative to its policy root and reject unsafe paths."""
-    if "baseline" not in raw:
-        return None
-    name = string(raw, "baseline", path, f"{full_key}.baseline")
-    if "\x00" in name:
-        raise config_error(
-            path, f"{full_key}.baseline", "a path without NUL", repr(name)
-        )
-    baseline = Path(name)
-    if not baseline.is_absolute():
-        baseline = root / baseline
-    return baseline
 
 
 def config_error(path: Path | str, key: str, expected: str, actual: str) -> ConfigError:
@@ -558,17 +482,13 @@ class _CheckParseInputs:
     path: Path
     candidate_root: Path
     parse_candidate_inputs: bool
-    historical: bool
 
 
 @dataclass(frozen=True, kw_only=True)
 class PolicyValidation:
     """Select which inputs to validate when reading a policy."""
-    validate_headers: bool = True
     candidate_root: Path | None = None
     parse_candidate_inputs: bool = True
-    layer_order: bool = False
-    historical: bool = False
 
 
 _DEFAULT_POLICY_VALIDATION = PolicyValidation()
@@ -591,15 +511,12 @@ def unique(
     seen.add(key)
 
 
-_HISTORICAL_PARSE: ContextVar[bool] = ContextVar("qg_historical_parse", default=False)
-
-
 def check_keys(
     table: dict[str, object], allowed: tuple[str, ...], path: Path, full_key: str
 ) -> None:
-    """Reject any table member outside the accepted policy keys, unless a historical parse reads it."""
+    """Reject any table member outside the accepted policy keys."""
     for key in table:
-        if key in allowed or _HISTORICAL_PARSE.get():
+        if key in allowed:
             continue
         where = f"{full_key}.{key}" if full_key else key
         names = ", ".join(sorted(allowed))
@@ -1092,27 +1009,6 @@ def policy_order(config: Config, needed: set[str]) -> list[str]:
     return [identifier for identifier in config.checks if identifier in needed]
 
 
-def direction_named(value: object) -> str | None:
-    """Return the direction a configured or saved value names, or None for any other value."""
-    return value if isinstance(value, str) and value in ("max", "min") else None
-
-
-def _parse_direction(
-    raw: dict[str, object], path: Path, full_key: str
-) -> str:
-    if _DIRECTION_KEY not in raw:
-        return "max"
-    direction = string(raw, _DIRECTION_KEY, path, f"{full_key}.direction")
-    if direction_named(direction) is None:
-        raise config_error(
-            path,
-            f"{full_key}.direction",
-            "one of max, min",
-            describe(direction),
-        )
-    return direction
-
-
 def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str | None:
     required_descriptor = required.descriptor
     assert required_descriptor is not None
@@ -1178,7 +1074,7 @@ def _check_header(
 
 
 def _command_layer(raw: dict[str, object], path: Path, key: str, enforcement: str) -> str | None:
-    if not {"baseline", "layer"}.intersection(raw) and enforcement == "enforced":
+    if "layer" not in raw and enforcement == "enforced":
         return None
     layer = raw.get("layer")
     if not isinstance(layer, str) or layer not in LAYER_ORDER:
@@ -1194,10 +1090,6 @@ def _check_layer(
         return _command_layer(raw, path, key, enforcement)
     if declared != "no_debt":
         return declared
-    if "baseline" in raw:
-        raise config_error(
-            path, f"{key}.baseline", "a correctness check without debt", repr(raw["baseline"]),
-        )
     if enforcement == "advisory":
         raise config_error(path, f"{key}.enforcement", "a correctness check without debt", repr(enforcement))
     return None
@@ -1214,8 +1106,7 @@ def _parse_check_inputs(
     if _parses_candidate_inputs(descriptor):
         parse_candidate = descriptor.parse
         assert parse_candidate is not None
-        parts = parse_candidate(raw, locations.candidate, path, key)
-        return replace(parts, baseline=baseline_path(raw, locations.root, path, key))
+        return parse_candidate(raw, locations.candidate, path, key)
     parse = descriptor.parse
     assert parse is not None
     return parse(raw, locations.root, path, key)
@@ -1256,8 +1147,8 @@ def _check_definition(
     layer = _check_layer(raw, path, full_key, descriptor.layer, enforcement)
     return CheckDef(
         id=name, adapter=descriptor.name, enforcement=enforcement,
-        metric_version="", evidence=(), spec=None, threshold=None, baseline=None,
-        direction=_parse_direction(raw, path, full_key), layer=layer, descriptor=descriptor,
+        metric_version="", evidence=(), spec=None, threshold=None,
+        layer=layer, descriptor=descriptor,
     ), raw
 
 
@@ -1266,18 +1157,14 @@ def _adapter_spec(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) 
     full_key = f"checks.{check.id}"
     descriptor = check.descriptor
     assert descriptor is not None
-    layer_fields = _layer_fields(raw) if locations.historical else {}
     if not descriptor.parser_validates_keys:
-        keys = set(descriptor.allowed_keys()).union(layer_fields)
-        check_keys(raw, tuple(keys), path, full_key)
+        check_keys(raw, descriptor.allowed_keys(), path, full_key)
     candidate = locations.candidate_root if locations.parse_candidate_inputs else None
     parsed = _parse_check_inputs(
         raw, full_key, descriptor,
         locations=_InputLocations(root=locations.root, candidate=candidate, path=path),
     )
-    validate_threshold_reasons(raw, path, full_key, historical=locations.historical)
-    if "baseline" in layer_fields:
-        return replace(parsed, baseline=baseline_path(layer_fields, locations.root, path, full_key))
+    validate_threshold_reasons(raw, path, full_key)
     return parsed
 
 
@@ -1285,10 +1172,8 @@ def _threshold_keys(raw: RawTable) -> set[str]:
     return {key for key, value in raw.items() if type(value) in (int, float) and value != 0}
 
 
-def validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, historical: bool) -> None:
+def validate_threshold_reasons(raw: RawTable, path: Path, full_key: str) -> None:
     """Require a reason for each nonzero numeric setting in current policy."""
-    if historical:
-        return
     reasons_key = f"{full_key}.{_REASONS_KEY}"
     reasons = optional_table(raw, _REASONS_KEY, path, reasons_key) or {}
     thresholds = _threshold_keys(raw)
@@ -1318,7 +1203,6 @@ def _complete_check(
         evidence=parts.evidence,
         spec=parts.spec,
         threshold=parts.threshold,
-        baseline=parts.baseline,
         required=required,
         diff_reference=parts.diff_reference,
         suite_coverage=parts.suite_coverage,
@@ -1355,27 +1239,13 @@ def _reject_builtin_check(name: str, path: Path) -> None:
         raise ConfigError(f"{path}: checks.{name}: {configured}")
 
 
-def _historical_baseline(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) -> CheckDef:
-    key = f"checks.{check.id}"
-    baseline = baseline_path(_layer_fields(raw), locations.root, locations.path, key)
-    if baseline is None:
-        return check
-    header = _baseline_header(baseline, required=True)
-    assert header is not None
-    return replace(check, baseline=baseline, metric_version=header[1])
-
-
-def _layer_fields(raw: RawTable) -> RawTable:
-    return {key: raw[key] for key in ("layer", "baseline") if key in raw}
-
-
 def _configured_checks(
-    document: RawTable, path: Path, *, adapters: Mapping[str, PolicyAdapter], historical: bool,
+    document: RawTable, path: Path, *, adapters: Mapping[str, PolicyAdapter],
 ) -> RawTable:
     raw_checks = optional_table(document, CHECKS_KEY, path, CHECKS_KEY) or {}
     for name in raw_checks:
         _reject_builtin_check(name, path)
-    if MODULES_KEY in document and not historical:
+    if MODULES_KEY in document:
         _require_module_contract_check(path, raw_checks, adapters)
     return raw_checks
 
@@ -1395,17 +1265,11 @@ def _parse_checks(
     locations = _CheckParseInputs(
         root=root, path=path, candidate_root=validation.candidate_root or root,
         parse_candidate_inputs=validation.parse_candidate_inputs,
-        historical=validation.historical,
     )
-    if validation.layer_order:
-        checks = {name: _historical_baseline(check, raw, locations)
-                  for name, (check, raw) in definitions.items()}
-    else:
-        checks = {}
-        for name, (check, table) in definitions.items():
-            checks[name] = _complete_check(check, _adapter_spec(check, table, locations), checks, path)
+    checks: dict[str, CheckDef] = {}
+    for name, (check, table) in definitions.items():
+        checks[name] = _complete_check(check, _adapter_spec(check, table, locations), checks, path)
     _validate_declaration_order(checks, path)
-    _validate_baselines(checks, path, validate_headers=validation.validate_headers)
     return checks
 
 
@@ -1421,106 +1285,6 @@ def _narrow_checks(
             check, classes=_narrowed_classes(raw, path, f"checks.{name}", classes),
         )
     return narrowed
-
-
-def _header_string(
-    document: dict[str, object], key: str, path: Path, expected: str
-) -> str:
-    value = document.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise config_error(
-            path,
-            key,
-            expected,
-            "missing" if value is None else describe(value),
-        )
-    return value
-
-
-def _baseline_header(path: Path, *, required: bool = False) -> tuple[str, str] | None:
-    """Read a baseline's identity header, optionally deferring malformed TOML to the check."""
-    try:
-        with path.open("rb") as stream:
-            document = tomllib.load(stream)
-    except FileNotFoundError as error:
-        raise ConfigError(
-            f"{path}: expected an existing baseline file, got missing"
-        ) from error
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
-        if required:
-            raise ConfigError(f"{path}: expected a readable baseline header, got {error}") from error
-        return None
-    return (
-        _header_string(
-            document, "check", path, 'a baseline header check = "CHECK ID"'
-        ),
-        _header_string(
-            document,
-            "metric_version",
-            path,
-            'a baseline header metric_version = "VERSION"',
-        ),
-    )
-
-
-def _baseline_key(path: Path) -> Path:
-    try:
-        return path.resolve()
-    except OSError:
-        return path.absolute()
-
-
-def _check_baseline_header(
-    path: Path, name: str, check: CheckDef
-) -> None:
-    header = _baseline_header(path)
-    if header is None:
-        return
-    expected = {
-        "check": (check.id, f"(from checks.{name})"),
-        "metric_version": (check.metric_version, f"(from checks.{name})"),
-    }
-    actual = {
-        "check": header[0],
-        "metric_version": header[1],
-    }
-    for key, value in actual.items():
-        want, source = expected[key]
-        if value != want:
-            raise config_error(
-                path,
-                key,
-                f"{want!r} {source}",
-                f"{value!r}",
-            )
-
-
-def _validate_baselines(
-    checks: dict[str, CheckDef], path: Path, *, validate_headers: bool = True
-) -> None:
-    owners: dict[Path, str] = {}
-    for name, check in checks.items():
-        if check.baseline is None:
-            continue
-        key = _baseline_key(check.baseline)
-        owner = owners.get(key)
-        if owner is not None:
-            raise config_error(
-                path,
-                f"checks.{name}.baseline",
-                "a baseline path used by exactly one check",
-                f"{check.baseline} is also used by checks.{owner}",
-            )
-        owners[key] = name
-        if not check.baseline.is_file():
-            raise config_error(
-                path,
-                f"checks.{name}.baseline",
-                "an existing baseline file or no baseline key",
-                f"{check.baseline} does not exist",
-            )
-        if validate_headers:
-            _check_baseline_header(check.baseline, name, check)
 
 
 CLASS_FIELD = "class"
@@ -1650,7 +1414,7 @@ def _parse_python_import_roots(document: dict[str, object], path: Path) -> tuple
 
 
 def _parse_history(
-    document: dict[str, object], path: Path, *, layer_order: bool = False,
+    document: dict[str, object], path: Path,
 ) -> HistorySpec | None:
     if _HISTORY_KEY not in document:
         return None
@@ -1692,7 +1456,7 @@ def _parse_history(
             bounds=IntegerBounds(default=30, minimum=1),
         ),
     )
-    validate_threshold_reasons(raw, path, _HISTORY_KEY, historical=layer_order)
+    validate_threshold_reasons(raw, path, _HISTORY_KEY)
     return history
 
 
@@ -1764,11 +1528,7 @@ def config_from_data(
     validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
 ) -> Config:
     """Validate a decoded policy against the registry and resolve its paths and dependencies."""
-    token = _HISTORICAL_PARSE.set(validation.historical)
-    try:
-        return _config_from_document(root, path, decoded, adapters=adapters, validation=validation)
-    finally:
-        _HISTORICAL_PARSE.reset(token)
+    return _config_from_document(root, path, decoded, adapters=adapters, validation=validation)
 
 
 def _config_from_document(
@@ -1779,7 +1539,7 @@ def _config_from_document(
     adapters: Mapping[str, PolicyAdapter],
     validation: PolicyValidation,
 ) -> Config:
-    """Resolve a decoded policy's sections under the historical setting its caller established."""
+    """Resolve a decoded policy's sections into the validated configuration."""
     document = decoded.document
     check_keys(document, TOP_LEVEL_KEYS, path, "")
     schema = _declared_schema(document, path)
@@ -1797,9 +1557,7 @@ def _config_from_document(
     max_bytes, publication_trees, forbidden_paths = _parse_hygiene(document, path)
     modules_declared = MODULES_KEY in document
     modules = parse_modules(document, path) if modules_declared else {}
-    raw_checks = _configured_checks(
-        document, path, adapters=adapters, historical=validation.historical,
-    )
+    raw_checks = _configured_checks(document, path, adapters=adapters)
     checks = _narrow_checks(
         _parse_checks(raw_checks, root, path, adapters=adapters, validation=validation),
         raw_checks, path, classes,
@@ -1825,7 +1583,7 @@ def _config_from_document(
         publication_trees=publication_trees,
         forbidden_paths=forbidden_paths,
         checks=checks,
-        history=_parse_history(document, path, layer_order=validation.layer_order),
+        history=_parse_history(document, path),
         names=_parse_names(document, path, required_tables),
         error_root=_parse_error_root(document, path, required_tables),
         protect_paths=protect_paths,
@@ -1851,18 +1609,6 @@ def decode_policy(raw: bytes, label: str) -> DecodedPolicy:
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ConfigError(f"{label}: expected valid TOML, got {error}") from error
     return DecodedPolicy(document, hashlib.sha256(raw).hexdigest())
-
-
-def raw_baselines(decoded: DecodedPolicy) -> dict[str, str]:
-    """Return string baseline declarations in their original order and spelling."""
-    checks = decoded.document.get(CHECKS_KEY)
-    if not isinstance(checks, dict):
-        return {}
-    return {
-        name: raw["baseline"]
-        for name, raw in checks.items()
-        if isinstance(raw, dict) and isinstance(raw.get("baseline"), str)
-    }
 
 
 def read_policy(path: Path) -> DecodedPolicy:

@@ -132,8 +132,6 @@ def _report(context: AdapterContext, start: float, findings: list[_Finding]) -> 
         f"{len(findings)} naming findings measured",
         record=RatchetRecord(
             findings=static_findings.aggregate(ADAPTER.name, occurrences),
-            entries=[],
-            domain=ratchet.Domain.all(),
             measurement=measurement_payload(measurement),
         ),
     )
@@ -162,7 +160,6 @@ ADAPTER = AdapterDescriptor(
     _names_spec,
     _run_names,
     location_coverage="complete",
-    default_direction="max",
     runs_suite=False,
     judges_tests=True,
     judges_non_code=False,

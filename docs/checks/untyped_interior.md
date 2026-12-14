@@ -25,10 +25,7 @@ reader resolves direct dotted calls, import aliases and method receivers with
 visible constructors or type annotations. Each diagnostic names the file, line,
 expression and policy key. Emacs Lisp and shell report `not measured`.
 
-The check belongs to the `interface` layer and has a fixed threshold of zero. An
-optional [baseline](../../README.md#the-generic-ratchet) can cover existing occurrences using
-`metric_version = "untyped-interior/1"`. Each entry bounds the count for one
-finding subject. Counts above the bound and new subjects fail the check.
+The check belongs to the `interface` layer and has a fixed threshold of zero.
 
 ## Untyped data boundaries
 
@@ -48,9 +45,6 @@ sources = ["json.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
 * `boundary` is an array of exact repository-relative Python module paths. The
   Python reader exempts those files from both rules.
 * `sources` is an array of dotted Python function or method names.
-* `baseline` is an optional path to a [reasoned baseline](../SCHEMA.md#baseline-files).
-  Subjects bind a file, finding code and stable expression identity. Each bound
-  covers the count of matching occurrences in that file.
 
 Both lists are required and may be empty. Omitting either produces a configuration
 error identifying the missing key. `object-annotation` flags a parameter, return

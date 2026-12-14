@@ -65,7 +65,6 @@ from .policy import (
 from .policy import (
     GateError as GateError,
 )
-from .ratchet import Domain as Domain
 from .ratchet import Finding, Location
 from .runner import (
     EXECUTION_OUTCOMES,
@@ -209,7 +208,6 @@ class _MutationSummary:
     records: list[_MutationRecord]
     test_files: list[str]
     base: DiffBase
-    measured: Domain
     findings: list[Finding]
 
 
@@ -1345,9 +1343,7 @@ def _mutation_result(
     *,
     measurement: _MutationSummary,
 ) -> CheckResult:
-    ratchet, failure = evaluate_ratchet(
-        measurement.findings, [], check, context.prefix, measurement.measured
-    )
+    ratchet, failure = evaluate_ratchet(measurement.findings, check, context.prefix)
     if ratchet is None:
         assert failure is not None
         result = ratchet_result(check, start, failure, evidence=RatchetEvidence(reason=failure))
@@ -1457,10 +1453,6 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
         result.budget_seconds = original_spec.run_seconds
         return result
     mark_step("mutation rules")
-    measured = Domain.of_files(
-        sorted({function.path for function in selection.functions}),
-        "the measured production files",
-    )
     return _mutation_result(
         context,
         check,
@@ -1470,7 +1462,6 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
             records=records,
             test_files=test_files,
             base=base,
-            measured=measured,
             findings=findings,
         ),
     )

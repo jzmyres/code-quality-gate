@@ -2479,9 +2479,6 @@ class ContractTests(unittest.TestCase):
         spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
         check = fixture_check("mutation", "mutation", spec)
         context = fixture_context(check=check)
-        measured = engine.Domain.of_files(
-            ["pkg/app.py"], "the measured production files"
-        )
         stub = SimpleNamespace(budget_seconds=None)
         with mock.patch(
             "quality_gate.mutation.evaluate_ratchet",
@@ -2498,7 +2495,6 @@ class ContractTests(unittest.TestCase):
                     records=[],
                     test_files=[],
                     base=DiffBase("HEAD", "base"),
-                    measured=measured,
                     findings=[],
                 ),
             )

@@ -59,21 +59,6 @@ class ChangeCostReportingTests(unittest.TestCase):
 
 
 class RepoMapProjectionTests(unittest.TestCase):
-    def test_worklist_churn_records_each_rankable_path_once(self) -> None:
-        check = policy.CheckDef(
-            id="detail", adapter="crap", enforcement="enforced",
-            metric_version="fixture/1", evidence=(), spec=None, threshold=2, baseline=None,
-        )
-        result = gate_result.check_result(check, None, "fail", findings=[
-            ratchet.FindingResult("ceiling", 3, 4, 2, "debt", "a.py:1", blocking=False,
-                                  covered_by_baseline=True),
-            ratchet.FindingResult("violation", 4, None, 2, None, "a.py:2", blocking=True),
-            ratchet.FindingResult("measurement", 1, None, 2, None, "b.py:1", blocking=False),
-        ])
-        with mock.patch.object(gate_result, "worklist_file_churn", return_value=3) as churn:
-            evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
-        self.assertEqual(evidence, {"files": {"a.py": 3}, "errors": {}})
-        churn.assert_called_once_with(GATE, "a.py", "revision")
 
     def test_churn_is_measured_once_per_rankable_file(self) -> None:
         check = policy.CheckDef("detail", "crap", "enforced", "fixture/1", (), None, 2, None)
@@ -83,7 +68,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"subject": "quiet", "value": 1, "blocking": False, "location": "src/b.py:1"},
         ]
         result = gate_result.check_result(check, None, "fail", findings=findings)
-        with mock.patch.object(gate_result, "worklist_file_churn", return_value=7) as churn:
+        with mock.patch.object(gate_result, "_worklist_file_churn", return_value=7) as churn:
             evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
         self.assertEqual(evidence, {"files": {"src/a.py": 7}, "errors": {}})
         churn.assert_called_once_with(GATE, "src/a.py", "revision")
@@ -304,7 +289,7 @@ class NotMeasuredTests(unittest.TestCase):
         check = policy.CheckDef(
             id="shape", adapter="shape", enforcement="advisory",
             metric_version="python-shape/1", evidence=("duplication",), spec=None,
-            threshold=0, baseline=None,
+            threshold=0,
         )
         stderr = io.StringIO()
         reason = "fixture has no change to judge"
@@ -341,33 +326,12 @@ class CrapMeasurementTests(unittest.TestCase):
         })
 
 
-class LayerDebtTests(unittest.TestCase):
-    def test_advisory_findings_count_threshold_excess_and_floor_deficits(self) -> None:
-        ceiling = ratchet.FindingResult("too-high", 4, 5, 3, "fixture", "file:1", blocking=False)
-        floor = ratchet.FindingResult("too-low", 1, 2, 0, "fixture", "file:2", blocking=True, direction="min")
-        check = policy.CheckDef(
-            id="detail", adapter="verification", enforcement="advisory",
-            metric_version="fixture/1", evidence=(), spec=None, threshold=0, baseline=None,
-        )
-        result = gate_result.check_result(
-            check,
-            None,
-            "pass",
-            findings=[
-                ceiling,
-                floor,
-                ratchet.FindingResult("within-threshold", 1, None, 3, None, "file:3", blocking=False),
-            ],
-        )
-        self.assertEqual(gate_result.advisory_findings(result), [ceiling.to_json(), floor.to_json()])
-
-
 class TestResultReportingTests(unittest.TestCase):
     def test_temporary_failure_preserves_the_suite_reason_and_output(self) -> None:
         check = policy.CheckDef(
             id="suite", adapter="tests", enforcement="enforced",
             metric_version="fixture/1", evidence=("tests",), spec=None,
-            threshold=0, baseline=None,
+            threshold=0,
         )
         result = gate_result.check_result(check, time.monotonic(), "pass", reason="suite summary")
         stderr = io.StringIO()

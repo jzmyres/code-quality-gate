@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import policy, ratchet, static_findings
+from . import policy, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -135,8 +135,6 @@ def _run(context: AdapterContext) -> CheckResult:
         f"{len(rows)} interface findings measured",
         record=RatchetRecord(
             findings=static_findings.aggregate(ADAPTER.name, occurrences),
-            entries=[],
-            domain=ratchet.Domain.all(),
             measurement=_report(context.prefix, rows),
         ),
     )
@@ -149,7 +147,6 @@ ADAPTER = AdapterDescriptor(
     _parse_spec,
     _run,
     location_coverage="complete",
-    default_direction="max",
     runs_suite=False,
     judges_tests=False,
     judges_non_code=False,

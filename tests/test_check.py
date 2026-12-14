@@ -28,12 +28,10 @@ from support import (
     fixture_check,
     fixture_config,
     output,
-    report_array,
     report_field,
     report_object,
     report_rows,
     report_text,
-    report_value,
     sarif_report,
     stub_check_result,
     with_clones,
@@ -294,12 +292,6 @@ if failed:
 
 
 class CheckTests(FixtureCase):
-    def test_retired_clones_command_is_rejected(self) -> None:
-        for args in (("clones",), ("clones", "--prune")):
-            with self.subTest(args=args):
-                result = self.run_qg(*args)
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertIn("invalid choice: 'clones'", result.stderr)
 
     def test_the_clones_subcommand_no_longer_exists(self) -> None:
         completed = self.run_qg("clones")
@@ -322,40 +314,8 @@ class CheckTests(FixtureCase):
             self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(marker.read_text(encoding="utf-8"), "xx")
 
-    def test_prune_without_a_baseline_key_writes_no_file(self) -> None:
-        self.write_config(with_clones().replace(
-            'baseline = "quality-gate-clones.toml"\n', ""
-        ))
-        result = self.run_qg("check", "--prune", "clones")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("check: clones: no baseline to prune", result.stderr)
-        self.assertFalse(
-            (self.repo / "quality-gate-clones.toml").exists()
-        )
 
-    def test_a_check_without_a_baseline_key_still_fails_on_a_finding(self) -> None:
-        self.write_config(with_clones().replace(
-            'baseline = "quality-gate-clones.toml"\n', ""
-        ))
-        self.add_file("b.py", "print('b')\n")
-        env = self.install_fake_jscpd(
-            sarif_report([("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])])
-        )
-        result, document = self.run_json(env=env)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("new clone fp1", result.stderr)
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertFalse(check["satisfied"])
-        self.assertEqual(len(report_array(check, "findings")), 1)
-        finding = report_array(check, "findings")[0]
-        self.assertEqual(report_value(finding, "subject"), "fp1")
-        self.assertIsNone(report_value(finding, "bound"))
-        self.assertTrue(report_value(finding, "blocking"))
 
-    def test_prune_exit_rejects_refusal_even_when_the_gate_was_accepted(self) -> None:
-        self.assertEqual(checks._decision_exit_code("accepted", "clones", {"performed": False}), 1)
-        self.assertEqual(checks._decision_exit_code("accepted", "clones", {"performed": True}), 0)
 
     def test_check_runs_inventory_and_hygiene(self) -> None:
         result = self.run_qg("check")
@@ -548,14 +508,6 @@ class PartialRunArgumentTests(FixtureCase):
         self.assertIn("duplicate check id 'smoke'", text)
         self.assertNotIn("check: inventory", text)
 
-    def test_only_with_prune_exits_two_before_any_check(self) -> None:
-        self.write_config(_two_check_config())
-        result = self.run_qg("check", "--only", "smoke", "--prune", "smoke")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("--only", text)
-        self.assertIn("--prune", text)
-        self.assertNotIn("check: inventory", text)
 
 
 class RunDirectoryTests(FixtureCase):

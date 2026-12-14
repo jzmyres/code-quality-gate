@@ -20,7 +20,7 @@ Standard profile: required, detector; threshold 0; `max_chain` at most 6; `clone
 The `shape` adapter replaces `python_shape`. It refuses a change that meets a CRAP threshold by
 fragmenting a function or shattering a duplicate. The registered Python, Emacs Lisp and shell
 readers supply facts to five shared structural rules. Every finding has value `1` against a
-threshold of `0`. The adapter accepts no `baseline` key.
+threshold of `0`.
 
 * **CPF**, CRAP-payoff fragmentation and an untested single-use helper. A function present before
   and after in a changed file has complexity above the CRAP limit before and at most it after, and
@@ -145,7 +145,7 @@ tree or blob is a configuration error that names the flag and its value.
 ## Policy
 
 * `shape` replaces the `python_shape` adapter identifier. It requires `base` and `crap_check`
-  and has no `baseline` key. `scope` is `changed` or `tree`. `crap_check` names a Python or Lisp `crap` check whose `threshold`
+  fields. `scope` is `changed` or `tree`. `crap_check` names a Python or Lisp `crap` check whose `threshold`
   is CPF's limit; `max_chain` is an integer of at least 1; `clone_min_tokens` is 20-49;
   `clone_similarity` is a finite number in [0.5, 1.0]. An unknown or invalid value is a
   configuration error, never a skipped rule.

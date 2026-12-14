@@ -5,7 +5,6 @@ import importlib
 import json
 import sys
 import tempfile
-import tomllib
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -13,12 +12,11 @@ from unittest import mock
 from typing import TypedDict
 
 from support import report_strings, report_text, report_value
-from support import report_object, report_rows
+from support import report_object
 from support import (
     _CloneProcess,
     GATE,
     FixtureCase,
-    baseline_text,
     output,
     sarif_report,
     with_clones,
@@ -70,13 +68,11 @@ def summarize_files(paths):
 """
 
 
-def wrapped_in_directives(body: str) -> str:
-    return f"# {IGNORE_START}\n{body}# {IGNORE_END}\n"
 
 
-def unique_assignments(prefix: str) -> str:
+def unique_assignments() -> str:
     return "".join(
-        f"{prefix}_{index} = {index + 1}\n" for index in range(30)
+        f"dense_{index} = {index + 1}\n" for index in range(30)
     )
 
 
@@ -116,14 +112,11 @@ class CloneGateTests(FixtureCase):
     def clone_env(
         self,
         clones: list[tuple[str, list[tuple[str, int, int]]]],
-        entries: list[dict[str, object]] | None = None,
         *,
         fake: _FakeJscpd | None = None,
     ) -> dict[str, str]:
         self.add_file("b.py", "print('b')\n")
-        self.write_config(with_clones(baseline=entries is not None))
-        if entries is not None:
-            self.add_file("quality-gate-clones.toml", baseline_text(entries))
+        self.write_config(with_clones())
         fake = fake or {}
         return self.install_fake_jscpd(
             sarif_report(clones), args_file=fake.get("args_file"), json_report=fake.get("json_report"),
@@ -135,28 +128,10 @@ class CloneGateTests(FixtureCase):
             ),
         )
 
-    def mirror_entries(
-        self,
-        *,
-        bound: int = 3,
-        expires: str | None = None,
-        reason: str = "deliberate mirror",
-    ) -> list[dict[str, object]]:
-        entry: dict[str, object] = {
-            "fingerprint": "fp1",
-            "count": bound,
-            "files": ["a.py", "b.py"],
-            "reason": reason,
-        }
-        if expires is not None:
-            entry["expires"] = expires
-        return [entry]
-
     def clone_failure(
-        self, env: dict[str, str], *needles: str, prune: bool = False
+        self, env: dict[str, str], *needles: str
     ) -> str:
-        command = ("check", "--prune", "clones") if prune else ("check",)
-        result = self.run_qg(*command, env=env)
+        result = self.run_qg("check", env=env)
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
         for needle in needles:
@@ -176,50 +151,18 @@ class CloneGateTests(FixtureCase):
             self.assertIn(needle, text)
         return text
 
-    def single_baseline(self, reason: str) -> dict[str, object]:
-        entries = tomllib.loads(
-            self.read_file("quality-gate-clones.toml")
-        )["entry"]
-        self.assertEqual(len(entries), 1)
-        entry = report_rows(entries)[0]
-        self.assertEqual(entry["subject"], "fp1")
-        self.assertEqual(entry["bound"], 1)
-        self.assertEqual(entry["reason"], reason)
-        return entry
-
-    def test_baselined_clone_passes(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            [
-                {
-                    "fingerprint": "fp1",
-                    "files": ["a.py", "b.py"],
-                    "reason": "deliberate mirror",
-                }
-            ],
-        )
-        result = self.run_qg("check", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("clones: 1 clone within baseline", result.stdout)
-
     def test_new_clone_fails_with_files_and_ranges(self) -> None:
         env = self.clone_env(
             [("fp1", [("a.py", 1, 8), ("b.py", 2, 9)])]
         )
         self.clone_failure(env, "new clone fp1", "a.py:1-8", "b.py:2-9")
 
-    def repeated_clone_env(
-        self,
-        entries: list[dict[str, object]] | None = None,
-        extra: tuple[str, list[tuple[str, int, int]]] | None = None,
-    ) -> dict[str, str]:
+    def repeated_clone_env(self) -> dict[str, str]:
         clones = [
             ("fp1", [("a.py", 1, 8), ("b.py", 1, 8)]),
             ("fp1", [("a.py", 1, 8), ("c.py", 1, 8)]),
         ]
-        if extra is not None:
-            clones.append(extra)
-        env = self.clone_env(clones, entries)
+        env = self.clone_env(clones)
         self.add_file("c.py", "print('c')\n")
         return env
 
@@ -229,97 +172,12 @@ class CloneGateTests(FixtureCase):
             env, "occurs 2 times", "b.py:1-8", "c.py:1-8"
         )
 
-    def test_count_allows_repeated_fingerprint(self) -> None:
-        env = self.repeated_clone_env(
-            [{"fingerprint": "fp1", "count": 2, "reason": "two accepted copies"}]
-        )
-        result = self.run_qg("check", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
 
-    def test_empty_baseline_reason_covers_clone_debt(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            [{"fingerprint": "fp1", "reason": "   "}],
-        )
-        result = self.run_qg("check", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
 
-    def test_resolved_entry_is_reported_but_passes(self) -> None:
-        env = self.clone_env(
-            [],
-            [{"fingerprint": "fp-old", "files": ["a.py"], "reason": "gone"}],
-        )
-        result = self.run_qg("check", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("resolved fp-old", result.stdout)
 
-    def test_resolved_entry_with_empty_reason_passes(self) -> None:
-        env = self.clone_env(
-            [],
-            [{"fingerprint": "fp-old", "files": ["a.py"], "reason": "   "}],
-        )
-        result = self.run_qg("check", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("resolved fp-old", result.stdout)
 
-    def test_entry_outside_the_selected_files_is_unmeasured_and_kept(self) -> None:
-        env = self.clone_env(
-            [],
-            [
-                {
-                    "fingerprint": "fp-other",
-                    "files": ["README.md"],
-                    "reason": "another class is not in this scan",
-                }
-            ],
-        )
-        result, document = self.run_json(env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, "clones")
-        self.assertTrue(check["satisfied"])
-        self.assertEqual(check["resolved_baseline_entries"], [])
-        self.assertEqual(
-            check["unmeasured_baseline_entries"], ["fp-other"]
-        )
-        self.assertIn("unmeasured fp-other", result.stderr)
-        result = self.run_qg("check", "--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        loaded = tomllib.loads(self.read_file("quality-gate-clones.toml"))
-        self.assertEqual(loaded["entry"][0]["subject"], "fp-other")
 
-    def test_entry_whose_file_was_deleted_blocks_until_pruned(self) -> None:
-        env = self.clone_env([], [
-            {
-                "fingerprint": "fp-old",
-                "files": ["a.py", "deleted.py"],
-                "reason": "the file was deleted",
-            }
-        ])
-        result, document = self.run_json(env=env)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("stale baseline entry fp-old", result.stderr)
-        self.assertIn("python3 -I qg.py check --prune clones", result.stderr)
-        self.assertFalse(self.check_by_id(document, "clones")["satisfied"])
-        result, document = self.run_json("--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["resolved_baseline_entries"], ["fp-old"])
-        self.assertEqual(check["unmeasured_baseline_entries"], [])
-        self.assertIn("resolved fp-old", result.stderr)
-        self.assertNotIn("entry", tomllib.loads(self.read_file("quality-gate-clones.toml")))
 
-    def test_entry_with_every_selected_file_resolves(self) -> None:
-        env = self.clone_env([], [
-            {
-                "fingerprint": "fp-gone",
-                "files": ["a.py", "b.py"],
-                "reason": "the clone is gone",
-            }
-        ])
-        result, document = self.run_json(env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["resolved_baseline_entries"], ["fp-gone"])
 
     def test_absent_baseline_with_no_clones_passes(self) -> None:
         env = self.clone_env([])
@@ -327,43 +185,7 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("clones: 0 clones", result.stdout)
 
-    def test_ignore_directives_fail_before_clone_evidence(self) -> None:
-        self.write_config(with_clones())
-        (self.repo / "a.py").unlink()
-        self.add_file(
-            "first.py",
-            "UNIQUE_FIRST = 1\n\n\n"
-            + wrapped_in_directives(DUPLICATE_FUNCTION)
-            + unique_assignments("FIRST"),
-        )
-        self.add_file(
-            "second.py",
-            "UNIQUE_SECOND = 2\n\n\n"
-            + wrapped_in_directives(DUPLICATE_FUNCTION)
-            + unique_assignments("SECOND"),
-        )
-        self.commit_all()
-        result, document = self.run_json(env=self.default_tool_env())
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("first.py:4", text)
-        self.assertIn(IGNORE_START, text)
-        self.assertIn("found 4 ignore directives", text)
-        self.assertIn("baseline entry with a reason", text)
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("first.py:4", report_text(check, "reason"))
 
-    def test_one_ignore_directive_fails_without_clones(self) -> None:
-        env = self.clone_env([])
-        self.add_file("a.py", "VALUE = 1\n# " + IGNORE_END + "\n")
-        self.clone_failure(
-            env,
-            "a.py:2",
-            IGNORE_END,
-            "found 1 ignore directive",
-            "baseline entry with a reason",
-        )
 
     def test_clean_pair_of_real_sources_passes(self) -> None:
         self.write_config(with_clones())
@@ -395,7 +217,7 @@ class CloneGateTests(FixtureCase):
         self.write_config(with_clones())
         self.add_file("a.py", "")
         self.add_file("short.py", "value = 1\n")
-        self.add_file("dense.py", unique_assignments("dense").strip().replace("\n", "; "))
+        self.add_file("dense.py", unique_assignments().strip().replace("\n", "; "))
         result = self.run_qg("check", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("clones: 0 clones", result.stdout)
@@ -632,74 +454,10 @@ class CloneGateTests(FixtureCase):
                 sarif_path.write_text(report, encoding="utf-8")
                 self.clone_failure(env, "no completed jscpd run")
 
-    def test_prune_removes_resolved_entries_and_lowers_count(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            self.mirror_entries()
-            + [{"fingerprint": "fp-old", "files": ["old.py"], "reason": "gone"}],
-        )
-        result = self.run_qg("check", "--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        entry = self.single_baseline("deliberate mirror")
-        self.assertEqual(entry["files"], ["a.py", "b.py"])
 
-    def test_prune_to_an_empty_baseline_keeps_the_file(self) -> None:
-        env = self.clone_env(
-            [],
-            [{"fingerprint": "fp-old", "reason": "gone"}],
-        )
-        result = self.run_qg("check", "--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("baseline is now empty", result.stdout)
-        loaded = tomllib.loads(self.read_file("quality-gate-clones.toml"))
-        self.assertEqual(loaded["check"], "clones")
-        self.assertEqual(loaded["metric_version"], "jscpd-clone-occurrences/1")
-        self.assertNotIn("entry", loaded)
-        result = self.run_qg("check", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
 
-    def test_prune_with_an_absent_baseline_key_creates_nothing(self) -> None:
-        self.write_config(
-            with_clones().replace(
-                'baseline = "quality-gate-clones.toml"\n', ""
-            )
-        )
-        env = self.install_fake_jscpd(sarif_report([]))
-        result = self.run_qg("check", "--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("no baseline to prune", result.stderr)
-        self.assertFalse((self.repo / "quality-gate-clones.toml").exists())
-        self.assertNotIn("baseline is now empty", result.stdout)
 
-    def test_prune_never_adds_or_raises_an_entry(self) -> None:
-        env = self.repeated_clone_env(
-            [{"fingerprint": "fp1", "reason": "one accepted copy"}],
-            extra=("fp-new", [("d.py", 1, 8), ("e.py", 1, 8)]),
-        )
-        self.add_file("d.py", "print('d')\n")
-        self.add_file("e.py", "print('e')\n")
-        text = self.clone_failure(env, "new clone fp-new", prune=True)
-        unchanged = tomllib.loads(
-            self.read_file("quality-gate-clones.toml")
-        )["entry"]
-        self.assertEqual(unchanged[0]["subject"], "fp1")
-        self.assertEqual(unchanged[0]["bound"], 1)
-        self.assertNotIn("fp-new", self.read_file("quality-gate-clones.toml"))
-        self.assertIn("occurs 2 times", text)
-        self.assertIn("prune refused", text)
 
-    def test_prune_rewrites_a_baseline_with_an_empty_reason(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            [
-                {"fingerprint": "fp1", "reason": ""},
-                {"fingerprint": "fp-old", "reason": "gone"},
-            ],
-        )
-        result = self.run_qg("check", "--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        pruned = tomllib.loads(self.read_file("quality-gate-clones.toml"))
-        self.assertEqual(pruned["entry"], [{"subject": "fp1", "bound": 1}])
 
     def test_missing_tool_names_tools_fetch(self) -> None:
         self.write_config(with_clones())
@@ -711,131 +469,15 @@ class CloneGateTests(FixtureCase):
         self.write_config(with_clones(classes='["empty"]'))
         self.clone_failure({}, "no files selected")
 
-    def test_expired_entry_no_longer_covers(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            [
-                {
-                    "fingerprint": "fp1",
-                    "expires": "2000-01-01",
-                    "reason": "expired exception",
-                }
-            ],
-        )
-        self.clone_failure(env, "expired baseline entry", "2000-01-01")
 
-    def test_check_prune_lowers_a_passing_baseline(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            self.mirror_entries(bound=3, reason="lower me"),
-        )
-        result = self.run_qg("check", "--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        entry = self.single_baseline("lower me")
-        self.assertEqual(entry["files"], ["a.py", "b.py"])
 
-    def test_check_prune_reports_refusal_in_json(self) -> None:
-        env = self.repeated_clone_env(
-            [{"fingerprint": "fp1", "bound": 1, "reason": "only one"}]
-        )
-        result, document = self.run_json("--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(report_value(document, "prune", "requested"), ["clones"])
-        self.assertFalse(report_value(document, "prune", "performed"))
-        self.assertIn("did not pass", report_text(document, "prune", "reason"))
-        check = self.check_by_id(document, "clones")
-        self.assertFalse(check["satisfied"])
 
-    def test_prune_round_trips_expiry_files_and_headers(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            self.mirror_entries(expires="2999-01-01"),
-        )
-        result, document = self.run_json("--prune", "clones", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(
-            document["prune"],
-            {"requested": ["clones"], "performed": True, "reason": None},
-        )
-        loaded = tomllib.loads(self.read_file("quality-gate-clones.toml"))
-        self.assertEqual(loaded["check"], "clones")
-        self.assertEqual(
-            loaded["metric_version"], "jscpd-clone-occurrences/1"
-        )
-        entry = loaded["entry"][0]
-        self.assertEqual(entry["subject"], "fp1")
-        self.assertEqual(entry["bound"], 1)
-        self.assertEqual(entry["files"], ["a.py", "b.py"])
-        self.assertEqual(str(entry["expires"]), "2999-01-01")
-        self.assertEqual(entry["reason"], "deliberate mirror")
 
-    def test_check_prune_refuses_while_the_check_fails(self) -> None:
-        env = self.clone_env(
-            [
-                ("fp1", [("a.py", 1, 8), ("b.py", 1, 8)]),
-                ("fp1", [("a.py", 1, 8), ("c.py", 1, 8)]),
-            ],
-            [{"fingerprint": "fp1", "bound": 1, "reason": "only one"}],
-        )
-        self.add_file("c.py", "print('c')\n")
-        before = self.read_file("quality-gate-clones.toml")
-        result = self.run_qg("check", "--prune", "clones", env=env)
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("prune refused", text)
-        self.assertEqual(self.read_file("quality-gate-clones.toml"), before)
 
-    def test_check_prune_unknown_id_exits_2(self) -> None:
-        result = self.run_qg("check", "--prune", "mystery")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("unknown check 'mystery'", text)
 
-    def test_invalid_baseline_toml_fails(self) -> None:
-        env = self.clone_env([], entries=[])
-        self.add_file("quality-gate-clones.toml", "[clone\n")
-        self.clone_failure(env, "invalid baseline")
 
-    def test_invalid_baseline_bound_fails(self) -> None:
-        env = self.clone_env([], entries=[])
-        self.add_file(
-            "quality-gate-clones.toml",
-            'check = "clones"\nmetric_version = '
-            '"jscpd-clone-occurrences/1"\n'
-            '[[entry]]\nsubject = "fp1"\nbound = "high"\n'
-            'reason = "never valid"\n',
-        )
-        self.clone_failure(env, "bound", "finite number")
 
-    def test_non_finite_baseline_bound_fails(self) -> None:
-        for value in ("inf", "-inf", "nan"):
-            with self.subTest(value=value):
-                env = self.clone_env([], entries=[])
-                self.add_file(
-                    "quality-gate-clones.toml",
-                    f'check = "clones"\nmetric_version = '
-                    '"jscpd-clone-occurrences/1"\n'
-                    f'[[entry]]\nsubject = "fp1"\nbound = {value}\n'
-                    'reason = "never valid"\n',
-                )
-                result, document = self.run_json(env=env)
-                self.assertEqual(result.returncode, 1, output(result))
-                self.assertNotIn("Infinity", result.stdout)
-                self.assertNotIn("NaN", result.stdout)
-                self.assertEqual(document["decision"], "rejected")
-                check = self.check_by_id(document, "clones")
-                self.assertEqual(check["outcome"], "error")
-                self.assertIn("finite number", result.stderr)
 
-    def test_zero_count_rejects_an_occurrence(self) -> None:
-        env = self.clone_env(
-            [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
-            [{"fingerprint": "fp1", "count": 0, "reason": "nothing accepted"}],
-        )
-        self.clone_failure(
-            env, "occurs 1 time", "baseline bound 0"
-        )
 
     def test_real_jscpd_reports_elisp_and_bash_clone_pairs(self) -> None:
         self.write_config(

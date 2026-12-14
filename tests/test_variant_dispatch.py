@@ -13,7 +13,6 @@ from support import (
     FixtureCase,
     _add_check_to_class,
     _FixtureSources,
-    baseline_text,
     fixture_check,
     fixture_context,
     output,
@@ -700,31 +699,6 @@ class DeclaredTableTests(VariantCase):
         self.add_file("test_use.py", 'send("alpha")\n')
         self.assert_vocabulary_literals("use.py", [2, 3, 4, 5, 6, 8, 9], "TABLE", owner_path="owner.py")
 
-    def test_vocabulary_literal_baseline_counts_uses_and_survives_line_shifts(self) -> None:
-        baseline = "quality-gate-variant-dispatch.toml"
-        self.write_config(variant_config(extra=f'baseline = "{baseline}"\n'))
-        self.add_file(baseline, baseline_text([], check=VARIANT_CHECK, metric_version="variant-dispatch/3"))
-        self.add_file("owner.py", TABLE_DICT_ONE)
-        self.add_file("use.py", 'import owner\nsend("alpha", "alpha")\nsend("alpha")\n')
-        finding, = self.rejected()
-        self.assertEqual(finding["value"], 3)
-        self.assertEqual(report_text(finding, "measurement", "message").split()[2], "use.py:2")
-        entry = {"subject": finding["subject"], "bound": 3, "reason": "fixture exception"}
-        self.add_file(
-            baseline, baseline_text([entry], check=VARIANT_CHECK, metric_version="variant-dispatch/3"),
-        )
-        self.add_file("use.py", 'import owner\n\nsend("alpha", "alpha")\nsend("alpha")\n')
-        result, _document, check = self.run_variant()
-        self.assertEqual(result.returncode, 0, output(result))
-        covered, = report_rows(check, "findings")
-        self.assertTrue(covered["covered_by_baseline"])
-        self.assertEqual(covered["location"], "use.py:3")
-        self.add_file("use.py", 'import owner\n\nsend("alpha", "alpha")\nsend("alpha", "alpha")\n')
-        result, _document, check = self.run_variant()
-        self.assertEqual(result.returncode, 1, output(result))
-        blocked, = report_rows(check, "findings")
-        self.assertFalse(blocked["covered_by_baseline"])
-        self.assertIn('use.py:4 uses "alpha" outside its owning table owner.py:1 TABLE', result.stderr)
 
 
 class VocabularyLiteralTests(VariantCase):
@@ -1298,12 +1272,6 @@ class SpecTests(VariantCase):
         self.assertIn("checks.variant-dispatch.scope", output(result))
         self.assertIn("changed, tree", output(result))
 
-    def test_changed_scope_refuses_a_baseline(self) -> None:
-        self.add_file("variants.toml", 'check = "variant-dispatch"\nmetric_version = "variant-dispatch/3"\n')
-        self.write_config(variant_config(scope="changed", extra='baseline = "variants.toml"\n'))
-        result = self.run_qg("check", "--only", VARIANT_CHECK)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("checks.variant-dispatch.baseline: expected scope = 'tree'", result.stderr)
 
     def test_an_unknown_key_is_a_configuration_error(self) -> None:
         self.write_config(variant_config(extra="min_places = 2\n"))
@@ -1341,7 +1309,7 @@ class FinishTests(unittest.TestCase):
         return returned, result, evaluate, finish
 
     def test_finish_sorts_findings_and_reports_the_owner_count(self) -> None:
-        result_row = ratchet.RatchetResult([], [], [], [], {}, "pass", satisfied=True, exceptions=False)
+        result_row = ratchet.RatchetResult([], {}, "pass", satisfied=True)
         returned, result, evaluate, finish = self.run_finish(
             (result_row, None)
         )
@@ -1915,40 +1883,3 @@ class TrialTests(VariantCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class VariantSubjectTests(unittest.TestCase):
-    def test_vocabulary_baseline_identity_survives_line_shifts(self) -> None:
-        def owner(name: str, line: int) -> variant_dispatch.Owner:
-            return variant_dispatch.Owner("a.py", name, "function", line, line + 3, frozenset({"one", "two"}))
-
-        def candidate(
-            first: variant_dispatch.Owner, second: variant_dispatch.Owner,
-        ) -> variant_dispatch._Candidate:
-            return variant_dispatch._Candidate(
-                variant_dispatch._vsd_finding([first, second]), (first, second)
-            )
-
-        original_row = variant_dispatch._variant_occurrence(candidate(owner("read", 4), owner("write", 22)))
-        shifted_row = variant_dispatch._variant_occurrence(candidate(owner("read", 10), owner("write", 28)))
-        renamed_row = variant_dispatch._variant_occurrence(candidate(owner("read", 10), owner("update", 28)))
-        self.assertEqual(original_row.subject("variant"), shifted_row.subject("variant"))
-        self.assertNotEqual(original_row.subject("variant"), renamed_row.subject("variant"))
-
-    def test_trial_baseline_domain_groups_equivalent_access_with_distinct_spans(self) -> None:
-        def trial(line: int) -> variant_dispatch._Candidate:
-            where = ratchet.Location("a.py", line, line + 2)
-            detail: dict[str, object] = {
-                "caller": "load",
-                "first": "load_json",
-                "second": "load_yaml",
-                "argument": "path",
-            }
-            finding = ratchet.Finding("human-facing trial", 1, str(where), detail, (where,))
-            return variant_dispatch._Candidate(finding, ())
-
-        findings, domain = variant_dispatch._finding_domain([trial(2), trial(12)], tree_baseline=True)
-        item, = findings
-        self.assertEqual(item.value, 2)
-        self.assertEqual(tuple(row.start_line for row in (item.locations or ())), (2, 12))
-        self.assertTrue(domain.contains(item.subject))

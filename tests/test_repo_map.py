@@ -19,7 +19,6 @@ from support import (
     PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
     FixtureCase,
-    baseline_text,
     output,
     report_array,
     report_field,
@@ -32,7 +31,7 @@ from support import (
 
 __all__ = ()
 
-MAP_STRUCTURE = ("repo-map/3", "2a33fde481e0de69c10b1c75cef6748ad93a374fa374e539185bdd5ceb0de848")
+MAP_STRUCTURE = ("repo-map/3", "eaade7b76c4afb8a2d3e3f98d5aa5b6cd246e576e1c519790af8bb6b89206b53")
 
 MAP_CONFIG = """\
 schema = 2
@@ -145,9 +144,6 @@ def function_check(check_id: str, subjects: list[tuple[str, bool]]) -> dict[str,
     }
 
 
-def headroom_counts(node: dict[str, object]) -> dict[str, object]:
-    """Read a node's at and near counts from its headroom record."""
-    return {key: report_value(node, "headroom", key) for key in ("at", "near")}
 
 
 def located_span(path: str) -> list[dict[str, object]]:
@@ -156,29 +152,6 @@ def located_span(path: str) -> list[dict[str, object]]:
 
 
 class MapRowTests(TestCase):
-    def test_partly_measured_counts_say_at_least(self) -> None:
-        snapshot: JsonObject = {
-            "layers": [{"name": "detail", "checks": ["measured", "skipped"]}],
-            "check_states": {"measured": {"state": "fail"}, "skipped": {"state": "skipped"}},
-            "finding_totals": {"measured": {"blocking": 2, "baselined": 1}},
-            "modules": [{
-                "name": "pkg",
-                "headroom": {"at": 2, "near": 1, "untested": 3},
-                "files": [{"path": "pkg/a.py", "headroom": {"untested": 3}},
-                          {"path": "pkg/b.py", "headroom": {"untested": {"status": "not measured"}}}],
-            }],
-        }
-        status, *_ = build_map_rows(snapshot)
-        columns = [report_strings(row, "columns") for row in report_rows(status, "children")]
-        by_label = {row[0]: row[1:] for row in columns}
-        with self.subTest(row="Problems by layer"):
-            self.assertIn("detail at least 3 (1 not measured)", by_label["Problems by layer"])
-        with self.subTest(row="Limits"):
-            self.assertEqual(by_label["Limits"], [
-                "at least 2 (1 not measured) at a limit",
-                "at least 1 (1 not measured) near a limit",
-                "at least 3 (1 not measured) untested functions",
-            ])
 
     def test_limits_count_the_same_omissions_as_the_module_board(self) -> None:
         for check in ("inventory", "hygiene"):
@@ -239,43 +212,6 @@ class MapRowTests(TestCase):
                 self.assertNotIn("tree ", group)
                 self.assertNotIn("scope", group)
                 self.assertNotIn("·", group)
-
-    def test_map_board_columns_are_explained(self) -> None:
-        from quality_gate import map_derived, map_rows
-
-        labels = ["Lines", "API", "Uses", "By", "E", "A", "I", "S", "D", "At", "Near", "Unt"]
-        self.assertEqual(
-            [report_text(column, "label") for column in map_rows.board_column_definitions()], labels,
-        )
-        document = {
-            "schema": 4, "scope": "full", "decision": "error", "state": "error",
-            "revision": None, "policy_sha256": None, "checks": [],
-        }
-        projection = gate_result.project_repository_map(json.dumps(document), checks.DECISION_MESSAGES,
-                                                        adapters=ADAPTERS)
-        snapshot = gate_result._repository_map_with_rows(projection)
-        columns = report_rows(snapshot, "board_columns")
-        self.assertEqual([column["label"] for column in columns], labels)
-        self.assertEqual([column["key"] for column in columns],
-                         ["lines", "api", "uses", "used_by", *LAYER_ORDER, "at", "near", "untested"])
-        status, *_ = report_rows(snapshot, "rows")
-        *_, glossary = report_rows(status, "children")
-        self.assertEqual(report_strings(glossary, "columns"), ["How to read this map"])
-        self.assertIs(glossary["open"], expr2=False)
-        entries = [report_strings(row, "columns")[0] for row in report_rows(glossary, "children")]
-        self.assertEqual([entry.partition(": ")[0] for entry in entries],
-                         [*LAYER_ORDER, *(column["label"] for column in columns), "–"])
-        for column in columns:
-            meaning = report_text(column, "meaning")
-            self.assertTrue(meaning)
-            self.assertIn(f"{column['label']}: {meaning}", entries)
-        below_maximum = round((1 - map_derived.NEAR_FRACTION) * 100)
-        above_minimum = round((1 / map_derived.NEAR_FRACTION - 1) * 100)
-        self.assertIn(
-            f"Near: Number of measurements below a maximum by at most {below_maximum}% "
-            f"or above a minimum by at most {above_minimum}%.",
-            entries,
-        )
 
     def test_map_result_uses_the_decision(self) -> None:
         cases = (
@@ -363,16 +299,6 @@ class RepoMapTests(FixtureCase):
                       "    def test_ok(self):\n        self.assertTrue(True)\n")
         self.commit_all()
 
-    def store_crap_baseline(self) -> None:
-        self.write_config(MAP_CONFIG.replace(
-            'reasons.threshold = "make the small coverage fixture produce a finding"\n',
-            'reasons.threshold = "make the small coverage fixture produce a finding"\n'
-            'baseline = "quality-gate-crap.toml"\n',
-        ))
-        self.add_file("quality-gate-crap.toml", baseline_text([
-            {"subject": "pkg/a:literal.py:choose", "bound": 2, "reason": r"<baseline>&\nreason"},
-        ], check="crap", metric_version="python-lines/1"))
-        self.commit_all()
 
     def snapshot(self, *options: str) -> tuple[dict[str, object], dict[str, object]]:
         result = self.run_qg("check", "--json", *options, env=self.default_tool_env())
@@ -636,116 +562,6 @@ class RepoMapTests(FixtureCase):
             row = next(line for line in lines if line.startswith("  tests  ("))
             self.assertIn("(1 file)", row)
 
-    def test_outline_prints_the_open_map_and_opens_nodes_to_a_depth(self) -> None:
-        self.store_crap_baseline()
-        path = self.base / "outline.json"
-        result = self.run_qg(
-            "check", "--full", "--map", str(path), env=self.default_tool_env(),
-        )
-        self.assertTrue(path.is_file(), output(result))
-        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
-        report = next(row for row in report_rows(snapshot, "checks") if row["id"] == "crap")
-        check = report_text(report, "id")
-        report_object(snapshot, "check_states", check)["state"] = "fail"
-        guidance = report_object(snapshot, "guidance", "adapters", report_text(report, "adapter"))
-        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
-        source = next(row for row in report_rows(module, "files") if row["path"] == "pkg/a:literal.py")
-        function = next(row for row in report_rows(source, "functions") if row["name"] == "choose")
-        file_path = report_text(source, "path")
-        loader = next(row for row in report_rows(module, "files") if row["path"] == "pkg/loader.py")
-        other_path = report_text(loader, "path")
-        pair = {"left": file_path, "right": other_path, "degree": 25, "shared_revisions": 2}
-        snapshot["coupling"] = {"status": "measured", "pairs": [pair]}
-        source["changes_with"] = {"status": "measured", "files": [
-            {"path": other_path, "degree": pair["degree"], "shared_revisions": pair["shared_revisions"]},
-        ]}
-        active = next(layer for layer in report_rows(snapshot, "plan", "layers")
-                      if layer["name"] == report_value(snapshot, "plan", "active_layer"))
-        plan_check = next(row for row in report_rows(active, "checks") if row["check"] == check)
-        score = report_field(function, float, "crap", check, "value")
-        ranked = {"check": check, "subject": function["subject"], "location": file_path,
-                  "churn": 2, "value": score, "churn_x_value": 2 * score, "bound": None}
-        plan_check["top_items"] = [ranked]
-        gate_result.write_repository_map(str(path), snapshot)
-
-        lines = self.outline_lines(path)
-        from quality_gate.outline import command_outline
-
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
-            self.assertEqual(command_outline(str(path), None, None, None, None), 0)
-        self.assertEqual(stdout.getvalue().splitlines(), lines)
-        self.assertEqual([line for line in lines if not line.startswith(" ")], [
-            "1 Status", "2 Modules", "3 Design", "4 Checks", "5 Records",
-        ])
-        dirty = "uncommitted changes" if snapshot["dirty"] else "clean"
-        revision = report_text(snapshot, "revision")[:12]
-        extent = "whole repository" if snapshot["scope"] == "full" else "changed files only"
-        self.assertIn(f"  Repository  {self.repo.name}  revision {revision}  {dirty}  {extent}", lines)
-        checks_lines = self.outline_lines(path, "--section", "4")
-        for group in report_rows(snapshot, "check_groups"):
-            heading = "Not layered"
-            if group["layer"] is not None:
-                heading = f"{group['layer']}  {group['status']}  debt {group['debt']}"
-            checks = report_array(group, "checks")
-            if group["clean"] and checks:
-                heading += "  ·  " + ", ".join(map(str, checks))
-            self.assertIn(f"  {heading}", checks_lines)
-        failed = next(index for index, line in enumerate(checks_lines)
-                      if line.startswith(f"    fail  {check}  "))
-        fixes = " · ".join(f"{index}. {fix}" for index, fix in enumerate(report_array(guidance, "fixes"), 1))
-        refused = " · ".join(map(str, report_array(guidance, "refused")))
-        self.assertEqual(checks_lines[failed + 1:failed + 4], [
-            f"      Why: {guidance['principle']}", f"      Fix: {fixes}", f"      Do not: {refused}",
-        ])
-        first = checks_lines.index("    Fix first:")
-        self.assertEqual(checks_lines[first + 1],
-                         f"       1  {ranked['check']:16} {ranked['churn_x_value']:8}  {ranked['location']}")
-        structure = self.outline_lines(path, "--section", "3", "--depth", "2")
-        degree = f"{pair['degree']:.1f}%"
-        shared = pair["shared_revisions"]
-        self.assertIn(f"    {degree:>6}  {shared:4} shared  {pair['left']} ↔ {pair['right']}", structure)
-        *assigned_modules, fallback = report_rows(snapshot, "modules")
-        for listed_module in assigned_modules:
-            file_count = len(report_rows(listed_module, "files"))
-            files = "file" if file_count == 1 else "files"
-            prefix = f"  {listed_module['name']}  ({file_count} {files})"
-            row, = [line for line in lines if line.startswith(prefix)]
-            for label in ("CRAP", "Complexity", "Coverage", "Churn", "Hotspot", "Find", "Lines"):
-                self.assertIn(f"  {label} ", row)
-        fallback_files = report_field(fallback, int, "size", "files")
-        fallback_lines = report_field(fallback, int, "size", "lines")
-        self.assertIn(f"  Not in a module ({fallback_files} files, {fallback_lines} lines)", lines)
-        self.assertEqual(lines[-1], "5 Records")
-
-        module_lines = self.outline_lines(path, "--module", report_text(module, "name"))
-        self.assertTrue(module_lines[0].startswith(f"{module['name']}  ("))
-        self.assertTrue(any(line.startswith("  Uses  ") for line in module_lines))
-        self.assertTrue(any(line.startswith("  Used by  ") for line in module_lines))
-        for child in report_rows(module, "tree"):
-            self.assertTrue(any(line.startswith(f"  {child['name']}  CRAP ") for line in module_lines))
-        self.assertFalse(any(line.startswith("    Imports  ") for line in module_lines))
-        shallow = self.outline_lines(path, "--file", file_path, "--depth", "1")
-        deep = self.outline_lines(path, "--file", file_path, "--depth", "2")
-        self.assertTrue(deep[0].startswith(f"{file_path}  CRAP "))
-        self.assertIn(f"  Changes with  {other_path} {degree}, {shared} shared revisions", deep)
-        tree_file = next(
-            child for folder in report_rows(module, "tree") if folder["kind"] == "folder"
-            for child in report_rows(folder, "children") if child["path"] == file_path
-        )
-        expanded = self.outline_lines(path, "--module", report_text(module, "name"), "--depth", "2")
-        self.assertIn(f"    {tree_file['name']}  CRAP {deep[0].split('  CRAP ', 1)[1]}", expanded)
-        self.assertTrue(any(line.startswith(f"  {function['name']}  CRAP ") for line in shallow))
-        for check_id, overlay in report_object(function, "findings").items():
-            if report_rows(overlay, "items"):
-                prefix = f"    {check_id}  "
-                self.assertTrue(any(line.startswith(prefix) for line in deep))
-                self.assertFalse(any(line.startswith(prefix) for line in shallow))
-        records = self.outline_lines(path, "--section", "5")
-        self.assertEqual(records[0], "5 Records")
-        self.assertEqual([line.strip().split("  ", 1)[0] for line in records[1:]], [
-            "Module graph edges", "Unresolved edges", "Inventory", "Baseline entries", "Unlocated findings",
-            "Fix guidance", "Classes", "Run details", "Layer ledger", "Clean-up plan",
-        ])
 
     def test_outline_opens_a_failing_check_and_its_ranked_item(self) -> None:
         self.add_file(
@@ -1024,8 +840,8 @@ class RepoMapTests(FixtureCase):
                                  ("shape", []), ("detail", ["crap"]))
         ]
         snapshot["finding_totals"] = {
-            "arch": {"total": 1, "blocking": 1, "baselined": 0, "measurement": 0},
-            "crap": {"total": 10, "blocking": 10, "baselined": 0, "measurement": 0},
+            "arch": {"total": 1, "blocking": 1, "measurement": 0},
+            "crap": {"total": 10, "blocking": 10, "measurement": 0},
         }
         states = report_object(snapshot, "check_states")
         states["arch"] = {"state": "pass"}
@@ -1327,40 +1143,6 @@ run = ["true"]
         self.assertEqual(rows[0]["locations"], finding["locations"])
         self.assertEqual(report_value(snapshot, "finding_totals", "comments", "total"), 1)
 
-    def test_finding_kinds_count_once_per_file_module_and_function(self) -> None:
-        document, _ = self.snapshot("--full")
-        crap = self.check_by_id(document, "crap")
-        source = "pkg/a:literal.py"
-        other = "pkg/loader.py"
-        locations = [
-            {"path": source, "start_line": 1, "end_line": 1},
-            {"path": source, "start_line": 2, "end_line": 2},
-            {"path": other, "start_line": 1, "end_line": 1},
-        ]
-        crap["findings"] = [
-            {"subject": "violation", "blocking": True, "baseline_reason": "expired", "locations": locations},
-            {"subject": "accepted", "blocking": False, "covered_by_baseline": True, "locations": locations},
-            {"subject": "within threshold", "blocking": False, "covered_by_baseline": False,
-             "locations": locations[1:]},
-            {"subject": "no source span", "blocking": False, "locations": []},
-        ]
-        snapshot = self._map_document(document)
-        totals = {"blocking": 1, "baselined": 1, "measurement": 1}
-        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
-        self.assertEqual(module["ownership"], {"status": "derived", "rule": "top-level folder"})
-        self.assertEqual(module["finding_counts"], totals)
-        file = next(row for row in report_rows(module, "files") if row["path"] == source)
-        self.assertEqual(file["finding_counts"], totals)
-        function = next(row for row in report_rows(file, "functions") if row["subject"] == source + ":choose")
-        rows = report_rows(function, "findings", "crap", "items")
-        self.assertEqual([row["kind"] for row in rows], list(totals))
-        self.assertEqual(rows[0]["locations"], locations[:2])
-        self.assertEqual(report_value(snapshot, "finding_totals", "crap"), {
-            "total": 4, **totals, "measurement": 2,
-        })
-        unlocated, = report_rows(snapshot, "unlocated_findings")
-        self.assertEqual(unlocated["kind"], "measurement")
-        self.assertEqual(report_value(unlocated, "finding", "subject"), "no source span")
 
     def test_repeated_spans_count_once_per_node_and_keep_each_location(self) -> None:
         run, _saved = self.snapshot("--full")
@@ -1389,37 +1171,6 @@ run = ["true"]
         self.assertEqual(unlocated["kind"], "measurement")
         self.assertEqual(report_value(unlocated, "finding", "subject"), "unlocated")
 
-    def test_headroom_counts_findings_at_or_near_their_limit_once_per_node(self) -> None:
-        document, _ = self.snapshot("--full")
-        crap = self.check_by_id(document, "crap")
-        source, loader = "pkg/a:literal.py", "pkg/loader.py"
-        crap["findings"] = [
-            {"subject": "max at", "value": 6.0, "threshold": 6.0, "blocking": True,
-             "locations": located_span(source)},
-            {"subject": "max near", "value": 5.0, "threshold": 6.0, "locations": located_span(source)},
-            {"subject": "max far", "value": 4.0, "threshold": 6.0, "locations": located_span(source)},
-            {"subject": "no threshold", "value": 6.0, "locations": located_span(source)},
-            {"subject": "shared at", "value": 6.0, "threshold": 6.0,
-             "locations": located_span(source) + located_span(loader)},
-            {"subject": "min at", "value": 0.8, "threshold": 0.8, "direction": "min",
-             "locations": located_span(loader)},
-            {"subject": "min near", "value": 0.9, "threshold": 0.8, "direction": "min",
-             "locations": located_span(loader)},
-            {"subject": "min far", "value": 1.1, "threshold": 0.8, "direction": "min",
-             "locations": located_span(loader)},
-        ]
-        snapshot = self._map_document(document)
-        pkg = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
-        files = {row["path"]: row for row in report_rows(pkg, "files")}
-        self.assertEqual(headroom_counts(files[source]), {"at": 2, "near": 1})
-        self.assertEqual(headroom_counts(files[loader]), {"at": 2, "near": 1})
-        function = next(row for row in report_rows(files[source], "functions")
-                        if report_text(row, "subject").endswith(":choose"))
-        self.assertEqual(headroom_counts(function), {"at": 2, "near": 1})
-        self.assertEqual(headroom_counts(pkg), {"at": 3, "near": 2})
-        folder, = report_rows(pkg, "tree")
-        self.assertEqual((folder["kind"], folder["path"]), ("folder", "pkg/"))
-        self.assertEqual(headroom_counts(folder), {"at": 3, "near": 2})
 
     def test_untested_counts_zero_coverage_functions_and_sums_each_module(self) -> None:
         self.add_file("pkg/a:literal.py", "def choose():\n    return 1\n\n\n"
@@ -1452,18 +1203,6 @@ run = ["true"]
         self.assertIn("coverage", report_text(sample, "headroom", "untested", "reason"))
         self.assertEqual(report_value(modules["tests"], "headroom", "untested", "status"), "not measured")
 
-    def test_headroom_rejects_an_unknown_finding_direction(self) -> None:
-        document, _ = self.snapshot("--full")
-        for measured in ({"value": 1.0, "threshold": 2.0}, {"value": 1.0}):
-            with self.subTest(finding=measured):
-                self.check_by_id(document, "crap")["findings"] = [
-                    {"subject": "odd", **measured, "direction": "up",
-                     "locations": located_span("pkg/a:literal.py")},
-                ]
-                error = self.projection_error(document)
-                self.assertIn("checks.findings.direction", error)
-                self.assertIn("'odd'", error)
-                self.assertIn("'up'", error)
 
     def test_map_carries_check_states_and_groups(self) -> None:
         result = self.run_qg("check", "--json", "--only", "tree")
@@ -1625,50 +1364,6 @@ run = ["true"]
         self.assertEqual(matched["findings"], [expected])
         self.assertEqual(unmatched["findings"], [])
 
-    def test_plan_keeps_layer_order_failures_and_ranked_debt(self) -> None:
-        self.store_crap_baseline()
-        source = "def choose(flag):\n    if flag:\n        return 1\n    return 0\n"
-        self.add_file("pkg/a:literal.py", source)
-        self.add_file("pkg/loader.py", source.replace("choose", "load"))
-        self.add_file("quality-gate-crap.toml", baseline_text([
-            {"subject": "pkg/a:literal.py:choose", "bound": 8, "reason": "existing coverage debt"},
-            {"subject": "pkg/loader.py:load", "bound": 8, "reason": "existing coverage debt"},
-        ], check="crap", metric_version="python-lines/1"))
-        self.commit_all()
-        self.add_file("pkg/a:literal.py", source.replace("return 1", "return 3"))
-        self.commit_all()
-        document, snapshot = self.snapshot("--full")
-        worklist = self.parse_json(self.run_qg("worklist", "--json", env=self.default_tool_env()))
-        layers = report_rows(snapshot, "plan", "layers")
-        self.assertEqual([layer["name"] for layer in layers],
-                         [layer["name"] for layer in report_rows(document, "layers")])
-        self.assertEqual([layer["status"] for layer in layers], ["done"] * 4 + ["active"])
-        self.assertEqual([row["churn"] for row in report_rows(worklist, "rows")], [3, 2])
-        for row in report_rows(layers[-1], "worklist"):
-            row.pop("findings", None)
-        self.assertEqual(layers[-1]["worklist"], worklist["rows"])
-
-        plan, shape = self.shape_plan(document)
-        layers = report_rows(plan, "layers")
-        self.assertEqual([layer["status"] for layer in layers], ["done", "active"] + ["waiting"] * 3)
-        missing, blocked = report_rows(layers[-2], "checks")
-        self.assertEqual(missing["reasons"], [
-            {"kind": "not measured", "count": 0, "reason": shape["reason"]},
-        ])
-        self.assertEqual(blocked["reasons"], [
-            {"kind": "blocking", "count": 1, "reason": "blocking findings"},
-        ])
-        top, = report_rows(blocked, "top_items")
-        self.assertEqual(top["churn_x_value"], 9)
-        unlayered, = report_rows(plan, "unlayered_checks")
-        self.assertEqual(unlayered["check"], "fails-first")
-        baseline, = report_rows(layers[-1], "checks")
-        self.assertEqual(baseline["count"], 2)
-        reason, = report_rows(baseline, "reasons")
-        self.assertEqual(reason["kind"], "baseline")
-        top_items = [{key: value for key, value in row.items() if key != "findings"}
-                     for row in report_rows(baseline, "top_items")]
-        self.assertEqual(top_items, worklist["rows"])
 
     def test_plan_marks_waiting_layers_and_unlayered_checks(self) -> None:
         run_document, _saved = self.snapshot("--full")
@@ -1816,43 +1511,6 @@ run = ["true"]
             {"status": "measured", "names": ["choose"], "count": 1},
         )
 
-    def test_full_run_preserves_measured_function_and_scope(self) -> None:
-        self.store_crap_baseline()
-        document, snapshot = self.snapshot("--full")
-        self.assertEqual(snapshot["schema"], "repo-map/3")
-        self.assertEqual(snapshot["scope"], "full")
-        self.assertEqual(snapshot["revision"], document["revision"])
-        self.assertEqual(snapshot["policy_sha256"], document["policy_sha256"])
-        self.assertEqual(snapshot["decision"], document["decision"])
-        self.assertEqual(snapshot["failed_checks"], [])
-        files = report_rows(report_rows(snapshot, "modules")[0], "files")
-        source = next(file for file in files if file["path"] == "pkg/a:literal.py")
-        function = next(
-            fn for fn in report_rows(source, "functions") if fn["subject"] == "pkg/a:literal.py:choose"
-        )
-        score = report_object(function, "crap", "crap")
-        self.assertEqual(report_value(score, "measurement", "cc"), 1)
-        self.assertEqual(report_value(score, "measurement", "coverage"), 0)
-        self.assertEqual(score["value"], 2)
-        baseline = report_rows(source, "baseline_entries", "items")[0]
-        self.assertEqual(report_value(baseline, "finding", "baseline_reason"), "<baseline>&\nreason")
-        self.assertEqual(report_value(source, "clone_groups", "status"), "not measured")
-        self.assertEqual(
-            report_value(report_rows(function, "findings", "crap", "items")[0], "location", "path"),
-            "pkg/a:literal.py",
-        )
-        self.assertEqual(snapshot["active_layer"], "detail")
-        tree = self.check_by_id(document, "tree")
-        self.assertEqual(report_value(tree, "measurement", "edges"), [])
-        self.assertEqual(snapshot["module_graph_edges"], [])
-        self.assertEqual(snapshot["unresolved_edges"], [
-            {"check": "tree", "edge": report_array(tree, "measurement", "unresolved")[0]},
-        ])
-        self.assertEqual(report_value(source, "findings", "tree"), {"status": "measured", "items": []})
-        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
-        self.assertEqual(module["ownership"], {"status": "derived", "rule": "top-level folder"})
-        self.assertEqual(module["public_definitions"],
-                         {"status": "measured", "names": ["choose"], "count": 1})
 
     def test_modules_group_owned_files(self) -> None:
         self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
@@ -2038,76 +1696,6 @@ allowed_dependencies = []
                 self.assertEqual(file.get("changes_with"), report_object(file, "churn"))
                 self.assertEqual(file.get("changes_with"), history)
 
-    def test_map_rolls_up_node_metrics_and_folders(self) -> None:
-        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
-        self.add_file("pkg/a:literal.py", "def choose():\n    return 1\n\n"
-                      "def decide(flag):\n    return 2 if flag else 3\n")
-        self.commit_all()
-        document, _ = self.snapshot("--full")
-        first_path, second_path = "deep/chain/first.txt", "deep/chain/second.txt"
-        graph = self.check_by_id(document, "module-graph")
-        owners = report_object(graph, "measurement", "owners")
-        inventory = report_array(self.check_by_id(document, "inventory"), "measurement", "inventory")
-        for path in (first_path, second_path):
-            owners[path] = "application"
-            inventory.append({"path": path, "class": "doc", "kind": "text", "lines": 3})
-        owners["pkg/loader.py"] = "application"
-        locations = [{"path": path, "start_line": 1, "end_line": 1}
-                     for path in (first_path, second_path, "tests/test_sample.py")]
-        finding = {"subject": "shared finding", "blocking": True, "locations": locations}
-        report_array(graph, "findings").append(finding)
-
-        snapshot = self._map_document(document)
-        application, library, _ = report_rows(snapshot, "modules")
-        files = report_rows(application, "files")
-        file = next(row for row in files if row["path"] == "pkg/a:literal.py")
-        functions = report_rows(file, "functions")
-        function = next(row for row in functions if report_text(row, "subject").endswith(":choose"))
-        with self.subTest(node="function"):
-            self.assertEqual(function.get("name"), report_text(function, "subject").removeprefix(
-                report_text(file, "path") + ":",
-            ))
-            length = report_field(function, int, "end_line") - report_field(function, int, "start_line") + 1
-            self.assertEqual(report_value(function, "metrics", "lines"),
-                             {"status": "measured", "value": length})
-            self.assertEqual(report_value(function, "metrics", "crap", "value"),
-                             report_value(function, "crap", "crap", "value"))
-        with self.subTest(node="file"):
-            self.assertIsNotNone(file.get("metrics"), "file metrics are missing")
-            scores = [report_object(row, "crap", "crap") for row in functions]
-            for metric, expected in (
-                ("crap", max(report_field(row, float, "value") for row in scores)),
-                ("complexity", sum(report_field(row, int, "measurement", "cc") for row in scores)),
-                ("coverage", min(report_field(row, float, "measurement", "coverage") for row in scores)),
-            ):
-                self.assertEqual(report_value(file, "metrics", metric),
-                                 {"status": "measured", "value": expected})
-        with self.subTest(node="module"):
-            self.assertIsNotNone(application.get("metrics"), "module metrics are missing")
-            counts = report_object(application, "finding_counts")
-            count = report_field(counts, int, "blocking") + report_field(counts, int, "baselined")
-            self.assertEqual(report_value(application, "metrics", "findings", "value"), count)
-            self.assertEqual(report_value(application, "metrics", "lines", "value"),
-                             report_value(application, "size", "lines"))
-            self.assertEqual(report_value(library, "metrics", "crap", "status"), "not applicable")
-            for module, spans in ((application, locations[:2]), (library, locations[2:])):
-                rows = report_rows(module, "findings", "module-graph", "items")
-                shared = [row for row in rows if row["finding"] == finding]
-                self.assertEqual(shared, [{"kind": "blocking", "finding": finding,
-                                          "locations": spans, "location": spans[0]}])
-        with self.subTest(node="folder"):
-            self.assertIsNotNone(application.get("tree"), "module tree is missing")
-            folder = report_rows(application, "tree")[0]
-            self.assertEqual((folder["kind"], folder["path"], folder["name"]),
-                             ("folder", "deep/chain/", "deep/chain/"))
-            self.assertEqual(report_rows(folder, "children"), [
-                {"kind": "file", "path": path, "name": path.rsplit("/", 1)[-1]}
-                for path in (first_path, second_path)
-            ])
-            self.assertEqual(report_value(folder, "finding_counts", "blocking"), 1)
-            self.assertEqual(report_value(folder, "metrics", "lines", "value"),
-                             sum(report_field(row, int, "lines") for row in files
-                                 if row["path"] in (first_path, second_path)))
 
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
         self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)

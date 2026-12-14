@@ -2,7 +2,7 @@
 from unittest import mock
 
 from support import report_rows, report_text, report_value
-from support import BASE_CONFIG, FixtureCase, baseline_text, output
+from support import BASE_CONFIG, FixtureCase, output
 
 from quality_gate import comments, elisp_lang, python_lang, shell_lang, shell_syntax
 
@@ -132,20 +132,6 @@ reason = "The legacy file intentionally ignores errors"
         rows = report_rows(self.check_errors(1), "measurement", "findings")
         self.assertEqual([row["path"] for row in rows], ["sample-legacy.py"])
 
-    def test_baseline_covers_existing_occurrence_and_fails_on_a_new_one(self) -> None:
-        path, source, _ = PYTHON[0]
-        self.add_file(path, source)
-        self.write_config(CONFIG + 'baseline = "gate-baseline.toml"\n')
-        options = {"check": CHECK, "metric_version": "swallowed-errors/1"}
-        self.add_file("gate-baseline.toml", baseline_text([], **options))
-        finding, = report_rows(self.check_errors(1), "findings")
-        self.add_file("gate-baseline.toml", baseline_text([
-            {"subject": finding["subject"], "bound": 1, "reason": "Legacy handler"},
-        ], **options))
-        self.add_file(path, "\n" + source)
-        self.assertTrue(self.check_errors(0)["satisfied"])
-        self.add_file(path, source + source)
-        self.assertFalse(self.check_errors(1)["satisfied"])
 
     def test_python_reader_honors_the_source_encoding(self) -> None:
         path = "sample.py"

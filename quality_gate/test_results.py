@@ -321,7 +321,7 @@ def _test_finding(
     line = None if source is None else source[1]
     locations = None if source is None or line is None else (Location(source[0], line, line),)
     return FindingResult(
-        subject=record.name, value=1, bound=None, threshold=0, baseline_reason=None,
+        subject=record.name, value=1, threshold=0,
         blocking=True, location=location, locations=locations, measurement=dict(measurement),
     )
 

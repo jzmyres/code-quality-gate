@@ -14,7 +14,7 @@ _SNAPSHOT_TYPES = (
             "unreported_findings", "hotspot_formula", "check_states", "check_findings",
             "module_rows", "coupling")),
     (list, ("widening_reasons", "not_run", "not_measured", "failed_checks", "checks",
-            "unlocated_findings", "unresolved_edges", "layers", "clone_groups", "baseline_entries",
+            "unlocated_findings", "unresolved_edges", "layers", "clone_groups",
             "inventory", "edges", "modules", "check_groups", "board_columns")),
 )
 

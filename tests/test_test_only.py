@@ -346,6 +346,61 @@ printf '%s' 'test_string_only'
             {"comment_only", "test_string_only"},
         )
 
+    def test_a_test_only_chain_and_cycle_are_fully_reported(self) -> None:
+        self.add_file("sample.py", """def chain_first():
+    Managed().__enter__()
+    return chain_second()
+
+def chain_second():
+    return 2
+
+def cycle_first():
+    return cycle_second()
+
+def cycle_second():
+    return cycle_first()
+
+class Managed:
+    def __enter__(self):
+        return protocol_helper()
+
+def protocol_helper():
+    return 3
+""")
+        self.add_file("tests/test_sample.py", "chain_first()\ncycle_first()\n")
+        self.assertEqual(
+            {report_text(row, "measurement", "name") for row in self.findings()},
+            {"chain_first", "chain_second", "cycle_first", "cycle_second"},
+        )
+
+    def test_an_elisp_test_only_chain_and_cycle_are_fully_reported(self) -> None:
+        self.add_file("sample.sh", "untouched_helper() { return 0; }\n")
+        self.add_file("sample.el", """(defun chain-first () (chain-second))
+(defun chain-second () 2)
+(defun cycle-first () (cycle-second))
+(defun cycle-second () (cycle-first))
+""")
+        self.add_file("suite.el", "(ert-deftest example () (chain-first) (cycle-first))\n")
+        self.add_file("tests/test_sample.sh", "")
+        self.assertEqual(
+            {report_text(row, "measurement", "name") for row in self.findings(native=True)},
+            {"chain-first", "chain-second", "cycle-first", "cycle-second"},
+        )
+
+    def test_a_shell_test_only_chain_and_cycle_are_fully_reported(self) -> None:
+        self.add_file("sample.el", "(defun untouched-helper () 1)\n")
+        self.add_file("sample.sh", """chain_first() { chain_second; }
+chain_second() { return 2; }
+cycle_first() { cycle_second; }
+cycle_second() { cycle_first; }
+""")
+        self.add_file("suite.el", "")
+        self.add_file("tests/test_sample.sh", "chain_first\ncycle_first\n")
+        self.assertEqual(
+            {report_text(row, "measurement", "name") for row in self.findings(native=True)},
+            {"chain_first", "chain_second", "cycle_first", "cycle_second"},
+        )
+
     def test_elisp_and_shell_definitions_are_measured(self) -> None:
         self.add_file("sample.el", "(defun elisp-helper () 1)\n")
         self.add_file("sample.sh", "shell_helper() { return 0; }\n")

@@ -2,10 +2,10 @@
 
 Standard profile: optional, detector; threshold 0; skips test files; skips `code = false` files.
 
-The `test_only` adapter belongs to the elimination layer. It reports a definition when test code
-uses it and production code has no call or value reference outside the definition's own body.
-Protocol methods are exempt. Each finding includes the definition's name and declaration line
-and identifies a test file that uses it.
+The `test_only` adapter belongs to the elimination layer. It reports definitions reached from
+policy-selected tests whose production calls and value references come only from other reported
+definitions. This includes chains and cycles reached from tests. Protocol methods are exempt.
+Each finding gives the declaration line and a test file that reaches it.
 
 The check uses the same source indexes and policy-selected test files as shape's UNCALLED rule
 for Python, Emacs Lisp and shell.

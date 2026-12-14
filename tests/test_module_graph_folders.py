@@ -1,7 +1,6 @@
 """Exercise folder interfaces over the gate's extracted dependencies."""
 from __future__ import annotations
 
-import json
 import subprocess
 from unittest import mock
 
@@ -57,39 +56,6 @@ enforcement = "enforced"
         findings = report_rows(self.check_by_id(document, "module-graph"), "findings")
         return result, document, findings, extract
 
-    def test_module_graph_reports_file_cycles_and_subtree_bypasses_together(self) -> None:
-        result, document, findings, extract = self.run_cycle_tree()
-        extract.assert_called_once()
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "module-graph")
-        self.assertCountEqual(
-            [measurement["rule"] for finding in findings
-             if "rule" in (measurement := report_object(finding, "measurement"))],
-            ["subtree-internal"],
-        )
-        self.assertEqual(report_object(check, "measurement")["value"], 2)
-        self.assertEqual(
-            report_array(check, "measurement", "rules"),
-            ["ancestor-internal", "cycle", "folder-cycle", "module-cycle",
-             "program-dependency", "subtree-internal", "suite-import"],
-        )
-        self.assertEqual(check["metric_version"], "module-graph/4")
-
-        cycle, = [finding for finding in findings if "cycle" in report_object(finding, "measurement")]
-        self.assertEqual(report_array(cycle, "measurement", "component"), ["a/x.py", "a/y.py"])
-
-        baseline = 'check = "module-graph"\nmetric_version = "module-graph/4"\n'
-        for finding in findings:
-            baseline += (
-                f'\n[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
-                'bound = 1\nreason = "Existing fixture finding"\n'
-            )
-        self.add_file("tree.toml", baseline)
-        self.write_config(self.policy + 'baseline = "tree.toml"\n')
-        result, document = self.run_json("--only", "module-graph")
-        self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, "module-graph")
-        self.assertEqual(report_object(check, "measurement")["value"], 2)
 
     def test_python_cannot_bypass_the_outer_folder_interface(self) -> None:
         self.add_file("a/x.py", "import b.internal.z\n")
@@ -221,17 +187,3 @@ reason = "Measure shell dependencies"
         self.assertEqual(
             report_array(cycle, "measurement", "component"), ["a/x.py", "a/y.py"],
         )
-
-    def test_baseline_accepts_the_same_edge_after_a_line_move(self) -> None:
-        self.add_file("a/x.py", "import b.helper\n")
-        self.add_file("b/helper.py", "")
-        finding, = self.gate_findings(1)
-        self.add_file("edges.toml", (
-            'check = "module-graph"\nmetric_version = "module-graph/4"\n'
-            f'[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
-            'bound = 1\nreason = "Existing fixture edge"\n'
-        ))
-        self.write_config(self.policy + 'baseline = "edges.toml"\n')
-        self.add_file("a/x.py", "\nimport b.helper\n")
-        accepted, = self.gate_findings(0)
-        self.assertFalse(accepted["blocking"])

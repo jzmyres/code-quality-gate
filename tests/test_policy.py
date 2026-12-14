@@ -252,15 +252,6 @@ allowed_dependencies = []
             with self.subTest(name=name):
                 self.config_error(BASE_CONFIG + f"\n[[{name}]]\n", f"{name}: unknown key")
 
-    def test_correctness_adapters_cannot_declare_debt(self) -> None:
-        for adapter in ("tests", "secrets"):
-            for enforcement, baseline in (("advisory", ""), ("enforced", '\nbaseline = "debt.toml"')):
-                with self.subTest(adapter=adapter, enforcement=enforcement):
-                    check = (
-                        f'\n[checks.correct]\nadapter = "{adapter}"\n'
-                        f'enforcement = "{enforcement}"{baseline}\n'
-                    )
-                    self.config_error(BASE_CONFIG + check, "checks.correct", "correctness check without debt")
 
     def test_command_layer_validates_value_and_lists_allowed_layers(self) -> None:
         config = BASE_CONFIG + (
@@ -746,97 +737,17 @@ allowed_dependencies = []
         self.config_error(prefix + 'decision_rules = { branch = ["if"] }\n',
                           "checks.crap.lisp.decision_rules: unknown key")
 
-    def test_baseline_check_header_must_match_the_policy(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[checks.orphan]\nadapter = "clones"\n'
-            'enforcement = "enforced"\nbaseline = "orphan.toml"\n'
-        )
-        self.add_file(
-            "orphan.toml",
-            'check = "other"\nmetric_version = '
-            '"jscpd-clone-occurrences/1"\n',
-        )
-        message = self.config_error(
-            self.read_file("quality-gate.toml"),
-            "orphan.toml",
-            "check",
-            "other",
-        )
-        self.assertIn("orphan", message)
 
-    def test_baseline_metric_version_must_match_the_policy(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[checks.orphan]\nadapter = "clones"\n'
-            'enforcement = "enforced"\nbaseline = "orphan.toml"\n'
-        )
-        self.add_file(
-            "orphan.toml",
-            'check = "orphan"\nmetric_version = "jscpd-clone-occurrences/2"\n',
-        )
-        self.config_error(
-            self.read_file("quality-gate.toml"),
-            "orphan.toml",
-            "metric_version",
-            "jscpd-clone-occurrences/1",
-        )
 
-    def test_two_checks_may_not_share_a_baseline_path(self) -> None:
-        self.add_file(
-            "shared.toml",
-            'check = "one"\nmetric_version = "jscpd-clone-occurrences/1"\n',
-        )
-        self.config_error(
-            BASE_CONFIG
-            + '\n[checks.one]\nadapter = "clones"\n'
-            'enforcement = "enforced"\nbaseline = "shared.toml"\n'
-            '\n[checks.two]\nadapter = "clones"\n'
-            'enforcement = "enforced"\nbaseline = "./shared.toml"\n',
-            "checks.two.baseline",
-            "shared.toml",
-            "checks.one",
-        )
 
-    def test_baseline_key_naming_a_missing_file_is_a_configuration_error(
-        self,
-    ) -> None:
-        message = self.config_error(
-            with_clones(baseline=True),
-            "checks.clones.baseline",
-            "quality-gate-clones.toml",
-            "does not exist",
-        )
-        self.assertIn("existing baseline file", message)
 
-    def test_baseline_key_naming_a_directory_is_a_configuration_error(
-        self,
-    ) -> None:
-        (self.repo / "quality-gate-clones.toml").mkdir()
-        message = self.config_error(
-            with_clones(baseline=True),
-            "checks.clones.baseline",
-            "quality-gate-clones.toml",
-            "does not exist",
-        )
-        self.assertIn("existing baseline file", message)
 
-    def test_a_missing_baseline_header_file_raises_naming_its_path(self) -> None:
-        path = self.repo / "missing-header.toml"
-        with self.assertRaises(policy.ConfigError) as raised:
-            policy._baseline_header(path)
-        self.assertIn(str(path), str(raised.exception))
 
     def test_baseline_key_naming_an_existing_file_loads(self) -> None:
         self.write_config(with_clones())
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
 
-    def test_this_repository_policy_loads(self) -> None:
-        config = load_config(GATE)
-        for identifier in ("clones", "source-chars", "elisp-crap"):
-            with self.subTest(check=identifier):
-                self.assertIsNone(config.checks[identifier].baseline)
 
     def assert_default_shard_workers(self, config: Config) -> None:
         parser = shards._build_parser()
@@ -876,17 +787,6 @@ allowed_dependencies = []
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
 
-    def test_check_direction_must_be_max_or_min(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "print(1)"]\n'
-                'direction = "sideways"',
-            ),
-            "checks.smoke.direction",
-            "one of max, min",
-            "sideways",
-        )
 
     def test_check_classes_narrow_the_listed_classes(self) -> None:
         narrowed = BASE_CONFIG.replace(

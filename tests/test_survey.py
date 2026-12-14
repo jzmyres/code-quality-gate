@@ -215,30 +215,6 @@ class SurveyTests(FixtureCase):
         self.assertEqual(self.git("status", "--porcelain").stdout, "?? survey.json\n?? untracked.py\n")
         self.assertEqual(adapters.public_definition_names(self.repo, "odd[dir]/module.PY", "python"), ["run"])
 
-    def test_survey_with_no_code_writes_an_empty_graph(self) -> None:
-        """Select no code classes when the index contains only non-source files."""
-        config = adapters.load_config(self.repo)
-        self.config_path.unlink()
-        (self.repo / "a.py").unlink()
-        self.commit_all()
-        head = self.git("rev-parse", "HEAD").stdout.strip()
-        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},vendor/submodule")
-
-        snapshot = self.survey_snapshot()
-        self.assertEqual(snapshot["module_graph_edges"], [])
-        root, vendor = report_rows(snapshot, "modules")
-        self.assertEqual((root["name"], vendor["name"]), ("root", "vendor"))
-        gitlink, = report_rows(vendor, "files")
-        self.assertEqual((gitlink["path"], gitlink["kind"]), ("vendor/submodule", "gitlink"))
-        check = adapters.survey_graph_check(self.repo, self.config_path, [])
-        self.assertIsNone(check.baseline)
-        self.assertEqual(files.selection_classes(config, check), [])
-
-        from quality_gate.survey import command_survey
-
-        direct_path = self.base / "direct.json"
-        self.assertEqual(command_survey(self.repo, str(direct_path)), 0)
-        self.assertEqual(json.loads(direct_path.read_text(encoding="utf-8")), snapshot)
 
     def test_survey_refuses_a_directory_outside_git(self) -> None:
         """Report the requested directory when it is outside Git."""

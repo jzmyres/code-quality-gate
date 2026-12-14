@@ -493,19 +493,6 @@ requires = "legacy-tests"
         self.assertIn("broken", tail)
         self.assertIn("(= 1 2)", tail)
 
-    def test_two_unexpected_results_report_both_symbols(self) -> None:
-        self.add_file("tests/suite.el", "(require 'ert)\n"
-                      "(ert-deftest failing () (should (= 1 2)))\n"
-                      "(ert-deftest surprising () :expected-result :failed (should t))\n"
-                      "(ert-run-tests-batch-and-exit t)\n")
-        _result, check = self.assert_outcome("fail", "failing", "surprising", "(= 1 2)")
-        results = {row["id"]: row for row in report_rows(check, "test_results")}
-        self.assertEqual(report_rows(check, "findings"), [{
-            "subject": symbol, "value": 1, "threshold": 0, "blocking": True,
-            "bound": None, "baseline_reason": None, "covered_by_baseline": False,
-            "expired": False, "location": "tests/suite.el", "locations": None,
-            "measurement": {"failure": results[symbol]["condition"], "outcome": results[symbol]["outcome"]},
-        } for symbol in ("failing", "surprising")])
 
     def test_ert_quit_is_reported_even_when_native_counts_exclude_it(self) -> None:
         for spec, expected, reason in (

@@ -42,7 +42,7 @@ This command prints the inventory for a policy that declares the check.
 python3 -I qg.py check --only env_surface --json
 ```
 
-The result reports disallowed accesses in `findings` with or without a baseline.
+The result reports disallowed accesses in `findings`.
 Each finding contains the locations of matching occurrences. The
 `measurement.findings` array includes allowed accesses. See the
 [policy schema](#environment-access-policy) for the full table.

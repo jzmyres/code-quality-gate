@@ -138,7 +138,7 @@ Run the configured check with
 python3 -I qg.py check --only module-graph
 ```
 
-The check allows zero findings. Use the optional `baseline` to accept existing findings by subject.
+The check allows zero findings.
 The JSON result includes all sorted edge occurrences with kind
 (`import`, `path-load`, `deferred-path-load`, `require`, `deferred-require`, `source`,
 `execute`, or `sourcer-call`)
@@ -158,7 +158,7 @@ Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
 
 The graph evaluates the three folder rules from the same dependency extraction as its file rules.
 Each folder finding includes its `rule`. The JSON `measurement.rules` lists all evaluated rules,
-and `measurement.value` counts findings before applying the optional `module-graph/4` baseline.
+and `measurement.value` counts findings.
 
 | Rule | Finding |
 | --- | --- |
@@ -180,10 +180,6 @@ into an ancestor folder must likewise target that folder's interface. Test files
 internals. All edges, including edges from tests and edges through public interfaces,
 participate in folder cycle detection at every depth.
 
-A complete extraction resolves absent baseline subjects. With an Emacs reader refusal,
-observed findings still enforce the baseline and absent subjects remain unmeasured in the
-result and worklist. Prune retains unmeasured entries.
-
 If the consumer still configures the removed `module_tree` adapter, delete
 `[checks.module-tree]` at the next gate pin bump.
 
@@ -194,8 +190,7 @@ declared modules. It uses resolved file dependencies projected onto their owning
 The subject lists the component's sorted module names, and the locations identify one
 witness file edge for each step of a cycle within the component.
 
-The rule appears in `measurement.rules` and accepts existing debt through the
-`module-graph/4` baseline. The repository map reports interface width for each declared
+The rule appears in `measurement.rules`. The repository map reports interface width for each declared
 module with the number of owned code files and how many are declared entry points.
 
 ### Declared module contracts
@@ -217,11 +212,7 @@ Production files must import through the destination module's declared entry poi
 | `capability-owner` | A different module invokes a capability entry point. |
 | `module-extraction` | The extractor cannot fully read dependency evidence. |
 
-Module contract findings always fail the check. Loading a baseline entry whose subject names a
-contract rule is an error.
-
-See the [module graph policy](#module-graph-policy) and
-[baseline format](#module-graph-baselines).
+Module contract findings always fail the check. See the [module graph policy](#module-graph-policy).
 
 ## Module graph policy
 
@@ -230,7 +221,6 @@ that list `module-graph`. The optional `classes` key is a nonempty array of inve
 names that narrows that selection; an empty array or an unknown class name is a configuration
 error. The optional `suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
 repository-relative paths and default to empty arrays. The fixed maximum threshold is zero.
-An optional `baseline` uses metric version `module-graph/4`.
 
 A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import
@@ -267,13 +257,12 @@ shows that pair as its cycle witness, with both coordinates in the finding's
 
 ### Folder rules
 
-At their next gate pin bump, consumers delete the `[checks.module-tree]` table and use
-`module-graph/4` for the graph baseline. A policy using `adapter = "module_tree"` is refused
-with the check's ID in the error.
+At their next gate pin bump, consumers delete the `[checks.module-tree]` table. A policy using
+`adapter = "module_tree"` is refused with the check's ID in the error.
 
 The same extraction supplies the file and folder rules. The check's `measurement.rules`
 lists the evaluated rule IDs in sorted order, including rules that produced no findings.
-`measurement.value` counts findings before applying the baseline.
+`measurement.value` counts findings.
 
 Every folder containing measured sources directly or transitively has an interface.
 It exposes Python `__init__.py` and measured files whose name or stem matches the folder
@@ -323,8 +312,7 @@ A valid Emacs preparation or reader refusal replaces a file's outgoing evidence 
 providers with one located refusal. Incoming literal path edges may still resolve.
 A computed Python dynamic import produces a refusal at the call site. Other imports
 in that file remain measurable. Refusals produce a contract finding when `[modules]` is
-declared and limit the graph's measured baseline domain. Inventory or policy failure can
-prevent extraction.
+declared. Inventory or policy failure can prevent extraction.
 
 A preflight selects the tests of a covered suite check from the first `module_graph` check's
 measured `modules` and `edges` in the same run, so that check must come before the suite check in
@@ -375,40 +363,5 @@ uses only resolved graph edges, so an unresolved operand produces no capability 
 violations are checked across the full graph, regardless of the diff, allowed
 dependencies or module entry points. A call can violate both the interface and capability rules.
 
-At their next gate pin bump, consumers delete `[checks.module-contracts]`. Update the graph baseline
-header to `module-graph/4` and make the same policy changes in the trusted snapshot if using
-`--policy-from`.
-
-## Module graph baselines
-
-Each subject has value `1`. File-cycle subjects use the reported cycle route and component.
-Suite and program subjects include the reported edge line. Folder and declared-module
-structural subjects use compact ASCII-escaped JSON arrays. Line moves and repeated
-occurrences preserve these subjects. Colons within names and paths are escaped as `\u003a`.
-
-| Rule | Subject |
-| --- | --- |
-| `subtree-internal` and `ancestor-internal` | `[rule,folder,source,target,kind]`. |
-| `folder-cycle` | `["folder-cycle",folder,...]` with sorted folder paths. |
-| `module-cycle` | `["module-cycle",module,...]` with sorted module names. |
-
-```toml
-check = "module-graph"
-metric_version = "module-graph/4"
-
-[[entry]]
-subject = "Cyclic import (pkg/a.py -> pkg/b.py -> pkg/a.py), component [pkg/a.py, pkg/b.py]"
-bound = 1
-reason = "These modules share initialization during the migration"
-
-[[entry]]
-subject = '["subtree-internal","b","a/x.py","b/internal/z.py","import"]'
-bound = 1
-reason = "Existing dependency accepted during the migration"
-```
-
-A complete extraction measures the entire subject domain, so absent subjects resolve
-and are eligible for prune. A reader refusal limits the domain to observed subjects.
-Absent entries appear as unmeasured in the result and worklist and are retained by prune.
-Hard extraction failures evaluate no baseline. The loader refuses an `entry` whose
-`subject` names a module contract rule.
+At their next gate pin bump, consumers delete `[checks.module-contracts]` and make the same
+policy change in the trusted snapshot if using `--policy-from`.

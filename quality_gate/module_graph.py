@@ -40,7 +40,6 @@ from .gate_result import (
     CheckResult,
     RatchetRecord,
     finish_ratchet,
-    load_check_baseline,
     ratchet_error,
     tail_diagnostics,
 )
@@ -86,7 +85,6 @@ from .policy import (
     ModuleDef,
     ParsedSpec,
     RawTable,
-    baseline_path,
     optional_string_list,
 )
 from .python_syntax import read_python
@@ -1009,8 +1007,8 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
     suites = optional_string_list(raw, "suites", path, f"{key}.suites")
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
     spec = _GraphSpec(suites, programs)
-    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/4", allow_min=True)
-    return replace(ceiling, spec=spec, baseline=baseline_path(raw, root, path, key))
+    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/4")
+    return replace(ceiling, spec=spec)
 
 
 def _graph_finding(
@@ -1307,7 +1305,7 @@ class _GraphRun:
     start: float
     partial: DependencyEvidence
     contracts: _ModuleContracts | None = None
-    stage: str = "baseline loading"
+    stage: str = "module graph loading"
 
     def _step(self, stage: str) -> None:
         self.stage = stage
@@ -1339,7 +1337,6 @@ class _GraphRun:
     def measure(self, spec: _GraphSpec) -> CheckResult:
         context = self.context
         mark_step(self.stage)
-        entries = load_check_baseline(context.check)
         candidates = _graph_candidates(context)
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
@@ -1365,8 +1362,7 @@ class _GraphRun:
             _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in layers],
         }
         return self._finish(graph, source_kinds, RatchetRecord(
-            findings=findings, entries=entries, measurement=measurement_payload(measurement),
-            domain=_graph_domain(graph.evidence, findings),
+            findings=findings, measurement=measurement_payload(measurement),
         ))
 
     def failed(self, error: Exception) -> CheckResult:
@@ -1392,13 +1388,6 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
         return run.failed(error)
 
 
-def _graph_domain(evidence: DependencyEvidence, findings: list[ratchet.Finding]) -> ratchet.Domain:
-    """Use the graph's coverage to determine which file subjects were measured."""
-    if evidence.reader_refusals:
-        return ratchet.Domain.of_subjects([finding.subject for finding in findings])
-    return ratchet.Domain.all()
-
-
 def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver]:
     """Bind module-edge discovery to the supplied language measurements."""
     return languages.driver_lookup(registry, "module_edges", lambda driver: driver.module_edges)
@@ -1406,11 +1395,10 @@ def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver
 
 ADAPTER = AdapterDescriptor(
     "module_graph",
-    ("suites", "programs", "baseline"),
+    ("suites", "programs"),
     _module_graph_spec,
     _run_module_graph,
     location_coverage="complete",
-    default_direction="max",
     runs_suite=False,
     judges_tests=True,
     judges_non_code=False,

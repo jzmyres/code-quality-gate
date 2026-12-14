@@ -73,7 +73,7 @@ from .policy import (
     policy_number,
     string,
 )
-from .ratchet import Domain, Finding, Location
+from .ratchet import Finding, Location
 from .runner import mark_step, temporary_directory
 
 METRIC_VERSION = "python-shape/1"
@@ -894,6 +894,120 @@ def _production_uses(
     return _uses(ShapeIndexes(production, references), None)
 
 
+def _caller_sets(
+    function: FunctionShape, uses: _ShapeUses, known: Container[str],
+) -> tuple[frozenset[str], ...]:
+    """Return the enclosing production identities of each outside use of a definition."""
+    sites = itertools.chain(_outside_sites(uses.calls.get(function.final_name, ()), function),
+                  _outside_sites(uses.references.get(function.final_name, ()), function))
+    caller_sets = []
+    for site in sites:
+        owners = site.enclosing if site.enclosing is not None else ((site.caller,) if site.caller else ())
+        caller_sets.append(frozenset(owner for owner in owners if owner in known))
+    return tuple(caller_sets)
+
+
+def _reached_step(
+    reached: set[str], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
+) -> set[str]:
+    """The definitions one production-caller step beyond a reached set."""
+    return {identity for identity, sets in caller_sets.items()
+            if identity not in reached and any(owners & reached for owners in sets)}
+
+
+def _reached_definitions(
+    roots: set[str], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
+) -> frozenset[str]:
+    """Close the directly test-reached definitions over production callers."""
+    reached = roots
+    while True:
+        grown = reached | _reached_step(reached, caller_sets)
+        if grown == reached:
+            return frozenset(reached)
+        reached = grown
+
+
+def _closed_definitions(
+    direct: Mapping[str, str], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
+) -> frozenset[str]:
+    """Keep definitions that are test-reached and have no outside production caller."""
+    closed = _reached_definitions(set(direct), caller_sets)
+    while True:
+        supported = {
+            identity: caller_sets[identity] for identity in closed
+            if all(owners & closed for owners in caller_sets[identity])
+        }
+        kept = _reached_definitions(direct.keys() & supported.keys(), supported)
+        if kept == closed:
+            return closed
+        closed = kept
+
+
+def _unseen_reported_predecessors(
+    current: str, reported: frozenset[str], seen: set[str],
+    predecessors: Mapping[str, frozenset[str]],
+) -> tuple[str, ...]:
+    """The reported callers of one definition that the walk has not visited."""
+    return tuple(
+        predecessor for predecessor in predecessors.get(current, ())
+        if predecessor in reported and predecessor not in seen
+    )
+
+
+def _reaching_test(
+    identity: str, direct: Mapping[str, str], reported: frozenset[str],
+    predecessors: Mapping[str, frozenset[str]],
+) -> str:
+    """Name a reaching test for a reported definition through reported callers."""
+    tests = {direct[identity]} if identity in direct else set()
+    frontier = [identity]
+    seen = {identity}
+    while frontier:
+        current = frontier.pop()
+        if current in direct:
+            tests.add(direct[current])
+        added = _unseen_reported_predecessors(current, reported, seen, predecessors)
+        seen.update(added)
+        frontier.extend(added)
+    return min(tests)
+
+
+def _direct_tests(
+    functions: list[FunctionShape], consumers: Mapping[str, set[str]], candidates: Container[str],
+) -> dict[str, str]:
+    """Name a consuming test for each candidate a test file reaches."""
+    direct: dict[str, str] = {}
+    for function in functions:
+        if function.identity not in candidates:
+            continue
+        consuming = consumers.get(function.final_name, set()) | consumers.get(function.identity, set())
+        if consuming:
+            direct[function.identity] = min(consuming)
+    return direct
+
+
+def _predecessors(
+    caller_sets: Mapping[str, tuple[frozenset[str], ...]],
+) -> dict[str, frozenset[str]]:
+    """Every production caller of each definition, across all of its uses."""
+    return {
+        identity: frozenset(owner for owners in sets_by_identity for owner in owners)
+        for identity, sets_by_identity in caller_sets.items()
+    }
+
+
+def _production_callers(
+    functions: list[FunctionShape], uses: _ShapeUses,
+) -> dict[str, tuple[frozenset[str], ...]]:
+    """Record production references to eligible definitions."""
+    known = {function.identity for function in functions}
+    candidates = (
+        function for function in functions
+        if not function.protocol_method and not _has_direct_test(function, uses)
+    )
+    return {function.identity: _caller_sets(function, uses, known) for function in candidates}
+
+
 def test_only_definitions(
     subjects: set[str], indexes: ShapeIndexes[FunctionShape],
 ) -> Iterator[tuple[FunctionShape, str]]:
@@ -902,14 +1016,16 @@ def test_only_definitions(
     test_paths = indexes.keys() - production.keys()
     consumers = _test_consumers(indexes, test_paths)
     uses = _production_uses(indexes, production)
-    files = (production[path].functions for path in sorted(subjects & production.keys()))
-    functions = itertools.chain.from_iterable(files)
+    functions = list(itertools.chain.from_iterable(
+        production[path].functions for path in sorted(production)
+    ))
+    caller_sets = _production_callers(functions, uses)
+    direct = _direct_tests(functions, consumers, caller_sets)
+    reported = _closed_definitions(direct, caller_sets)
+    predecessors = _predecessors(caller_sets)
     for function in functions:
-        if function.protocol_method or not _has_no_use(function, uses):
-            continue
-        tests = consumers[function.final_name] | consumers[function.identity]
-        if tests:
-            yield function, min(tests)
+        if function.path in subjects and function.identity in reported:
+            yield function, _reaching_test(function.identity, direct, reported, predecessors)
 
 
 def _has_use(
@@ -1299,10 +1415,6 @@ def _finish_shape(
 ) -> CheckResult:
     mark_step("shape rules")
     functions = set(itertools.chain.from_iterable(shape.functions + shape.orphans for shape in shapes))
-    measured = Domain.of_files(
-        sorted({function.path for function in functions}),
-        "the measured production files",
-    )
     findings = sorted(
         itertools.chain.from_iterable(map(_findings, shapes)), key=lambda item: item.subject,
     )
@@ -1312,7 +1424,7 @@ def _finish_shape(
         context.prefix,
         start,
         _shape_summary(spec, base, len(functions)),
-        record=RatchetRecord(findings=findings, entries=[], domain=measured, measurement=measurement),
+        record=RatchetRecord(findings=findings, measurement=measurement),
     )
 
 

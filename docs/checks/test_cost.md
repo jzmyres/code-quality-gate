@@ -21,7 +21,6 @@ max_test_cost_medians = 2.0
 reasons.max_test_cost_medians = "allow up to twice the check median CPU time"
 max_changed_test_cost_medians = 1.0
 reasons.max_changed_test_cost_medians = "hold changed tests to the check median CPU time"
-baseline = "quality-gate-test-cost.toml"
 ```
 
 The check divides each test's CPU seconds by the median CPU seconds of all tests measured
@@ -48,16 +47,12 @@ test ID and outcome in the reason. A candidate from an adapter without single-te
 also leaves the check `not measured` and names the adapter. Once the
 test-cost budget has elapsed, remaining candidates are reported as `not measured`.
 
-An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound.
-`--prune test-cost` removes resolved entries and keeps surviving bounds unchanged because CPU
-measurements can vary between runs on the same tree. Advisory mode reports over-budget tests
-without enforcing their ceilings. A zero median leaves the check `not measured` with a reason
-naming the check. A suite with no measured tests reports `not measured` with a reason naming the
-suite. Skipped and deselected cases do not satisfy an existing bound.
+Advisory mode reports over-budget tests without enforcing their ceilings. A zero median leaves the
+check `not measured` with a reason naming the check. A suite with no measured tests reports
+`not measured` with a reason naming the suite.
 
 To migrate from `test-cost/3`, rename `max_new_test_cost_medians` and its reason to
-`max_changed_test_cost_medians`. Re-record any baseline in check medians with
-`metric_version = "test-cost/4"`. See the [test cost schema](#test-cost).
+`max_changed_test_cost_medians`. See the [test cost schema](#test-cost).
 
 Each check writes `test-resources.json` in its temporary evidence directory. Check JSON includes
 the run peaks, live process counts at the peaks, worker RSS peaks, and the ten slowest and ten
@@ -142,13 +137,9 @@ Set optional `requires` to limit it to one earlier suite check. The denominator 
 median CPU time of all measured tests in the original run. For a repeated native ID within a
 suite, its highest measured CPU time counts once. Both ceilings must be finite and nonnegative.
 `max_changed_test_cost_medians` is optional and must be at most `max_test_cost_medians`.
-This maximum-direction ratchet reports violations in advisory mode and enforces the applicable
-ceiling and any valid baseline bounds in enforced mode.
-
-Use `metric_version = "test-cost/4"` and set reasoned baseline bounds in check medians.
-The historical comparison reports a metric version change and skips comparing bounds across
-versions. An entry's `subject` is `SUITE:TEST_ID`, where `SUITE` is the producing check ID
-and `TEST_ID` is its native case ID. Skipped, uninvoked and unmeasured cases preserve their entries.
+The check reports violations in advisory mode and enforces the applicable ceiling in enforced mode.
+A finding's subject is `SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its
+native case ID.
 
 `measurement.median_cpu_seconds` is the check median, or null when there are no CPU measurements.
 `measurement.suites` lists each suite, its status, reason, `measured_tests` count and known

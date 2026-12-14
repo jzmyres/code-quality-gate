@@ -33,7 +33,7 @@ satisfied when:
   the ERT `suite` file.
 
 Every other test file is a finding `tests:CHECK:not-run:FILE` with value 1.
-Threshold 0 enforces it without accepting a baseline entry. A test that ran from a file
+Threshold 0 enforces it. A test that ran from a file
 outside the suite's test files is not a finding, so generated tests are
 allowed. Each runner records the repository-relative file that defines a test:
 unittest the file of its test case class, pytest the file of its item, and ERT
@@ -73,11 +73,4 @@ includes the first directive and its line. Exclusion locations are numbered at
 each `\n` after universal-newline decoding, as Git and the tokenizer number
 them, so other Unicode line separators do not shift a later line.
 
-Every verification metric has direction `max` and threshold 0, so a missing
-baseline entry accepts only 0. An entry for a subject verification does not
-measure, such as a former `tests:CHECK:executed` floor, is listed in
-`unmeasured_baseline_entries` and does not fail the check.
-A file-wide suppression needs its own baseline entry, and the
-entry resolves when the count returns to 0. Replacing
-inline `noqa` comments with a file-wide directive therefore still fails unless
-the file-wide subject is covered.
+Every verification metric has threshold 0. Inline and file-wide directives are measured separately.

@@ -11,7 +11,7 @@ Standard profile: required; threshold 0; skips test files; skips `code = false` 
     adapter = "api_shape"
     enforcement = "enforced"
 
-`api_shape` is an interface-layer static check with a zero threshold and no baseline. The
+`api_shape` is an interface-layer static check with a zero threshold. The
 standard profile requires it for Python and Emacs Lisp.
 
 * Production files must use other files' public symbols. Python underscore-prefixed names and Lisp
@@ -32,8 +32,8 @@ Both collect evidence from production files and report findings in the check's s
 
 ## Policy
 
-* `api_shape` supplies static evidence in the interface layer at threshold 0 and accepts
-  no baseline. Any policy declaring this adapter must also declare a fully qualified Python
+* `api_shape` supplies static evidence in the interface layer at threshold 0. Any policy declaring
+  this adapter must also declare a fully qualified Python
   class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
   The runner reports `bash: not measured (no api_shape reader)` once when the
   selection contains shell files.

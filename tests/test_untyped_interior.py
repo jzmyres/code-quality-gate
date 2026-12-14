@@ -1,7 +1,7 @@
 """Exercise the untyped interior check through repository policy and gate results."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_array, report_rows, report_text
+from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
 
 __all__ = ()
 
@@ -100,21 +100,6 @@ class Command:
         self.add_file("boundary.py", _INPUT)
         self.assertEqual(report_rows(self.measured(0), "measurement", "findings"), [])
 
-    def test_baseline_covers_existing_occurrence_and_blocks_a_new_one(self) -> None:
-        self.configure()
-        self.add_file("a.py", "value: object = None\n")
-        finding, = report_rows(self.measured(1), "findings")
-        self.add_file("interior.toml", baseline_text(
-            [{"subject": finding["subject"], "reason": "Existing boundary debt"}],
-            check="untyped-interior", metric_version="untyped-interior/1",
-        ))
-        self.configure(_BOUNDARY + _SOURCES + 'baseline = "interior.toml"\n')
-        covered, = report_rows(self.measured(0), "findings")
-        self.assertTrue(covered["covered_by_baseline"])
-        self.add_file("a.py", "\nvalue: object = None\nother: object = None\n")
-        blocked = report_rows(self.measured(1), "findings")
-        self.assertEqual(sum(row["blocking"] is True for row in blocked), 1)
-        self.assertEqual(sum(row["covered_by_baseline"] is True for row in blocked), 1)
 
     def test_boundary_key_is_required(self) -> None:
         self.assert_missing_key("boundary", _SOURCES)
