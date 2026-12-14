@@ -141,7 +141,7 @@ class Repeated(unittest.TestCase):
             print(self.id(), file=stream)
 
     def test_pass(self):
-        pass
+        self.assertTrue(True)
 
     def test_skip(self):
         self.skipTest("invoked")
@@ -333,7 +333,7 @@ class TestEvidenceTests(FixtureCase):
 
     def test_exit_zero_with_native_failure_evidence_is_rejected(self) -> None:
         self.setup_python()
-        failing = PYTHON_CASES.replace("        pass", "        self.fail('native')")
+        failing = PYTHON_CASES.replace("        self.assertTrue(True)", "        self.fail('native')")
         self.add_file("tests/test_other.py", failing)
         run = python_tests.run
 
@@ -367,7 +367,8 @@ class TestEvidenceTests(FixtureCase):
         self.assertEqual(len(report_rows(check, "test_results")), 5)
         self.clear_work_logs()
         self.add_file("tests/test_other.py", PYTHON_CASES.replace(
-            "        pass", "        import tempfile\n        tempfile.mkdtemp()",
+            "        self.assertTrue(True)",
+            "        import tempfile\n        tempfile.mkdtemp()\n        self.assertTrue(True)",
         ))
         check = self.gate_rows("tests", status=1)
         self.assertIn("suite's TMPDIR", report_text(check, "reason"))
@@ -471,5 +472,5 @@ class CallbackTimingTests(unittest.TestCase):
             test(result)
         self.assertEqual(result.records, [
             [0, test.id(), "skipped", [(test.id(), "skipped", "invoked")], 0.125, None,
-             os.getpid(), 130.0, 130.125, 0.0625, "tests/test_test_efficiency.py"],
+             os.getpid(), 130.0, 130.125, 0.0625, "tests/test_test_efficiency.py", 0],
         ])

@@ -169,6 +169,7 @@ class _ErtResult(TypedDict):
     started_at: int | float
     ended_at: int | float
     condition: NotRequired[str]
+    assertions: NotRequired[int]
 
 
 class _ErtReport(TypedDict):
@@ -284,7 +285,7 @@ def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
         raise ValueError(f"{label}: expected a result row with boolean expectedness")
     if not row["expected"]:
         keys.add("condition")
-    if set(row) - {"cpu_seconds"} != keys:
+    if set(row) - {"cpu_seconds", "assertions"} != keys:
         raise ValueError(
             f"{label}: expected result keys {sorted(keys)} with optional cpu_seconds, got {sorted(row)}"
         )
@@ -301,6 +302,8 @@ def _validate_result_times[Value](row: Mapping[str, Value], label: str) -> None:
         raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
     if not _result_duration(row.get("cpu_seconds", 0)):
         raise ValueError(f"{label}: invalid CPU time {row['cpu_seconds']!r}")
+    if "assertions" in row and not _count(row["assertions"]):
+        raise ValueError(f"{label}: invalid executed assertion count {row['assertions']!r}")
 
 
 def _validate_unexpected_result(row: JsonObject, label: str) -> None:
@@ -351,6 +354,7 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
         expected=expected,
         cpu_seconds=row.get("cpu_seconds"),
         source=None if row["file"] is None else (row["file"], None),
+        assertions=row.get("assertions"),
     )
 
 

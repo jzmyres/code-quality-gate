@@ -161,8 +161,14 @@ class RepoMapProjectionTests(unittest.TestCase):
 
 
 class RepoMapVerdictTests(unittest.TestCase):
+    def _assert_blocked_decision_is_accepted(self) -> None:
+        accepted = gate_result._require_verdicts(
+            {"decision": "blocked", "state": "accepted"}, checks.DECISION_MESSAGES,
+        )
+        self.assertIsNone(accepted)
+
     def test_blocked_decision_with_known_state_is_accepted(self) -> None:
-        gate_result._require_verdicts({"decision": "blocked", "state": "accepted"}, checks.DECISION_MESSAGES)
+        self._assert_blocked_decision_is_accepted()
 
     def test_unknown_decision_and_unusable_state_are_refused(self) -> None:
         cases = (

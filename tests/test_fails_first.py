@@ -88,6 +88,9 @@ OLD_TEST = """
 import a
 
 class Feature(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue(a.answer in (1, 2))
+
     def test_old(self):
         a.answer = 2
 """
@@ -1277,7 +1280,10 @@ new_value = 2
         self.assertEqual(discovery.started, {key: True})
         self.assertEqual(set(discovery.seen[key]), {OLD_TEST_ID})
         definition = discovery.seen[key][OLD_TEST_ID]
-        self.assertEqual(definition.source, "    def test_old(self):\n        a.answer = 2\n")
+        self.assertEqual(
+            definition.source,
+            "    def test_old(self):\n        a.answer = 2\n",
+        )
         self.assertIsNotNone(definition.assertions)
 
         self.add_file("tests/test_broken.py", 'raise ImportError("base helper is missing")\n')

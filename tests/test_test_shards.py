@@ -773,7 +773,7 @@ class Releasing(unittest.TestCase):
         self.assertEqual(fixture[:5], [0, ids[0], "fixture skipped", [], None])
         self.assertEqual(invoked[:3], [1, ids[1], "passed"])
         self.assertEqual(invoked[4], 0.375)
-        self.assertEqual(fixture[6:], [os.getpid(), None, None, None, "tests/test_test_shards.py"])
+        self.assertEqual(fixture[6:], [os.getpid(), None, None, None, "tests/test_test_shards.py", None])
         self.assertEqual(invoked[6], os.getpid())
         self.assertTrue(0 < invoked[7] <= invoked[8])
         self.assertEqual([(name.removeprefix(ids[1]), outcome) for name, outcome, _ in invoked[3]], [
@@ -1143,3 +1143,117 @@ class UnittestShardEntryTests(unittest.TestCase):
             "test_probe.PassingTest.test_other",
             "test_probe.PassingTest.test_passes",
         ])
+
+
+class AssertionCounterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(contextlib.chdir(self.root))
+        self.counter = shards._AssertionCounter()
+        self.counter._root = self.root.resolve()
+        self.sample = self.root / "sample.py"
+        self.sample.write_text(
+            "def check(flag):\n    assert flag\n    return flag\n", encoding="utf-8",
+        )
+        module = compile(self.sample.read_text(encoding="utf-8"), str(self.sample), "exec")
+        self.check_code = next(code for code in module.co_consts if isinstance(code, types.CodeType))
+
+    def test_read_assertion_lines_only_reads_files_under_the_root(self) -> None:
+        self.assertEqual(self.counter._read_assertion_lines(self.sample), frozenset({2}))
+        self.assertEqual(
+            self.counter._read_assertion_lines(self.root / "missing.py"), frozenset(),
+        )
+        broken = self.root / "broken.py"
+        broken.write_text("def broken(:\n", encoding="utf-8")
+        self.assertEqual(self.counter._read_assertion_lines(broken), frozenset())
+        outside_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        outside = outside_root / "outside.py"
+        outside.write_text("assert True\n", encoding="utf-8")
+        self.assertEqual(self.counter._read_assertion_lines(outside), frozenset())
+
+    def test_file_lines_for_resolves_absolute_and_relative_paths(self) -> None:
+        self.assertEqual(self.counter._file_lines_for(str(self.sample)), frozenset({2}))
+        self.assertEqual(self.counter._file_lines_for("sample.py"), frozenset({2}))
+        self.assertEqual(self.counter._file_lines_for("missing.py"), frozenset())
+
+    def _plain_code(self) -> types.CodeType:
+        plain = self.root / "plain.py"
+        plain.write_text("def plain():\n    return 1\n", encoding="utf-8")
+        module = compile(plain.read_text(encoding="utf-8"), str(plain), "exec")
+        return next(code for code in module.co_consts if isinstance(code, types.CodeType))
+
+    def test_lines_for_code_intersects_file_assertions_with_code_lines(self) -> None:
+        self.assertEqual(self.counter._lines_for_code(self.check_code), frozenset({2}))
+        self.assertEqual(self.counter._lines_for_code(self.check_code), frozenset({2}))
+        self.assertEqual(self.counter._lines_for_code(self._plain_code()), frozenset())
+
+    def test_assertion_lines_cover_assertion_methods_and_pytest_contexts(self) -> None:
+        forms = self.root / "forms.py"
+        forms.write_text(
+            "import pytest\n"
+            "assert ready\n"
+            "self.assertEqual(left, right)\n"
+            "case.assertTrue(ready)\n"
+            "helper.assert_ready(ready)\n"
+            "obj.method()\n"
+            "plain()\n"
+            "with pytest.raises(ValueError):\n"
+            "    call()\n"
+            "with pytest.warns(UserWarning):\n"
+            "    call()\n"
+            "pytest.fail('no')\n"
+            "pytest.mark.skip()\n"
+            "value = 1\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            self.counter._read_assertion_lines(forms),
+            frozenset({2, 3, 4, 5, 8, 10}),
+        )
+
+    def test_on_line_counts_only_cached_assertion_lines(self) -> None:
+        self.assertEqual(self.counter._lines_for_code(self.check_code), frozenset({2}))
+        self.counter._on_line(self.check_code, 2)
+        self.counter._on_line(self.check_code, 2)
+        self.counter._on_line(self.check_code, 1)
+        self.counter._on_line(self.check_code, 3)
+        self.counter._on_line(self._plain_code(), 2)
+        self.assertEqual(self.counter._count, 2)
+
+    def test_on_py_start_without_a_tool_disables_events_for_the_code(self) -> None:
+        fresh = shards._AssertionCounter()
+        self.assertEqual(fresh._on_py_start(self.check_code, 0), sys.monitoring.DISABLE)
+
+    def test_start_and_stop_count_assertions_executed_through_a_helper(self) -> None:
+        tool = self.counter._ensure_tool()
+        if tool is not None:
+            self.addCleanup(sys.monitoring.free_tool_id, tool)
+        self.counter.start()
+        check = types.FunctionType(self.check_code, {})
+        self.assertEqual(check(flag=True), True)
+        self.assertEqual(self.counter.stop(), 1)
+
+    def test_nested_start_stop_returns_counts_since_each_start(self) -> None:
+        tool = self.counter._ensure_tool()
+        if tool is not None:
+            self.addCleanup(sys.monitoring.free_tool_id, tool)
+        self.counter._lines_for_code(self.check_code)
+        self.counter.start()
+        self.counter._on_line(self.check_code, 2)
+        self.counter.start()
+        self.counter._on_line(self.check_code, 2)
+        self.assertEqual(self.counter.stop(), 1)
+        self.counter._on_line(self.check_code, 2)
+        self.assertEqual(self.counter.stop(), 3)
+
+    def test_stop_without_a_start_returns_no_count(self) -> None:
+        fresh = shards._AssertionCounter()
+        self.assertIsNone(fresh.stop())
+
+    def test_ensure_tool_registers_once_and_reuses_the_tool(self) -> None:
+        tool = self.counter._ensure_tool()
+        if tool is not None:
+            self.addCleanup(sys.monitoring.free_tool_id, tool)
+            self.assertIn(tool, (3, 4))
+            self.assertIsNotNone(sys.monitoring.get_tool(tool))
+        self.assertEqual(self.counter._ensure_tool(), tool)

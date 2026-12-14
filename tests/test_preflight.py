@@ -392,8 +392,13 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                     result, document = self._preflight()
                 self.assertIn("preflight", document, output(result))
                 tests = self.check_by_id(document, "tests")
+                measurement: dict[str, object] = {"tests": 2, "coverage_mode": "line"}
+                if name == "runner cannot select":
+                    measurement["missing_readers"] = [
+                        {"language": "python", "driver": "test assertions", "paths": []}
+                    ]
                 self.assertEqual(
-                    tests.get("measurement"), {"tests": 2, "coverage_mode": "line"}, output(result),
+                    tests.get("measurement"), measurement, output(result),
                 )
                 self.assertEqual(report_value(document, "preflight", "selected"), [])
                 rows = report_rows(document, "preflight", "widened")

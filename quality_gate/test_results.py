@@ -31,6 +31,7 @@ from .gate_result import (
     check_result,
     combined_reason,
     finish_test_result,
+    measurement_payload,
     merge_temporary_reason,
     tests_result,
 )
@@ -259,6 +260,7 @@ class TestRecord:
     worker_pid: int | None = None
     cpu_seconds: float | None = field(default=None, kw_only=True)
     source: tuple[str, int | None] | None = field(default=None, kw_only=True)
+    assertions: int | None = field(default=None, kw_only=True)
 
 
 class _CountFields(TypedDict, total=False):
@@ -305,23 +307,94 @@ def _failures(records: Sequence[TestRecord]) -> list[TestRecord]:
     return [record for record in records if record.outcome in (Outcome.FAILED, Outcome.ERRORED)]
 
 
+class _TestFindingMeasurement(TypedDict, total=False):
+    """The measurement fields a native test finding carries."""
+    failure: str | None
+    outcome: str
+    assertions: int
+
+
+def _test_finding(
+    record: TestRecord, location: str, measurement: _TestFindingMeasurement,
+) -> FindingResult:
+    source = record.source
+    line = None if source is None else source[1]
+    locations = None if source is None or line is None else (Location(source[0], line, line),)
+    return FindingResult(
+        subject=record.name, value=1, bound=None, threshold=0, baseline_reason=None,
+        blocking=True, location=location, locations=locations, measurement=dict(measurement),
+    )
+
+
 def _findings(
     failures: Sequence[TestRecord], location: str,
 ) -> list[FindingResult]:
     first_failures: dict[str, TestRecord] = {}
     for record in failures:
         first_failures.setdefault(record.name, record)
-    findings: list[FindingResult] = []
-    for _, record in sorted(first_failures.items()):
-        source = record.source
-        line = None if source is None else source[1]
-        locations = None if source is None or line is None else (Location(source[0], line, line),)
-        findings.append(FindingResult(
-            subject=record.name, value=1, bound=None, threshold=0, baseline_reason=None,
-            blocking=True, location=location, locations=locations,
-            measurement={"failure": record.failure_text, OUTCOME_FIELD: record.native_outcome},
-        ))
-    return findings
+    return [
+        _test_finding(record, location, {
+            "failure": record.failure_text, OUTCOME_FIELD: record.native_outcome,
+        })
+        for _, record in sorted(first_failures.items())
+    ]
+
+
+def _assertion_findings(
+    records: Sequence[TestRecord] | None, location: str,
+) -> list[FindingResult]:
+    """Find passed tests that executed no assertion, including through helpers."""
+    first: dict[str, TestRecord] = {}
+    for record in records or []:
+        if record.outcome is Outcome.PASSED and record.assertions == 0:
+            first.setdefault(record.name, record)
+    return [
+        _test_finding(record, location, {
+            "failure": "test executed no assertion", OUTCOME_FIELD: record.native_outcome,
+            "assertions": 0,
+        })
+        for _, record in sorted(first.items())
+    ]
+
+
+def _assertions_unmeasured(records: Sequence[TestRecord] | None) -> bool:
+    """Recognize missing per-test assertion evidence, including when no records exist."""
+    return records is None or any(
+        record.outcome is Outcome.PASSED and record.assertions is None for record in records
+    )
+
+
+def _no_assertion_reason(findings: Sequence[FindingResult]) -> str:
+    """Name the passed tests that executed no assertion."""
+    return "test executed no assertion: " + ", ".join(finding.subject for finding in findings)
+
+
+def _apply_assertion_evidence(
+    context: _SuiteContext, language: str,
+    records: Sequence[TestRecord] | None, location: str, result: CheckResult,
+) -> None:
+    """Attach assertion-free findings and decide a passing result from assertion evidence."""
+    findings = _assertion_findings(records, location)
+    result.findings = [*result.findings, *findings]
+    if result.outcome != "pass":
+        return
+    if findings:
+        result.outcome = "fail"
+        result.reason = _no_assertion_reason(findings)
+    elif _assertions_unmeasured(records):
+        _report_assertions_unmeasured(context.prefix, context.check.id, language, result)
+
+
+def _report_assertions_unmeasured(
+    prefix: str, check_id: str, language: str, result: CheckResult,
+) -> None:
+    """Report explicitly that per-test assertion evidence was not measured."""
+    print(f"{prefix}: {check_id}: not measured (no per-test assertion evidence)", file=sys.stderr, flush=True)
+    evidence = measurement_payload({
+        "missing_readers": [{"language": language, "driver": "test assertions", "paths": []}],
+    })
+    assert evidence is not None
+    result.measurement = {**(result.measurement or {}), **evidence}
 
 
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
@@ -583,8 +656,10 @@ def finish_ert(
         diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence_path,
         tool={NAME_FIELD: "Emacs", "version": version}, adapter_data=definitions,
         report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
-        findings=_findings(failures, spec.suite), test_sources=_executed_sources(records), **counts.fields(),
+        findings=[*_findings(failures, spec.suite)],
+        test_sources=_executed_sources(records), **counts.fields(),
     )
+    _apply_assertion_evidence(context, "lisp", records, spec.suite, result)
     merge_temporary_reason(result, temporary_reason)
     if result.reason is not None:
         print(f"{context.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
@@ -780,8 +855,8 @@ def finish_python(
     if isinstance(verdict, CheckResult):
         return verdict
     records, error = verdict
-    findings = _findings(_failures(records or []), report_files.driver)
-    error = _unittest_report_error(report, child, findings, error, driver=report_files.driver)
+    failure_findings = _findings(_failures(records or []), report_files.driver)
+    error = _unittest_report_error(report, child, failure_findings, error, driver=report_files.driver)
     result = _python_summary_result(context, child, start, report_tools.read_summary())
     result = _with_coverage(result, start, temporary_reason, error, report_tools.collect_coverage)
     _attach_unittest_report(
@@ -789,9 +864,11 @@ def finish_python(
         child,
         report,
         report_evidence=_UnittestEvidence(
-            records=records, findings=findings, error=error, sampler=report_tools.sampler
+            records=records, findings=failure_findings,
+            error=error, sampler=report_tools.sampler
         ),
     )
+    _apply_assertion_evidence(context, "python", records, report_files.driver, result)
     if result.outcome != "pass" or temporary_reason is not None:
         return finish_test_result(result, temporary_reason, context.prefix, combined)
     return result

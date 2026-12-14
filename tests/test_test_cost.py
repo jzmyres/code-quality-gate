@@ -30,7 +30,8 @@ _CPU_BURN = """\
         "deadline = now() + 0.12\\nwhile now() < deadline: pass"
     subprocess.run([sys.executable, "-c", command], check=True)
 """
-_SLEEP = "    import time\n    time.sleep(0.12)\n"
+_BURNING_CASE = _CPU_BURN + "    self.assertTrue(True)\n"
+_SLEEP = "    import time\n    time.sleep(0.12)\n    self.assertTrue(True)\n"
 _SUBJECT = "tests:test_sample.Sample.test_example"
 _CHANGED_CEILING = (
     'max_changed_test_cost_medians = 38.0\n'
@@ -219,7 +220,7 @@ class TestCostTests(FixtureCase):
         )
         self._add_cases(("test_quick", "    self.assertTrue(True)\n"))
         self.commit_all()
-        self._add_cases(("test_example", _CPU_BURN), ("test_quick", "    self.assertTrue(True)\n"))
+        self._add_cases(("test_example", _BURNING_CASE), ("test_quick", "    self.assertTrue(True)\n"))
         cost = self._measure(1, "--diff-base", "HEAD")
         finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
         self.assertEqual(finding["subject"], _SUBJECT)
@@ -309,7 +310,9 @@ class TestCostTests(FixtureCase):
         self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
         counter = self.base / "runs"
         self._add_expensive_test(
-            f"with open({str(counter)!r}, 'a') as stream:\n            stream.write('run\\n')",
+            f"with open({str(counter)!r}, 'a') as stream:\n"
+            "            stream.write('run\\n')\n"
+            "        self.assertTrue(True)",
         )
         self.commit_all()
         cost = self._measure(0, "--diff-base", "HEAD")
@@ -487,11 +490,11 @@ class TestCostTests(FixtureCase):
             extra='max_changed_test_cost_medians = 0.25\n'
                   'reasons.max_changed_test_cost_medians = "exercise the tighter cutoff for changed tests"\n',
         )
-        self._add_cases(("test_existing", _CPU_BURN))
+        self._add_cases(("test_existing", _BURNING_CASE))
         self.commit_all()
         self._add_cases(
-            ("test_existing", _CPU_BURN),
-            ("test_example", _CPU_BURN),
+            ("test_existing", _BURNING_CASE),
+            ("test_example", _BURNING_CASE),
         )
         self._measure(0)
         cost = self._measure(1, "--diff-base", "HEAD")
@@ -538,7 +541,7 @@ class TestCostTests(FixtureCase):
             base_tests + "\n"
             "def test_expensive() -> None:\n"
             "    from time import process_time as now\n"
-            "    deadline = now() + 0.12\n"
+            "    deadline = now() + 0.3\n"
             "    while now() < deadline:\n"
             "        pass\n"
             "    assert True\n",

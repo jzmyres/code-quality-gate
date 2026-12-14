@@ -189,7 +189,7 @@ class PytestRealTests(FixtureCase):
         ))
         selected, other = "specs/check_selected.py", "specs/check_other.py"
         case = "import unittest\n\nclass {name}(unittest.TestCase):\n    def test_it(self):\n        {body}\n"
-        self.add_file(selected, case.format(name="Selected", body="pass"))
+        self.add_file(selected, case.format(name="Selected", body="self.assertTrue(True)"))
         self.add_file(other, case.format(name="Other", body="self.fail('must not run')"))
         selection = self._select("custom", [other, selected], {selected})
         self._assert_ran(selection, [selected], ["check_selected.Selected.test_it"])
@@ -364,7 +364,8 @@ class PytestRealTests(FixtureCase):
             "tests/test_sample.py",
             "from pathlib import Path\n\n"
             "def test_tmp_path_user(tmp_path) -> None:\n"
-            f"    Path({str(marker)!r}).write_text(str(tmp_path))\n",
+            f"    Path({str(marker)!r}).write_text(str(tmp_path))\n"
+            "    assert tmp_path.is_dir()\n",
         )
         result, document = self.run_pytest_json("--full")
         check = self.check_by_id(document, "tests")

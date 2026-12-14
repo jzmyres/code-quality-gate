@@ -229,7 +229,7 @@ class ElispCrapTests(FixtureCase):
                       f"(defun never (x) {body})\n(defun partial (x) {body})\n"
                       "(defun outer (x) (funcall (lambda (v) (+ v 1)) x))\n")
         self.add_file("tests/suite.el", simple_suite(
-            "(progn (reached 'yes) (reached 'no) (reached nil) (partial 'yes) (outer 1))"))
+            "(progn (reached 'yes) (reached 'no) (reached nil) (partial 'yes) (outer 1) (should t))"))
         self.write_config(crap_config(threshold=100))
         result, document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
@@ -256,7 +256,7 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(report_field(outer, int, "hits"), report_field(outer, int, "points"))
 
     def run_nested(self, calls: str) -> tuple[int, dict[str, dict[str, object]]]:
-        self.add_file("tests/suite.el", simple_suite(f"(progn (outer.inner) {calls} t)"))
+        self.add_file("tests/suite.el", simple_suite(f"(progn (outer.inner) {calls} (should t))"))
         result, _document, check = self.run_crap()
         findings = by_subject(check)
         self.assertEqual(
@@ -313,7 +313,7 @@ class ElispCrapTests(FixtureCase):
         shifted = elisp_crap.definition_identities(self.repo, ["src/core.el"])
         self.assertCountEqual(shifted, original | {top_subject})
         self.add_file("tests/suite.el", simple_suite(
-            f"(progn (outer.inner) (funcall (outer t)) (funcall (outer nil)) ({symbol}))"
+            f"(progn (outer.inner) (funcall (outer t)) (funcall (outer nil)) ({symbol}) (should t))"
         ))
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
@@ -525,7 +525,7 @@ checks = ["crap"]
         for action, error in cases:
             with self.subTest(error=error):
                 self.add_file("src/core.el", MODULE)
-                self.add_file("tests/suite.el", simple_suite(action))
+                self.add_file("tests/suite.el", simple_suite(f"(progn {action} (should t))"))
                 result, document, check = self.run_crap()
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertEqual(self.check_by_id(document, "legacy-tests")["outcome"], "pass")
@@ -588,7 +588,7 @@ checks = ["crap"]
         self.add_file(
             "tests/suite.el",
             simple_suite(
-                "(progn (sample-used 1) (sample-unused 1) " + expression + ")"
+                "(progn (sample-used 1) (sample-unused 1) " + expression + " (should t))"
             ),
         )
         result, _document, check = self.run_crap()

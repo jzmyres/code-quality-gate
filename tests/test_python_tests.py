@@ -66,12 +66,19 @@ def assert_tests_pass(
     result: subprocess.CompletedProcess[str],
     document: dict[str, object],
     expected: int,
+    *,
+    assertions_unmeasured: bool = False,
 ) -> dict[str, object]:
     case.assertEqual(result.returncode, 0, output(result))
     check = case.check_by_id(document, "tests")
     case.assertEqual(check["outcome"], "pass")
     mode = {"coverage_mode": "line"} if check["adapter"] == "tests" else {}
-    case.assertEqual(check["measurement"], {"tests": expected, **mode})
+    measurement: dict[str, object] = {"tests": expected, **mode}
+    if assertions_unmeasured:
+        measurement["missing_readers"] = [
+            {"language": "python", "driver": "test assertions", "paths": []}
+        ]
+    case.assertEqual(check["measurement"], measurement)
     return check
 
 
@@ -168,9 +175,32 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["findings"], [])
         self.assertIn("passed (2 tests", result.stderr)
 
+    def test_an_assertion_free_passing_test_fails_but_a_helper_assertion_passes(self) -> None:
+        self.add_test(
+            "test_assertions",
+            "    def test_free(self):\n        pass\n\n"
+            "    def test_helper(self):\n        self._check()\n\n"
+            "    def _check(self):\n        self.assertTrue(True)\n",
+        )
+        _result, check = self.failed_tests(
+            "test executed no assertion: test_assertions.Sample.test_free"
+        )
+        self.assertEqual(
+            [finding["subject"] for finding in report_rows(check, "findings")],
+            ["test_assertions.Sample.test_free"],
+        )
+        outcomes = {row["id"]: row["outcome"] for row in report_rows(check, "test_results")}
+        self.assertEqual(outcomes["test_assertions.Sample.test_helper"], "passed")
+        self.assertEqual(outcomes["test_assertions.Sample.test_free"], "passed")
+
     def test_shard_fixture_reports_resources_and_writes_evidence(self) -> None:
         self.use_shard_runner()
-        self.add_test("test_sample", "    def test_slow(self):\n        __import__('time').sleep(0.35)\n")
+        self.add_test(
+            "test_sample",
+            "    def test_slow(self):\n"
+            "        __import__('time').sleep(0.35)\n"
+            "        self.assertTrue(True)\n",
+        )
         reported_rows: list[dict[str, object]] = []
         publish = test_results.report_resources
 
@@ -220,7 +250,7 @@ class PythonTestsTests(FixtureCase):
         self.assertIn("check: tests: failed (1 tests", result.stderr)
 
     def test_full_run_passes_configured_unittest_discovery_arguments(self) -> None:
-        self.add_test("selected", "    def test_selected(self):\n        pass\n")
+        self.add_test("selected", "    def test_selected(self):\n        self.assertTrue(True)\n")
         self.add_test("test_unselected", "    def test_unselected(self):\n        self.fail('excluded')\n")
         argv = ["-m", "unittest", "discover", "-s", "tests", "-p", "selected.py", "-v"]
         for adapter, interpreter in (("tests", "{python}"), ("command", sys.executable)):
@@ -270,7 +300,8 @@ class PythonTestsTests(FixtureCase):
             "        import tempfile\n"
             "        descriptor, path = tempfile.mkstemp(prefix='qg-left-')\n"
             "        os.close(descriptor)\n"
-            "        os.unlink(path)\n",
+            "        os.unlink(path)\n"
+            "        self.assertFalse(os.path.exists(path))\n",
         )
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 1)
@@ -324,7 +355,8 @@ class PythonTestsTests(FixtureCase):
             "        for name in ('one', 'two', 'three'):\n"
             "            (held / name).write_text('')\n"
             "        (temporary / 'b.el').write_text('')\n"
-            "        (temporary / 'c.txt').write_text('')\n",
+            "        (temporary / 'c.txt').write_text('')\n"
+            "        self.assertTrue(held.is_dir())\n",
         )
         _result, check = self.failed_tests(
             "3 entries (6 paths) left in the suite's TMPDIR: "
@@ -359,7 +391,8 @@ class PythonTestsTests(FixtureCase):
             "    def test_tmpdir(self):\n"
             "        import os\n"
             "        import pathlib\n"
-            f"        pathlib.Path({str(marker)!r}).write_text(os.environ['TMPDIR'])\n",
+            f"        pathlib.Path({str(marker)!r}).write_text(os.environ['TMPDIR'])\n"
+            "        self.assertTrue(pathlib.Path(os.environ['TMPDIR']).is_dir())\n",
         )
         caller_env = self.default_tool_env()
         caller_env["TMPDIR"] = str(caller)
@@ -417,7 +450,20 @@ class PythonTestsTests(FixtureCase):
             tests_config(run='["{python}", "tests/long_summary.py"]')
         )
         result, document = self.run_tests()
-        assert_tests_pass(self, result, document, 3)
+        assert_tests_pass(self, result, document, 3, assertions_unmeasured=True)
+        self.assertIn("not measured (no per-test assertion evidence)", result.stderr)
+
+    def test_an_opaque_test_command_reports_assertions_not_measured(self) -> None:
+        self.add_file(
+            "tests/opaque_summary.py",
+            "print('Ran 2 tests in 0.1s')\n",
+        )
+        self.write_config(
+            tests_config(run='["{python}", "tests/opaque_summary.py"]')
+        )
+        result, document = self.run_tests()
+        assert_tests_pass(self, result, document, 2, assertions_unmeasured=True)
+        self.assertIn("not measured (no per-test assertion evidence)", result.stderr)
 
     def test_a_lost_summary_names_the_capture_limit(self) -> None:
         self.add_file(
@@ -735,8 +781,9 @@ class PackageOrigin(unittest.TestCase):
             "        prefix = sys.orig_argv[:runner + 8]\n"
             "        child = (pathlib.Path(__file__).resolve().parent\n"
             "                 / 'abrupt_child.py')\n"
-            "        subprocess.run([*prefix, str(child)], check=True,\n"
+            "        completed = subprocess.run([*prefix, str(child)], check=True,\n"
             "                       env=os.environ.copy())\n"
+            "        self.assertEqual(completed.returncode, 0)\n"
         )
         _result, check = self.unsupported_tests("abrupt_child.py", "is missing")
         self.assertIn("coverage combination failed", report_text(check, "reason"))
@@ -1580,6 +1627,27 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 self.assertIn(f"{path}: invalid pytest result report", error or "")
                 self.assertIn(defect, error or "")
 
+    def test_pytest_record_with_an_invalid_assertion_count_is_an_invalid_report(self) -> None:
+        row = {
+            "id": "tests/test_sample.py::test_good", "outcome": "passed", "condition": None,
+            "path": "tests/test_sample.py", "line": 1, "cpu_seconds": 0.1, "duration_seconds": 0.1,
+            "worker_pid": 1234, "xdist_worker": None, "started_at": 10.0, "ended_at": 10.5,
+        }
+        for label, count in (("negative", -1), ("text", "2"), ("fraction", 1.5), ("boolean", True)):
+            with self.subTest(case=label):
+                path = self.result_report_path()
+                path.write_text(json.dumps([{**row, "assertions": count}]), encoding="utf-8")
+                records, error = python_tests._pytest_result_report(path)
+                self.assertIsNone(records)
+                self.assertIn(f"{path}: invalid pytest result report", error or "")
+                self.assertIn(".assertions: expected a nonnegative integer", error or "")
+        path = self.result_report_path()
+        path.write_text(json.dumps([{**row, "assertions": 2}]), encoding="utf-8")
+        records, error = python_tests._pytest_result_report(path)
+        self.assertIsNone(error)
+        assert records is not None
+        self.assertEqual([record.assertions for record in records], [2])
+
     def test_pytest_selection_with_an_invalid_xdist_worker_is_refused(self) -> None:
         name = "tests/test_sample.py::test_good"
         path = self.result_report_path()
@@ -2028,7 +2096,19 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             result = self.counts("Ran 3 tests in 0.1s\nskipped=1")
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual((result.tests_ran, result.tests_skipped, result.measurement), (3, 1, {"tests": 2}))
+        self.assertEqual(
+            (result.tests_ran, result.tests_skipped, result.measurement),
+            (
+                3,
+                1,
+                {
+                    "tests": 2,
+                    "missing_readers": [
+                        {"language": "python", "driver": "test assertions", "paths": []}
+                    ],
+                },
+            ),
+        )
 
     def test_evidence_builds_the_pass_result(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -2040,7 +2120,15 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         with mock.patch.object(python_tests, "combine_coverage", return_value=None):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(result.measurement, {"tests": 2})
+        self.assertEqual(
+            result.measurement,
+            {
+                "tests": 2,
+                "missing_readers": [
+                    {"language": "python", "driver": "test assertions", "paths": []}
+                ],
+            },
+        )
         self.assertEqual(result.tests_ran, 3)
         self.assertEqual(result.tests_skipped, 1)
         self.assertEqual(

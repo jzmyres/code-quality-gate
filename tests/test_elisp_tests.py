@@ -183,7 +183,10 @@ class ElispTests(FixtureCase):
     def test_seven_tests_run_once_in_selector_order_across_three_children(self) -> None:
         self.use_workers(3)
         names = ["case-z", "case-a", "case-y", "case-b", "case-x", "case-c", "case-w"]
-        self.add_shard_suite(names, bodies={"case-x": '(ert-skip "fixture")', "case-z": "(sleep-for 0.35)"})
+        self.add_shard_suite(names, bodies={
+            "case-x": '(ert-skip "fixture")',
+            "case-z": "(progn (sleep-for 0.35) (should t))",
+        })
         with mock.patch.object(collector, "_merge_documents", wraps=collector._merge_documents) as merge:
             _result, check = self.assert_outcome("pass")
         document = merge.call_args.args[0][0]
@@ -343,6 +346,23 @@ class ElispTests(FixtureCase):
         self.assertNotIn("emacs_version", check)
         self.assertIn(f"Emacs {version}", result.stderr)
 
+    def test_an_assertion_free_passing_test_fails_but_a_helper_assertion_passes(self) -> None:
+        self.add_file("tests/suite.el", "(require 'ert)\n"
+                      "(defun assertion-helper () (should t))\n"
+                      "(ert-deftest assertion-free () t)\n"
+                      "(ert-deftest via-helper () (assertion-helper))\n"
+                      "(ert-run-tests-batch-and-exit t)\n")
+        _result, check = self.assert_outcome(
+            "fail", "test executed no assertion: assertion-free"
+        )
+        self.assertEqual(
+            [finding["subject"] for finding in report_rows(check, "findings")],
+            ["assertion-free"],
+        )
+        outcomes = {row["id"]: row["outcome"] for row in report_rows(check, "test_results")}
+        self.assertEqual(outcomes["via-helper"], "ert-test-passed")
+        self.assertEqual(outcomes["assertion-free"], "ert-test-passed")
+
     def test_evidence_document_reaches_a_dependent_check(self) -> None:
         self.write_config(config() + '''
 [checks.consumer]
@@ -382,7 +402,9 @@ requires = "legacy-tests"
     def test_a_temporary_file_removed_by_the_suite_passes(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest temporary ()\n"
-                      "  (delete-file (make-temp-file \"qg-left-\")))\n"
+                      "  (let ((path (make-temp-file \"qg-left-\")))\n"
+                      "    (delete-file path)\n"
+                      "    (should (not (file-exists-p path)))))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
         self.assertEqual(check["measurement"], {"tests": 1})
@@ -439,7 +461,8 @@ requires = "legacy-tests"
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest temporary ()\n"
                       f"  (with-temp-file {json.dumps(str(marker))} "
-                      "(insert (getenv \"TMPDIR\"))))\n"
+                      "(insert (getenv \"TMPDIR\")))\n"
+                      "  (should (file-directory-p (getenv \"TMPDIR\"))))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         caller_env = self.default_tool_env()
         caller_env["TMPDIR"] = str(caller)

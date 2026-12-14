@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
 from .coverage_tool import coverage_config_path
-from .test_shards import cpu_time
+from .test_shards import assertion_counter, cpu_time
 
 
 class _Item(Protocol):
@@ -89,6 +89,7 @@ class _Timing(TypedDict):
     started_at: float | None
     ended_at: float | None
     condition: str | None
+    assertions: NotRequired[int | None]
 
 
 class _WorkerOutput(TypedDict, total=False):
@@ -178,13 +179,18 @@ class _Recorder:
         started_at = time.time()
         start = time.monotonic()
         cpu = cpu_time()
-        yield
+        counter = assertion_counter()
+        counter.start()
+        try:
+            yield
+        finally:
+            assertions = counter.stop()
         self.timing.append({
             "id": item.nodeid, "outcome": self.outcome, "condition": self.condition,
             "path": path, "line": line,
             "cpu_seconds": cpu_time() - cpu, "duration_seconds": time.monotonic() - start,
             "worker_pid": os.getpid(), "xdist_worker": self.worker,
-            "started_at": started_at, "ended_at": time.time(),
+            "started_at": started_at, "ended_at": time.time(), "assertions": assertions,
         })
 
     def pytest_runtest_logreport(self, report: _Report) -> None:
@@ -253,6 +259,7 @@ def _not_run(name: str) -> _Timing:
     return {
         "id": name, "outcome": "not run", "cpu_seconds": None, "duration_seconds": None,
         "worker_pid": None, "xdist_worker": None, "started_at": None, "ended_at": None, "condition": None,
+        "assertions": None,
     }
 
 

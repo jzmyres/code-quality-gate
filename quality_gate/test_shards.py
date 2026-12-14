@@ -28,7 +28,7 @@ from operator import attrgetter
 from pathlib import Path
 from time import process_time
 from time import time as wall_time
-from types import ModuleType, TracebackType
+from types import CodeType, ModuleType, TracebackType
 from typing import (
     override,
     TYPE_CHECKING,
@@ -50,7 +50,7 @@ if not __package__:
 from .graph_evidence import SourceReadError
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind
-from .suite_probe import describe_failure, split_selection
+from .suite_probe import describe_failure, is_assertion, split_selection
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
@@ -99,14 +99,130 @@ def _decode_journal_frame(line: str) -> tuple[str, object]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _WallClock:
+class _StopMeasurements:
     duration: float | None = None
     started_wall: float | None = None
     stopped_wall: float | None = None
     cpu_seconds: float | None = None
+    assertions: int | None = None
 
 
-_DEFAULT_WALL_CLOCK = _WallClock()
+_DEFAULT_MEASUREMENTS = _StopMeasurements()
+
+_NO_ASSERTION_LINES: frozenset[int] = frozenset()
+
+
+def _assertion_lines(tree: ast.Module) -> frozenset[int]:
+    """Return the one-based lines holding assertions in one parsed Python source."""
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if is_assertion(node):
+            assert isinstance(node, (ast.Assert, ast.Call))
+            lines.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    return frozenset(lines)
+
+
+class _AssertionCounter:
+    """Count assertion lines executed between `start` and `stop`, helpers included."""
+
+    def __init__(self) -> None:
+        self._tool: int | None = None
+        self._marks: list[int] = []
+        self._count = 0
+        self._root = Path.cwd()
+        self._code_lines: dict[CodeType, frozenset[int]] = {}
+        self._file_lines: dict[tuple[str, str], frozenset[int]] = {}
+
+    def _ensure_tool(self) -> int | None:
+        if self._tool is not None:
+            return self._tool
+        try:
+            for tool_id in (3, 4):
+                if sys.monitoring.get_tool(tool_id) is None:
+                    sys.monitoring.use_tool_id(tool_id, "qg test assertions")
+                    sys.monitoring.register_callback(
+                        tool_id, sys.monitoring.events.PY_START, self._on_py_start,
+                    )
+                    sys.monitoring.register_callback(tool_id, sys.monitoring.events.LINE, self._on_line)
+                    self._tool = tool_id
+                    return tool_id
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return None
+
+    def start(self) -> None:
+        """Begin counting assertions, nesting counts when a test runs another runner.
+
+        Local LINE events stay enabled on code already seen: their PY_START
+        callback disabled that event for the code, so restarting events per
+        test would replay a callback for every distinct function in every
+        test. Only the count resets; events fired between tests are discarded
+        by the next reset. When no monitoring tool is free the count stays
+        unmeasured instead of breaking the measured test.
+        """
+        if not self._marks:
+            self._count = 0
+            self._root = Path.cwd().resolve()
+            tool = self._ensure_tool()
+            if tool is None:
+                return
+            sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
+        self._marks.append(self._count)
+
+    def stop(self) -> int | None:
+        """End one `start`; return the assertions counted since it, or None when unmeasured."""
+        if not self._marks:
+            return None
+        count = self._count - self._marks.pop()
+        if not self._marks:
+            assert self._tool is not None
+            sys.monitoring.set_events(self._tool, 0)
+        return count
+
+    def _on_py_start(self, code: CodeType, _offset: int) -> object:
+        if self._tool is not None and self._lines_for_code(code):
+            sys.monitoring.set_local_events(self._tool, code, sys.monitoring.events.LINE)
+        return sys.monitoring.DISABLE
+
+    def _on_line(self, code: CodeType, lineno: int) -> None:
+        if lineno in self._code_lines.get(code, _NO_ASSERTION_LINES):
+            self._count += 1
+
+    def _lines_for_code(self, code: CodeType) -> frozenset[int]:
+        if code not in self._code_lines:
+            own = {line for _, _, line in code.co_lines() if line is not None}
+            self._code_lines[code] = self._file_lines_for(code.co_filename) & own
+        return self._code_lines[code]
+
+    def _file_lines_for(self, filename: str) -> frozenset[int]:
+        path = Path(filename)
+        try:
+            resolved = path.resolve() if path.is_absolute() else (Path.cwd() / path).resolve()
+        except (OSError, RuntimeError):
+            return _NO_ASSERTION_LINES
+        key = (str(self._root), str(resolved))
+        if key not in self._file_lines:
+            self._file_lines[key] = self._read_assertion_lines(resolved)
+        return self._file_lines[key]
+
+    def _read_assertion_lines(self, path: Path) -> frozenset[int]:
+        if not path.is_relative_to(self._root):
+            return _NO_ASSERTION_LINES
+        try:
+            return _assertion_lines(read_python(str(path), path).tree)
+        except (OSError, SourceReadError):
+            return _NO_ASSERTION_LINES
+
+
+_ASSERTION_COUNTER: _AssertionCounter | None = None
+
+
+def assertion_counter() -> _AssertionCounter:
+    """Return the process-wide assertion counter shared by sequential runners."""
+    global _ASSERTION_COUNTER
+    if _ASSERTION_COUNTER is None:
+        _ASSERTION_COUNTER = _AssertionCounter()
+    return _ASSERTION_COUNTER
 
 
 def cpu_time() -> float:
@@ -155,6 +271,7 @@ class _ShardResult(_TextTestResult):
         self.offsets = dict.fromkeys((field for _, field in self.event_fields), 0)
         self.scheduled_test: unittest.TestCase | None = None
         self.active_test: unittest.TestCase | None = None
+        self.counter = assertion_counter()
 
     def startTest(self, test: unittest.TestCase) -> None:
         if self.discover_ids:
@@ -171,6 +288,7 @@ class _ShardResult(_TextTestResult):
         self.started.append(self.position)
         self.emit("started", self.position)
         super().startTest(test)
+        self.counter.start()
         self.started_at = time.monotonic()
         self.started_wall = wall_time()
         self.started_cpu = cpu_time()
@@ -217,6 +335,7 @@ class _ShardResult(_TextTestResult):
             self.emit("fixture", event)
 
     def stopTest(self, test: unittest.TestCase) -> None:
+        assertions = self.counter.stop()
         stopped_wall = wall_time()
         stopped_at = time.monotonic()
         if test is not self.active_test:
@@ -234,9 +353,9 @@ class _ShardResult(_TextTestResult):
                 outcome,
                 events,
                 None,
-                wall_clock=_WallClock(
+                measurements=_StopMeasurements(
                     duration=stopped_at - self.started_at, started_wall=self.started_wall,
-                    stopped_wall=stopped_wall, cpu_seconds=cpu_seconds,
+                    stopped_wall=stopped_wall, cpu_seconds=cpu_seconds, assertions=assertions,
                 ))
         super().stopTest(test)
 
@@ -247,12 +366,12 @@ class _ShardResult(_TextTestResult):
         events: list[CaseEvent],
         fixture: str | None,
         *,
-        wall_clock: _WallClock = _DEFAULT_WALL_CLOCK,
+        measurements: _StopMeasurements = _DEFAULT_MEASUREMENTS,
     ) -> None:
         record: list[object] = [
-            self.position, self.ids[self.position], outcome, events, wall_clock.duration, fixture,
-            self.worker_pid, wall_clock.started_wall, wall_clock.stopped_wall, wall_clock.cpu_seconds,
-            _case_source(test),
+            self.position, self.ids[self.position], outcome, events, measurements.duration, fixture,
+            self.worker_pid, measurements.started_wall, measurements.stopped_wall,
+            measurements.cpu_seconds, _case_source(test), measurements.assertions,
         ]
         self.records.append(record)
         self.emit("terminal", record)
@@ -700,6 +819,21 @@ def record_cpu(record: ReportRecord) -> float | None:
     raise ValueError(f"position {record_position(record) + 1}: invalid terminal CPU time")
 
 
+def valid_assertion_count(value: object) -> TypeGuard[int]:
+    """Recognize a nonnegative executed assertion count."""
+    return type(value) is int and value >= 0
+
+
+def record_assertions(record: ReportRecord) -> int | None:
+    """Return executed assertion count when supplied by the worker, or None for legacy records."""
+    if len(record) == 11:
+        return None
+    value = record[11]
+    if value is None or valid_assertion_count(value):
+        return value
+    raise ValueError(f"position {record_position(record) + 1}: invalid executed assertion count {value!r}")
+
+
 def record_source(record: ReportRecord) -> str | None:
     """Return the repository-relative file defining the record's test, or None when the worker found none."""
     source = record[10]
@@ -735,10 +869,11 @@ def _validate_record_shapes(ids: list[str], records: object) -> list[ReportRecor
         raise ValueError("expected a list of terminal records")
     for record in records:
         position = record_position(record)
-        if len(record) != 11:
+        if len(record) not in (11, 12):
             raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
         record_cpu(record)
         record_source(record)
+        record_assertions(record)
     return records
 
 

@@ -46,13 +46,19 @@ class _ProbeReport(TypedDict):
     input_missing: NotRequired[bool]
 
 
-def _is_assertion(node: ast.AST) -> bool:
+_PYTEST_ASSERTION_METHODS = {"raises", "warns"}
+
+
+def is_assertion(node: ast.AST) -> bool:
+    """Recognize an assert statement or an assertion method call."""
     match node:
         case ast.Assert():
             return True
-        case ast.Call(func=ast.Attribute(value=ast.Name(id="self"), attr=name)):
-            return name.startswith("assert")
-        case ast.Call(func=ast.Attribute(value=ast.Name(id="pytest"), attr="raises")):
+        case ast.Call(func=ast.Attribute(attr=name)) if name.startswith("assert"):
+            return True
+        case ast.Call(func=ast.Attribute(value=ast.Name(id="pytest"), attr=name)) if (
+            name in _PYTEST_ASSERTION_METHODS
+        ):
             return True
     return False
 
@@ -68,7 +74,7 @@ def assertion_digests(definitions: dict[str, str]) -> dict[str, str]:
 
 def _assertion_forms(tree: ast.AST) -> list[str]:
     assertions = [(node.lineno, node.col_offset, ast.dump(node)) for node in ast.walk(tree)
-                  if isinstance(node, (ast.Assert, ast.Call)) and _is_assertion(node)]
+                  if isinstance(node, (ast.Assert, ast.Call)) and is_assertion(node)]
     return [form for _, _, form in sorted(assertions)]
 
 

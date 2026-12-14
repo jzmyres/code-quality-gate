@@ -71,6 +71,56 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(result.reason, "ERT did not complete all selected tests")
         self.assertEqual(result.findings, [])
 
+    def test_passed_test_without_assertions_fails_with_a_finding(self) -> None:
+        record = TestRecord(
+            "free", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True, assertions=0,
+        )
+        again = TestRecord(
+            "free", Outcome.PASSED, 0.2, None, "native-pass", 1, expected=True, assertions=0,
+        )
+        result = self.judge([record, again])
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.reason, "test executed no assertion: free")
+        self.assertEqual(
+            [(item.subject, item.measurement) for item in result.findings
+             if isinstance(item, FindingResult)],
+            [("free", {"failure": "test executed no assertion", "outcome": "native-pass", "assertions": 0})],
+        )
+
+    def test_passed_test_with_assertions_passes_without_unmeasured_evidence(self) -> None:
+        record = TestRecord(
+            "checked", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True, assertions=2,
+        )
+        result = self.judge([record])
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(result.measurement, {"tests": 1})
+        self.assertEqual(result.findings, [])
+
+    def test_passed_test_without_assertion_evidence_is_reported_unmeasured(self) -> None:
+        record = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
+        result = self.judge([record])
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(result.measurement, {
+            "tests": 1,
+            "missing_readers": [{"language": "lisp", "driver": "test assertions", "paths": []}],
+        })
+
+    def test_assertion_free_passing_test_keeps_an_existing_failure_reason(self) -> None:
+        failing = TestRecord(
+            "failing", Outcome.FAILED, 0.1, "assertion failed: 1 != 2", "ert-test-failed", 0,
+            expected=False, assertions=1,
+        )
+        free = TestRecord(
+            "free", Outcome.PASSED, 0.1, None, "native-pass", 1, expected=True, assertions=0,
+        )
+        result = self.judge([failing, free])
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.reason, "unexpected test results: failing: assertion failed: 1 != 2")
+        self.assertEqual(
+            [item.subject for item in result.findings if isinstance(item, FindingResult)],
+            ["failing", "free"],
+        )
+
     def test_failed_test_finding_carries_its_failure_text(self) -> None:
         records = [
             TestRecord("failing", Outcome.FAILED, 0.1, "assertion failed: 1 != 2", "ert-test-failed", 0),

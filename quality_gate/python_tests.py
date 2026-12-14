@@ -310,6 +310,7 @@ class _TestOccurrence:
     worker_pid: int | None = None
     cpu_seconds: float | None = None
     source: str | None = None
+    assertions: int | None = None
 
 
 _DEFAULT_TEST_OCCURRENCE = _TestOccurrence()
@@ -353,6 +354,7 @@ def _unittest_record(
         worker_pid=boundary_details.worker_pid,
         cpu_seconds=boundary_details.cpu_seconds,
         source=None if boundary_details.source is None else (boundary_details.source, None),
+        assertions=boundary_details.assertions,
     )
 
 
@@ -391,6 +393,7 @@ def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.
                boundary_details=_TestOccurrence(
                    position=position, boundary=interval, cpu_seconds=test_shards.record_cpu(native),
                    source=test_shards.record_source(native),
+                   assertions=test_shards.record_assertions(native),
                ))
 
 
@@ -425,6 +428,14 @@ def _pytest_source(row: JsonObject, label: str, name: str) -> tuple[str, int]:
     return path, line
 
 
+def _pytest_assertions(row: JsonObject, label: str, name: str) -> int | None:
+    """Read the executed assertion count a pytest row carries, when it carries one."""
+    assertions = row.get("assertions")
+    if assertions is not None and not test_shards.valid_assertion_count(assertions):
+        raise ValueError(f"{label} ({name!r}).assertions: expected a nonnegative integer, got {assertions!r}")
+    return assertions if test_shards.valid_assertion_count(assertions) else None
+
+
 def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
@@ -440,7 +451,7 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     return test_results.TestRecord(
         name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu,
-        source=source,
+        source=source, assertions=_pytest_assertions(row, label, name),
     )
 
 

@@ -18,7 +18,7 @@ The check compares native IDs discovered by configured
 `python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
 `python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges new IDs and
 existing IDs whose assertions changed. Discovery compares Python `assert`,
-`self.assert*` and `pytest.raises`, and ERT `should`, `should-not` and
+`assert*` method calls and `pytest.raises`/`pytest.warns`, and ERT `should`, `should-not` and
 `should-error`, ignoring formatting whitespace. Doctest assertions also
 include the input and expected output or exception of examples with those
 expectations. A test whose definition changed but whose assertions stayed

@@ -94,10 +94,10 @@ ALPHA_TEST = (
     + "\nfrom pkg.alpha import alpha\n"
     "\nclass Sample(unittest.TestCase):\n"
     "    def test_ok(self):\n"
-    "        alpha(0)\n"
-    "        alpha(1)\n"
-    "        alpha(2)\n"
-    "        alpha(3)\n"
+    "        self.assertEqual(alpha(0), 0)\n"
+    "        self.assertEqual(alpha(1), 0)\n"
+    "        self.assertEqual(alpha(2), 0)\n"
+    "        self.assertEqual(alpha(3), 3)\n"
 )
 
 DEBT_TEST = (
@@ -106,13 +106,13 @@ DEBT_TEST = (
     "from pkg.beta import beta\n"
     "\nclass Sample(unittest.TestCase):\n"
     "    def test_ok(self):\n"
-    "        alpha(0)\n"
-    "        alpha(1)\n"
-    "        alpha(2)\n"
-    "        alpha(3)\n"
-    "        beta(0)\n"
-    "        beta(1)\n"
-    "        beta(2)\n"
+    "        self.assertEqual(alpha(0), 0)\n"
+    "        self.assertEqual(alpha(1), 0)\n"
+    "        self.assertEqual(alpha(2), 0)\n"
+    "        self.assertEqual(alpha(3), 3)\n"
+    "        self.assertEqual(beta(0), 0)\n"
+    "        self.assertEqual(beta(1), 0)\n"
+    "        self.assertEqual(beta(2), 2)\n"
 )
 
 SIMPLE_TEST = (
@@ -120,7 +120,7 @@ SIMPLE_TEST = (
     + "\nfrom pkg.alpha import simple\n"
     "\nclass Sample(unittest.TestCase):\n"
     "    def test_ok(self):\n"
-    "        simple()\n"
+    "        self.assertEqual(simple(), 0)\n"
 )
 
 SIMPLE_GHOST_TEST = (
@@ -129,10 +129,10 @@ SIMPLE_GHOST_TEST = (
     "from pkg.ghost import ghost\n"
     "\nclass Sample(unittest.TestCase):\n"
     "    def test_ok(self):\n"
-    "        simple()\n"
-    "        ghost(0)\n"
-    "        ghost(1)\n"
-    "        ghost(2)\n"
+    "        self.assertEqual(simple(), 0)\n"
+    "        self.assertEqual(ghost(0), 0)\n"
+    "        self.assertEqual(ghost(1), 0)\n"
+    "        self.assertEqual(ghost(2), 2)\n"
 )
 
 SCHEMA_TEST = (
@@ -141,14 +141,14 @@ SCHEMA_TEST = (
     "from pkg.ghost import ghost\n"
     "\nclass Sample(unittest.TestCase):\n"
     "    def test_ok(self):\n"
-    "        alpha(0)\n"
-    "        alpha(1)\n"
-    "        alpha(2)\n"
-    "        alpha(3)\n"
-    "        simple()\n"
-    "        ghost(0)\n"
-    "        ghost(1)\n"
-    "        ghost(2)\n"
+    "        self.assertEqual(alpha(0), 0)\n"
+    "        self.assertEqual(alpha(1), 0)\n"
+    "        self.assertEqual(alpha(2), 0)\n"
+    "        self.assertEqual(alpha(3), 3)\n"
+    "        self.assertEqual(simple(), 0)\n"
+    "        self.assertEqual(ghost(0), 0)\n"
+    "        self.assertEqual(ghost(1), 0)\n"
+    "        self.assertEqual(ghost(2), 2)\n"
 )
 
 ELISP_MODULE = """;;; core.el --- fixture -*- lexical-binding: t -*-
@@ -502,8 +502,10 @@ class WorklistOrderTests(FixtureCase):
                       + "\nfrom pkg.fractions import smaller, bigger\n"
                       + "\nclass Sample(unittest.TestCase):\n"
                       + "    def test_both(self):\n"
-                      + "        smaller(False)\n        smaller(True)\n"
-                      + "        bigger(False)\n        bigger(True)\n")
+                      + "        self.assertEqual(smaller(False), 45)\n"
+                      + "        self.assertEqual(smaller(True), 46)\n"
+                      + "        self.assertEqual(bigger(False), 45)\n"
+                      + "        self.assertEqual(bigger(True), 48)\n")
         self.add_file("quality-gate-crap.toml", python_baseline([
             {"subject": "pkg/fractions.py:smaller", "bound": 7, "reason": "smaller"},
             {"subject": "pkg/fractions.py:bigger", "bound": 7, "reason": "bigger"},
@@ -583,8 +585,8 @@ class WorklistNestedElispTests(FixtureCase):
             "tests/suite.el",
             "(require 'ert)\n"
             "(ert-deftest fixture ()\n"
-            "  (funcall (outer t))\n"
-            "  (funcall (outer nil)))\n"
+            "  (should (= (funcall (outer t)) 1))\n"
+            "  (should (= (funcall (outer nil)) 2)))\n"
             "(ert-run-tests-batch-and-exit t)\n",
         )
         self.add_file(
@@ -782,18 +784,18 @@ class WorklistChurnTests(FixtureCase):
                       "from pkg.a1 import beta\n"
                       "\nclass Sample(unittest.TestCase):\n"
                       "    def test_ok(self):\n"
-                      "        beta(0)\n"
-                      "        beta(1)\n"
-                      "        beta(2)\n"
+                      "        self.assertEqual(beta(0), 0)\n"
+                      "        self.assertEqual(beta(1), 0)\n"
+                      "        self.assertEqual(beta(2), 2)\n"
                       "        root = pathlib.Path(__file__).resolve().parent.parent\n"
                       "        spec = importlib.util.spec_from_file_location(\n"
                       "            'bracketed', root / 'pkg' / 'a[1].py')\n"
                       "        module = importlib.util.module_from_spec(spec)\n"
                       "        spec.loader.exec_module(module)\n"
-                      "        module.alpha(0)\n"
-                      "        module.alpha(1)\n"
-                      "        module.alpha(2)\n"
-                      "        module.alpha(3)\n")
+                      "        self.assertEqual(module.alpha(0), 0)\n"
+                      "        self.assertEqual(module.alpha(1), 0)\n"
+                      "        self.assertEqual(module.alpha(2), 0)\n"
+                      "        self.assertEqual(module.alpha(3), 3)\n")
         self.add_file("quality-gate-crap.toml", python_baseline([
             {"subject": "pkg/a[1].py:alpha", "bound": 25, "reason": "brackets"},
             {"subject": "pkg/a1.py:beta", "bound": 15, "reason": "plain"},
@@ -1084,13 +1086,13 @@ class WorklistInPlaceTests(FixtureCase):
                 "from pkg.beta import beta\n"
                 "\nclass Sample(unittest.TestCase):\n"
                 "    def test_run(self):\n" + body
-                + "        alpha(0)\n"
-                "        alpha(1)\n"
-                "        alpha(2)\n"
-                "        alpha(3)\n"
-                "        beta(0)\n"
-                "        beta(1)\n"
-                "        beta(2)\n")
+                + "        self.assertEqual(alpha(0), 0)\n"
+                "        self.assertEqual(alpha(1), 0)\n"
+                "        self.assertEqual(alpha(2), 0)\n"
+                "        self.assertEqual(alpha(3), 3)\n"
+                "        self.assertEqual(beta(0), 0)\n"
+                "        self.assertEqual(beta(1), 0)\n"
+                "        self.assertEqual(beta(2), 2)\n")
 
     def test_a_check_write_lands_in_the_repository_without_changing_the_report(self) -> None:
         writing = self.sample_test(

@@ -887,7 +887,7 @@ class PythonCrapTests(FixtureCase):
         self.add_tests(
             "    def test_outer(self):\n"
             "        from pkg.nested import outer\n"
-            "        outer()\n"
+            "        self.assertTrue(callable(outer()))\n"
         )
         self.add_file(
             "pkg/nested.py",
@@ -1005,11 +1005,12 @@ class PythonCrapTests(FixtureCase):
             "        prefix = sys.orig_argv[:runner + 8]\n"
             "        worker = pathlib.Path(__file__).resolve().parent.parent"
             " / 'pkg' / 'worker.py'\n"
-            "        subprocess.run(\n"
+            "        completed = subprocess.run(\n"
             "            [*prefix, str(worker)],\n"
             "            check=True,\n"
             "            env=os.environ.copy(),\n"
-            "        )\n",
+            "        )\n"
+            "        self.assertEqual(completed.returncode, 0)\n",
         )
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
