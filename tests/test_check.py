@@ -25,7 +25,6 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
-    baseline_text,
     fixture_check,
     fixture_config,
     output,
@@ -390,9 +389,6 @@ class CheckTests(FixtureCase):
 
     def test_check_runs_clones_when_configured(self) -> None:
         self.write_config(with_clones())
-        self.add_file(
-            "quality-gate-clones.toml", baseline_text([], check="clones")
-        )
         env = self.install_fake_jscpd(sarif_report([]))
         result = self.run_qg("check", env=env)
         text = output(result)
@@ -410,9 +406,6 @@ class CheckTests(FixtureCase):
 
     def test_check_reports_clone_failure(self) -> None:
         self.write_config(with_clones())
-        self.add_file(
-            "quality-gate-clones.toml", baseline_text([], check="clones")
-        )
         env = self.install_fake_jscpd(
             sarif_report([("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])])
         )
@@ -421,9 +414,6 @@ class CheckTests(FixtureCase):
 
     def test_check_reports_missing_tool(self) -> None:
         self.write_config(with_clones())
-        self.add_file(
-            "quality-gate-clones.toml", baseline_text([], check="clones")
-        )
         self.use_tool_cache(self.base / "empty-tools")
         self.check_failure("tools fetch", "check: failed (clones)")
 
@@ -464,9 +454,6 @@ class CheckTests(FixtureCase):
     def test_check_skips_clones_when_inventory_fails(self) -> None:
         self.add_file("mystery.txt", "x\n")
         self.write_config(with_clones())
-        self.add_file(
-            "quality-gate-clones.toml", baseline_text([], check="clones")
-        )
         self.check_failure(
             "check: clones: skipped because inventory failed",
             "check: failed (inventory, smoke, clones)",
@@ -602,9 +589,6 @@ class RunDirectoryTests(FixtureCase):
             "        from pkg.one import one\n"
             "        self.assertEqual(one(), 1)\n",
         )
-        self.add_file("quality-gate-crap.toml", baseline_text(
-            [], check="crap", metric_version="python-lines/1",
-        ))
         environment = self.default_tool_env()
         environment["TMPDIR"] = str(self.temporary_root)
         result = self.run_qg("check", "--json", env=environment)

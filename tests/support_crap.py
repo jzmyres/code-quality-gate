@@ -26,7 +26,7 @@ def crap_descriptor(language: str) -> AdapterDescriptor:
 
 def crap_config(
     *,
-    baseline: str = "quality-gate-crap.toml",
+    baseline: str | None = None,
     threshold: int | float | None = None,
     tests_pattern: str = r"^Ran (\d+) tests? in",
 ) -> str:
@@ -67,8 +67,9 @@ def crap_config(
         'adapter = "crap"',
         'enforcement = "enforced"',
         'requires = "tests"',
-        f'baseline = "{baseline}"',
     ]
+    if baseline is not None:
+        lines.append(f'baseline = "{baseline}"')
     if threshold is not None:
         lines.append(f"threshold = {threshold}")
         if threshold:

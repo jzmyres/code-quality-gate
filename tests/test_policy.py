@@ -564,8 +564,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'enforcement = "enforced"\nrequires = "missing"\n'
-            'baseline = "crap.toml"\n',
+            'enforcement = "enforced"\nrequires = "missing"\n',
             "checks.crap.requires",
             "unknown check 'missing'",
         )
@@ -574,8 +573,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'enforcement = "enforced"\nrequires = "smoke"\n'
-            'baseline = "crap.toml"\n',
+            'enforcement = "enforced"\nrequires = "smoke"\n',
             "checks.crap.requires",
             "is a command check",
         )
@@ -585,7 +583,6 @@ allowed_dependencies = []
             BASE_CONFIG
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
             'enforcement = "enforced"\nrequires = "tests"\n'
-            'baseline = "crap.toml"\n'
             '\n[checks.tests]\nadapter = "tests"\n'
             'enforcement = "enforced"\n'
             '[checks.tests.python]\n'
@@ -608,7 +605,7 @@ allowed_dependencies = []
                     'tests_pattern = "Ran (\\\\d+) tests"\n'
                     '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
                     'enforcement = "enforced"\n'
-                    'requires = "tests"\nbaseline = "crap.toml"\n'
+                    'requires = "tests"\n'
                     f"threshold = {value}\n",
                     "checks.crap.threshold",
                     "finite",
@@ -744,7 +741,7 @@ allowed_dependencies = []
         prefix = (BASE_CONFIG + '\n[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\n'
                   '[checks.legacy-tests.lisp]\nsuite = "tests/suite.el"\n'
                   '[checks.crap]\nadapter = "crap"\nenforcement = "enforced"\nrequires = "legacy-tests"\n'
-                  'baseline = "crap.toml"\n[checks.crap.lisp]\n')
+                  '[checks.crap.lisp]\n')
         self.add_file("tests/suite.el", "")
         self.config_error(prefix + 'decision_rules = { branch = ["if"] }\n',
                           "checks.crap.lisp.decision_rules: unknown key")
@@ -805,7 +802,7 @@ allowed_dependencies = []
         self,
     ) -> None:
         message = self.config_error(
-            with_clones(),
+            with_clones(baseline=True),
             "checks.clones.baseline",
             "quality-gate-clones.toml",
             "does not exist",
@@ -817,7 +814,7 @@ allowed_dependencies = []
     ) -> None:
         (self.repo / "quality-gate-clones.toml").mkdir()
         message = self.config_error(
-            with_clones(),
+            with_clones(baseline=True),
             "checks.clones.baseline",
             "quality-gate-clones.toml",
             "does not exist",
@@ -836,7 +833,7 @@ allowed_dependencies = []
             'check = "clones"\n'
             'metric_version = "jscpd-clone-occurrences/1"\n',
         )
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
 
@@ -945,15 +942,13 @@ allowed_dependencies = []
             (
                 BASE_CONFIG
                 + '\n[checks.verification]\nadapter = "verification"\n'
-                'enforcement = "enforced"\nrequires = "missing"\n'
-                'baseline = "verification.toml"\n',
+                'enforcement = "enforced"\nrequires = "missing"\n',
                 "unknown check 'missing'",
             ),
             (
                 BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
                 + '\n[checks.verification]\nadapter = "verification"\n'
-                'enforcement = "enforced"\nrequires = "smoke"\n'
-                'baseline = "verification.toml"\n',
+                'enforcement = "enforced"\nrequires = "smoke"\n',
                 "'smoke' is a command check that produces no tests "
                 "(no tests_pattern)",
             ),
@@ -974,8 +969,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
             + '\n[checks.verification]\nadapter = "verification"\n'
-            'enforcement = "enforced"\nrequires = "smoke"\n'
-            'baseline = "verification.toml"\n',
+            'enforcement = "enforced"\nrequires = "smoke"\n',
             "checks.verification.requires",
             "'smoke' is a command check",
             "produces no tests",
@@ -987,10 +981,9 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.duplicates]\nadapter = "clones"\n'
-            'enforcement = "enforced"\nbaseline = "clones.toml"\n'
+            'enforcement = "enforced"\n'
             '\n[checks.verification]\nadapter = "verification"\n'
-            'enforcement = "enforced"\nrequires = "duplicates"\n'
-            'baseline = "verification.toml"\n',
+            'enforcement = "enforced"\nrequires = "duplicates"\n',
             "checks.verification.requires",
             "'duplicates' is a clones check that produces no tests",
         )

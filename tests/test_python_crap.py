@@ -82,10 +82,6 @@ class PythonCrapTests(FixtureCase):
         super().setUp()
         (self.repo / "a.py").unlink()
         self.add_file("pkg/__init__.py", "")
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
-        )
         self.write_config(crap_config())
 
     def add_tests(self, body: str, name: str = "test_sample") -> None:
@@ -97,6 +93,33 @@ class PythonCrapTests(FixtureCase):
     def add_default_test(self) -> None:
         self.add_tests(
             "    def test_ok(self):\n        self.assertTrue(True)\n"
+        )
+
+    def declare_crap_baseline(self) -> None:
+        self.add_file(
+            "quality-gate-crap.toml",
+            baseline_text([], check="crap", metric_version="python-lines/1"),
+        )
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
+
+    def baseline_at_mark(self, bound: float) -> None:
+        self.add_default_test()
+        self.add_file(
+            "pkg/untested.py",
+            "def five(value):\n"
+            "    if value:\n        pass\n"
+            "    if value:\n        pass\n"
+            "    if value:\n        pass\n"
+            "    if value:\n        pass\n"
+            "    return value\n",
+        )
+        self.declare_crap_baseline()
+        self.add_file(
+            "quality-gate-crap.toml",
+            baseline_text(
+                [{"subject": "pkg/untested.py:five", "bound": bound, "reason": "worklist"}],
+                check="crap", metric_version="python-lines/1",
+            ),
         )
 
     def run_crap(
@@ -157,10 +180,6 @@ class PythonCrapTests(FixtureCase):
                 self.write_config(config.replace(
                     "[checks.tests.python]", f'[checks.tests.python]\ncoverage = "{mode}"',
                 ))
-                self.add_file(
-                    "quality-gate-crap.toml",
-                    baseline_text([], check="crap", metric_version=metric_version),
-                )
                 result, document, crap = self.run_crap()
                 tests = self.check_by_id(document, "tests")
                 self.assertEqual(tests["outcome"], "pass", output(result))
@@ -187,10 +206,6 @@ class PythonCrapTests(FixtureCase):
         self.write_config(config.replace(
             "[checks.tests.python]", '[checks.tests.python]\ncoverage = "branch"',
         ))
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines-branches/1"),
-        )
         result, _document, crap = self.run_crap()
         measurement = self.findings(crap)["pkg/choice.py:choose"].get("measurement", {})
         self.assertEqual(measurement.get("branches"), 2, output(result))
@@ -206,7 +221,7 @@ class PythonCrapTests(FixtureCase):
             with self.subTest(mode=mode):
                 baseline = baseline_text([], check="crap", metric_version=actual)
                 self.add_file("quality-gate-crap.toml", baseline)
-                config = crap_config().replace(
+                config = crap_config(baseline="quality-gate-crap.toml").replace(
                     "[checks.tests.python]", f'[checks.tests.python]\ncoverage = "{mode}"',
                 )
                 self.write_config(config)
@@ -281,9 +296,6 @@ class PythonCrapTests(FixtureCase):
         self.add_file("pkg/one.py", "def one():\n    return 1\n")
         self.add_tests("    def test_one(self):\n        from pkg.one import one\n"
                        "        self.assertEqual(one(), 1)\n")
-        self.add_file("quality-gate-crap.toml", baseline_text(
-            [], check="crap", metric_version="python-lines/1",
-        ))
         _result, document = self.run_evidence_check()
         self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
         crap = self.check_by_id(document, "crap")
@@ -421,30 +433,7 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(document["decision"], "accepted")
 
     def test_baseline_exactly_at_its_mark_passes(self) -> None:
-        self.add_default_test()
-        self.add_file(
-            "pkg/untested.py",
-            "def five(value):\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    return value\n",
-        )
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text(
-                [
-                    {
-                        "subject": "pkg/untested.py:five",
-                        "bound": 30,
-                        "reason": "worklist",
-                    }
-                ],
-                check="crap",
-                metric_version="python-lines/1",
-            ),
-        )
+        self.baseline_at_mark(30)
         result, document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "fail")
@@ -457,30 +446,7 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(document["decision"], "accepted_with_exceptions")
 
     def test_baseline_one_tenth_above_fails(self) -> None:
-        self.add_default_test()
-        self.add_file(
-            "pkg/untested.py",
-            "def five(value):\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    if value:\n        pass\n"
-            "    return value\n",
-        )
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text(
-                [
-                    {
-                        "subject": "pkg/untested.py:five",
-                        "bound": 29.9,
-                        "reason": "worklist",
-                    }
-                ],
-                check="crap",
-                metric_version="python-lines/1",
-            ),
-        )
+        self.baseline_at_mark(29.9)
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
@@ -579,6 +545,7 @@ class PythonCrapTests(FixtureCase):
         self,
     ) -> None:
         self.add_default_test()
+        self.declare_crap_baseline()
         subject = "tests/test_sample.py:removed"
         self.add_file(
             "quality-gate-crap.toml",
@@ -638,6 +605,7 @@ class PythonCrapTests(FixtureCase):
 
     def test_malformed_baseline_is_an_error(self) -> None:
         self.add_default_test()
+        self.declare_crap_baseline()
         self.add_file("quality-gate-crap.toml", "[entry\n")
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
@@ -1325,10 +1293,6 @@ class CoverageConfigurationAttackTests(FixtureCase):
         (self.repo / "a.py").unlink()
         self.add_file("pkg/__init__.py", "")
         self.add_file("pkg/risky.py", RISKY_SOURCE)
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
-        )
         self.write_config(crap_config(threshold=8))
         self.fixture_gate()
 

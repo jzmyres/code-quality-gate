@@ -235,6 +235,8 @@ def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
 def with_clones(
     classes: str = '["python"]',
     min_tokens: int = 50,
+    *,
+    baseline: bool = False,
 ) -> str:
     text = BASE_CONFIG
     for name in json.loads(classes):
@@ -245,7 +247,7 @@ def with_clones(
         'enforcement = "enforced"\n'
         f"min_tokens = {min_tokens}\n"
         'reasons.min_tokens = "exercise the configured minimum clone size"\n'
-        'baseline = "quality-gate-clones.toml"\n'
+        + ('baseline = "quality-gate-clones.toml"\n' if baseline else "")
     )
 
 

@@ -28,14 +28,14 @@ ALLOW = '["tab", "lf", "crlf", "form-feed-at-line-start"]'
 DENY = '["nul", "bare-cr", "esc", "del", "c1", "bidi"]'
 
 
-def source_chars_config(*, extra: str = "") -> str:
+def source_chars_config(*, extra: str = "", baseline: bool = False) -> str:
     text = _add_check_to_class(BASE_CONFIG, "python", "source-chars")
     return text + (
         "\n[checks.source-chars]\n"
         'adapter = "source_chars"\n'
         'enforcement = "enforced"\n'
-        f'baseline = "{BASELINE}"\n'
-        f"{extra}"
+        + (f'baseline = "{BASELINE}"\n' if baseline else "")
+        + f"{extra}"
     )
 
 
@@ -213,8 +213,11 @@ class MeasurementTests(FixtureCase):
 class SourceCharsCheckTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        self.add_file(BASELINE, source_chars_baseline([]))
         self.write_config(source_chars_config())
+
+    def declare_baseline(self) -> None:
+        self.add_file(BASELINE, source_chars_baseline([]))
+        self.write_config(source_chars_config(baseline=True))
 
     def run_source_check(
         self, *args: str
@@ -281,6 +284,7 @@ class SourceCharsCheckTests(FixtureCase):
         self.assertEqual(finding["location"], "pkg/mod.py:byte 10")
 
     def test_baseline_entry_accepts_exactly_its_subject(self) -> None:
+        self.declare_baseline()
         self.add_file("pkg/mod.py", b"VALUE = 1\x00\n")
         self.add_file(
             BASELINE,
@@ -301,6 +305,7 @@ class SourceCharsCheckTests(FixtureCase):
         self.assertFalse(self.finding(check, "pkg/mod.py:U+001B")["covered_by_baseline"])
 
     def test_baseline_entry_accepts_a_decode_subject(self) -> None:
+        self.declare_baseline()
         self.add_file("pkg/mod.py", b"VALUE = 1\n\xff\n")
         self.add_file(
             BASELINE,
@@ -326,6 +331,7 @@ class SourceCharsCheckTests(FixtureCase):
         self.assertEqual(document["decision"], "rejected")
 
     def test_a_not_scanned_file_keeps_its_character_baseline_unmeasured(self) -> None:
+        self.declare_baseline()
         outside = self.base / "outside.py"
         outside.write_bytes(b"MARKER = 1\x1b\n")
         (self.repo / "pkg").mkdir()
@@ -346,6 +352,7 @@ class SourceCharsCheckTests(FixtureCase):
         )
 
     def test_baseline_bound_rejects_an_increased_count(self) -> None:
+        self.declare_baseline()
         self.add_file("pkg/mod.py", b"\x00\x00\n")
         self.add_file(
             BASELINE,
@@ -419,6 +426,7 @@ class SourceCharsCheckTests(FixtureCase):
                 self.assertEqual(check["outcome"], "error")
 
     def test_malformed_baseline_is_an_error_not_a_pass(self) -> None:
+        self.declare_baseline()
         self.add_file(BASELINE, "not = a valid [ baseline\n")
         result, document, check = self.run_source_check()
         self.assertEqual(result.returncode, 1, output(result))

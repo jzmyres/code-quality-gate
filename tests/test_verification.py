@@ -73,20 +73,18 @@ def verification_with_crap_config() -> str:
         'adapter = "crap"\n'
         'enforcement = "enforced"\n'
         'requires = "tests"\n'
-        'baseline = "quality-gate-crap.toml"\n'
         "[checks.crap.python]\n"
         "\n"
     )
     return text.replace("[checks.verification]", block + "[checks.verification]", 1)
 
 
-def crap_check_block(identifier: str, baseline: str) -> str:
+def crap_check_block(identifier: str) -> str:
     return (
         f"[checks.{identifier}]\n"
         'adapter = "crap"\n'
         'enforcement = "enforced"\n'
         'requires = "tests"\n'
-        f'baseline = "{baseline}"\n'
         f"[checks.{identifier}.python]\n"
         "\n"
     )
@@ -98,13 +96,10 @@ def verification_with_crap_after_config() -> str:
         'checks = ["tests", "verification"]',
         'checks = ["tests", "risk", "audit"]',
     )
-    text = text.replace("[checks.verification]", "[checks.audit]").replace(
-        'baseline = "quality-gate-verification.toml"',
-        'baseline = "quality-gate-audit.toml"',
-    )
+    text = text.replace("[checks.verification]", "[checks.audit]")
     return text.replace(
         "[[rule]]",
-        crap_check_block("risk", "quality-gate-risk.toml") + "[[rule]]",
+        crap_check_block("risk") + "[[rule]]",
         1,
     )
 
@@ -115,10 +110,7 @@ def verification_with_later_tests_and_crap_config() -> str:
         'checks = ["tests", "verification"]',
         'checks = ["tests", "tests2", "risk", "audit"]',
     )
-    text = text.replace("[checks.verification]", "[checks.audit]").replace(
-        'baseline = "quality-gate-verification.toml"',
-        'baseline = "quality-gate-audit.toml"',
-    )
+    text = text.replace("[checks.verification]", "[checks.audit]")
     tests2 = (
         "[checks.tests2]\n"
         'adapter = "tests"\n'
@@ -128,7 +120,7 @@ def verification_with_later_tests_and_crap_config() -> str:
         f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}\n"
         f"skipped_pattern = {json.dumps(r'skipped=(\d+)')}\n\n"
     )
-    crap = crap_check_block("risk", "quality-gate-risk.toml").replace(
+    crap = crap_check_block("risk").replace(
         'requires = "tests"', 'requires = "tests2"'
     )
     return text.replace("[[rule]]", tests2 + crap + "[[rule]]", 1)
@@ -142,7 +134,7 @@ def verification_with_two_crap_config() -> str:
     )
     return text.replace(
         "[checks.verification]",
-        crap_check_block("crap2", "quality-gate-crap2.toml")
+        crap_check_block("crap2")
         + "[checks.verification]",
         1,
     )
@@ -205,7 +197,7 @@ def multi_verification_config() -> str:
         'enforcement = "enforced"\nrequires = "tests"\n'
         'baseline = "second.toml"\n\n'
     )
-    return verification_config().replace(
+    return verification_config(baseline=BASELINE).replace(
         'checks = ["tests", "verification"]',
         'checks = ["tests", "verification", "second"]',
     ).replace("[[rule]]", extra + "[[rule]]", 1)
@@ -256,21 +248,29 @@ class VerificationTests(FindingMixin, FixtureCase):
             "        self.assertTrue(True)\n\n",
         )
 
+    def declare_verification_baseline(self) -> None:
+        text = self.read_file("quality-gate.toml")
+        if f'baseline = "{BASELINE}"' not in text:
+            text = text.replace(
+                "[checks.verification]\n",
+                f'[checks.verification]\nbaseline = "{BASELINE}"\n',
+                1,
+            )
+        self.write_config(text)
+
     def write_verification_baseline(
         self, entries: list[dict[str, object]]
     ) -> None:
+        self.declare_verification_baseline()
         self.add_file(BASELINE, verification_baseline(entries))
 
     def enable_crap(self, config: str | None = None) -> None:
         self.write_config(
             verification_with_crap_config() if config is None else config
         )
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
-        )
 
     def empty_verification_baseline(self) -> None:
+        self.declare_verification_baseline()
         self.add_file(
             BASELINE,
             f'check = "verification"\nmetric_version = "{METRIC_VERSION}"\n',
@@ -328,7 +328,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_verification_requires_accepts_command_producer(self) -> None:
         self.command_producer("Ran 1 test in 0.1s", requires="tests")
-        self.write_verification_baseline([])
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.finding(check, "tests:tests:skipped")["value"], 0)
@@ -346,7 +345,6 @@ class VerificationTests(FindingMixin, FixtureCase):
             json.dumps([sys.executable, "-c", "print('Ran 3 tests in 0.1s')"]),
             json.dumps([sys.executable, "tests/long_summary.py"]),
         ))
-        self.write_verification_baseline([])
         result, document, _check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         producer = self.check_by_id(document, "tests")
@@ -354,7 +352,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_unmatched_command_summary_leaves_verification_unmeasured(self) -> None:
         self.command_producer("no test summary")
-        self.write_verification_baseline([])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
         producer = self.check_by_id(document, "tests")
@@ -368,7 +365,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("test counts unreliable: tests did not pass", _field(check["reason"], str))
 
     def test_a_defined_test_that_did_not_run_is_a_finding(self) -> None:
-        self.write_config(verification_config().replace(f'baseline = "{BASELINE}"\n', ""))
+        self.write_config(verification_config())
         self.add_file("tests/helper.py", "VALUE = True\n")
         self.add_file(
             "tests/test_sample.py",
@@ -391,7 +388,7 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_a_test_check_without_test_flagged_files_is_not_measured(self) -> None:
         self.write_config(verification_config().replace(
             "test = true\n", "",
-        ).replace(f'baseline = "{BASELINE}"\n', ""))
+        ))
         self.add_test()
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
@@ -413,7 +410,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(check["unmeasured_baseline_entries"], ["tests:tests:executed"])
 
     def test_python_suite_files_come_from_test_flagged_classes(self) -> None:
-        self.write_config(verification_config().replace(f'baseline = "{BASELINE}"\n', ""))
+        self.write_config(verification_config())
         self.add_test()
         self.add_file("tests/support_helper.py", "VALUE = 1\n")
         result, _document, check = self.run_verification()
@@ -497,7 +494,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_no_cover_counts_only_files_a_crap_check_measures(self) -> None:
         self.enable_crap()
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "VALUE = 1\n"
@@ -529,7 +525,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_a_production_string_with_the_pragma_is_counted(self) -> None:
         self.enable_crap()
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "VALUE = 1\n"
@@ -564,7 +559,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_multiline_string_does_not_cross_the_exclusion_pattern(self) -> None:
         self.enable_crap()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/blocks.py",
             "def with_block():\n"
@@ -619,7 +613,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_a_pyw_file_counts_its_no_cover_lines(self) -> None:
         self.enable_crap(with_pyw_pattern(verification_with_crap_config()))
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/windowed.pyw",
             "def windowed():\n"
@@ -639,14 +632,6 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
 
     def test_a_crap_check_declared_after_verification_is_refused(self) -> None:
-        self.add_file(
-            "quality-gate-risk.toml",
-            baseline_text([], check="risk", metric_version="python-lines/1"),
-        )
-        self.add_file(
-            "quality-gate-audit.toml",
-            baseline_text([], check="audit", metric_version=METRIC_VERSION),
-        )
         for config in (
             verification_with_crap_after_config(),
             verification_with_later_tests_and_crap_config(),
@@ -667,7 +652,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_crap_check_declared_before_verification_loads(self) -> None:
         self.enable_crap()
-        self.write_verification_baseline([])
         config = load_config(self.repo)
         self.assertEqual(
             list(config.checks), ["tests", "crap", "verification"]
@@ -678,7 +662,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     ) -> None:
         self.enable_crap()
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/broken.py",
             "def same():\n    return 1\n\n\ndef same():\n    return 2\n",
@@ -691,11 +674,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_two_crap_checks_count_an_excluded_line_once(self) -> None:
         self.enable_crap(verification_with_two_crap_config())
         self.add_file(
-            "quality-gate-crap2.toml",
-            baseline_text([], check="crap2", metric_version="python-lines/1"),
-        )
-        self.add_test()
-        self.add_file(
             "tests/test_sample.py",
             PYTHON_TEST_HEADER
             + "\nclass Sample(unittest.TestCase):\n"
@@ -703,7 +681,6 @@ class VerificationTests(FindingMixin, FixtureCase):
             "        from pkg.mod import covered\n"
             "        self.assertEqual(covered(), 1)\n\n",
         )
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "def covered():\n"
@@ -726,7 +703,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_only_verification_runs_the_crap_prerequisite(self) -> None:
         self.enable_crap()
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file("pkg/mod.py", "VALUE = 1\nMARKER = '# pragma: no cover'\n")
         result, document, check = self.run_verification(
             "--only", "verification"
@@ -748,7 +724,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_without_a_crap_check_nothing_is_coverage_measured(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file("pkg/mod.py", "VALUE = 1\nMARKER = '# pragma: no cover'\n")
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
@@ -778,7 +753,6 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.add_file("one.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("two.sh", "#!/bin/bash\nexit 0\n")
         self.add_test()
-        self.write_verification_baseline([])
 
         notice = "bash: not measured (no suppressions reader)"
         notice_line = f"check: verification: {notice}"
@@ -879,7 +853,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_selected_shell_script_is_not_scanned(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "harness.sh",
             "#!/bin/sh\n# noqa: E501\nVALUE=1\n",
@@ -898,7 +871,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_selected_shell_polyglot_with_a_python_suffix_is_not_scanned(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_rule(shebangs='["sh", "python*"]')
         self.add_file(
             "pkg/polyglot.py",
@@ -911,7 +883,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_config_interpreter_is_not_a_python_program(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "configure",
             "#!/usr/bin/env python3-config\nimport os  # noqa: F401\nVALUE = 1\n",
@@ -934,7 +905,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_an_unreadable_selected_program_is_an_error_naming_it(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         program = self.add_file(
             "pkg/unreadable.py",
             "#!/usr/bin/env python3.12\nVALUE = 1  # noqa: E501\n",
@@ -956,7 +926,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_an_unreadable_selected_symlink_target_is_a_shebang_error(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         target = self.base / "target"
         target.write_text("#!/usr/bin/env python3\nVALUE = 1\n", encoding="utf-8")
         program = self.repo / "program"
@@ -1026,7 +995,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_file_suppression_syntax_and_multiple_directives(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "# note # ruff: NoQa: E501 # ruff: noqa: F401\n"
@@ -1053,7 +1021,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_file_directive_in_string_is_not_a_suppression(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             'A = "# ruff: noqa"\n'
@@ -1068,7 +1035,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_isort_file_skips_count_on_comment_tokens(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "# isort: skip_file\n"
@@ -1102,6 +1068,16 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIn("exclusions:pkg/mod.py:file-suppression", resolved)
         self.assertTrue(_field(document["prune"], dict)["performed"])
         self.assertNotIn('subject = "exclusions:pkg/mod.py:file-suppression"', self.read_file(BASELINE))
+
+    def test_flake8_file_noqa_is_counted_once_at_line_one(self) -> None:
+        self.add_test()
+        self.add_file("pkg/mod.py", "# flake8: noqa\nVALUE = 1\n")
+        _result, _document, check = self.failed_verification()
+        finding = self.finding(check, "exclusions:pkg/mod.py:file-suppression")
+        self.assertEqual(finding["value"], 1)
+        self.assertEqual(finding["locations"], [
+            {"path": "pkg/mod.py", "start_line": 1, "end_line": 1},
+        ])
 
     def test_file_suppression_can_use_a_reasonless_debt_entry(self) -> None:
         self.add_test()
@@ -1165,7 +1141,6 @@ description = "Documentation"
 [checks.verification]
 adapter = "verification"
 enforcement = "enforced"
-baseline = "quality-gate-verification.toml"
 
 [[rule]]
 pattern = "pkg/*.py"
@@ -1173,7 +1148,6 @@ class = "python"
 reason = "source"
 """
         self.write_config(text + "\n".join(PYTHON_COMMON_RULE_LINES))
-        self.empty_verification_baseline()
         result, _document, check = self.run_verification()
         self.assertEqual(check["outcome"], "unsupported")
         self.assertIn("no test adapter check to measure", _field(check["reason"], str))
@@ -1411,9 +1385,14 @@ class VerificationTrustTests(FindingMixin, TrustCase):
                 for index in range(tests)
             ),
         )
-        self.write_config(
-            verification_config() if config is None else config
-        )
+        text = verification_config(baseline=BASELINE) if config is None else config
+        if f'baseline = "{BASELINE}"' not in text:
+            text = text.replace(
+                "[checks.verification]\n",
+                f'[checks.verification]\nbaseline = "{BASELINE}"\n',
+                1,
+            )
+        self.write_config(text)
         self.add_file(
             BASELINE,
             verification_baseline(

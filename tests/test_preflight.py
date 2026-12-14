@@ -121,8 +121,6 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
             ("--base", ("--base", self.delta.revision)),
             ("--full", ("--full",)),
             ("--only", ("--only", "chars")),
-            ("--prune", ("--prune", "chars")),
-            ("--record", ("--record", "detail", "--reason", "fixture")),
         )
         for flag, extra in cases:
             with self.subTest(flag=flag):

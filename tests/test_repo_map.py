@@ -74,7 +74,6 @@ enforcement = "enforced"
 requires = "tests"
 threshold = 2
 reasons.threshold = "make the small coverage fixture produce a finding"
-baseline = "quality-gate-crap.toml"
 
 [checks.tree]
 adapter = "module_graph"
@@ -357,13 +356,22 @@ class RepoMapTests(FixtureCase):
         super().setUp()
         (self.repo / "a.py").unlink()
         self.write_config(MAP_CONFIG)
-        self.add_file("quality-gate-crap.toml", baseline_text([
-            {"subject": "pkg/a:literal.py:choose", "bound": 2, "reason": r"<baseline>&\nreason"},
-        ], check="crap", metric_version="python-lines/1"))
+        self.add_file("quality-gate-crap.toml", '[settings]\nname = "fixture"\n')
         self.add_file("pkg/a:literal.py", "def choose():\n    return 1\n")
         self.add_file("pkg/loader.py", "importlib.util.spec_from_file_location('fixture', 'absent.py')\n")
         self.add_file("tests/test_sample.py", PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
                       "    def test_ok(self):\n        self.assertTrue(True)\n")
+        self.commit_all()
+
+    def store_crap_baseline(self) -> None:
+        self.write_config(MAP_CONFIG.replace(
+            'reasons.threshold = "make the small coverage fixture produce a finding"\n',
+            'reasons.threshold = "make the small coverage fixture produce a finding"\n'
+            'baseline = "quality-gate-crap.toml"\n',
+        ))
+        self.add_file("quality-gate-crap.toml", baseline_text([
+            {"subject": "pkg/a:literal.py:choose", "bound": 2, "reason": r"<baseline>&\nreason"},
+        ], check="crap", metric_version="python-lines/1"))
         self.commit_all()
 
     def snapshot(self, *options: str) -> tuple[dict[str, object], dict[str, object]]:
@@ -629,6 +637,7 @@ class RepoMapTests(FixtureCase):
             self.assertIn("(1 file)", row)
 
     def test_outline_prints_the_open_map_and_opens_nodes_to_a_depth(self) -> None:
+        self.store_crap_baseline()
         path = self.base / "outline.json"
         result = self.run_qg(
             "check", "--full", "--map", str(path), env=self.default_tool_env(),
@@ -1404,6 +1413,7 @@ run = ["true"]
         self.assertEqual(unmatched["findings"], [])
 
     def test_plan_keeps_layer_order_failures_and_ranked_debt(self) -> None:
+        self.store_crap_baseline()
         source = "def choose(flag):\n    if flag:\n        return 1\n    return 0\n"
         self.add_file("pkg/a:literal.py", source)
         self.add_file("pkg/loader.py", source.replace("choose", "load"))
@@ -1502,6 +1512,7 @@ run = ["true"]
         })
 
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
+        self.store_crap_baseline()
         document, snapshot = self.snapshot("--full")
         self.assertEqual(snapshot["schema"], "repo-map/3")
         self.assertEqual(snapshot["scope"], "full")
@@ -2033,6 +2044,14 @@ reason = "Test data"
         self.assertIn(f"map: cannot write {self.base}", unwritable.stderr)
 
     def test_check_map_derives_modules_without_policy_modules(self) -> None:
+        self.add_file(
+            "tests/test_sample.py",
+            PYTHON_TEST_HEADER
+            + "import runpy\n\nclass Sample(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        choose = runpy.run_path('pkg/a:literal.py')['choose']\n"
+            "        self.assertEqual(choose(), 1)\n",
+        )
         destination = self.base / "live-map.json"
         result = self.run_qg("check", "--full", "--map", str(destination), env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))

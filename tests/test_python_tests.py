@@ -31,7 +31,6 @@ from support import (
     assert_temporary_failure,
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
-    baseline_text,
     copy_tree_writable,
     long_temporary_directory,
     output,
@@ -847,11 +846,6 @@ class PackageOrigin(unittest.TestCase):
             'requires = "tests"\n'
             "threshold = 6\n"
             'reasons.threshold = "exercise CRAP at the standard threshold"\n'
-            'baseline = "quality-gate-crap.toml"\n'
-        )
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
         )
         self.write_config(config)
         before = self.payload_digest(destination)

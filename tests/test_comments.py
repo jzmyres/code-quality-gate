@@ -15,7 +15,6 @@ from support import (
 
 from quality_gate import adapters, comments, languages, runner, shell_lang
 from quality_gate import files as inventory
-from quality_gate import ratchet
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import JsonObject
@@ -523,10 +522,7 @@ reason = "Reference outside the repository"
         self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
     def test_a_written_baseline_passes_the_comments_check(self) -> None:
-        raw = ratchet.baseline_bytes(
-            [ratchet.BaselineEntry("subject", 2, "reason")], check_id="metric", metric_version="metric/1",
-        )
-        self.add_file("sample.toml", raw.decode("utf-8"))
+        self.add_file("sample.toml", '[settings]\nname = "reviewed"\n')
         self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
     def test_comments_yaml_reports_comment_locations(self) -> None:

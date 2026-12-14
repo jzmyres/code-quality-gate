@@ -140,7 +140,6 @@ enforcement = "enforced"
 [checks.verification]
 adapter = "verification"
 enforcement = "enforced"
-baseline = "verification.toml"
 """
 
 COVERAGE_CONFIG = STUB_CONFIG.replace(
@@ -742,11 +741,13 @@ requires = "python-suite"
                                         revision_names, [])
 
     def test_effective_policy_keeps_the_digest_of_the_bytes_decoded(self) -> None:
-        trusted_raw = self.write_debt_policy("trusted source", {"floor": "./trusted//z.toml"})
+        trusted_raw = (BASE_CONFIG + "\n# trusted source\n").encode("utf-8")
+        self.config_path.write_bytes(trusted_raw)
         self.add_file("tools.lock.toml", "")
         self.commit_all()
         source = self.trusted_directory("HEAD")
-        working_raw = self.write_debt_policy("working tree", {"floor": "./current//z.toml"})
+        working_raw = (BASE_CONFIG + "\n# working tree\n").encode("utf-8")
+        self.config_path.write_bytes(working_raw)
         decode = policy.decode_policy
 
         def replace_after_decode(raw: bytes, label: str) -> policy.DecodedPolicy:
@@ -754,17 +755,16 @@ requires = "python-suite"
             self.config_path.write_bytes(working_raw + b"\n# changed after decoding\n")
             return decoded
 
-        with mock.patch.dict(adapters.ADAPTERS, {FLOOR_STUB.name: FLOOR_STUB}):
-            with mock.patch.object(policy, "decode_policy", side_effect=replace_after_decode) as decoder:
-                config = load_config(self.repo)
-            decoder.assert_called_once_with(working_raw, str(self.config_path))
-            self.assertEqual(config.policy_sha256, hashlib.sha256(working_raw).hexdigest())
-            self.config_path.write_bytes(working_raw)
-            for allowed, effective in (([], trusted_raw), (["quality-gate.toml"], working_raw)):
-                with self.subTest(allowed=allowed):
-                    prepared = trust.prepare_trust(self.repo, str(source), allowed)
-                    self.addCleanup(prepared.close)
-                    self.assertEqual(prepared.config.policy_sha256, hashlib.sha256(effective).hexdigest())
+        with mock.patch.object(policy, "decode_policy", side_effect=replace_after_decode) as decoder:
+            config = load_config(self.repo)
+        decoder.assert_called_once_with(working_raw, str(self.config_path))
+        self.assertEqual(config.policy_sha256, hashlib.sha256(working_raw).hexdigest())
+        self.config_path.write_bytes(working_raw)
+        for allowed, effective in (([], trusted_raw), (["quality-gate.toml"], working_raw)):
+            with self.subTest(allowed=allowed):
+                prepared = trust.prepare_trust(self.repo, str(source), allowed)
+                self.addCleanup(prepared.close)
+                self.assertEqual(prepared.config.policy_sha256, hashlib.sha256(effective).hexdigest())
 
     def test_raw_baselines_leave_malformed_declarations_to_validation(self) -> None:
         names = {"floor": "./baselines//floor.toml"}
@@ -1263,7 +1263,7 @@ class StubAdapterTests(unittest.TestCase):
             }]),
             encoding="utf-8",
         )
-        config = self.config(with_clones())
+        config = self.config(with_clones(baseline=True))
         check = config.checks["clones"]
         classes = {"a.py": "python", "README.md": "doc"}
         measurement = clones._CloneMeasurement([], Diagnostics(), "completed")
@@ -1371,18 +1371,6 @@ class StubAdapterTests(unittest.TestCase):
         self.assertEqual(ratchet._display_number(2.5, check.descriptor), "2.50")
 
     def test_verification_uses_every_adapter_that_produces_tests(self) -> None:
-        (self.root / "verification.toml").write_text(
-            baseline_text(
-                [{
-                    "subject": "tests:stub:skipped",
-                    "bound": 4,
-                    "reason": "stub ceiling",
-                }],
-                check="verification",
-                metric_version="verification/1",
-            ),
-            encoding="utf-8",
-        )
         config = self.config(VERIFICATION_CONFIG)
         files = ["a.py"]
         classes = {"a.py": "python"}
@@ -1420,7 +1408,7 @@ class StubAdapterTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        config = self.config(with_clones())
+        config = self.config(with_clones(baseline=True))
         entries = gate_result.load_check_baseline(config.checks["clones"])
         self.assertEqual(
             [(entry.subject, entry.bound, entry.reason) for entry in entries],

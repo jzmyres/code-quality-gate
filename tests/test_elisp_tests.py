@@ -23,7 +23,6 @@ from support import (
     assert_temporary_failure,
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
-    baseline_text,
     long_temporary_directory,
     output,
     report_field,
@@ -608,7 +607,6 @@ adapter = "crap"
 lisp = {}
 enforcement = "enforced"
 requires = "legacy-tests"
-baseline = "crap.toml"
 '''
         text += """
 [checks.lint]
@@ -616,7 +614,6 @@ adapter = "lint"
 enforcement = "enforced"
 """
         self.write_config(text)
-        self.add_file("crap.toml", baseline_text([], check="crap", metric_version="elisp-edebug/1"))
         return wrapper, log
 
     def test_old_emacs_is_refused_by_every_elisp_check_before_any_suite(self) -> None:
@@ -956,11 +953,8 @@ enforcement = "enforced"
             'checks = ["legacy-tests"]',
             'checks = ["legacy-tests", "verification"]',
         ) + ('\n[checks.verification]\nadapter = "verification"\n'
-             'enforcement = "enforced"\nrequires = "legacy-tests"\nbaseline = "verification.toml"\n')
+             'enforcement = "enforced"\nrequires = "legacy-tests"\n')
         self.write_config(text)
-        self.add_file("verification.toml", baseline_text(
-            [], check="verification", metric_version="verification/1",
-        ))
         result, document = self.run_json()
         return result, self.check_by_id(document, "verification")
 

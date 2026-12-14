@@ -19,7 +19,6 @@ from support import (
     GATE,
     FixtureCase,
     SharedRepoCase,
-    baseline_text,
     output,
     report_array,
     report_object,
@@ -1173,8 +1172,11 @@ reason = "Python source"
         self.assertIn("missing app/main.py", report_text(document, "error"))
 
     def test_worklist_runs_its_configured_check_without_contracts(self) -> None:
-        self.write_config(with_clones() + MODULE_GRAPH_CHECK + CONTRACT_MAP)
-        self.add_file("quality-gate-clones.toml", baseline_text([]))
+        config = with_clones().replace(
+            '[checks.clones]\nadapter = "clones"\nenforcement = "enforced"',
+            '[checks.clones]\nadapter = "clones"\nenforcement = "advisory"',
+        )
+        self.write_config(config + MODULE_GRAPH_CHECK + CONTRACT_MAP)
         self.add_file("orphan.py", "value = 0\n")
         self.git("add", "-A")
         with mock.patch.object(module_graph, "_run_module_graph") as contracts:

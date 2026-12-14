@@ -208,7 +208,7 @@ enforcement = "enforced"
 class BaselineTrustTests(TrustCase):
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.add_file("b.py", "print('b')\n")
 
     def test_added_baseline_entry_is_blocked(self) -> None:
@@ -416,7 +416,7 @@ class MissingBaselineTrustTests(TrustCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.add_file("b.py", "print('b')\n")
         self.write_clones_baseline()
         self.directory = self.directory_revision()
@@ -550,7 +550,7 @@ class MissingCrapBaselineTrustTests(TrustCase):
             "quality-gate-crap.toml",
             baseline_text([], check="crap", metric_version="python-lines/1"),
         )
-        self.write_config(crap_config())
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
         directory = self.directory_revision()
         (self.repo / "quality-gate-crap.toml").unlink()
         result = self.run_qg(
@@ -578,7 +578,7 @@ class TrustedPruneTests(TrustCase):
 
     def test_trusted_prune_tightens_only_the_candidate_then_leaves_a_noop(self) -> None:
         name = "quality-gate-clones.toml"
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.write_clones_baseline(bound=5)
         revision = self.directory_revision()
         before = self.candidate_files()
@@ -605,7 +605,7 @@ class TrustedPruneTests(TrustCase):
         self.assertEqual(after, before)
 
     def test_trusted_prune_refuses_an_unauthorized_protected_change(self) -> None:
-        self.write_config(with_protect(with_clones(), "ruff.toml"))
+        self.write_config(with_protect(with_clones(baseline=True), "ruff.toml"))
         self.write_clones_baseline(bound=5)
         self.add_file("ruff.toml", "line-length = 90\n")
         revision = self.directory_revision()
@@ -620,7 +620,7 @@ class TrustedPruneTests(TrustCase):
         self.assertEqual(self.candidate_files(), before)
 
     def test_trusted_prune_refuses_drift_during_measurement(self) -> None:
-        config = with_protect(with_clones(), "settings.toml")
+        config = with_protect(with_clones(baseline=True), "settings.toml")
         command = "from pathlib import Path; Path('settings.toml').write_text('value = 2'); print(1)"
         self.write_config(config.replace('"print(1)"', json.dumps(command), 1))
         self.add_file("settings.toml", "value = 1")
@@ -659,7 +659,7 @@ class TrustedPruneTests(TrustCase):
         self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_prune_publication_requires_a_finished_trust_measurement(self) -> None:
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         before = self.write_clones_baseline()
         trusted = prepare_trust(self.repo, self.directory_revision(), [])
         self.addCleanup(trusted.close)
@@ -794,19 +794,21 @@ class EffectiveScopeTrustTests(TrustCase):
     protected_setting = "runtime/settings.toml"
     policy_grant = ("--allow-protected", "quality-gate.toml")
 
-    def declare_effective_scope(self) -> None:
+    def declare_effective_scope(self, *, baseline: bool = False) -> None:
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "comments"]')
         checks = (
             '\n[checks.comments]\nadapter = "comments"\nenforcement = "enforced"\n'
-            f'baseline = "{self.baseline}"\n'
         )
+        if baseline:
+            checks += f'baseline = "{self.baseline}"\n'
         self.write_config(with_protect(config + checks, "runtime/*.toml"))
 
-    def write_scope_files(self) -> None:
-        self.add_file(self.baseline, baseline_text(
-            [{"subject": "old comment", "bound": 1, "reason": "Reviewed example"}],
-            check="comments", metric_version="comments/1",
-        ))
+    def write_scope_files(self, *, baseline: bool = False) -> None:
+        if baseline:
+            self.add_file(self.baseline, baseline_text(
+                [{"subject": "old comment", "bound": 1, "reason": "Reviewed example"}],
+                check="comments", metric_version="comments/1",
+            ))
         self.add_file(self.protected_setting, 'mode = "review"\n')
 
     def test_only_authorized_policy_contributes_effective_protected_scope(self) -> None:
@@ -824,8 +826,8 @@ class EffectiveScopeTrustTests(TrustCase):
 
     def test_policy_grant_does_not_grant_new_baseline_or_protected_setting(self) -> None:
         revision = self.directory_revision()
-        self.declare_effective_scope()
-        self.write_scope_files()
+        self.declare_effective_scope(baseline=True)
+        self.write_scope_files(baseline=True)
 
         result, document = self.trust_json(revision, *self.policy_grant)
         self.assertEqual(result.returncode, 1, output(result))
@@ -838,8 +840,8 @@ class EffectiveScopeTrustTests(TrustCase):
 
     def test_exact_path_grants_record_the_same_scope_and_hashes(self) -> None:
         revision = self.directory_revision()
-        self.declare_effective_scope()
-        self.write_scope_files()
+        self.declare_effective_scope(baseline=True)
+        self.write_scope_files(baseline=True)
 
         result, document = self.trust_json(
             revision, *self.policy_grant, "--allow-protected", self.baseline,
@@ -860,9 +862,9 @@ class EffectiveScopeTrustTests(TrustCase):
             self.assertEqual(entry["candidate_sha256"], report_value(before, path, "candidate_sha256"))
 
     def test_previously_tracked_identical_bytes_need_only_policy_grant(self) -> None:
-        self.write_scope_files()
+        self.write_scope_files(baseline=True)
         revision = self.directory_revision()
-        self.declare_effective_scope()
+        self.declare_effective_scope(baseline=True)
 
         result, document = self.trust_json(revision, *self.policy_grant)
         self.assertEqual(result.returncode, 0, output(result))
@@ -960,10 +962,6 @@ class PolicyTrustTests(TrustCase):
             "        self.assertEqual(three(0), 0)\n"
             "        self.assertEqual(three(1), 7)\n",
         )
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
-        )
         self.write_config(crap_config())
         revision = self.directory_revision()
         self.write_config(crap_config(threshold=100))
@@ -1006,7 +1004,7 @@ class PolicyTrustTests(TrustCase):
         forged = baseline_text(
             [{**entry, "bound": 100}], check="crap", metric_version="python-lines/1"
         )
-        self.write_config(crap_config())
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
         self.add_file("quality-gate-crap.toml", trusted)
         self.add_file(
             "tests/test_sample.py",
@@ -1533,9 +1531,7 @@ class DirectoryTrustTests(TrustCase):
     def test_loosened_baseline_is_rejected(self) -> None:
         self.write_config(with_clones())
         self.add_file("b.py", "print('b')\n")
-        self.write_clones_baseline(bound=5)
         directory = self.directory_revision()
-        self.write_clones_baseline(bound=1)
         env = self.clone_env(count=2)
         result, document = self.trust_json(directory, env=env)
         self.assertEqual(result.returncode, 1, output(result))
@@ -1723,7 +1719,7 @@ class PreparationRaceTests(TrustCase):
         self.assert_preparation_refuses_changed_bytes(directory, "quality-gate.toml", ["quality-gate.toml"])
 
     def test_baseline_changed_during_preparation_is_refused(self) -> None:
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.write_clones_baseline()
         directory = self.directory_revision()
         self.assert_preparation_refuses_changed_bytes(directory, "quality-gate-clones.toml", [])
@@ -1745,7 +1741,6 @@ class IdentityTrustTests(TrustCase):
 
     def test_trusted_identity_lists_exactly_the_resolved_tools(self) -> None:
         self.write_config(with_clones())
-        self.empty_clones_baseline()
         env = self.install_fake_jscpd()
         tool = tools.load_tools(self.gate / "tools.lock.toml")["jscpd"]
         result, document = self.trust_json(self.directory_revision(), "--full", env=env)
@@ -1759,7 +1754,7 @@ class IdentityTrustTests(TrustCase):
             "ExtendedEntry", [("note", str, "")], bases=(ratchet.BaselineEntry,), frozen=True,
         )
 
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.write_clones_baseline()
         prepared = prepare_trust(self.repo, self.directory_revision(), [])
         self.addCleanup(prepared.close)
@@ -2244,13 +2239,8 @@ class ChangedSourceCharsTrustTests(TrustCase):
             'enforcement = "enforced"\n'
             'scope = "changed"\n'
             'base = "HEAD"\n'
-            'baseline = "quality-gate-chars.toml"\n'
         )
         self.write_config(config)
-        self.add_file(
-            "quality-gate-chars.toml",
-            baseline_text([], check="chars", metric_version="source-chars/1"),
-        )
         self.add_file("escaped.py", b"value = 1\x1b\n")
         self.add_file("plain.py", "value = 2\n")
         self.directory = self.directory_revision()
@@ -2307,7 +2297,7 @@ class CandidateHeaderTrustTests(TrustCase):
 class CandidatePruneMessageTrustTests(TrustCase):
     def test_prune_messages_name_the_candidate_baseline(self) -> None:
         self.add_file("b.py", "print('b')\n")
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.write_clones_baseline(bound=5)
         revision = self.directory_revision()
         environment = self.clone_env()

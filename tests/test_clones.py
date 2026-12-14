@@ -121,8 +121,9 @@ class CloneGateTests(FixtureCase):
         fake: _FakeJscpd | None = None,
     ) -> dict[str, str]:
         self.add_file("b.py", "print('b')\n")
-        self.write_config(with_clones())
-        self.add_file("quality-gate-clones.toml", baseline_text(entries or []))
+        self.write_config(with_clones(baseline=entries is not None))
+        if entries is not None:
+            self.add_file("quality-gate-clones.toml", baseline_text(entries))
         fake = fake or {}
         return self.install_fake_jscpd(
             sarif_report(clones), args_file=fake.get("args_file"), json_report=fake.get("json_report"),
@@ -209,7 +210,7 @@ class CloneGateTests(FixtureCase):
 
     def repeated_clone_env(
         self,
-        entries: list[dict[str, object]],
+        entries: list[dict[str, object]] | None = None,
         extra: tuple[str, list[tuple[str, int, int]]] | None = None,
     ) -> dict[str, str]:
         clones = [
@@ -223,9 +224,7 @@ class CloneGateTests(FixtureCase):
         return env
 
     def test_count_exceeded_fails(self) -> None:
-        env = self.repeated_clone_env(
-            [{"fingerprint": "fp1", "reason": "one accepted copy"}]
-        )
+        env = self.repeated_clone_env()
         self.clone_failure(
             env, "occurs 2 times", "b.py:1-8", "c.py:1-8"
         )
@@ -329,7 +328,7 @@ class CloneGateTests(FixtureCase):
         self.assertIn("clones: 0 clones", result.stdout)
 
     def test_ignore_directives_fail_before_clone_evidence(self) -> None:
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.add_file(
             "quality-gate-clones.toml",
             baseline_text([], check="clones"),
@@ -372,10 +371,6 @@ class CloneGateTests(FixtureCase):
 
     def test_clean_pair_of_real_sources_passes(self) -> None:
         self.write_config(with_clones())
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text([], check="clones"),
-        )
         (self.repo / "a.py").unlink()
         self.add_file("first.py", DUPLICATE_FUNCTION)
         self.add_file("empty.py", "")
@@ -402,7 +397,6 @@ class CloneGateTests(FixtureCase):
 
     def test_real_scan_can_prove_all_inputs_are_below_the_minimum(self) -> None:
         self.write_config(with_clones())
-        self.add_file("quality-gate-clones.toml", baseline_text([], check="clones"))
         self.add_file("a.py", "")
         self.add_file("short.py", "value = 1\n")
         self.add_file("dense.py", unique_assignments("dense").strip().replace("\n", "; "))
@@ -477,10 +471,6 @@ class CloneGateTests(FixtureCase):
                 "[hygiene]\nmax_bytes = 12345\n\n[code]",
             )
         )
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text([], check="clones"),
-        )
         env = self.install_fake_jscpd(
             sarif_report([]), args_file=args_file
         )
@@ -509,7 +499,6 @@ class CloneGateTests(FixtureCase):
         args_file = self.base / "jscpd-args.txt"
         self.add_file("a.xml", "<root />\n")
         self.write_config(with_clones().replace("*.py", "a.*"))
-        self.add_file("quality-gate-clones.toml", baseline_text([]))
         env = self.install_fake_jscpd(args_file=args_file)
         self.clone_failure(env, "a.xml", "inventory language", "None")
         self.assertFalse(args_file.exists())
@@ -718,20 +707,12 @@ class CloneGateTests(FixtureCase):
 
     def test_missing_tool_names_tools_fetch(self) -> None:
         self.write_config(with_clones())
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text([], check="clones"),
-        )
         self.use_tool_cache(self.base / "empty-tools")
         env: dict[str, str] = {}
         self.clone_failure(env, "tools fetch")
 
     def test_no_files_in_clone_classes_fails(self) -> None:
         self.write_config(with_clones(classes='["empty"]'))
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text([], check="clones"),
-        )
         self.clone_failure({}, "no files selected")
 
     def test_expired_entry_no_longer_covers(self) -> None:
@@ -816,12 +797,12 @@ class CloneGateTests(FixtureCase):
         self.assertIn("unknown check 'mystery'", text)
 
     def test_invalid_baseline_toml_fails(self) -> None:
-        env = self.clone_env([])
+        env = self.clone_env([], entries=[])
         self.add_file("quality-gate-clones.toml", "[clone\n")
         self.clone_failure(env, "invalid baseline")
 
     def test_invalid_baseline_bound_fails(self) -> None:
-        env = self.clone_env([])
+        env = self.clone_env([], entries=[])
         self.add_file(
             "quality-gate-clones.toml",
             'check = "clones"\nmetric_version = '
@@ -834,7 +815,7 @@ class CloneGateTests(FixtureCase):
     def test_non_finite_baseline_bound_fails(self) -> None:
         for value in ("inf", "-inf", "nan"):
             with self.subTest(value=value):
-                env = self.clone_env([])
+                env = self.clone_env([], entries=[])
                 self.add_file(
                     "quality-gate-clones.toml",
                     f'check = "clones"\nmetric_version = '
@@ -909,7 +890,6 @@ adapter = "clones"
 enforcement = "enforced"
 min_tokens = 50
 reasons.min_tokens = "exercise the standard minimum clone size"
-baseline = "quality-gate-clones.toml"
 
 [checks.tests]
 adapter = "command"
@@ -917,10 +897,6 @@ enforcement = "enforced"
 run = ["python3", "-c", "print('Ran 1 test in 0.001s')"]
 tests_pattern = "^Ran (\\\\d+) tests? in"
 """
-        )
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text([], check="clones"),
         )
         (self.repo / "a.py").unlink()
         (self.repo / "README.md").unlink()

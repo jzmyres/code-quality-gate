@@ -19,7 +19,7 @@ ADOPTION_REASON = "measured at adoption (M2c, 2026-10-25)"
 
 def verification_config(
     *,
-    baseline: str = BASELINE,
+    baseline: str | None = None,
     requires: str | None = "tests",
 ) -> str:
     lines = [
@@ -63,7 +63,8 @@ def verification_config(
     ]
     if requires is not None:
         lines.append(f"requires = {json.dumps(requires)}")
-    lines.append(f'baseline = "{baseline}"')
+    if baseline is not None:
+        lines.append(f'baseline = "{baseline}"')
     lines.extend(
         [
             "",

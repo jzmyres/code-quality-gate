@@ -127,17 +127,19 @@ EXPECTED_COMPLEXITY = {
 }
 
 
-def crap_config(*, threshold: float | None = 6, requires: str = "legacy-tests") -> str:
+def crap_config(
+    *, threshold: float | None = 6, requires: str = "legacy-tests", baseline: bool = False,
+) -> str:
     threshold_line = f"threshold = {threshold}\n" if threshold is not None else ""
     if threshold:
         threshold_line += 'reasons.threshold = "exercise the configured CRAP cutoff"\n'
+    baseline_line = 'baseline = "crap.toml"\n' if baseline else ""
     return (config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "crap"]')
             + f'''\n[checks.crap]
 adapter = "crap"
 enforcement = "enforced"
 requires = "{requires}"
-{threshold_line}baseline = "crap.toml"
-[checks.crap.lisp]
+{threshold_line}{baseline_line}[checks.crap.lisp]
 ''')
 
 
@@ -168,10 +170,6 @@ class ElispCrapTests(FixtureCase):
         for path, contents in (("src/core.el", MODULE), ("tests/suite.el", SUITE)):
             self.add_file(path, contents)
         (self.repo / "a.py").unlink()
-        self.add_file(
-            "crap.toml",
-            baseline_text([], check="crap", metric_version="elisp-edebug/1"),
-        )
         self.write_config(crap_config())
 
     def run_crap(
@@ -188,7 +186,6 @@ class ElispCrapTests(FixtureCase):
             "(ert-deftest sample-two () (should (= (sample-unused 1) 3)))\n"
             "(ert-run-tests-batch-and-exit t)\n",
         )
-        self.add_file("crap.toml", baseline_text([], check="crap", metric_version="elisp-edebug/1"))
         _result, document = self.run_evidence_check()
         self.assertEqual(self.check_by_id(document, "legacy-tests")["outcome"], "pass")
         crap = self.check_by_id(document, "crap")
@@ -416,6 +413,12 @@ reason = "another path to the instrumented file"
                       "(defun small () (+ 1 2))\n")
         self.add_file("tests/suite.el", simple_suite("(should (= (small) 3))"))
 
+    def empty_baseline(self) -> None:
+        self.add_file(
+            "crap.toml",
+            baseline_text([], check="crap", metric_version="elisp-edebug/1"),
+        )
+
     def write_baseline(self, bound: float) -> None:
         self.add_file("crap.toml", baseline_text([
             {"subject": "src/core.el:never", "bound": bound, "reason": "legacy debt"},
@@ -424,8 +427,9 @@ reason = "another path to the instrumented file"
         ], check="crap", metric_version="elisp-edebug/1"))
 
     def test_ratchet_bounds_and_prune(self) -> None:
+        self.empty_baseline()
         self.set_debt_fixture()
-        self.write_config(crap_config(threshold=None))
+        self.write_config(crap_config(threshold=None, baseline=True))
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)
@@ -601,10 +605,6 @@ class ElispCrapTrustTests(TrustCase):
         (self.repo / "a.py").unlink()
         self.add_file("src/core.el", MODULE)
         suite = self.add_file("tests/suite.el", SUITE)
-        self.add_file(
-            "crap.toml",
-            baseline_text([], check="crap", metric_version="elisp-edebug/1"),
-        )
         self.write_config(crap_config())
         revision = self.directory_revision()
         outside = self.base / "outside.el"

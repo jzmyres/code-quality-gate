@@ -1213,7 +1213,6 @@ class InventoryTests(FixtureCase):
             BASE_CONFIG
             + '\n[checks.bad]\nadapter = "clones"\n'
             'enforcement = "enforced"\nmin_tokens = 0\n'
-            'baseline = "quality-gate-clones.toml"\n'
         )
         result = self.run_qg("inventory")
         text = output(result)

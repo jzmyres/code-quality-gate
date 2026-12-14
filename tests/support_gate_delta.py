@@ -526,7 +526,6 @@ class GateDeltaFixture:
             "    return f'{count} files with {total} bytes'\n"
         )
         self.test.add_file("a.py", original)
-        self.test.add_file("quality-gate-clones.toml", baseline_text([]))
         self.accept_base()
         self.test.add_file("b.py", original)
         return self.run_gate

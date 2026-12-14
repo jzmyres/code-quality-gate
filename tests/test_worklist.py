@@ -33,6 +33,7 @@ from support import (
 from support_adapters import FLOOR_STUB, SLEEP_STUB, STUB_PROFILE_RULE, StubSpec
 from support_crap import crap_config
 from support_verification import (
+    BASELINE,
     exclusion_entry,
     verification_baseline,
     verification_config,
@@ -180,21 +181,30 @@ def elisp_baseline(entries: list[dict[str, object]]) -> str:
     )
 
 
-def write_debt_fixture(case: FixtureCase) -> None:
+def advisory_crap_config() -> str:
+    return crap_config().replace(
+        '[checks.crap]\nadapter = "crap"\nenforcement = "enforced"',
+        '[checks.crap]\nadapter = "crap"\nenforcement = "advisory"',
+    )
+
+
+def write_debt_fixture(case: FixtureCase, *, baseline: bool = True) -> None:
     (case.repo / "a.py").unlink()
-    case.write_config(crap_config())
+    config = crap_config(baseline="quality-gate-crap.toml") if baseline else advisory_crap_config()
+    case.write_config(config)
     case.add_file("pkg/alpha.py", ALPHA)
     case.add_file("pkg/beta.py", BETA)
     case.add_file("tests/test_sample.py", DEBT_TEST)
-    case.add_file(
-        "quality-gate-crap.toml",
-        python_baseline(
-            [
-                {"subject": "pkg/alpha.py:alpha", "bound": 25, "reason": "alpha debt"},
-                {"subject": "pkg/beta.py:beta", "bound": 15, "reason": "beta debt"},
-            ]
-        ),
-    )
+    if baseline:
+        case.add_file(
+            "quality-gate-crap.toml",
+            python_baseline(
+                [
+                    {"subject": "pkg/alpha.py:alpha", "bound": 25, "reason": "alpha debt"},
+                    {"subject": "pkg/beta.py:beta", "bound": 15, "reason": "beta debt"},
+                ]
+            ),
+        )
     case.commit_all("initial")
     case.add_file("pkg/alpha.py", ALPHA + "# alpha churn\n")
     case.commit_all("alpha change")
@@ -212,7 +222,7 @@ def write_crap_fixture(
     message: str = "fixture",
 ) -> None:
     (case.repo / "a.py").unlink()
-    case.write_config(crap_config(threshold=threshold))
+    case.write_config(crap_config(threshold=threshold, baseline="quality-gate-crap.toml"))
     case.add_file("pkg/alpha.py", SIMPLE)
     case.add_file("tests/test_sample.py", SIMPLE_TEST)
     case.add_file("quality-gate-crap.toml", python_baseline(entries))
@@ -220,7 +230,9 @@ def write_crap_fixture(
 
 
 def combined_config() -> str:
-    text = crap_config().replace('patterns = ["*.py"]', 'patterns = ["*.py", "*.el"]')
+    text = crap_config(baseline="quality-gate-crap.toml").replace(
+        'patterns = ["*.py"]', 'patterns = ["*.py", "*.el"]',
+    )
     extra = '''\
 [classes.elisp]
 code = true
@@ -411,12 +423,12 @@ def slow_config() -> str:
     ).replace(
         '[checks.smoke]\nadapter = "command"',
         '[checks.slow]\nadapter = "sleep-stub"',
-    ).replace(
+    ).replace('enforcement = "enforced"', 'enforcement = "advisory"').replace(
         'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'',
         'sleep_seconds = 30\nbudget_seconds = 1\n'
         'reasons.sleep_seconds = "run long enough to exercise interruption"\n'
         'reasons.budget_seconds = "exercise the per-check timeout"\n'
-        'threshold = 0\nbaseline = "slow.toml"',
+        'threshold = 0',
     )
 
 
@@ -441,11 +453,8 @@ def snapshot_tree(repo: Path) -> dict[str, bytes]:
 
 
 class WorklistOrderTests(FixtureCase):
-    def setUp(self) -> None:
-        super().setUp()
-        write_debt_fixture(self)
-
     def test_accepted_entry_is_counted_but_stays_out_of_debt_and_worklist(self) -> None:
+        write_debt_fixture(self)
         path = "quality-gate-crap.toml"
         self.add_file(path, self.read_file(path) + "expires = 2999-01-01\naccepted = true\n")
         debt = run_debt(self, "--json")
@@ -464,6 +473,7 @@ class WorklistOrderTests(FixtureCase):
         self.assertEqual([row["subject"] for row in report_rows(ranked, "rows")], ["pkg/alpha.py:alpha"])
 
     def test_rows_ranked_by_unrounded_product(self) -> None:
+        write_debt_fixture(self)
         result = run_worklist(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
         document = self.parse_json(result)
@@ -488,6 +498,7 @@ class WorklistOrderTests(FixtureCase):
         self.assertTrue(report_text(rows[1], "location").startswith("pkg/alpha.py:"))
 
     def test_equal_displayed_products_are_sorted_by_their_actual_values(self) -> None:
+        write_debt_fixture(self)
         (self.repo / "pkg/alpha.py").unlink()
         (self.repo / "pkg/beta.py").unlink()
         assignments = "".join(f"    value += {number}\n" for number in range(10))
@@ -540,6 +551,7 @@ class WorklistOrderTests(FixtureCase):
         self.assertEqual(f"{report_value(rows[0], "churn_x_value"):.1f}", f"{rows[1]['churn_x_value']:.1f}")
 
     def test_a_worklist_run_leaves_no_run_directory(self) -> None:
+        write_debt_fixture(self, baseline=False)
         result, root = run_worklist_with_tmpdir(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("ResourceWarning", result.stderr)
@@ -654,7 +666,7 @@ class WorklistNoteTests(FixtureCase):
                          "pkg/ghost.py")
 
     def test_outside_selected_files_is_unmeasured_and_deleted_subject_is_absent(self) -> None:
-        config = crap_config().replace(
+        config = crap_config(baseline="quality-gate-crap.toml").replace(
             'checks = ["tests"]\n\n[classes.config]',
             'checks = ["tests"]\n\n[classes.other]\ncode = true\n'
             'description = "Other Python"\nchecks = ["tests"]\n\n[classes.config]',
@@ -687,21 +699,9 @@ class WorklistUnreliableTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(crap_config())
+        self.write_config(advisory_crap_config())
         self.add_file("pkg/alpha.py", ALPHA)
         self.add_file("tests/test_sample.py", FAILING_TEST)
-        self.add_file(
-            "quality-gate-crap.toml",
-            python_baseline(
-                [
-                    {
-                        "subject": "pkg/alpha.py:alpha",
-                        "bound": 25,
-                        "reason": "alpha debt",
-                    }
-                ]
-            ),
-        )
         self.commit_all()
 
     def test_failing_required_check_exits_one_and_ranks_nothing(self) -> None:
@@ -773,7 +773,7 @@ class WorklistChurnTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(crap_config())
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
         self.add_file("tests/test_sample.py", ALPHA_TEST)
 
     def test_metacharacters_in_paths_are_literal(self) -> None:
@@ -852,7 +852,7 @@ class WorklistChurnTests(FixtureCase):
 class WorklistEmptyHistoryTests(FixtureCase):
     def test_uncommitted_repository_reports_git_failure_without_changing_tree(self) -> None:
         (self.repo / "a.py").unlink()
-        self.write_config(crap_config())
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
         self.add_file("pkg/alpha.py", ALPHA)
         self.add_file("tests/test_sample.py", ALPHA_TEST)
         self.add_file("quality-gate-crap.toml", python_baseline([
@@ -875,7 +875,7 @@ class WorklistArgumentTests(FixtureCase):
 
     def test_a_baseline_key_naming_a_missing_file_exits_two(self) -> None:
         (self.repo / "a.py").unlink()
-        self.write_config(crap_config())
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
         result = self.run_qg("worklist")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("checks.crap.baseline", result.stderr)
@@ -897,7 +897,7 @@ class WorklistArgumentTests(FixtureCase):
             self.assertEqual(report[key], [])
 
     def test_repeated_check_id_exits_two_and_names_the_id(self) -> None:
-        write_debt_fixture(self)
+        self.write_config(crap_config())
         result = run_worklist(self, "--json", "crap", "crap")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("crap", result.stderr)
@@ -910,7 +910,7 @@ class WorklistMinimumTests(FixtureCase):
         super().setUp()
         (self.repo / "a.py").unlink()
         use_floor_metric(self, ("floor-subject", 1))
-        self.write_config(verification_config(requires=None) + FLOOR_CHECK)
+        self.write_config(verification_config(baseline=BASELINE, requires=None) + FLOOR_CHECK)
         self.add_file("pkg/mod.py", "VALUE = 1  # noqa: E501\n")
         self.add_file(
             "tests/test_sample.py",
@@ -931,7 +931,7 @@ class WorklistMinimumTests(FixtureCase):
                   '[checks.second-tests.python]\n'
                   'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
                   "tests_pattern = '^Ran (\\d+) tests? in'\n\n")
-        self.write_config(verification_config(requires=None).replace(
+        self.write_config(verification_config(baseline=BASELINE, requires=None).replace(
             "[checks.verification]", second + "[checks.verification]"))
         self.commit_all("Add the second producer")
         check, _document = self.run_json(env=self.default_tool_env())
@@ -951,7 +951,7 @@ class WorklistMinimumTests(FixtureCase):
                   '[checks.second-tests.python]\n'
                   'run = ["{python}", "-c", "raise SystemExit(1)"]\n'
                   "tests_pattern = '^Ran (\\d+) tests? in'\n\n")
-        self.write_config(verification_config(requires="tests").replace(
+        self.write_config(verification_config(baseline=BASELINE, requires="tests").replace(
             "[checks.verification]", second + "[checks.verification]"))
         result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
@@ -970,7 +970,7 @@ class WorklistMinimumTests(FixtureCase):
         )
         bridge = ('[checks.bridge]\nadapter = "bridge"\n'
                   'enforcement = "enforced"\nrequires = "tests"\n\n')
-        self.write_config(verification_config(requires="bridge").replace(
+        self.write_config(verification_config(baseline=BASELINE, requires="bridge").replace(
             "[checks.verification]", bridge + "[checks.verification]"))
         with mock.patch.dict(adapters.ADAPTERS, {"bridge": descriptor}):
             result = run_worklist(self, "--json", "verification")
@@ -1025,14 +1025,13 @@ class WorklistSchemaTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        config = crap_config(threshold=6).replace(
+        config = crap_config(threshold=6, baseline="quality-gate-crap.toml").replace(
             '[classes.config]',
             '[classes.other]\ncode = true\ndescription = "Outside CRAP"\n'
             'checks = ["tests"]\n\n[classes.config]',
         ).replace('checks = ["tests", "crap"]', 'checks = ["tests", "crap", "verification"]')
         config += ('\n[checks.verification]\nadapter = "verification"\n'
                    'enforcement = "enforced"\nrequires = "tests"\n'
-                   'baseline = "quality-gate-verification.toml"\n'
                    '\n[[rule]]\npattern = "other/*.py"\nclass = "other"\nreason = "outside CRAP"\n')
         use_floor_metric(self, ("floor-subject", 1), ("floor-missing", 1))
         self.write_config(config + FLOOR_CHECK)
@@ -1047,7 +1046,6 @@ class WorklistSchemaTests(FixtureCase):
                 ("pkg/ghost.py:ghost", 15),
             )
         ]))
-        self.add_file("quality-gate-verification.toml", verification_baseline([]))
         self.commit_all()
         self.add_file("pkg/ghost.py", GHOST)
 
@@ -1076,7 +1074,7 @@ class WorklistSchemaTests(FixtureCase):
 class WorklistInPlaceTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_debt_fixture(self)
+        write_debt_fixture(self, baseline=False)
         self.second = self.base / "second"
         self.git("clone", "-q", str(self.repo), str(self.second))
 
@@ -1115,7 +1113,7 @@ class WorklistInPlaceTests(FixtureCase):
 class WorklistCheckErrorTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_debt_fixture(self)
+        write_debt_fixture(self, baseline=False)
 
     def test_an_error_running_the_selected_checks_ranks_nothing(self) -> None:
         config = load_config(self.repo)
@@ -1139,10 +1137,8 @@ class WorklistCheckErrorTests(FixtureCase):
 class WorklistRunLimitTests(FixtureCase):
     def test_a_stopped_selected_check_reports_the_run_limit(self) -> None:
         self.write_config(slow_config())
-        self.add_file(
-            "slow.toml", 'check = "slow"\nmetric_version = "sleep/1"\n'
-        )
-        with mock.patch.dict(adapters.ADAPTERS, {SLEEP_STUB.name: SLEEP_STUB}), \
+        descriptor = dataclasses.replace(SLEEP_STUB, layer=policy.DETAIL_LAYER)
+        with mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}), \
                 mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", 0):
             result, root = run_worklist_with_tmpdir(self, "--json", "slow")
         self.assertEqual(result.returncode, 2, output(result))
@@ -1189,7 +1185,7 @@ class DebtMultipleBaselineTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        config = crap_config(threshold=6) + (
+        config = crap_config(threshold=6, baseline="quality-gate-crap.toml") + (
             '\n[checks.clones]\nadapter = "clones"\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'
@@ -1226,7 +1222,7 @@ class DebtCloneTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.add_file("quality-gate-clones.toml", baseline_text([
             {"subject": "first", "bound": 1, "reason": "first"},
             {"subject": "second", "bound": 3, "reason": "second"},
@@ -1247,7 +1243,7 @@ class DebtCloneTests(FixtureCase):
 class DebtNoThresholdTests(FixtureCase):
     def test_a_check_without_a_threshold_counts_every_max_entry(self) -> None:
         (self.repo / "a.py").unlink()
-        config = crap_config().replace(
+        config = crap_config(baseline="quality-gate-crap.toml").replace(
             '[checks.crap]\nadapter = "crap"',
             '[checks.crap]\nadapter = "no-threshold"',
         ).replace("[checks.crap.python]\n", "").replace(
@@ -1377,7 +1373,7 @@ class DebtBaselinePathTests(FixtureCase):
 class DebtStagedBaselineTests(FixtureCase):
     def test_a_baseline_that_cannot_be_staged_exits_two_and_names_it(self) -> None:
         write_crap_fixture(self, [], message="with baseline")
-        self.write_config(crap_config() + (
+        self.write_config(crap_config(baseline="quality-gate-crap.toml") + (
             '\n[checks.clones]\nadapter = "clones"\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'

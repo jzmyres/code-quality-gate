@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from support import FixtureCase, baseline_text, output, report_rows, report_value
+from support import FixtureCase, output, report_rows, report_value
 from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 from support_python_tests import tests_config
@@ -434,9 +434,6 @@ class PytestRealTests(FixtureCase):
             "    assert is_xdist_worker(request)\n"
             "    from pkg.worker import worker_only\n"
             "    assert worker_only() == 42\n",
-        )
-        self.add_file(
-            "quality-gate-crap.toml", baseline_text([], check="crap", metric_version="python-lines/1"),
         )
         self.write_config(crap_config(tests_pattern=r"(\d+) passed").replace(
             '"unittest", "discover", "-s", "tests"', '"pytest", "-n", "2", "--dist=worksteal", "-q", "tests"',

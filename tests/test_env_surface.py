@@ -56,17 +56,18 @@ class = "python"
 reason = "selected shell fixture"
 ''' if shell else ""))
 
-    def baseline_context(self, source: str) -> adapters.AdapterContext:
-        self.configure(baseline=True)
+    def baseline_context(self, source: str, *, baseline: bool = False) -> adapters.AdapterContext:
+        self.configure(baseline=baseline)
         self.add_file("a.py", source)
         findings, errors = env_surface.measure(self.repo, ["a.py"])
         self.assertEqual(errors, [])
         finding, = findings
         subject = env_surface._env_occurrence(finding).subject("environment")
-        self.add_file("environment.toml", baseline_text(
-            [{"subject": subject, "bound": 1, "reason": "Existing environment access"}],
-            check="env_surface", metric_version="env-surface/1",
-        ))
+        if baseline:
+            self.add_file("environment.toml", baseline_text(
+                [{"subject": subject, "bound": 1, "reason": "Existing environment access"}],
+                check="env_surface", metric_version="env-surface/1",
+            ))
         config = load_config(self.repo)
         return adapters.AdapterContext(
             self.repo, config, config.checks["env_surface"], ["a.py"], {"a.py": "python"},
@@ -429,7 +430,7 @@ def local(argv):
         ])
 
     def test_env_surface_accepts_an_occurrence_at_the_baseline_bound(self) -> None:
-        context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n')
+        context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n', baseline=True)
         result = env_surface._run_env_surface(context)
         self.assertTrue(result.satisfied)
         finding, = result.findings
@@ -439,7 +440,7 @@ def local(argv):
 
     def test_env_surface_rejects_an_occurrence_beyond_the_baseline_bound(self) -> None:
         access = 'os.getenv("LEGACY_OPTION")\n'
-        context = self.baseline_context("import os\n" + access)
+        context = self.baseline_context("import os\n" + access, baseline=True)
         self.add_file("a.py", "import os\n" + access * 2)
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             result = env_surface._run_env_surface(context)

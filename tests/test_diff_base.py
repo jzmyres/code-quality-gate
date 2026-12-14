@@ -12,7 +12,6 @@ from support import (
     BASE_CONFIG,
     FixtureCase,
     _add_check_to_class,
-    baseline_text,
     output,
     report_text,
 )
@@ -24,15 +23,12 @@ from quality_gate.policy import CheckDef
 __all__ = ()
 
 
-SOURCE_BASELINE = "quality-gate-source-chars.toml"
-
 SOURCE_CHECK = (
     "\n[checks.source-chars]\n"
     'adapter = "source_chars"\n'
     'enforcement = "enforced"\n'
     'scope = "changed"\n'
     'base = "HEAD"\n'
-    f'baseline = "{SOURCE_BASELINE}"\n'
 )
 
 SHAPE_CHECKS = (
@@ -104,12 +100,6 @@ class OneResolutionTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.write_config(combined_config())
-        self.add_file(
-            SOURCE_BASELINE,
-            baseline_text(
-                [], check="source-chars", metric_version="source-chars/1"
-            ),
-        )
         for relative, content in BASE_FILES.items():
             self.add_file(relative, content)
         self.commit_all("base")

@@ -48,7 +48,7 @@ baseline = "{SWALLOWED_BASELINE}"
                       "class Sample(unittest.TestCase):\n"
                       "    def test_ok(self):\n"
                       "        self.assertEqual(1, 1)\n")
-        self.write_config(crap_config())
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
         subject = "pkg/deleted.py:removed"
         self.add_file("quality-gate-crap.toml", baseline_text(
             [{"subject": subject, "reason": "removed function"}],

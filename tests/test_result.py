@@ -181,7 +181,6 @@ def _verification_block() -> str:
         "[checks.verification]",
         'adapter = "verification"',
         'enforcement = "enforced"',
-        'baseline = "verification.toml"',
     ])
 
 
@@ -307,7 +306,7 @@ class ResultTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail")
 
     def test_baseline_exception_is_accepted_with_exceptions(self) -> None:
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.add_file(
             "quality-gate-clones.toml",
             baseline_text(
@@ -408,7 +407,6 @@ class ResultTests(FixtureCase):
         crap = (
             "\n[checks.crap]\nadapter = \"crap\"\npython = {}\n"
             "enforcement = \"enforced\"\nrequires = \"tests\"\n"
-            'baseline = "crap.toml"\n'
         )
         return {
             "command": BASE_CONFIG,
@@ -421,15 +419,6 @@ class ResultTests(FixtureCase):
         lock = self.base / "bad-lock.toml"
         lock.write_text('[jscpd]\nversion = "5.4.1"\n', encoding="utf-8")
         for name, text in self.adapter_configs().items():
-            self.add_file(
-                "quality-gate-clones.toml", baseline_text([], check="clones")
-            )
-            self.add_file(
-                "crap.toml",
-                baseline_text(
-                    [], check="crap", metric_version="python-lines/1"
-                ),
-            )
             with self.subTest(adapter=name):
                 self.write_config(text)
                 stdout = io.StringIO()
@@ -447,7 +436,7 @@ class ResultTests(FixtureCase):
                 self.assertIn("bad-lock.toml", document["error"])
 
     def test_resolved_baseline_entry_is_in_the_result(self) -> None:
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.add_file(
             "quality-gate-clones.toml",
             baseline_text([{"subject": "gone", "bound": 1, "reason": "old"}]),
@@ -733,7 +722,7 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         self.assertNotIn("check: partial run passed", result.stderr)
 
     def test_baseline_covered_failure_preserves_its_subject_ranges_and_expiry(self) -> None:
-        self.write_config(with_clones())
+        self.write_config(with_clones(baseline=True))
         self.add_file("b.py", "print('b')\n")
         self.add_file("quality-gate-clones.toml", baseline_text([{
             "subject": "fp1", "bound": 1, "files": ["a.py", "b.py"],
@@ -1044,10 +1033,6 @@ class FailureCauseTests(FixtureCase):
     def crap_setup(self) -> None:
         (self.repo / "a.py").unlink()
         self.add_file("pkg/__init__.py", "")
-        self.add_file(
-            "quality-gate-crap.toml",
-            baseline_text([], check="crap", metric_version="python-lines/1"),
-        )
         self.write_config(crap_config())
 
     def add_crap_failure(self) -> None:
@@ -1124,10 +1109,6 @@ class FailureCauseTests(FixtureCase):
                 _verification_block(),
             ],
         ))
-        self.add_file(
-            "verification.toml",
-            'check = "verification"\nmetric_version = "verification/1"\n',
-        )
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
@@ -1150,10 +1131,6 @@ class FailureCauseTests(FixtureCase):
                 _verification_block(),
             ],
         ))
-        self.add_file(
-            "verification.toml",
-            'check = "verification"\nmetric_version = "verification/1"\n',
-        )
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn(
@@ -1176,10 +1153,6 @@ class FailureCauseTests(FixtureCase):
                 _verification_block(),
             ],
         ))
-        self.add_file(
-            "verification.toml",
-            'check = "verification"\nmetric_version = "verification/1"\n',
-        )
         result, document = self.run_with_test_chain()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
