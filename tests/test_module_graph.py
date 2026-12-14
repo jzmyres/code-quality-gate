@@ -3620,7 +3620,32 @@ sh ./caller.sh
             for file, line, kind, operand, reason, message in unresolved
         ], "provider and require evidence")
 
-
+    def test_module_graph_require_noerror_preserves_cycles(self) -> None:
+        self.configure_graph(elisp=True)
+        caller, target = "caller.el", "target.el"
+        self.add_file(caller, (
+            "(provide 'caller)\n"
+            "(require 'target nil 1)\n"
+            "(eval-when-compile (require 'target nil 'anything))\n"
+            '(require \'unused "target" "non-nil")\n'
+            '(require \'target nil (load-file "target.el"))\n'
+            '(require "target" nil (load "target.el") nil)\n'
+        ))
+        self.add_file(target, "(provide 'target)\n(require 'caller)\n")
+        occurrences = [
+            *(edge(caller, target, line, "require") for line in (2, 3, 4, 5)),
+            edge(target, caller, 2, "require"),
+        ]
+        unresolved = [
+            (5, "load-file", target, "load-file in an unsupported evaluation context"),
+            (6, "require", "target", "require with unsupported arguments"),
+            (6, "load", target, "load in an unsupported evaluation context"),
+        ]
+        self.assert_unbaselined_tree_cycles(occurrences, [
+            {"file": caller, "line": line, "kind": kind, "operand": operand,
+             "reason": reason, "message": f"{reason} is outside the extractor"}
+            for line, kind, operand, reason in unresolved
+        ], "NOERROR argument evidence")
 
     def test_module_graph_inventory_failure_blocks_extraction(self) -> None:
         self.configure_graph()

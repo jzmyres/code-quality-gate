@@ -92,6 +92,7 @@ class LayerRevisionTests(FixtureCase):
 
 
 class EffectiveScopeTrustTests(TrustCase):
+    baseline = "review/comments.toml"
     protected_setting = "runtime/settings.toml"
     policy_grant = ("--allow-protected", "quality-gate.toml")
 
@@ -105,9 +106,18 @@ class EffectiveScopeTrustTests(TrustCase):
     def write_scope_files(self) -> None:
         self.add_file(self.protected_setting, 'mode = "review"\n')
 
+    def test_only_authorized_policy_contributes_effective_protected_scope(self) -> None:
+        revision = self.directory_revision()
+        self.declare_effective_scope()
+        self.write_scope_files()
 
-
-
+        result, document = self.trust_json(revision)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "blocked")
+        self.assertEqual(self.protected(document, "quality-gate.toml")["status"], "blocked")
+        protected = report_object(document, 'trust', 'identity_before', 'protected')
+        self.assertNotIn(self.baseline, protected)
+        self.assertNotIn(self.protected_setting, protected)
 
     def test_appearing_effective_glob_match_makes_the_identity_stale(self) -> None:
         self.write_scope_files()

@@ -1539,7 +1539,6 @@ new_value = 2
         with self.assertRaisesRegex(MeasurementUnavailableError, "expected unittest"):
             python_tests._probe_command(self.repo, ("{python}", "-c", "print(1)"))
 
-
     def test_no_test_class_is_a_configuration_error(self) -> None:
         self.write_config(self.read_file("quality-gate.toml").replace("test = true\n", ""))
 
