@@ -40,7 +40,7 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .env_surface import DICT_GET, NAMESPACE_CALLS, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
+from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8, select_files
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
@@ -813,6 +813,7 @@ _IMPORT_MODULE = import_module.__name__
 _MODULE_IMPORTS = {(_IMPORT_MODULE,), (_IMPORTLIB, _IMPORT_MODULE)}
 _UNRESOLVED_BINDING = "callable binding is unresolved"
 _MODULE_IMPORT_SIGNATURE = signature(import_module)
+_NAMESPACE_CALLS = frozenset({("globals",), ("locals",)})
 
 
 @dataclass(frozen=True)
@@ -876,7 +877,7 @@ def _computed_namespace(nodes: list[ast.AST], table: symtable.SymbolTable) -> bo
     if any(_mutates_loader_reference(node) for node in nodes):
         return True
     calls = _namespace_calls(nodes)
-    return any(parts in NAMESPACE_CALLS for _, parts in calls) or _exec_changes_namespace(
+    return any(parts in _NAMESPACE_CALLS for _, parts in calls) or _exec_changes_namespace(
         calls, nodes, table,
     )
 

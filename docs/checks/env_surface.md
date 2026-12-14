@@ -85,15 +85,17 @@ an argument-free `os.environ.copy()`, or a builtin `dict(os.environ, ...)`
 call with explicit keywords. The inheritance itself adds no finding.
 Computed keys, competing bindings, and references that can escape the
 assignment and call retain the existing computed inventory behavior.
-A dynamic name only blocks this recognition when it can reach the
-assignment and call pair: the module-level statements outside definitions and
-the function body up to the pair are scanned for star imports,
-`eval`/`exec`/`globals`/`locals`/`vars` loads, `setattr`/`delattr` calls (or
-their imported aliases) naming `os`, `subprocess`, or `dict`, namespace
-attributes or string constants, stores to process attributes of those modules,
-and `patch` calls naming them. A dynamic name in another function, an
-unrelated `mock.patch.object` target, or a parameter named `patch` does not
-block recognition.
+A dynamic name blocks this recognition only where it can reach the names
+the pair is judged by. Anywhere in the module, these reach every function:
+star imports; `eval`, `exec` or `globals` loads; namespace fields such as
+`__dict__`, `__globals__` or `modules`, as attributes or string constants;
+`vars` with an argument; stores or deletions of process attributes such as
+`run` or `environ` on `os`, `subprocess`, `builtins` or their imported
+names; and `setattr`, `delattr` (or their imported aliases) and `patch`
+calls that name one of those modules, or the `dict` builtin, by name or
+dotted string. A `locals` or argument-free `vars` load reaches only its own
+function. An unrelated `mock.patch.object` target, an unrelated `setattr`,
+or a parameter named `patch` does not block recognition.
 
 The Emacs Lisp reader reports `getenv` reads, `setenv` writes, and one
 write per binding in `with-environment-variables`. It reports writes to

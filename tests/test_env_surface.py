@@ -253,7 +253,7 @@ def inline_inheritance(argv):
 
         scanner = env_surface._ChildEnvironments(tree)
         reader = env_surface._PythonReader(ast.parse(""), "a.py")
-        scanner.function(reader, local, imports.copy(), [])
+        scanner.function(reader, local, imports.copy())
         self.assertEqual(reader.consumed, {argument, value.values[1]})
         self.assertEqual([row.name for row in reader.findings], ["EARLY", "LATE"])
 
@@ -361,6 +361,17 @@ def local(argv):
         self.assert_computed_child_environment(
             f'probe = os.__dict__\n{assignment}\n{invocation}', (2, 3),
         )
+        for module in (
+            "def stub():\n    subprocess.run = other\n",
+            "def stub():\n    del subprocess.run\n",
+            "def stub():\n    setattr(subprocess, 'run', other)\n",
+            "def stub():\n    globals()['os'] = other\n",
+            "def stub():\n    vars(subprocess)['run'] = other\n",
+            "from unittest.mock import patch\n@patch('subprocess.run')\ndef stub(run):\n    pass\n",
+            "from unittest.mock import patch\ndef stub():\n    patch.object(subprocess, 'run').start()\n",
+        ):
+            with self.subTest(module=module):
+                self.assert_computed_child_environment(f"{assignment}\n{invocation}", (1, 2), module=module)
 
     def test_env_surface_elisp_constructs(self) -> None:
         self.assert_rows("example.el", fixture_source("elisp"), [

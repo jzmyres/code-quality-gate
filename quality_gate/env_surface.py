@@ -115,9 +115,10 @@ PYTHON_NAMESPACE_FIELDS = frozenset({
     "__builtins__", "__dict__", "__getattribute__", "__globals__", "f_globals", "modules",
 })
 _NAMESPACE_FIELDS = PYTHON_NAMESPACE_FIELDS | {"__setattr__", "__delattr__", "f_builtins", "f_locals"}
-NAMESPACE_CALLS = frozenset({("globals",), ("locals",)})
-_DYNAMIC_LOADS = {name for (name,) in NAMESPACE_CALLS} | {"eval", "exec", "vars"}
+_MODULE_LOADS = {"eval", "exec", "globals"}
+_LOCAL_LOADS = {"locals", "vars"}
 _CAPABILITIES = {"setattr", "delattr"}
+_PROCESS_MODULES = {"os", "subprocess", "builtins"}
 _PROCESS_ATTRIBUTES = {target.removeprefix("subprocess.") for target in SUBPROCESS_LAUNCHES} | {
     "environ", "copy", "dict", "__code__",
 }
@@ -144,16 +145,63 @@ def _binding_counts(nodes: Iterable[ast.AST]) -> Counter[str]:
     )
 
 
-def _relevant_names(names: dict[str, str]) -> set[str]:
-    return {"os", "subprocess", "dict"} | {
-        name for name, target in names.items() if target.split(".")[0] in {"os", "subprocess"}
-    }
+def _module_imports(nodes: list[ast.AST]) -> dict[str, str]:
+    imports: dict[str, str] = {}
+    for node in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            imports.update(PythonImports([node]).names)
+    return imports
 
 
-def _capability_aliases(names: dict[str, str]) -> set[str]:
-    return _CAPABILITIES | {
-        name for name, target in names.items() if target.rsplit(".", 1)[-1] in _CAPABILITIES
-    }
+class _ProcessReach:
+    """Decide which dynamic constructs can change the names a child environment is judged by."""
+
+    def __init__(self, nodes: list[ast.AST]) -> None:
+        imports = _module_imports(nodes)
+        self.process = {*_PROCESS_MODULES, "dict"} | {
+            name for name, target in imports.items() if target.split(".")[0] in _PROCESS_MODULES
+        }
+        self.capabilities = _CAPABILITIES | {
+            name for name, target in imports.items() if target.rsplit(".", 1)[-1] in _CAPABILITIES
+        }
+
+    def names_process(self, call: ast.Call) -> bool:
+        return any(
+            isinstance(node, ast.Name) and node.id in self.process
+            or isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and node.value.split(".")[0] in _PROCESS_MODULES
+            for node in ast.walk(call)
+        )
+
+    def mutating_call(self, call: ast.Call) -> bool:
+        func = call.func
+        chain: list[str] = []
+        while isinstance(func, ast.Attribute):
+            chain.append(func.attr)
+            func = func.value
+        if isinstance(func, ast.Name):
+            chain.append(func.id)
+        capability = isinstance(call.func, ast.Name) and call.func.id in self.capabilities
+        return (capability or "patch" in chain) and self.names_process(call)
+
+    def module_wide(self, node: ast.AST) -> bool:
+        match node:
+            case ast.ImportFrom(names=aliases):
+                return any(alias.name == "*" for alias in aliases)
+            case ast.Name(id=name, ctx=ast.Load()):
+                return name in _MODULE_LOADS
+            case ast.Attribute(attr=attr, value=value, ctx=ctx):
+                return attr in _NAMESPACE_FIELDS or (
+                    not isinstance(ctx, ast.Load) and attr in _PROCESS_ATTRIBUTES
+                    and _root_name(value) in self.process
+                )
+            case ast.Constant(value=value):
+                return value in _NAMESPACE_FIELDS
+            case ast.Call(func=ast.Name(id="vars"), args=[_, *_]):
+                return True
+            case ast.Call():
+                return self.mutating_call(node)
+        return False
 
 
 def _root_name(node: ast.AST) -> str | None:
@@ -162,66 +210,8 @@ def _root_name(node: ast.AST) -> str | None:
     return node.id if isinstance(node, ast.Name) else None
 
 
-def _star_import(node: ast.AST) -> bool:
-    return isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
-
-
-def _dynamic_load(node: ast.AST) -> bool:
-    return (
-        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in _DYNAMIC_LOADS
-    )
-
-
-def _namespace_attribute(node: ast.AST) -> bool:
-    return isinstance(node, ast.Attribute) and node.attr in _NAMESPACE_FIELDS
-
-
-def _process_store(node: ast.AST, relevant: set[str]) -> bool:
-    return (
-        isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
-        and node.attr in _PROCESS_ATTRIBUTES and _root_name(node) in relevant
-    )
-
-
-def _call_has_relevant(call: ast.Call, relevant: set[str]) -> bool:
-    return any(
-        isinstance(node, ast.Name) and node.id in relevant for node in ast.walk(call)
-    )
-
-
-def _patch_or_namespace(call: ast.Call) -> bool:
-    return any(
-        isinstance(node, ast.Attribute) and node.attr == "patch" for node in ast.walk(call)
-    ) or any(
-        isinstance(node, ast.Constant) and node.value in _NAMESPACE_FIELDS for node in ast.walk(call)
-    )
-
-
-def _call_blocks(call: ast.Call, relevant: set[str], aliases: set[str]) -> bool:
-    if not _call_has_relevant(call, relevant):
-        return False
-    if isinstance(call.func, ast.Name) and call.func.id in aliases:
-        return True
-    return _patch_or_namespace(call)
-
-
-def _node_blocks(
-    node: ast.AST, relevant: set[str], aliases: set[str],
-) -> bool:
-    return (
-        _star_import(node) or _dynamic_load(node) or _namespace_attribute(node)
-        or _process_store(node, relevant)
-        or (isinstance(node, ast.Call) and _call_blocks(node, relevant, aliases))
-    )
-
-
-def _scoped_blocked(statements: Iterable[ast.stmt], names: dict[str, str]) -> bool:
-    relevant = _relevant_names(names)
-    aliases = _capability_aliases(names)
-    return any(
-        _node_blocks(node, relevant, aliases)
-        for statement in statements for node in ast.walk(statement)
-    )
+def _local_namespace(node: ast.AST) -> bool:
+    return isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in _LOCAL_LOADS
 
 
 def _direct_imports(statement: ast.stmt, bindings: Counter[str], names: dict[str, str]) -> None:
@@ -290,34 +280,29 @@ def _forwarded_argument(statement: ast.stmt, names: dict[str, str]) -> ast.Name 
 
 class _ChildEnvironments:
     def __init__(self, tree: ast.Module) -> None:
-        self.bindings = _binding_counts(list(ast.walk(tree)))
+        self.nodes = list(ast.walk(tree))
+        self.bindings = _binding_counts(self.nodes)
 
     def record(self, reader: _PythonReader, tree: ast.Module) -> None:
-        scope = [
-            statement for statement in tree.body
-            if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        ]
+        reach = _ProcessReach(self.nodes)
+        if any(reach.module_wide(node) for node in self.nodes):
+            return
         names: dict[str, str] = {}
         for statement in tree.body:
             _direct_imports(statement, self.bindings, names)
             for node in ast.walk(statement):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    self.function(reader, node, names.copy(), scope)
+                    self.function(reader, node, names.copy())
 
     def function(
-        self, reader: _PythonReader, function: ast.FunctionDef | ast.AsyncFunctionDef,
-        names: dict[str, str], scope: list[ast.stmt],
+        self, reader: _PythonReader, function: ast.FunctionDef | ast.AsyncFunctionDef, names: dict[str, str],
     ) -> None:
         nodes = list(ast.walk(function))
-        if any(isinstance(node, (ast.Global, ast.Nonlocal)) for node in nodes):
+        if any(isinstance(node, (ast.Global, ast.Nonlocal)) or _local_namespace(node) for node in nodes):
             return
         uses = Counter(map(_identifier, nodes))
-        for index, (source, destination) in enumerate(
-            zip(function.body, function.body[1:], strict=False)
-        ):
+        for source, destination in zip(function.body, function.body[1:], strict=False):
             _direct_imports(source, self.bindings, names)
-            if _scoped_blocked([*scope, *function.body[:index + 2]], names):
-                continue
             self.assignment(reader, source, destination, names, uses)
 
     def assignment(
