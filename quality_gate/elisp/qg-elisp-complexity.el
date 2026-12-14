@@ -106,8 +106,10 @@
   "Forms that call the function supplied as their first operand.")
 
 (defconst qg-elisp-complexity--binding-forms
-  '(cl-labels labels cl-flet cl-flet* flet)
-  "Forms whose bindings define local functions.")
+  '((cl-labels) (labels) (flet) (cl-flet . expression) (cl-flet* . expression))
+  "Forms whose bindings define local functions.
+A form marked `expression' also accepts (FUNC EXP), binding FUNC to
+the value of EXP.")
 
 (defun qg-elisp-complexity--named-p (head)
   "Check whether HEAD can define a named function or macro."
@@ -120,14 +122,11 @@
     (backward-up-list)
     (list name (point) (scan-sexps (point) 1) body)))
 
-(defconst qg-elisp-complexity--expression-binding-forms '(cl-flet cl-flet*)
-  "Binding forms that also accept (FUNC EXP), binding FUNC to the value of EXP.")
-
 (defun qg-elisp-complexity--binding (head binding)
   "Find the local functions in BINDING of the form headed by HEAD.
 A (FUNC EXP) binding defines no function itself: EXP runs in the
 enclosing body, so only the definitions inside EXP are returned."
-  (cond ((and (memq head qg-elisp-complexity--expression-binding-forms)
+  (cond ((and (cdr (assq head qg-elisp-complexity--binding-forms))
               (null (cddr binding)))
          (qg-elisp-complexity--direct (cadr binding)))
         ((listp (cadr binding))
@@ -144,7 +143,7 @@ enclosing body, so only the definitions inside EXP are returned."
         (list (qg-elisp-complexity--local
                form (when (eq reader 'cdddr) (symbol-name (cadr form)))
                (funcall reader form))))
-       ((memq head qg-elisp-complexity--binding-forms)
+       ((assq head qg-elisp-complexity--binding-forms)
         (nconc (mapcan (lambda (binding) (qg-elisp-complexity--binding head binding))
                        (cadr form))
                (mapcan #'qg-elisp-complexity--direct (cddr form))))
