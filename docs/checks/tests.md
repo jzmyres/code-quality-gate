@@ -15,16 +15,14 @@ Python and Emacs Lisp translate unittest and ERT records into the same per-test 
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
 for both runners. A suite with zero executed tests fails, including when every selected
 test is skipped. The report retains native outcomes and ERT expectedness and conditions.
-A test whose outcome is passed must also have executed at least one assertion. Python workers
-and the pytest recorder count executed assertion lines in files under the repository root:
-`assert` statements, calls whose method name starts with `assert`, and `pytest.raises`
-and `pytest.warns`. The ERT child counts the `should` forms ERT recorded for the
-test. Both counts include assertions executed by helpers the test calls. A passed test with a
-count of zero fails the check with a `test executed no assertion` finding naming the test;
-failed, skipped and not-run tests get no such finding. When no per-test records exist, or a
-passed record carries no count, the check passes on its other evidence but reports
-`not measured (no per-test assertion evidence)` and records a `missing_readers` entry in the
-measurement with the language, driver `test assertions` and no paths.
+A passing test must execute an assertion. Python workers observe instructions at
+`assert` statements, unittest assertion methods, and pytest's exception and
+warning checks. The ERT child reads the `should` forms recorded in the test's
+result. Both include assertions reached through helpers. A passing test with
+zero evidence fails with a `test executed no assertion` finding naming that
+test. When per-test assertion measurement is unavailable, the check prints
+`not measured (no per-test assertion evidence)` and records a `missing_readers`
+entry with the language and driver `test assertions`.
 The gate's module contracts give each suite runner its own dependency boundary. Both depend on
 core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
 
@@ -93,8 +91,8 @@ elapsed time between unittest's start and stop callbacks, excluding shared fixtu
 continues with the worker PID and the start and end Unix timestamps, and ends with the case's CPU
 seconds and the repository-relative file that defines its test case class. Fixture-blocked and
 fixture-skipped rows have null timestamps and CPU seconds. The file is null when the class is not
-defined in a file under the working directory. A twelfth field carries the executed assertion
-count, helpers included; records written without it have no assertion evidence.
+defined in a file under the working directory. A twelfth field carries assertion
+evidence (zero or one), or null when measurement is unavailable.
 Duplicate IDs have distinct discovery positions. With `--only`, `ids` still lists all discovered
 IDs and `records` contains only the selected occurrences. The runner exits nonzero and names
 the path if it cannot produce the requested report.
@@ -278,7 +276,7 @@ results fail the check.
 The adapter reads the selected tests, native outcomes, expectedness, and durations from the
 children's ERT statistics, along with the worker PID and start and end Unix timestamps. Each
 result row also carries the number of `should` forms ERT recorded for that test, including
-forms executed by helpers; hand-written rows without the field carry no assertion evidence. It reports `unsupported` and names the child and the difference if the
+forms executed by helpers. The adapter reports `unsupported` and names the child and the difference if the
 ordered selections or instrumented definitions disagree, a position is missing or duplicated, or
 a child's result count differs from its assigned share. The gate writes one `result.json` with the
 results in the suite's original selection order, summed test totals, and coverage computed by

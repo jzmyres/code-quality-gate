@@ -153,25 +153,15 @@ When IDS is nil, derive it from TESTS."
     (+ (/ (- (car end) (car start)) (float (cdr end)))
        (float-time (time-subtract children-end children-start)))))
 
-(defvar qg-elisp-child--should-counts nil
-  "Executed `should' assertion counts for tests in the active worker.")
-
 (defun qg-elisp-child--timed-test (run test)
-  "Run TEST via RUN and record CPU seconds when both counters are available.
-Record executed `should' forms from TEST's result, helpers included:
-`ert-run-test' binds its own execution observer while running TEST, so an
-outer observer binding never sees those executions."
+  "Run TEST via RUN and record CPU seconds when both counters are available."
   (let* ((children-start (qg-elisp-child--waited-cpu))
          (start (and (fboundp 'current-cpu-time) (current-cpu-time)))
          (result (funcall run test))
-         (assertions (if (ert-test-result-p result)
-                         (length (ert-test-result-should-forms result)) 0))
          (end (and start (current-cpu-time)))
          (children-end (qg-elisp-child--waited-cpu)))
     (puthash test (qg-elisp-child--cpu-delta start end children-start children-end)
              qg-elisp-child--cpu-times)
-    (when qg-elisp-child--should-counts
-      (puthash test assertions qg-elisp-child--should-counts))
     result))
 
 (defun qg-elisp-child--test-file (test)
@@ -187,8 +177,7 @@ outer observer binding never sees those executions."
         (id . ,id)
         (outcome . ,(symbol-name (type-of result)))
         (expected . ,(if expected t :json-false))
-        (assertions . ,(if qg-elisp-child--should-counts
-                          (gethash test qg-elisp-child--should-counts 0) 0))
+        (assertions . ,(length (ert-test-result-should-forms result)))
         (duration_seconds . ,(ert-test-result-duration result))
         ,@(when-let* ((cpu (and qg-elisp-child--cpu-times
                                 (gethash test qg-elisp-child--cpu-times))))
@@ -286,8 +275,7 @@ outer observer binding never sees those executions."
 ROOT is a staged copy.  Run one batch suite and report its results and
 Edebug stop-point counts."
   (let ((default-directory root)
-        (qg-elisp-child--cpu-times (make-hash-table :test 'eq))
-        (qg-elisp-child--should-counts (make-hash-table :test 'eq)))
+        (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (condition-case failure
         (let ((names (qg-elisp-child--instrument root files)))
           (pcase-let ((`(,stats ,ids ,positions ,sharded)

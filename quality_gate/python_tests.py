@@ -429,11 +429,11 @@ def _pytest_source(row: JsonObject, label: str, name: str) -> tuple[str, int]:
 
 
 def _pytest_assertions(row: JsonObject, label: str, name: str) -> int | None:
-    """Read the executed assertion count a pytest row carries, when it carries one."""
-    assertions = row.get("assertions")
-    if assertions is not None and not test_shards.valid_assertion_count(assertions):
-        raise ValueError(f"{label} ({name!r}).assertions: expected a nonnegative integer, got {assertions!r}")
-    return assertions if test_shards.valid_assertion_count(assertions) else None
+    """Read the pytest worker's executed assertion count or explicit unavailability."""
+    assertions = row["assertions"]
+    if assertions is None or test_shards.valid_assertion_count(assertions):
+        return assertions
+    raise ValueError(f"{label} ({name!r}).assertions: expected a nonnegative integer, got {assertions!r}")
 
 
 def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
@@ -443,6 +443,7 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
     optional_field(row["xdist_worker"], str, label)
+    assertions = _pytest_assertions(row, label, name)
     if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
         return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
     source = _pytest_source(row, label, name)
@@ -451,7 +452,7 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     return test_results.TestRecord(
         name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu,
-        source=source, assertions=_pytest_assertions(row, label, name),
+        source=source, assertions=assertions,
     )
 
 

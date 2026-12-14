@@ -357,11 +357,11 @@ def _assertion_findings(
     ]
 
 
-def _assertions_unmeasured(records: Sequence[TestRecord] | None) -> bool:
-    """Recognize missing per-test assertion evidence, including when no records exist."""
-    return records is None or any(
-        record.outcome is Outcome.PASSED and record.assertions is None for record in records
-    )
+def _assertions_unmeasured(records: Sequence[TestRecord] | None, result: CheckResult) -> bool:
+    """Identify unavailable assertion evidence for completed, otherwise passing cases."""
+    if records is None:
+        return result.outcome == "pass"
+    return any(record.outcome is Outcome.PASSED and record.assertions is None for record in records)
 
 
 def _no_assertion_reason(findings: Sequence[FindingResult]) -> str:
@@ -376,13 +376,11 @@ def _apply_assertion_evidence(
     """Attach assertion-free findings and decide a passing result from assertion evidence."""
     findings = _assertion_findings(records, location)
     result.findings = [*result.findings, *findings]
-    if result.outcome != "pass":
-        return
-    if findings:
+    if _assertions_unmeasured(records, result):
+        _report_assertions_unmeasured(context.prefix, context.check.id, language, result)
+    if result.outcome == "pass" and findings:
         result.outcome = "fail"
         result.reason = _no_assertion_reason(findings)
-    elif _assertions_unmeasured(records):
-        _report_assertions_unmeasured(context.prefix, context.check.id, language, result)
 
 
 def _report_assertions_unmeasured(

@@ -178,9 +178,24 @@ class PythonTestsTests(FixtureCase):
     def test_an_assertion_free_passing_test_fails_but_a_helper_assertion_passes(self) -> None:
         self.add_test(
             "test_assertions",
-            "    def test_free(self):\n        pass\n\n"
+            "    def test_free(self):\n"
+            "        taken = False\n"
+            "        if taken: assert taken\n"
+            "        self.assert_setup()\n"
+            "        self.assertRaises(ValueError)\n\n"
+            "    def assert_setup(self):\n        pass\n\n"
             "    def test_helper(self):\n        self._check()\n\n"
-            "    def _check(self):\n        self.assertTrue(True)\n",
+            "    def _check(self):\n"
+            "        check = self.assertTrue\n"
+            "        check(True)\n"
+            "    def test_mock_assertion(self):\n"
+            "        from unittest.mock import Mock\n"
+            "        operation = Mock()\n"
+            "        operation(42)\n"
+            "        operation.assert_called_once_with(42)\n"
+            "    def test_context(self):\n"
+            "        with self.assertRaises(ValueError):\n"
+            "            raise ValueError('checked')\n",
         )
         _result, check = self.failed_tests(
             "test executed no assertion: test_assertions.Sample.test_free"
@@ -1590,6 +1605,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             "xdist_worker": None,
             "started_at": 10.0,
             "ended_at": 10.5,
+            "assertions": 1,
         }
         cases: tuple[tuple[str, dict[str, object], str], ...] = (
             ("without a path", {}, ".path: expected a repository-relative test file"),
@@ -1631,7 +1647,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         row = {
             "id": "tests/test_sample.py::test_good", "outcome": "passed", "condition": None,
             "path": "tests/test_sample.py", "line": 1, "cpu_seconds": 0.1, "duration_seconds": 0.1,
-            "worker_pid": 1234, "xdist_worker": None, "started_at": 10.0, "ended_at": 10.5,
+            "worker_pid": 1234, "xdist_worker": None, "started_at": 10.0, "ended_at": 10.5, "assertions": 1,
         }
         for label, count in (("negative", -1), ("text", "2"), ("fraction", 1.5), ("boolean", True)):
             with self.subTest(case=label):
@@ -1667,6 +1683,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             "id": "tests/test_sample.py::test_good", "outcome": "passed", "condition": None,
             "path": "tests/test_sample.py", "line": 1, "cpu_seconds": 0.1, "duration_seconds": 0.1,
             "worker_pid": 1234, "xdist_worker": "gw3", "started_at": 10.0, "ended_at": 10.5,
+            "assertions": 1,
         }]), encoding="utf-8")
         records, error = python_tests._pytest_result_report(path)
         self.assertIsNone(records)
@@ -1680,7 +1697,10 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         class UsageError(Exception):
             pass
 
-        pytest = SimpleNamespace(hookimpl=lambda **_options: lambda hook: hook, UsageError=UsageError)
+        pytest = SimpleNamespace(
+            hookimpl=lambda **_options: lambda hook: hook, UsageError=UsageError,
+            raises=contextlib.nullcontext, warns=contextlib.nullcontext,
+        )
         option = SimpleNamespace(tx=["popen", "2*popen", "ssh=host"], px=["id=proxy"])
         config = mock.Mock(option=option)
         with mock.patch.object(pytest_cost, "import_module", return_value=pytest):
@@ -1704,7 +1724,10 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         session = mock.Mock()
         session.get_data.return_value.data_filename.return_value = "stray.coverage"
         package = SimpleNamespace(__file__=str(pinned), Coverage=mock.Mock())
-        pytest = SimpleNamespace(hookimpl=lambda **_options: lambda hook: hook, UsageError=UsageError)
+        pytest = SimpleNamespace(
+            hookimpl=lambda **_options: lambda hook: hook, UsageError=UsageError,
+            raises=contextlib.nullcontext, warns=contextlib.nullcontext,
+        )
         modules = {"pytest": pytest, "coverage": package}
         config = mock.Mock(
             workerinput={"workerid": "gw1", "qg_coverage": str(pinned), "qg_coverage_data": str(data_dir)},
@@ -1752,7 +1775,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             "ids": ["case.test"],
             "records": [
                 [0, "case.test", "passed", [["case.test", "passed", ""]], 0.25, None, 123, 1.0, ended_at,
-                 None, "tests/test_case.py"],
+                 None, "tests/test_case.py", 1],
             ],
             "fixtures": [],
         }
@@ -1766,7 +1789,8 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
     def test_result_report_keeps_the_file_defining_each_test(self) -> None:
         path = self.result_report_path()
         record: list[object] = [
-            0, "case.test", "passed", [["case.test", "passed", ""]], 0.25, None, 123, 1.0, 1.25, None, None,
+            0, "case.test", "passed", [["case.test", "passed", ""]], 0.25, None, 123, 1.0, 1.25,
+            None, None, 1,
         ]
 
         def report(source: object) -> tuple[list[object] | None, str | None]:
@@ -1811,7 +1835,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 document = {
                     "ids": ["case.Example.test"],
                     "records": [
-                        [0, "case.Example.test", "blocked", [], None, fixture, *metadata, None, None],
+                        [0, "case.Example.test", "blocked", [], None, fixture, *metadata, None, None, None],
                     ],
                     "fixtures": [[fixture, "error", "setup failed"]],
                 }

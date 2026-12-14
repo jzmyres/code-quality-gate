@@ -112,6 +112,34 @@ class PytestRealTests(FixtureCase):
             self.assertIsInstance(row["cpu_seconds"], (int, float))
             self.assertIsInstance(row["worker_pid"], int)
 
+    def test_pytest_requires_assertions_to_run(self) -> None:
+        self.write_config(pytest_config(run=PYTEST_RUN))
+        self.add_file(
+            "tests/test_assertions.py",
+            "import pytest\n"
+            "from assertion_helper import check\n"
+            "def test_free():\n"
+            "    run = False\n"
+            "    if run: assert run\n"
+            "    pytest.raises(ValueError)\n"
+            "def test_helper():\n"
+            "    check()\n"
+            "def test_context():\n"
+            "    with pytest.raises(ValueError):\n"
+            "        raise ValueError('checked')\n",
+        )
+        self.add_file("tests/assertion_helper.py", "def check():\n    assert True\n    return 1\n")
+        result, document = self.run_pytest_json("--full")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(
+            [finding["subject"] for finding in report_rows(check, "findings")],
+            ["tests/test_assertions.py::test_free"],
+        )
+        self.assertEqual(
+            [row["outcome"] for row in report_rows(check, "test_results")], ["passed"] * 3,
+        )
+
     def _run_node_alone(self, name: str) -> CheckResult:
         self.write_config(pytest_config(
             run='["{python}", "-m", "pytest", "-n", "2", "--dist=worksteal", "-q", '

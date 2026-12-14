@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import dis
 import faulthandler
 import fcntl
 import functools
@@ -28,7 +29,7 @@ from operator import attrgetter
 from pathlib import Path
 from time import process_time
 from time import time as wall_time
-from types import CodeType, ModuleType, TracebackType
+from types import CodeType, FunctionType, ModuleType, TracebackType
 from typing import (
     override,
     TYPE_CHECKING,
@@ -40,6 +41,7 @@ from typing import (
     TypedDict,
     runtime_checkable,
 )
+from unittest.mock import AsyncMock
 
 if not __package__:
     __package__ = "_qg_shard_support"
@@ -50,7 +52,7 @@ if not __package__:
 from .graph_evidence import SourceReadError
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind
-from .suite_probe import describe_failure, is_assertion, split_selection
+from .suite_probe import describe_failure, split_selection
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
@@ -109,109 +111,141 @@ class _StopMeasurements:
 
 _DEFAULT_MEASUREMENTS = _StopMeasurements()
 
-_NO_ASSERTION_LINES: frozenset[int] = frozenset()
+type _SourcePosition = tuple[int, int]
+type _AssertSpan = tuple[_SourcePosition, _SourcePosition]
 
 
-def _assertion_lines(tree: ast.Module) -> frozenset[int]:
-    """Return the one-based lines holding assertions in one parsed Python source."""
-    lines: set[int] = set()
-    for node in ast.walk(tree):
-        if is_assertion(node):
-            assert isinstance(node, (ast.Assert, ast.Call))
-            lines.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
-    return frozenset(lines)
+def _assert_spans(tree: ast.Module) -> tuple[_AssertSpan, ...]:
+    return tuple(
+        ((node.lineno, node.col_offset), (node.end_lineno, node.end_col_offset))
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assert) and node.end_lineno is not None and node.end_col_offset is not None
+    )
+
+
+def _starts_in_assertion(position: dis.Positions | None, spans: tuple[_AssertSpan, ...]) -> bool:
+    if position is None or position.lineno is None or position.col_offset is None:
+        return False
+    start = (position.lineno, position.col_offset)
+    return any(first <= start < last for first, last in spans)
+
+
+def _assert_offsets(code: CodeType, spans: tuple[_AssertSpan, ...]) -> frozenset[int]:
+    if not spans:
+        return frozenset()
+    return frozenset(
+        instruction.offset for instruction in dis.get_instructions(code)
+        if _starts_in_assertion(instruction.positions, spans)
+    )
+
+
+def _assertion_methods(cls: type) -> set[CodeType]:
+    return {
+        method.__code__ for name, method in vars(cls).items()
+        if isinstance(method, FunctionType) and name == method.__name__ and name.startswith("assert")
+    }
 
 
 class _AssertionCounter:
-    """Count assertion lines executed between `start` and `stop`, helpers included."""
+    """Observe entry to assertion statements and assertion implementations."""
 
     def __init__(self) -> None:
         self._tool: int | None = None
         self._marks: list[int] = []
         self._count = 0
-        self._root = Path.cwd()
-        self._code_lines: dict[CodeType, frozenset[int]] = {}
-        self._file_lines: dict[tuple[str, str], frozenset[int]] = {}
+        self._root = Path.cwd().resolve()
+        self._offsets: dict[CodeType, frozenset[int]] = {}
+        self._spans: dict[str, tuple[_AssertSpan, ...]] = {}
+        case = unittest.TestCase()
+        contexts = {
+            "assertRaises": case.assertRaises(Exception),
+            "assertRaisesRegex": case.assertRaisesRegex(Exception, ""),
+            "assertWarns": case.assertWarns(Warning),
+            "assertWarnsRegex": case.assertWarnsRegex(Warning, ""),
+            "assertLogs": case.assertLogs(),
+            "assertNoLogs": case.assertNoLogs(),
+        }
+        self._methods = _assertion_methods(unittest.TestCase)
+        self._methods.difference_update(vars(unittest.TestCase)[name].__code__ for name in contexts)
+        for cls in AsyncMock.__mro__:
+            self._methods.update(_assertion_methods(cls))
+        self._methods.update(vars(type(context))["__exit__"].__code__ for context in contexts.values())
+
+    def observe_method(self, method: FunctionType) -> None:
+        """Observe the implementation of a runner's assertion method."""
+        self._methods.add(method.__code__)
 
     def _ensure_tool(self) -> int | None:
         if self._tool is not None:
             return self._tool
-        try:
-            for tool_id in (3, 4):
-                if sys.monitoring.get_tool(tool_id) is None:
-                    sys.monitoring.use_tool_id(tool_id, "qg test assertions")
-                    sys.monitoring.register_callback(
-                        tool_id, sys.monitoring.events.PY_START, self._on_py_start,
-                    )
-                    sys.monitoring.register_callback(tool_id, sys.monitoring.events.LINE, self._on_line)
-                    self._tool = tool_id
-                    return tool_id
-        except (AttributeError, TypeError, ValueError):
-            return None
+        for tool_id in (3, 4):
+            if sys.monitoring.get_tool(tool_id) is None:
+                sys.monitoring.use_tool_id(tool_id, "qg test assertions")
+                sys.monitoring.register_callback(
+                    tool_id, sys.monitoring.events.INSTRUCTION, self._on_instruction,
+                )
+                sys.monitoring.register_callback(tool_id, sys.monitoring.events.LINE, self._on_line)
+                events = sys.monitoring.events
+                self._tool = tool_id
+                sys.monitoring.register_callback(tool_id, events.PY_START, self._on_entry)
+                sys.monitoring.register_callback(tool_id, events.PY_RESUME, self._on_entry)
+                sys.monitoring.set_events(tool_id, events.PY_START | events.PY_RESUME)
+                return tool_id
         return None
 
     def start(self) -> None:
-        """Begin counting assertions, nesting counts when a test runs another runner.
-
-        Local LINE events stay enabled on code already seen: their PY_START
-        callback disabled that event for the code, so restarting events per
-        test would replay a callback for every distinct function in every
-        test. Only the count resets; events fired between tests are discarded
-        by the next reset. When no monitoring tool is free the count stays
-        unmeasured instead of breaking the measured test.
-        """
-        if not self._marks:
-            self._count = 0
-            self._root = Path.cwd().resolve()
-            tool = self._ensure_tool()
-            if tool is None:
-                return
-            sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
-        self._marks.append(self._count)
+        """Begin observing assertions during a test."""
+        tool = self._ensure_tool()
+        if tool is not None:
+            self._marks.append(self._count)
 
     def stop(self) -> int | None:
-        """End one `start`; return the assertions counted since it, or None when unmeasured."""
+        """Return the count for the active test, or None if observation was unavailable."""
         if not self._marks:
             return None
-        count = self._count - self._marks.pop()
-        if not self._marks:
-            assert self._tool is not None
-            sys.monitoring.set_events(self._tool, 0)
-        return count
+        return int(self._count != self._marks.pop())
 
-    def _on_py_start(self, code: CodeType, _offset: int) -> object:
-        if self._tool is not None and self._lines_for_code(code):
-            sys.monitoring.set_local_events(self._tool, code, sys.monitoring.events.LINE)
+    def _on_entry(self, code: CodeType, _offset: int) -> object:
+        tool = self._tool
+        if tool is not None and self._offsets_for(code):
+            events = sys.monitoring.events
+            sys.monitoring.set_local_events(tool, code, events.INSTRUCTION | events.LINE)
         return sys.monitoring.DISABLE
 
-    def _on_line(self, code: CodeType, lineno: int) -> None:
-        if lineno in self._code_lines.get(code, _NO_ASSERTION_LINES):
-            self._count += 1
+    def _on_line(self, code: CodeType, _line: int) -> object:
+        """Observe the exact offset when a line event replaces an instruction event."""
+        if not self._offsets_for(code):
+            return sys.monitoring.DISABLE
+        self._on_instruction(code, sys._getframe(1).f_lasti)
+        return None
 
-    def _lines_for_code(self, code: CodeType) -> frozenset[int]:
-        if code not in self._code_lines:
-            own = {line for _, _, line in code.co_lines() if line is not None}
-            self._code_lines[code] = self._file_lines_for(code.co_filename) & own
-        return self._code_lines[code]
+    def _on_instruction(self, code: CodeType, offset: int) -> object:
+        if offset not in self._offsets_for(code):
+            return sys.monitoring.DISABLE
+        self._count += 1
+        return None
 
-    def _file_lines_for(self, filename: str) -> frozenset[int]:
-        path = Path(filename)
+    def _offsets_for(self, code: CodeType) -> frozenset[int]:
+        if code not in self._offsets:
+            filename = code.co_filename
+            if filename not in self._spans:
+                self._spans[filename] = self._read_spans(filename)
+            self._offsets[code] = (
+                frozenset(offset for offset, _ in dis.findlinestarts(code)) if code in self._methods
+                else _assert_offsets(code, self._spans[filename])
+            )
+        return self._offsets[code]
+
+    def _read_spans(self, filename: str) -> tuple[_AssertSpan, ...]:
+        if filename.startswith("<"):
+            return ()
         try:
-            resolved = path.resolve() if path.is_absolute() else (Path.cwd() / path).resolve()
-        except (OSError, RuntimeError):
-            return _NO_ASSERTION_LINES
-        key = (str(self._root), str(resolved))
-        if key not in self._file_lines:
-            self._file_lines[key] = self._read_assertion_lines(resolved)
-        return self._file_lines[key]
-
-    def _read_assertion_lines(self, path: Path) -> frozenset[int]:
-        if not path.is_relative_to(self._root):
-            return _NO_ASSERTION_LINES
-        try:
-            return _assertion_lines(read_python(str(path), path).tree)
-        except (OSError, SourceReadError):
-            return _NO_ASSERTION_LINES
+            path = (self._root / filename).resolve()
+            if path.is_relative_to(self._root):
+                return _assert_spans(read_python(str(path), path).tree)
+        except (OSError, RuntimeError, SourceReadError):
+            return ()
+        return ()
 
 
 _ASSERTION_COUNTER: _AssertionCounter | None = None
@@ -825,9 +859,7 @@ def valid_assertion_count(value: object) -> TypeGuard[int]:
 
 
 def record_assertions(record: ReportRecord) -> int | None:
-    """Return executed assertion count when supplied by the worker, or None for legacy records."""
-    if len(record) == 11:
-        return None
+    """Read the worker's executed assertion count, including explicit unavailability."""
     value = record[11]
     if value is None or valid_assertion_count(value):
         return value
@@ -869,7 +901,7 @@ def _validate_record_shapes(ids: list[str], records: object) -> list[ReportRecor
         raise ValueError("expected a list of terminal records")
     for record in records:
         position = record_position(record)
-        if len(record) not in (11, 12):
+        if len(record) != 12:
             raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
         record_cpu(record)
         record_source(record)

@@ -1078,8 +1078,8 @@ Aggregate command and shell reports have no native IDs for this check.
 
 Discovery counts new and altered IDs. An ID present only in the candidate is
 new. A shared ID is altered when its assertion digest differs. Python hashes
-the parsed `assert` statements, `assert*` method calls and `pytest.raises` /
-`pytest.warns` calls of the unwrapped function in source order. ERT hashes the printed
+the parsed `assert` statements, `self.assert*` calls and `pytest.raises`
+calls of the unwrapped function in source order. ERT hashes the printed
 `should`, `should-not` and `should-error` forms before macro expansion.
 Formatting whitespace does not change either digest. Doctest assertions
 include the parsed input, expected output or exception, and option

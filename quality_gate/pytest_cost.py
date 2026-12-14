@@ -89,7 +89,7 @@ class _Timing(TypedDict):
     started_at: float | None
     ended_at: float | None
     condition: str | None
-    assertions: NotRequired[int | None]
+    assertions: int | None
 
 
 class _WorkerOutput(TypedDict, total=False):
@@ -152,6 +152,9 @@ class _Recorder:
             )
             session.start()
             recorder.coverage = session
+        counter = assertion_counter()
+        counter.observe_method(type(pytest.raises(Exception)).__exit__)
+        counter.observe_method(type(pytest.warns(Warning)).__exit__)
         config.pluginmanager.register(recorder)
 
     def pytest_configure_node(self, node: _Node) -> None:
@@ -176,11 +179,11 @@ class _Recorder:
         self.outcome = "not run"
         self.condition = None
         path, line = self.source(item)
+        counter = assertion_counter()
+        counter.start()
         started_at = time.time()
         start = time.monotonic()
         cpu = cpu_time()
-        counter = assertion_counter()
-        counter.start()
         try:
             yield
         finally:

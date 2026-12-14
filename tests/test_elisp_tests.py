@@ -60,7 +60,7 @@ REPORT_VERSION_MISMATCHES: tuple[object, ...] = (
 PASSING_RESULT: collector._ErtResult = {
     "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
     "duration_seconds": 0.125, "file": "tests/suite.el", "worker_pid": 123, "started_at": 1.0,
-    "ended_at": 1.125,
+    "ended_at": 1.125, "assertions": 1,
 }
 
 

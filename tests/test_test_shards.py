@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dis
 import importlib
 import io
 import json
@@ -582,11 +583,70 @@ class ShardsTests(unittest.TestCase):
     def test_shards_missing_duplicate_and_unexpected_records_name_ids(self) -> None:
         ids = ["case.a", "case.b"]
         records: list[list[object]] = [
-            [position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0, None, None] for position in (0, 0, 2)
+            [position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0, None, None, 1]
+            for position in (0, 0, 2)
         ]
         diagnostic = r"missing position 2.*case.b.*unexpected position 3.*duplicated position 1.*case.a"
         with self.assertRaisesRegex(ValueError, diagnostic):
             shards._validate_reports(ids, [{"ids": ids, "records": records}])
+
+    def test_assertion_source_uses_only_readable_python_under_the_suite_root(self) -> None:
+        counter = shards._AssertionCounter()
+        source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "helper.py"
+        source.write_text("def check():\n    assert True\n", encoding="utf-8")
+        self.assertEqual(counter._read_spans(str(source)), ())
+        self.assertEqual(counter._read_spans("<memory>"), ())
+        counter._root = source.parent
+        self.assertEqual(counter._read_spans(str(source)), (((2, 4), (2, 15)),))
+        source.write_text("def broken(:\n", encoding="utf-8")
+        self.assertEqual(counter._read_spans(str(source)), ())
+
+    def test_assertion_events_require_an_instruction_in_the_assertion(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "helper.py"
+        source.write_text(
+            "def check(enabled):\n    if enabled: assert enabled\n"
+            "def plain():\n    pass\n", encoding="utf-8",
+        )
+        module = compile(source.read_text(encoding="utf-8"), str(source), "exec")
+        check, plain = [code for code in module.co_consts if isinstance(code, types.CodeType)]
+        counter = shards._AssertionCounter()
+        counter._root = root
+        tool = sys.monitoring.DEBUGGER_ID
+        counter._tool = tool
+        sys.monitoring.use_tool_id(tool, "isolated assertion events")
+        self.addCleanup(sys.monitoring.free_tool_id, tool)
+        self.addCleanup(sys.monitoring.set_local_events, tool, check, 0)
+        events = sys.monitoring.events
+        counter._on_entry(plain, 0)
+        self.assertEqual(sys.monitoring.get_local_events(tool, plain), 0)
+        counter._on_entry(check, 0)
+        self.assertEqual(sys.monitoring.get_local_events(tool, check), events.LINE | events.INSTRUCTION)
+        self.assertIs(counter._on_line(plain, 4), sys.monitoring.DISABLE)
+        self.assertIsNone(counter._on_line(check, 2))
+        counter.start()
+        self.assertIs(counter._on_instruction(check, 0), sys.monitoring.DISABLE)
+        self.assertEqual(counter.stop(), 0)
+        counter.start()
+        offset = min(counter._offsets_for(check))
+        self.assertIsNone(counter._on_instruction(check, offset))
+        self.assertEqual(counter.stop(), 1)
+
+    def test_assertion_position_distinguishes_a_condition_from_its_same_line_assert(self) -> None:
+        spans = (((2, 16), (2, 28)),)
+        for position, expected in (
+            (None, False), (dis.Positions(None, None, None, None), False),
+            (dis.Positions(2, 2, 7, 14), False), (dis.Positions(2, 2, 23, 28), True),
+        ):
+            with self.subTest(position=position):
+                self.assertEqual(shards._starts_in_assertion(position, spans), expected)
+
+    def test_assertion_measurement_reports_when_both_monitoring_slots_are_occupied(self) -> None:
+        counter = shards._AssertionCounter()
+        with mock.patch.object(sys.monitoring, "get_tool", return_value="another observer"):
+            self.assertIsNone(counter._ensure_tool())
+            counter.start()
+            self.assertIsNone(counter.stop())
 
     def test_shards_refuse_terminal_records_without_boundaries(self) -> None:
         ids = ["case.a"]
@@ -1143,117 +1203,3 @@ class UnittestShardEntryTests(unittest.TestCase):
             "test_probe.PassingTest.test_other",
             "test_probe.PassingTest.test_passes",
         ])
-
-
-class AssertionCounterTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(contextlib.chdir(self.root))
-        self.counter = shards._AssertionCounter()
-        self.counter._root = self.root.resolve()
-        self.sample = self.root / "sample.py"
-        self.sample.write_text(
-            "def check(flag):\n    assert flag\n    return flag\n", encoding="utf-8",
-        )
-        module = compile(self.sample.read_text(encoding="utf-8"), str(self.sample), "exec")
-        self.check_code = next(code for code in module.co_consts if isinstance(code, types.CodeType))
-
-    def test_read_assertion_lines_only_reads_files_under_the_root(self) -> None:
-        self.assertEqual(self.counter._read_assertion_lines(self.sample), frozenset({2}))
-        self.assertEqual(
-            self.counter._read_assertion_lines(self.root / "missing.py"), frozenset(),
-        )
-        broken = self.root / "broken.py"
-        broken.write_text("def broken(:\n", encoding="utf-8")
-        self.assertEqual(self.counter._read_assertion_lines(broken), frozenset())
-        outside_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        outside = outside_root / "outside.py"
-        outside.write_text("assert True\n", encoding="utf-8")
-        self.assertEqual(self.counter._read_assertion_lines(outside), frozenset())
-
-    def test_file_lines_for_resolves_absolute_and_relative_paths(self) -> None:
-        self.assertEqual(self.counter._file_lines_for(str(self.sample)), frozenset({2}))
-        self.assertEqual(self.counter._file_lines_for("sample.py"), frozenset({2}))
-        self.assertEqual(self.counter._file_lines_for("missing.py"), frozenset())
-
-    def _plain_code(self) -> types.CodeType:
-        plain = self.root / "plain.py"
-        plain.write_text("def plain():\n    return 1\n", encoding="utf-8")
-        module = compile(plain.read_text(encoding="utf-8"), str(plain), "exec")
-        return next(code for code in module.co_consts if isinstance(code, types.CodeType))
-
-    def test_lines_for_code_intersects_file_assertions_with_code_lines(self) -> None:
-        self.assertEqual(self.counter._lines_for_code(self.check_code), frozenset({2}))
-        self.assertEqual(self.counter._lines_for_code(self.check_code), frozenset({2}))
-        self.assertEqual(self.counter._lines_for_code(self._plain_code()), frozenset())
-
-    def test_assertion_lines_cover_assertion_methods_and_pytest_contexts(self) -> None:
-        forms = self.root / "forms.py"
-        forms.write_text(
-            "import pytest\n"
-            "assert ready\n"
-            "self.assertEqual(left, right)\n"
-            "case.assertTrue(ready)\n"
-            "helper.assert_ready(ready)\n"
-            "obj.method()\n"
-            "plain()\n"
-            "with pytest.raises(ValueError):\n"
-            "    call()\n"
-            "with pytest.warns(UserWarning):\n"
-            "    call()\n"
-            "pytest.fail('no')\n"
-            "pytest.mark.skip()\n"
-            "value = 1\n",
-            encoding="utf-8",
-        )
-        self.assertEqual(
-            self.counter._read_assertion_lines(forms),
-            frozenset({2, 3, 4, 5, 8, 10}),
-        )
-
-    def test_on_line_counts_only_cached_assertion_lines(self) -> None:
-        self.assertEqual(self.counter._lines_for_code(self.check_code), frozenset({2}))
-        self.counter._on_line(self.check_code, 2)
-        self.counter._on_line(self.check_code, 2)
-        self.counter._on_line(self.check_code, 1)
-        self.counter._on_line(self.check_code, 3)
-        self.counter._on_line(self._plain_code(), 2)
-        self.assertEqual(self.counter._count, 2)
-
-    def test_on_py_start_without_a_tool_disables_events_for_the_code(self) -> None:
-        fresh = shards._AssertionCounter()
-        self.assertEqual(fresh._on_py_start(self.check_code, 0), sys.monitoring.DISABLE)
-
-    def test_start_and_stop_count_assertions_executed_through_a_helper(self) -> None:
-        tool = self.counter._ensure_tool()
-        if tool is not None:
-            self.addCleanup(sys.monitoring.free_tool_id, tool)
-        self.counter.start()
-        check = types.FunctionType(self.check_code, {})
-        self.assertEqual(check(flag=True), True)
-        self.assertEqual(self.counter.stop(), 1)
-
-    def test_nested_start_stop_returns_counts_since_each_start(self) -> None:
-        tool = self.counter._ensure_tool()
-        if tool is not None:
-            self.addCleanup(sys.monitoring.free_tool_id, tool)
-        self.counter._lines_for_code(self.check_code)
-        self.counter.start()
-        self.counter._on_line(self.check_code, 2)
-        self.counter.start()
-        self.counter._on_line(self.check_code, 2)
-        self.assertEqual(self.counter.stop(), 1)
-        self.counter._on_line(self.check_code, 2)
-        self.assertEqual(self.counter.stop(), 3)
-
-    def test_stop_without_a_start_returns_no_count(self) -> None:
-        fresh = shards._AssertionCounter()
-        self.assertIsNone(fresh.stop())
-
-    def test_ensure_tool_registers_once_and_reuses_the_tool(self) -> None:
-        tool = self.counter._ensure_tool()
-        if tool is not None:
-            self.addCleanup(sys.monitoring.free_tool_id, tool)
-            self.assertIn(tool, (3, 4))
-            self.assertIsNotNone(sys.monitoring.get_tool(tool))
-        self.assertEqual(self.counter._ensure_tool(), tool)

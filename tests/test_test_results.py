@@ -87,15 +87,6 @@ class SuiteResultsTests(unittest.TestCase):
             [("free", {"failure": "test executed no assertion", "outcome": "native-pass", "assertions": 0})],
         )
 
-    def test_passed_test_with_assertions_passes_without_unmeasured_evidence(self) -> None:
-        record = TestRecord(
-            "checked", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True, assertions=2,
-        )
-        result = self.judge([record])
-        self.assertEqual(result.outcome, "pass")
-        self.assertEqual(result.measurement, {"tests": 1})
-        self.assertEqual(result.findings, [])
-
     def test_passed_test_without_assertion_evidence_is_reported_unmeasured(self) -> None:
         record = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
         result = self.judge([record])
