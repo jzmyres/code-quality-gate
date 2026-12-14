@@ -378,6 +378,8 @@ class Measurement:
     hits: int
     reporting: Reporting
     extra_fields: _CoverageDetails = field(default_factory=_CoverageDetails)
+    own_hits: int | None = None
+    requires_execution: bool = True
 
 
 type LanguageRegistry = Mapping[str, object]

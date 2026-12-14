@@ -36,7 +36,6 @@ from .gate_result import (
 )
 from .json_input import load_json
 from .languages import (
-    SHAPE_SUITE_PATHS,
     LISP,
     PYTHON,
     FileIndex,
@@ -50,6 +49,7 @@ from .languages import (
     is_native_test_path,
     language_records,
     is_test_path,
+    shape_suites,
 )
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
@@ -79,7 +79,7 @@ from .runner import (
 from .runner import (
     run as run,
 )
-from .test_results import SuiteDriver, suite_driver
+from .test_results import SuiteDriver
 from .tools import python_tool_args, tool_binary, tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
@@ -1479,13 +1479,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
 def _mutation_suite_paths(
     context: AdapterContext, language: str, required: tuple[CheckDef, ...],
 ) -> frozenset[str]:
-    select = SHAPE_SUITE_PATHS.get(language)
-    if select is None or suite_driver(context.language_drivers, language) is None:
-        return frozenset()
-    return frozenset(
-        path for check in required if policy.suite_language(check) == language
-        for path in select(context, check)
-    )
+    return shape_suites(context, language, required)
 
 
 def _ert_mutation_verified(result: RunResult) -> bool:

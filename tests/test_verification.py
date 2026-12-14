@@ -333,6 +333,25 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.finding(check, "tests:tests:skipped")["value"], 0)
 
+    def test_command_count_survives_bounded_output(self) -> None:
+        self.command_producer("Ran 3 tests in 0.1s")
+        self.add_file(
+            "tests/long_summary.py",
+            "print('x' * (1024 * 1024 + 1))\n"
+            "print('Ran 3 tests in 0.1s')\n",
+        )
+        config = self.repo / "quality-gate.toml"
+        text = config.read_text(encoding="utf-8")
+        self.write_config(text.replace(
+            json.dumps([sys.executable, "-c", "print('Ran 3 tests in 0.1s')"]),
+            json.dumps([sys.executable, "tests/long_summary.py"]),
+        ))
+        self.write_verification_baseline([])
+        result, document, _check = self.run_verification()
+        self.assertEqual(result.returncode, 0, output(result))
+        producer = self.check_by_id(document, "tests")
+        self.assertEqual(producer["measurement"], {"tests": 3})
+
     def test_unmatched_command_summary_leaves_verification_unmeasured(self) -> None:
         self.command_producer("no test summary")
         self.write_verification_baseline([])

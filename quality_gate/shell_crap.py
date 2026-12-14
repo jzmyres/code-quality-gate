@@ -30,9 +30,9 @@ from .languages import CrapSpec
 from .policy import GateError
 from .runner import mark_step
 
-_TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-9][0-9]*)\t")
+_TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-9][0-9]*)\t([^\t]*)\t")
 
-type ShellMeasurement = Callable[[str, bytes, set[int]], list[Measurement]]
+type ShellMeasurement = Callable[[str, bytes, dict[str, set[int]]], list[Measurement]]
 
 
 def _trace_path(start: bytes, cwd: bytes, command: bytes, source: bytes) -> Path:
@@ -41,19 +41,19 @@ def _trace_path(start: bytes, cwd: bytes, command: bytes, source: bytes) -> Path
     return (Path(os.fsdecode(directory)) / os.fsdecode(source)).resolve()
 
 
-def _executed_lines(root: Path, paths: list[str], trace: Path) -> dict[str, set[int]]:
-    executed: dict[Path, set[int]] = {}
-    selected = {path: executed.setdefault((root / path).resolve(), set()) for path in paths}
-    cached: dict[tuple[bytes, bytes, bytes, bytes], set[int] | None] = {}
+def _executed_lines(root: Path, paths: list[str], trace: Path) -> dict[str, dict[str, set[int]]]:
+    executed: dict[Path, dict[str, set[int]]] = {}
+    selected = {path: executed.setdefault((root / path).resolve(), {}) for path in paths}
+    cached: dict[tuple[bytes, bytes, bytes, bytes], dict[str, set[int]] | None] = {}
     with trace.open("rb") as rows:
         for row in rows:
             if match := _TRACE_LINE.match(row):
-                start, cwd, command, source, line = match.groups()
+                start, cwd, command, source, line, function = match.groups()
                 key = (start, cwd, command, source)
                 if key not in cached:
                     cached[key] = executed.get(_trace_path(*key))
-                if (lines := cached[key]) is not None:
-                    lines.add(int(line))
+                if (by_function := cached[key]) is not None:
+                    by_function.setdefault(os.fsdecode(function), set()).add(int(line))
     return selected
 
 

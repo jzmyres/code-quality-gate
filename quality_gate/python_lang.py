@@ -76,6 +76,7 @@ from .module_graph import (
 from .policy import GateError
 from .python_crap import (
     TYPING_MODULES,
+    TYPING_PROTOCOL,
     called_name,
     cyclomatic_complexity,
     function_identity,
@@ -2081,7 +2082,7 @@ def _generality_protocol(binding: _GeneralityTarget) -> bool:
     return (
         isinstance(binding, _GeneralityImport)
         and binding.module in TYPING_MODULES
-        and binding.name == "Protocol"
+        and binding.name == TYPING_PROTOCOL
     )
 
 

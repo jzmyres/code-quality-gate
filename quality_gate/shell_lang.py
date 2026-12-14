@@ -1547,6 +1547,7 @@ class _ShellCoverage:
         return Measurement(
             f"{path}:{self.name}", path, self.start, self.end, self.cc,
             len(self.lines), len(self.lines & executed), _SHELL_REPORTING,
+            requires_execution=self.name != "<module>",
         )
 
 
@@ -1579,16 +1580,20 @@ class _ShellCoverageTree:
 
 
 def measure_coverage(
-    path: str, content: bytes, executed: set[int], *, parse_shell: ShellParser,
+    path: str, content: bytes, executed: dict[str, set[int]], *, parse_shell: ShellParser,
 ) -> list[Measurement]:
     """Identify shfmt functions and module statements, then count Bash trace hits."""
     tree = parse_shell(content, path)
     coverage = _ShellCoverageTree(_ShellFields(path, content))
     module = _ShellCoverage("<module>", 1, len(content.splitlines()))
     coverage.walk(tree, _SHELL_FILE, module)
+    records = [
+        owner.measurement(path, executed.get(owner.name, set()))
+        for owner in coverage.owners.values()
+    ]
     if module.lines:
-        coverage.owners[module.name] = module
-    return [owner.measurement(path, executed) for owner in coverage.owners.values()]
+        records.append(module.measurement(path, set().union(*executed.values())))
+    return records
 
 
 _SHELL_TEST_SWAPS = {

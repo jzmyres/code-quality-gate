@@ -262,6 +262,7 @@ def score(records: list[adapter_core.Measurement]) -> Scores:
 def _finding(record: adapter_core.Measurement, location: str) -> Finding:
     coverage = _scored_coverage(record.hits, record.points, record.extra_fields)
     value = record.cc**2 * (1 - coverage)**3 + record.cc
+    own_hits = record.hits if record.own_hits is None else record.own_hits
     return Finding(
         record.identity, value, location,
         {
@@ -269,12 +270,7 @@ def _finding(record: adapter_core.Measurement, location: str) -> Finding:
             record.reporting.hits_key: record.hits, **record.extra_fields,
         },
         (Location(record.path, record.start_line, record.end_line),),
-        threshold=(
-            0.0
-            if record.hits == 0
-            and not record.identity.endswith(":<module>")
-            else None
-        ),
+        threshold=0.0 if record.requires_execution and own_hits == 0 else None,
     )
 
 

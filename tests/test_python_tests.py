@@ -422,13 +422,15 @@ class PythonTestsTests(FixtureCase):
     def test_a_lost_summary_names_the_capture_limit(self) -> None:
         self.add_file(
             "tests/long_summary.py",
-            "print('x' * (1024 * 1024 + 1))\n",
+            "print('x' * (1024 * 1024 + 1), end='')\n"
+            "print('Ran 3 tests in 0.1s')\n"
+            "print('y' * (4096 - len('Ran 3 tests in 0.1s\\n')), end='')\n",
         )
         self.write_config(
             tests_config(run='["{python}", "tests/long_summary.py"]')
         )
         self.unsupported_tests(
-            "output of", "bytes exceeded the capture", "did not match"
+            "output of 1052673 bytes exceeded the capture", "did not match"
         )
 
     def test_ambiguous_test_summary_is_unsupported(self) -> None:

@@ -59,6 +59,19 @@ class ShellCrapTests(FixtureCase):
         self.assertEqual([row["value"] for row in findings], [1.0, 1.0])
         self.assertEqual(report_value(findings[1], "measurement", "executed"), 1)
 
+    def test_module_execution_on_the_body_line_does_not_count_for_a_function(self) -> None:
+        self.add_file("example.sh", SIMPLE_SCRIPT + "never() { :; }; :\n").chmod(0o755)
+        result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "shell-crap")
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            [(row["subject"], row["value"]) for row in findings if row["blocking"]],
+            [("example.sh:never", 2.0)],
+        )
+        self.assertEqual(findings[-1]["threshold"], 0.0)
+        self.assertEqual(report_value(findings[-1], "measurement", "executed"), 0)
+
     def test_function_measurements_have_no_public_name_rule(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT).chmod(0o755)
         destination = self.base / "map.json"

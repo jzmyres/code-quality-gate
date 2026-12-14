@@ -334,7 +334,7 @@ def _pattern_failure(
 def _command_test_fields(
     matches: output_patterns.PatternMatches,
     diagnostics: Diagnostics,
-    combined: str,
+    result: RunResult,
     *,
     status: _CommandStart,
 ) -> tuple[_TestCounts, CheckResult | None]:
@@ -346,15 +346,17 @@ def _command_test_fields(
         spec, matches.get(_TEST_COUNT, []), matches.get("skipped", []),
     )
     if count_error is not None:
+        reason = output_patterns.capture_reason(result, count_error)
+        assert reason is not None
         return {}, _command_failure(
             status.check,
             spec,
             status.start,
             status.prefix,
-            count_error,
+            reason,
             outcome="unsupported",
             diagnostics=diagnostics,
-            combined=combined,
+            combined=result.combined_text,
         )
     assert ran is not None and skipped is not None
     executed = ran - skipped
@@ -368,7 +370,7 @@ def _command_test_fields(
             "zero tests is not a pass",
             diagnostics=diagnostics,
             measurement={_TEST_COUNT: 0},
-            combined=combined,
+            combined=result.combined_text,
         )
     return {
         "measurement": {_TEST_COUNT: executed},
@@ -391,7 +393,7 @@ def _command_evidence(
     if patterns:
         matched, evaluation = output_patterns.pattern_matches(
             patterns,
-            combined,
+            output_patterns.retained_output(result),
             max(0.0, deadline - time.monotonic()),
         )
         if matched is None:
@@ -404,7 +406,7 @@ def _command_evidence(
     fields, failure = _command_test_fields(
         matches,
         diagnostics,
-        combined,
+        result,
         status=status
     )
     if failure is not None:

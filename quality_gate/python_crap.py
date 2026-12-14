@@ -483,121 +483,40 @@ def _decorator_name(node: ast.AST) -> str | None:
 
 
 TYPING_MODULES = ("typing", "typing_extensions")
-_TYPING_NAMES = ("overload", "Protocol")
 
 
-def _bound_names(node: ast.AST) -> set[str]:
-    match node:
-        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-            return {name}
-        case ast.Lambda():
-            return set()
-    names = {
-        child.id for child in ast.iter_child_nodes(node)
-        if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del))
-    }
-    for child in ast.iter_child_nodes(node):
-        names.update(_bound_names(child))
-    return names
+def _typing_alias(alias: ast.alias) -> str:
+    return alias.asname or alias.name.partition(".")[0]
 
 
-def _other_bindings(statement: ast.AST) -> Iterator[tuple[str, str]]:
-    return ((name, "other") for name in _bound_names(statement))
-
-
-def _from_import_bindings(statement: ast.ImportFrom) -> Iterator[tuple[str, str]]:
-    return (
-        (
-            alias.asname or alias.name,
-            alias.name
-            if statement.module in TYPING_MODULES and alias.name in _TYPING_NAMES
-            else "other",
-        )
-        for alias in statement.names
-    )
-
-
-def _import_bindings(statement: ast.Import) -> Iterator[tuple[str, str]]:
-    return (
-        (
-            alias.asname or alias.name.partition(".")[0],
-            "module" if alias.name in TYPING_MODULES else "other",
-        )
-        for alias in statement.names
-    )
-
-
-_BINDING_HANDLERS = {
-    ast.ImportFrom: _from_import_bindings,
-    ast.Import: _import_bindings,
-}
-
-
-def _module_bindings(
-    tree: ast.Module, before_line: int | None = None,
-) -> dict[str, list[str]]:
-    bindings: dict[str, list[str]] = {}
-    for statement in tree.body:
-        if before_line is not None and statement.lineno > before_line:
-            continue
-        handler = _BINDING_HANDLERS.get(type(statement), _other_bindings)
-        for name, kind in handler(statement):
-            bindings.setdefault(name, []).append(kind)
-    return bindings
-
-
-def _names_with_only(bindings: dict[str, list[str]], kind: str) -> set[str]:
+def _imported_from(statement: ast.ImportFrom, member: str) -> set[str]:
+    if statement.module not in TYPING_MODULES:
+        return set()
     return {
-        name for name, kinds in bindings.items()
-        if kinds and set(kinds) == {kind}
+        _typing_alias(alias)
+        for alias in statement.names
+        if alias.name == member
     }
 
 
-def _protocol_base(node: ast.AST, names: set[str], modules: set[str]) -> bool:
-    if isinstance(node, ast.Subscript):
-        return _protocol_base(node.value, names, modules)
-    if isinstance(node, ast.Name):
-        return node.id in names
-    return (
-        isinstance(node, ast.Attribute)
-        and node.attr == "Protocol"
-        and isinstance(node.value, ast.Name)
-        and node.value.id in modules
-    )
+def _imported_modules(statement: ast.Import) -> set[str]:
+    return {
+        _typing_alias(alias)
+        for alias in statement.names
+        if alias.name in TYPING_MODULES
+    }
 
 
-def _ellipsis_after_docstring(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> bool:
-    body = (
-        node.body[1:]
-        if node.body and is_docstring(node.body[0])
-        else node.body
-    )
-    return (
-        len(body) == 1
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and body[0].value.value is Ellipsis
-    )
-
-
-def _is_protocol_class(node: ast.ClassDef, tree: ast.Module) -> bool:
-    local = _module_bindings(tree, node.lineno)
-    protocol_names = _names_with_only(local, "Protocol")
-    local_modules = _names_with_only(local, "module")
-    return any(
-        _protocol_base(base, protocol_names, local_modules)
-        for base in node.bases
-    )
-
-
-def _typing_bindings(tree: ast.Module) -> tuple[set[str], set[str]]:
-    bindings = _module_bindings(tree)
-    return (
-        _names_with_only(bindings, "overload"),
-        _names_with_only(bindings, "module"),
-    )
+def _typing_overload(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """The names bound to overload and the module aliases of typing."""
+    names: set[str] = set()
+    modules: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom):
+            names.update(_imported_from(statement, "overload"))
+        elif isinstance(statement, ast.Import):
+            modules.update(_imported_modules(statement))
+    return names, modules
 
 
 def _overload_decorator(
@@ -613,12 +532,12 @@ def _overload_decorator(
     )
 
 
-def _ellipsis_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def _ellipsis_body(body: list[ast.stmt]) -> bool:
     return (
-        len(node.body) == 1
-        and isinstance(node.body[0], ast.Expr)
-        and isinstance(node.body[0].value, ast.Constant)
-        and node.body[0].value.value is Ellipsis
+        len(body) == 1
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and body[0].value.value is Ellipsis
     )
 
 
@@ -627,10 +546,117 @@ def _is_overload(
     names: set[str],
     modules: set[str],
 ) -> bool:
-    return _ellipsis_body(node) and any(
+    return _ellipsis_body(node.body) and any(
         _overload_decorator(decorator, names, modules)
         for decorator in node.decorator_list
     )
+
+
+TYPING_PROTOCOL = "Protocol"
+
+
+def _written_name(node: ast.AST) -> str | None:
+    match node:
+        case ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name):
+            return name
+        case ast.Attribute(value=ast.Name(id=name), attr=attr, ctx=ast.Store() | ast.Del()):
+            return name if attr == TYPING_PROTOCOL else None
+        case ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name):
+            return name
+        case ast.MatchMapping(rest=name):
+            return name
+    return None
+
+
+def _binding_names(node: ast.AST) -> Iterator[str]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        yield node.name
+        return
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        yield from map(_typing_alias, node.names)
+        return
+    if (name := _written_name(node)) is not None:
+        yield name
+    for child in ast.iter_child_nodes(node):
+        yield from _binding_names(child)
+
+
+def _protocol_imports(node: ast.stmt) -> dict[str, str]:
+    if isinstance(node, ast.Import):
+        return dict.fromkeys(_imported_modules(node), "module")
+    if isinstance(node, ast.ImportFrom) and node.level == 0:
+        return dict.fromkeys(_imported_from(node, TYPING_PROTOCOL), "direct")
+    return {}
+
+
+def _protocol_binding(node: ast.AST, names: dict[str, str]) -> str | None:
+    match node:
+        case ast.Subscript(value=value):
+            return _protocol_binding(value, names)
+        case ast.Name(id=name):
+            return names.get(name)
+        case ast.Attribute(value=ast.Name(id=name), attr=attribute):
+            if attribute == TYPING_PROTOCOL and names.get(name) == "module":
+                return "direct"
+    return None
+
+
+def _is_protocol_class(node: ast.ClassDef, names: dict[str, str]) -> bool:
+    return any(_protocol_binding(base, names) == "direct" for base in node.bases)
+
+
+def _protocol_aliases(node: ast.stmt, names: dict[str, str]) -> dict[str, str]:
+    match node:
+        case ast.Assign(targets=targets, value=value):
+            pass
+        case ast.AnnAssign(target=target, value=ast.expr() as value):
+            targets = [target]
+        case _:
+            return {}
+    binding = _protocol_binding(value, names)
+    if binding is None:
+        return {}
+    return dict.fromkeys((target.id for target in targets if isinstance(target, ast.Name)), binding)
+
+
+def _update_protocol_bindings(node: ast.stmt, names: dict[str, str]) -> None:
+    added = _protocol_imports(node) | _protocol_aliases(node, names)
+    for name in _binding_names(node):
+        names.pop(name, None)
+    names.update(added)
+
+
+def _function_protocol_bindings(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, names: dict[str, str],
+) -> dict[str, str]:
+    shadowed = set(_binding_names(node.args))
+    for statement in node.body:
+        shadowed.update(_binding_names(statement))
+    return {name: kind for name, kind in names.items() if name not in shadowed}
+
+
+def _nested_protocol_classes(
+    node: ast.AST, names: dict[str, str], enclosing: dict[str, str] | None,
+) -> Iterator[ast.ClassDef]:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+            yield from _protocol_classes(child, names, enclosing)
+        if isinstance(child, ast.stmt):
+            _update_protocol_bindings(child, names)
+
+
+def _protocol_classes(
+    node: ast.AST, names: dict[str, str], enclosing: dict[str, str] | None = None,
+) -> Iterator[ast.ClassDef]:
+    outside = names if enclosing is None else enclosing
+    if isinstance(node, ast.ClassDef):
+        if _is_protocol_class(node, names):
+            yield node
+        yield from _nested_protocol_classes(node, outside.copy(), outside)
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        yield from _nested_protocol_classes(node, _function_protocol_bindings(node, outside), None)
+    else:
+        yield from _nested_protocol_classes(node, names.copy(), enclosing)
 
 
 def function_identity(
@@ -681,7 +707,8 @@ class _TypingBindings:
     overload_names: set[str]
     typing_modules: set[str]
     module_tables: dict[str, int]
-    module: ast.Module
+    protocols: set[ast.ClassDef]
+    path: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -698,53 +725,39 @@ class _CrapStatus:
     prefix: str
 
 
+def _measured_definition(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, prefix: str, bindings: _TypingBindings, *,
+    protocol: bool,
+) -> _MeasuredFunction | None:
+    body = node.body[1:] if is_docstring(node.body[0]) else node.body
+    if protocol and _ellipsis_body(body):
+        return None
+    if _is_overload(node, bindings.overload_names, bindings.typing_modules):
+        return None
+    return _MeasuredFunction.from_node(node, bindings.path, prefix, bindings.module_tables)
+
+
 def _collect_functions(
-    nodes: Sequence[ast.AST],
+    nodes: Iterable[ast.AST],
     prefix: str,
-    path: str,
     found: list[_MeasuredFunction],
     *,
     bindings: _TypingBindings,
     protocol: bool = False,
 ) -> None:
     for node in nodes:
-        match node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                if protocol and _ellipsis_after_docstring(node):
-                    continue
-                if _is_overload(
-                    node, bindings.overload_names, bindings.typing_modules
-                ):
-                    continue
-                function = _MeasuredFunction.from_node(
-                    node, path, prefix, bindings.module_tables
-                )
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = _measured_definition(node, prefix, bindings, protocol=protocol)
+            if function is not None:
                 found.append(function)
-                _collect_functions(
-                    node.body,
-                    f"{function.name}.",
-                    path,
-                    found,
-                    bindings=bindings,
-                )
-            case ast.ClassDef():
-                _collect_functions(
-                    node.body,
-                    f"{prefix}{node.name}.",
-                    path,
-                    found,
-                    bindings=bindings,
-                    protocol=_is_protocol_class(node, bindings.module),
-                )
-            case _:
-                for child in ast.iter_child_nodes(node):
-                    _collect_functions(
-                        [child],
-                        prefix,
-                        path,
-                        found,
-                        bindings=bindings,
-                    )
+                _collect_functions(node.body, f"{function.name}.", found, bindings=bindings)
+        elif isinstance(node, ast.ClassDef):
+            _collect_functions(
+                node.body, f"{prefix}{node.name}.", found,
+                bindings=bindings, protocol=node in bindings.protocols,
+            )
+        else:
+            _collect_functions(ast.iter_child_nodes(node), prefix, found, bindings=bindings)
 
 
 def _argument_defaults(arguments: ast.arguments) -> list[ast.AST]:
@@ -860,19 +873,20 @@ def _lambda_lines(node: ast.Lambda) -> tuple[int, ...]:
     """
     return tuple(
         line
-        for line in _node_lines(list(ast.walk(node.body)))
+        for line in _node_lines(list(_walk_outside(node.body)))
         if line > node.lineno
     )
 
 
 def _lambda_subject(
-    node: ast.Lambda, relative: str, module_tables: dict[str, int]
+    node: ast.Lambda, relative: str, module_tables: dict[str, int], *, outside: bool,
 ) -> _MeasuredFunction | None:
     tables = _boolean_tables(node)
     for name, count in module_tables.items():
         tables[name] = max(tables.get(name, 0), count)
     cc = cyclomatic_complexity(node, tables)
-    if cc == 1:
+    lines = _lambda_lines(node)
+    if not lines and (not outside or cc == 1):
         return None
     return _MeasuredFunction(
         identity=f"{relative}:<lambda@{node.lineno}>",
@@ -882,7 +896,7 @@ def _lambda_subject(
         start_line=node.lineno,
         end_line=node.end_lineno or node.lineno,
         cc=cc,
-        lines=_lambda_lines(node),
+        lines=lines,
     )
 
 
@@ -890,11 +904,10 @@ def _lambda_subjects(
     tree: ast.Module, relative: str, module_tables: dict[str, int]
 ) -> list[_MeasuredFunction]:
     found: list[_MeasuredFunction] = []
-    for node in _outside_nodes(tree):
+    outside = set(_outside_nodes(tree))
+    for node in ast.walk(tree):
         if isinstance(node, ast.Lambda):
-            subject = _lambda_subject(
-                node, relative, module_tables
-            )
+            subject = _lambda_subject(node, relative, module_tables, outside=node in outside)
             if subject is not None:
                 found.append(subject)
     return found
@@ -904,19 +917,19 @@ def _collect_all_functions(
     relative: str, source: str | ast.Module
 ) -> list[_MeasuredFunction]:
     tree = read_python(relative, source).tree if isinstance(source, str) else source
-    overload_names, typing_modules = _typing_bindings(tree)
+    overload_names, typing_modules = _typing_overload(tree)
     module_tables = _boolean_tables(tree.body, scoped=True)
     found: list[_MeasuredFunction] = []
     _collect_functions(
         [tree],
         "",
-        relative,
         found,
         bindings=_TypingBindings(
             overload_names=overload_names,
             typing_modules=typing_modules,
             module_tables=module_tables,
-            module=tree,
+            protocols=set(_protocol_classes(tree, {})),
+            path=relative,
         ),
     )
     found.extend(_lambda_subjects(tree, relative, module_tables))
@@ -1009,34 +1022,39 @@ def _measure_lambda(function: _MeasuredFunction, file: _FileCoverage) -> Measure
     )
 
 
-def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
-    """Measure whether the tests exercised the function body.
+def _measure_definition(
+    function: _MeasuredFunction, file: _FileCoverage, node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Measurement:
+    body_start = node.body[0].lineno
+    if body_start == node.lineno:
+        return _coverage_measurement(
+            function, 0, [], 0, replace(
+                _REPORTING, zero_points_reason="body shares the def line; put the body on its own line",
+            ),
+        )
+    lines = _lines_between(file.statements, body_start, function.end_line)
+    excluded = _lines_between(file.excluded, body_start, function.end_line)
+    own_lines = set(_node_lines([
+        child for statement in node.body for child in _walk_outside(statement)
+    ]))
+    return replace(
+        file.measured(function, lines, excluded),
+        own_hits=_executed_count(_lines_in(lines, own_lines), file.missing),
+    )
 
-    The definition and decorator lines run during import. Only the body's
-    statements count toward coverage of the function.
-    """
-    if isinstance(function.node, ast.Lambda):
+
+def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
+    """Dispatch the body evidence for functions, lambdas and module statements."""
+    node = function.node
+    if isinstance(node, ast.Lambda):
         return _measure_lambda(function, file)
-    if function.lines is not None:
-        owned = set(function.lines)
-        lines = _lines_in(file.statements, owned)
-        excluded_lines = _lines_in(file.excluded, owned)
-    else:
-        assert isinstance(
-            function.node, (ast.FunctionDef, ast.AsyncFunctionDef)
-        )
-        if function.node.body[0].lineno == function.node.lineno:
-            return _coverage_measurement(
-                function, 0, [], 0, replace(
-                    _REPORTING, zero_points_reason="body shares the def line; put the body on its own line",
-                ),
-            )
-        body_start = function.node.body[0].lineno
-        lines = _lines_between(file.statements, body_start, function.end_line)
-        excluded_lines = _lines_between(
-            file.excluded, body_start, function.end_line
-        )
-    return file.measured(function, lines, excluded_lines)
+    if isinstance(node, ast.Module):
+        own_lines = set(function.lines or ())
+        return replace(file.measured(
+            function, _lines_in(file.statements, own_lines), _lines_in(file.excluded, own_lines),
+        ), requires_execution=False)
+    assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    return _measure_definition(function, file, node)
 
 
 class _CoverageData(Protocol):

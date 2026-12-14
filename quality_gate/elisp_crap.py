@@ -1,6 +1,7 @@
 """Join Emacs Lisp decision rules with earlier Edebug evidence."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -45,20 +46,22 @@ def _command(
     form = (f"(let ((qg-elisp-complexity--rules `({rule_forms}))) "
             f"(qg-elisp-complexity-run {lisp_string(str(root) + os.sep)} '({names}) "
             f"{lisp_string(str(result))}))")
-    return [*BATCH_PREFIX, "-l", str(helper), "--eval", form]
+    return [
+        *BATCH_PREFIX, "-L", str(helper.parent), "-l", str(helper.with_name("qg-elisp-swallowed.el")),
+        "-l", str(helper), "--eval", form,
+    ]
 
 
 class _Definition(TypedDict):
     """Map a parsed function to its file span and branch complexity."""
     file: str
     name: str | None
-    subject: str
+    identity: list[str | list[str | int | None]]
     line: int
     end_line: int
     start: int
     end: int
-    owner_start: int
-    owner_end: int
+    has_body: bool
     cc: int
 
 
@@ -69,8 +72,7 @@ class _EdebugDefinition(TypedDict):
     position: int
     stop_points: int
     reached: int
-    positions: list[int]
-    visits: list[int]
+    entered: bool
 
 
 class _DefinitionReport(TypedDict):
@@ -88,14 +90,23 @@ def _positive_integer[Value](value: Value) -> TypeGuard[int]:
 def _definition_numbers(item: JsonObject) -> bool:
     match item:
         case {gate_result.LINE_FIELD: int(line), "end_line": int(end_line),
-              "start": int(start), "end": int(end),
-              "owner_start": int(owner_start), "owner_end": int(owner_end)}:
-            numbers = (line, end_line, start, end, owner_start, owner_end, item["cc"])
-            return (
-                all(map(_positive_integer, numbers))
-                and line <= end_line
-                and owner_start <= start < end <= owner_end
-            )
+              "start": int(start), "end": int(end)}:
+            numbers = (line, end_line, start, end, item["cc"])
+            return all(map(_positive_integer, numbers)) and line <= end_line and start < end
+    return False
+
+
+def _identity_pair[Value](item: Value) -> bool:
+    match item:
+        case [str() | None, int(occurrence)]:
+            return _positive_integer(occurrence)
+    return False
+
+
+def _definition_identity(item: JsonObject, selected: list[str]) -> bool:
+    match item:
+        case {"file": str(file), "name": str() | None, "identity": [str(), *nested], "has_body": bool()}:
+            return file in selected and all(map(_identity_pair, nested))
     return False
 
 
@@ -103,9 +114,7 @@ def _valid_definition[Value](item: Value, selected: list[str]) -> TypeGuard[_Def
     return (
         isinstance(item, dict)
         and set(item) == _Definition.__required_keys__
-        and item["file"] in selected
-        and isinstance(item["name"], (str, type(None)))
-        and isinstance(item["subject"], str)
+        and _definition_identity(item, selected)
         and _definition_numbers(item)
     )
 
@@ -137,7 +146,12 @@ type _FileKey = tuple[int, int] | str
 
 
 def _identity(definition: _Definition) -> str:
-    return f"{definition['file']}:{definition['subject']}"
+    identity = definition["identity"]
+    name = identity[0]
+    assert isinstance(name, str)
+    if len(identity) != 1 or name.startswith("["):
+        name = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).replace(":", "\\u003a")
+    return f"{definition['file']}:{name}"
 
 
 def _duplicates(definitions: list[_Definition]) -> list[str]:
@@ -169,67 +183,46 @@ def _file_keys(
     return {name: _file_key(root, name) for name in names}
 
 
-def _visited(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
-) -> tuple[dict[str, _FileKey], dict[tuple[_FileKey, int], int]]:
-    file_keys = _file_keys(root, definitions, evidence)
-    visited: dict[tuple[_FileKey, int], int] = {}
-    for entry in evidence:
-        key = file_keys[entry["file"]]
-        for position, visit in zip(entry["positions"], entry["visits"], strict=True):
-            visited[(key, position)] = max(visited.get((key, position), 0), visit)
-    return file_keys, visited
-
-
-def _own_trace(
-    entry: _EdebugDefinition, key: _FileKey,
-    definition: _Definition, file_keys: dict[str, _FileKey],
+def _within_span(
+    definition: _Definition, entry: _EdebugDefinition, file_keys: dict[str, _FileKey],
 ) -> bool:
-    return (
-        file_keys[entry["file"]] == key
-        and entry["stop_points"] > 0
-        and definition["start"] <= entry["position"] < definition["end"]
-    )
+    position = entry["position"]
+    return (file_keys[definition["file"]] == file_keys[entry["file"]]
+            and definition["start"] <= position and position < definition["end"])
 
 
-def _trace_hits(own: bool, positions: list[tuple[int, int]]) -> int:
-    if not own:
-        return len(positions) if positions and positions[0][1] > 0 else 0
-    return sum(visit > 0 for _position, visit in positions)
+def _point_counts(entry: _EdebugDefinition, owner: _Definition) -> tuple[int, int]:
+    if entry["stop_points"] or not owner["has_body"]:
+        return entry["stop_points"], entry["reached"]
+    return 1, int(entry["entered"])
 
 
-def _definition_measurement(
-    definition: _Definition,
-    file_keys: dict[str, _FileKey],
-    evidence: list[_EdebugDefinition],
-    visited: dict[tuple[_FileKey, int], int],
+def _trace_owners(
+    entry: _EdebugDefinition, definitions: list[_Definition], file_keys: dict[str, _FileKey],
 ) -> list[int]:
-    key = file_keys[definition["file"]]
-    own = any(
-        _own_trace(entry, key, definition, file_keys)
-        for entry in evidence
-    )
-    start, end = (
-        (definition["start"], definition["end"])
-        if own
-        else (definition["owner_start"], definition["owner_end"])
-    )
-    positions = sorted(
-        (position, visit)
-        for (file_key, position), visit in visited.items()
-        if file_key == key and start <= position < end
-    )
-    return [len(positions), _trace_hits(own, positions)]
+    return [
+        index for index, definition in enumerate(definitions)
+        if _within_span(definition, entry, file_keys)
+    ]
 
 
 def _counts(
     root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
-) -> list[list[int]]:
-    file_keys, visited = _visited(root, definitions, evidence)
-    return [
-        _definition_measurement(definition, file_keys, evidence, visited)
-        for definition in definitions
-    ]
+) -> tuple[list[list[int]], dict[int, int]]:
+    file_keys = _file_keys(root, definitions, evidence)
+    counts = [[0, 0] for _ in definitions]
+    own_hits: dict[int, int] = {}
+    for entry in evidence:
+        containing = _trace_owners(entry, definitions, file_keys)
+        if not containing:
+            continue
+        owner = containing[-1]
+        points, hits = _point_counts(entry, definitions[owner])
+        own_hits[owner] = own_hits.get(owner, 0) + hits
+        for index in containing:
+            counts[index][0] += points
+            counts[index][1] += hits
+    return counts, own_hits
 
 
 _REPORTING = Reporting(
@@ -244,12 +237,14 @@ def _measure_records(
     root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
 ) -> list[Measurement]:
     """Join reader definitions with Edebug evidence, reporting missing or mismatched coverage."""
+    counts, own_hits = _counts(root, definitions, evidence)
     return [
         Measurement(
             _identity(definition), definition["file"], definition["line"], definition["end_line"],
-            definition["cc"], points, hits, _REPORTING,
+            definition["cc"], points if index in own_hits else 0, hits, _REPORTING,
+            own_hits=own_hits.get(index),
         )
-        for definition, (points, hits) in zip(definitions, _counts(root, definitions, evidence), strict=True)
+        for index, (definition, (points, hits)) in enumerate(zip(definitions, counts, strict=True))
     ]
 
 
@@ -358,7 +353,7 @@ def _edebug_definition[Value](row: Value) -> TypeGuard[_EdebugDefinition]:
     match row:
         case {
             "file": str(), "symbol": str(), "position": int(), "stop_points": int(),
-            "reached": int(), "positions": list(), "visits": list(),
+            "reached": int(), "entered": bool(),
         }:
             return True
     return False

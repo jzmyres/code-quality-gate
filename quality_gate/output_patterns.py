@@ -94,6 +94,25 @@ def command_patterns(spec: _SummaryPatterns, must_match: str | None = None) -> d
     return patterns
 
 
+def retained_output(result: RunResult) -> str:
+    """Use the retained tail after the captured head without matching overlap twice."""
+    if not result.output_truncated:
+        return result.combined_text
+    captured = len(result.stdout) + len(result.stderr)
+    overlap = max(0, captured + len(result.output_tail) - result.output_bytes)
+    tail = result.output_tail[overlap:]
+    if overlap == 0 or result.output_tail[overlap - 1] != ord("\n"):
+        tail = tail.partition(b"\n")[2]
+    return result.combined_text + "\n" + tail.decode("utf-8", "replace")
+
+
+def capture_reason(result: RunResult, error: str | None) -> str | None:
+    """Name the capture loss when retained output cannot establish the count."""
+    if error is not None and result.output_truncated:
+        return f"output of {result.output_bytes} bytes exceeded the capture; {error}"
+    return error
+
+
 def pattern_matches(
     patterns: dict[str, str], text: str, budget_seconds: float
 ) -> tuple[PatternMatches | None, RunResult | None]:

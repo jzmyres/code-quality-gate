@@ -143,12 +143,12 @@ DECISIONS = (
         "A CRAP subject without measurable points is unmeasured.",
     ),
     Decision(
-        "elisp_attribution_own_points",
+        "elisp_attribution_end",
         "quality_gate/elisp_crap.py",
-        "_counts",
+        "_within_span",
         "comparison",
-        'entry["stop_points"] > 0',
-        "Only a definition with its own stop points uses its own span.",
+        'position < definition["end"]',
+        "A definition's end position is excluded from attribution.",
     ),
     Decision(
         "no_executed_tests",

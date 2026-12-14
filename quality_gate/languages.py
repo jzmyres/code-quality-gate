@@ -1,7 +1,6 @@
 """Resolve language measurements from the records supplied by composition."""
 from __future__ import annotations
 
-import itertools
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -19,7 +18,7 @@ from .adapter_core import (
 from .files import MAKE as MAKE
 from .files import TOML as TOML
 from .files import YAML as YAML
-from .files import select_files, source_languages
+from .files import source_languages
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
@@ -28,7 +27,6 @@ from .policy import (
     CheckDef,
     RawTable,
     SubjectPathRule,
-    suite_language,
     test_class_names,
 )
 from .test_results import SuiteDriver, SuiteTranslation, suite_driver
@@ -516,23 +514,14 @@ def shape_test_paths(context: AdapterContext) -> frozenset[str]:
     return frozenset(test_files(context, None))
 
 
-SHAPE_SUITE_PATHS: dict[str, Callable[[AdapterContext, CheckDef], Iterable[str]]] = {
-    LISP: lambda _context, check: (
-        (check.spec.suite,) if isinstance(check.spec, ElispTestsSpec) else ()
-    ),
-    BASH: lambda context, check: (
-        select_files(context.config, check, context.inventory_files, context.classes)[0]
-    ),
-}
-
-
-def shape_suites(context: AdapterContext, language: str) -> frozenset[str]:
+def shape_suites(
+    context: AdapterContext, language: str, checks: Iterable[CheckDef] | None = None,
+) -> frozenset[str]:
     """List configured native test suites used to classify source for shape checks."""
-    select = SHAPE_SUITE_PATHS.get(language)
-    if select is None or suite_driver(context.language_drivers, language) is None:
+    if language != LISP or suite_driver(context.language_drivers, language) is None:
         return frozenset()
-    selected = (
-        select(context, check) for check in context.config.checks.values()
-        if suite_language(check) == language
+    selected = context.config.checks.values() if checks is None else checks
+    return frozenset(
+        spec.suite for check in selected
+        if isinstance(spec := check.spec, ElispTestsSpec)
     )
-    return frozenset(itertools.chain.from_iterable(selected))

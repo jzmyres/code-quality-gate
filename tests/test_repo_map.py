@@ -2092,14 +2092,14 @@ reason = "Test data"
                           {"path": "pkg/loader.py", "start_line": 1, "end_line": 1}],
         }
         report_array(document, "checks").append(
-            {**crap, "adapter": "clones", "id": "clones", "findings": [clone]}
+            {**crap, "adapter": "clones", "id": "clones", "outcome": "pass", "findings": [clone]}
         )
         self.add_guidance(document)
         source = self.base / "earlier.json"
         source.write_text(json.dumps(document), encoding="utf-8")
         snapshot = self._map_saved(source)
         self.assertEqual(snapshot["clone_groups"], [
-            {"check": "clones", "finding": clone, "kind": "blocking"},
+            {"check": "clones", "finding": clone, "kind": "measurement"},
         ])
         files = {
             report_text(node, "path"): node

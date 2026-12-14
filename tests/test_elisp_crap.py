@@ -93,6 +93,7 @@ COMPLEXITY_SOURCE = """\
 """
 
 NESTED_SOURCE = """\
+(defun outer.inner () (+ 3 4))
 (defun outer (flag)
   (if flag
       (cl-labels ((inner () 1)) #'inner)
@@ -254,84 +255,71 @@ class ElispCrapTests(FixtureCase):
         self.assertGreater(report_field(outer, int, "points"), report_field(function, int, "stop_points"))
         self.assertEqual(report_field(outer, int, "hits"), report_field(outer, int, "points"))
 
+    def run_nested(self, calls: str) -> tuple[int, dict[str, dict[str, object]]]:
+        self.add_file("tests/suite.el", simple_suite(f"(progn (outer.inner) {calls} t)"))
+        result, _document, check = self.run_crap()
+        findings = by_subject(check)
+        self.assertEqual(
+            set(findings), {"src/core.el:outer.inner", "src/core.el:outer", *NESTED_SUBJECTS},
+        )
+        return result.returncode, findings
+
     def test_nested_functions_begin_unexecuted(self) -> None:
         self.add_file("src/core.el", NESTED_SOURCE)
-        self.add_file("tests/suite.el", simple_suite("(should t)"))
-        self.write_config(crap_config(threshold=100))
-        result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 1, output(result))
-        findings = by_subject(check)
-        for subject in NESTED_SUBJECTS:
-            with self.subTest(subject=subject):
-                self.assertEqual(findings[subject]["value"], 2.0)
-                self.assertEqual(findings[subject]["threshold"], 0.0)
-                self.assertEqual(
-                    report_object(findings[subject], "measurement")["hits"], 0
-                )
+        code, findings = self.run_nested("(outer t) (outer nil)")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(subject, row["value"], row["threshold"]) for subject, row in findings.items()
+             if row["blocking"]],
+            [(subject, 2.0, 0.0) for subject in NESTED_SUBJECTS],
+        )
+        self.assertEqual(
+            [report_value(findings[subject], "measurement", "hits") for subject in NESTED_SUBJECTS],
+            [0, 0],
+        )
 
     def test_nested_function_execution_is_independent(self) -> None:
         self.add_file("src/core.el", NESTED_SOURCE)
-        self.add_file(
-            "tests/suite.el",
-            simple_suite("(progn (funcall (outer nil)) t)"),
-        )
-        self.write_config(crap_config(threshold=100))
-        result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 1, output(result))
-        findings = by_subject(check)
+        code, findings = self.run_nested("(outer t) (funcall (outer nil))")
+        self.assertEqual(code, 1)
         self.assertEqual(findings[NESTED_SUBJECTS[0]]["value"], 2.0)
         self.assertEqual(findings[NESTED_SUBJECTS[0]]["threshold"], 0.0)
         self.assertEqual(findings[NESTED_SUBJECTS[1]]["value"], 1.0)
-        self.assertEqual(findings[NESTED_SUBJECTS[1]]["threshold"], 100.0)
         self.assertEqual(
-            [
-                row["subject"] for row in report_rows(check, "findings")
-                if row["threshold"] == 0.0
-            ],
+            [subject for subject, row in findings.items() if row["blocking"]],
             [NESTED_SUBJECTS[0]],
         )
 
     def test_nested_functions_can_be_fully_exercised(self) -> None:
         self.add_file("src/core.el", NESTED_SOURCE)
-        self.add_file(
-            "tests/suite.el",
-            simple_suite(
-                "(progn (funcall (outer t)) (funcall (outer nil)))"
-            ),
-        )
-        self.write_config(crap_config(threshold=100))
-        result, _document, check = self.run_crap()
-        self.assertEqual(result.returncode, 0, output(result))
-        findings = by_subject(check)
-        for subject in NESTED_SUBJECTS:
-            with self.subTest(subject=subject):
-                self.assertEqual(findings[subject]["value"], 1.0)
-                self.assertEqual(findings[subject]["threshold"], 100.0)
+        code, findings = self.run_nested("(funcall (outer t)) (funcall (outer nil))")
+        self.assertEqual(code, 0)
+        self.assertEqual([findings[subject]["value"] for subject in NESTED_SUBJECTS], [1.0, 1.0])
         self.assertEqual(findings["src/core.el:outer"]["value"], 2.0)
+        self.assertFalse(any(row["blocking"] for row in findings.values()))
 
     def test_nested_subjects_survive_line_moves_and_an_array_name(self) -> None:
         symbol = r'\[\"outer\"\,\[\"inner\"\,1\]\]'
         name = '["outer",["inner",1]]'
-        top_level = json.dumps([name], separators=(",", ":")).replace(":", "\\u003a")
+        top_subject = "src/core.el:" + json.dumps([name], separators=(",", ":"))
         shifted_source = (
-            ";; before\n\n" + NESTED_SOURCE.replace(
-                "  (if flag", "\n  (if flag", 1
-            ) + f"(defun {symbol} () 7)\n"
+            ";; before\n\n" + NESTED_SOURCE.replace("  (if flag", "\n  (if flag", 1)
+            + f"(defun {symbol} () (+ 3 4))\n"
         )
-        identities = {}
-        for label, source in (("original", NESTED_SOURCE), ("shifted", shifted_source)):
-            with self.subTest(label=label):
-                self.add_file("src/core.el", source)
-                identities[label] = elisp_crap.definition_identities(
-                    self.repo, ["src/core.el"]
-                )
-        for subject in NESTED_SUBJECTS:
-            with self.subTest(subject=subject):
-                self.assertIn(subject, identities["original"])
-                self.assertIn(subject, identities["shifted"])
-        top_subject = f"src/core.el:{top_level}"
-        self.assertIn(top_subject, identities["shifted"])
-        self.assertEqual(identities["shifted"].count(top_subject), 1)
+        self.add_file("src/core.el", NESTED_SOURCE)
+        original = set(elisp_crap.definition_identities(self.repo, ["src/core.el"]))
+        self.assertTrue(set(NESTED_SUBJECTS) <= original)
+        self.add_file("src/core.el", shifted_source)
+        shifted = elisp_crap.definition_identities(self.repo, ["src/core.el"])
+        self.assertCountEqual(shifted, original | {top_subject})
+        self.add_file("tests/suite.el", simple_suite(
+            f"(progn (outer.inner) (funcall (outer t)) (funcall (outer nil)) ({symbol}))"
+        ))
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        findings = by_subject(check)
+        self.assertEqual(set(findings), set(shifted))
+        self.assertEqual(findings[top_subject]["value"], 1.0)
 
     def test_adjacent_definitions_have_exclusive_end_positions(self) -> None:
         self.add_file("src/core.el", "(defun first () (+ 1 2))(defun second () (+ 3 4))\n")

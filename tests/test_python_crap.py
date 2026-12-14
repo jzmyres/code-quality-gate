@@ -122,6 +122,18 @@ class PythonCrapTests(FixtureCase):
             for row in report_rows(check, "measurement", "function_measurements")
         }
 
+    def assert_only_unexecuted(self, check: dict[str, object], expected: str) -> None:
+        findings = self.findings(check)
+        self.assertEqual(
+            [subject for subject, row in findings.items() if row["blocking"]],
+            [expected],
+        )
+        finding = findings[expected]
+        self.assertEqual(finding["value"], 2.0)
+        self.assertEqual(finding["threshold"], 0.0)
+        self.assertEqual(finding["measurement"]["executed"], 0)
+        self.assertGreater(finding["measurement"]["statements"], 0)
+
     def test_crap_uses_the_smaller_of_line_and_branch_coverage(self) -> None:
         self.add_file(
             "pkg/choice.py",
@@ -488,11 +500,7 @@ class PythonCrapTests(FixtureCase):
         )
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
-        finding = self.findings(check)["pkg/untested.py:only"]
-        self.assertEqual(finding["value"], 2.0)
-        self.assertEqual(finding["threshold"], 0.0)
-        self.assertEqual(finding["measurement"]["executed"], 0)
-        self.assertGreater(finding["measurement"]["statements"], 0)
+        self.assert_only_unexecuted(check, "pkg/untested.py:only")
 
     def test_repository_coverage_configuration_is_ignored(self) -> None:
         self.write_config(
@@ -830,6 +838,51 @@ class PythonCrapTests(FixtureCase):
                 self.assertEqual(findings[subject]["threshold"], 0.0)
                 self.assertEqual(findings[subject]["measurement"]["executed"], 0)
 
+    def test_protocol_resolution_tracks_lexical_bindings(self) -> None:
+        self.add_file(
+            "pkg/bindings.py",
+            "import typing as types\n"
+            "from typing_extensions import Protocol as Imported\n"
+            "Alias: object = types.Protocol\n"
+            "class Real(Alias):\n"
+            "    def declaration(self):\n"
+            "        ...\n"
+            "class Inherited(Real):\n"
+            "    def measured(self):\n"
+            "        ...\n"
+            "def enclosing(Imported):\n"
+            "    class Shadowed(Imported):\n"
+            "        def measured(self):\n"
+            "            ...\n"
+            "    from typing import Protocol as Local\n"
+            "    class Nested(Local):\n"
+            "        def declaration(self):\n"
+            "            ...\n"
+            "    return Shadowed, Nested\n"
+            "class Container:\n"
+            "    from typing import Protocol as ClassLocal\n"
+            "    def make(self):\n"
+            "        class Unresolved(ClassLocal):\n"
+            "            def measured(self):\n"
+            "                ...\n"
+            "        return Unresolved\n"
+            "types.Protocol = object\n"
+            "class Rebound(types.Protocol):\n"
+            "    def measured(self):\n"
+            "        ...\n",
+        )
+        self.assertEqual(
+            python_crap.definition_identities(self.repo, ["pkg/bindings.py"]),
+            [
+                "pkg/bindings.py:Inherited.measured",
+                "pkg/bindings.py:enclosing",
+                "pkg/bindings.py:enclosing.Shadowed.measured",
+                "pkg/bindings.py:Container.make",
+                "pkg/bindings.py:Container.make.Unresolved.measured",
+                "pkg/bindings.py:Rebound.measured",
+            ],
+        )
+
     def test_a_nested_function_without_its_own_execution_is_a_finding(self) -> None:
         self.add_tests(
             "    def test_outer(self):\n"
@@ -892,6 +945,23 @@ class PythonCrapTests(FixtureCase):
                     findings[subject]["measurement"]["statements"],
                 )
                 self.assertEqual(findings[subject]["threshold"], 6.0)
+
+    def test_returning_a_multiline_lambda_does_not_execute_it(self) -> None:
+        self.add_tests(
+            "    def test_factory(self):\n"
+            "        from pkg.nested import factory\n"
+            "        self.assertTrue(callable(factory()))\n"
+        )
+        self.add_file(
+            "pkg/nested.py",
+            "def factory():\n"
+            "    return lambda value: (\n"
+            "        value + 1\n"
+            "    )\n",
+        )
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assert_only_unexecuted(check, "pkg/nested.py:<lambda@2>")
 
     def test_module_and_class_body_code_is_a_subject(self) -> None:
         self.add_default_test()

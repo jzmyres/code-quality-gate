@@ -807,15 +807,15 @@ enforcement = "enforced"
              "test_results": [valid["test_results"][0], {**valid["test_results"][0], "position": 1}]},
             {**valid, "definitions": ["bad"]},
             {**valid, "definitions": [{"symbol": None, "file": "src/core.el", "position": 1,
-                                        "stop_points": 1, "reached": 0}]},
+                                        "stop_points": 1, "reached": 0, "entered": False}]},
             {**valid, "definitions": [{"symbol": "x", "file": "../outside.el", "position": 1,
-                                        "stop_points": 1, "reached": 0}]},
+                                        "stop_points": 1, "reached": 0, "entered": False}]},
             {**valid, "definitions": [{"symbol": "x", "file": "src/core.el", "position": 0,
-                                        "stop_points": 1, "reached": 0}]},
+                                        "stop_points": 1, "reached": 0, "entered": False}]},
             {**valid, "definitions": [{"symbol": "x", "file": "src/core.el", "position": 1,
-                                        "stop_points": 1, "reached": 2}]},
+                                        "stop_points": 1, "reached": 2, "entered": True}]},
             {**valid, "definitions": [{"symbol": "x", "file": "tests/suite.el", "position": 1,
-                                        "stop_points": 1, "reached": 1}]},
+                                        "stop_points": 1, "reached": 1, "entered": True}]},
         ]
         selection = collector._ShardSelection(selected=["src/core.el"])
         for document in documents:

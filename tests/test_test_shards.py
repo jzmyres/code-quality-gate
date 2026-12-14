@@ -477,8 +477,13 @@ class ShardsTests(unittest.TestCase):
         )
         start = time.monotonic()
         ran, skipped, error, failure = python_tests._tests_summary(
-            result.stdout + result.stderr,
-            runner.Diagnostics(),
+            runner.RunResult(
+                argv=tuple(result.args),
+                execution=runner.COMPLETED,
+                returncode=result.returncode,
+                stdout=result.stdout.encode(),
+                stderr=result.stderr.encode(),
+            ),
             start + 10,
             status=python_tests._PythonTestStatus(check=None, spec=spec, start=start, prefix="tests"),
         )
