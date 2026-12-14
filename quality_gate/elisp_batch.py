@@ -1080,17 +1080,27 @@ API_READER = _POSITIONED_READER + READ_MANIFEST + r"""
           (when (and line name)
             (push (vector "entry" line name nil nil) qg-api-rows))))))
 
+  (defun qg-api-autoloaded (head)
+    (and (symbol-with-pos-p head)
+         (save-excursion
+           (goto-char (symbol-with-pos-pos head))
+           (and (zerop (forward-line -1))
+                (looking-at-p ";;;###autoload[ \t]*$")))))
+
+  (defun qg-api-command-p (body)
+    (when (stringp (car body)) (setq body (cdr body)))
+    (while (eq (car-safe (car body)) 'declare) (setq body (cdr body)))
+    (eq (car-safe (car body)) 'interactive))
+
   (defun qg-api-exempt (head name form)
-    (or (eq head 'defvar-keymap)
+    (or (memq head '(define-minor-mode define-global-minor-mode define-derived-mode
+                      defvar-keymap))
+        (qg-api-autoloaded head)
         (and (memq head '(defun defmacro defsubst cl-defun cl-defmacro
                            cl-defgeneric cl-defmethod))
-             (let ((body (nthcdr 3 form)))
-               (when (stringp (car body)) (setq body (cdr body)))
-               (eq (car-safe (car body)) 'interactive)))
-        (and (memq head '(defvar defconst defcustom defgroup defface
-                           define-minor-mode define-global-minor-mode
-                           define-derived-mode defvar-keymap))
-             (or (string-suffix-p "-hook" name) (string-suffix-p "-map" name)))))
+             (qg-api-command-p (nthcdr 3 form)))
+        (and (memq head '(defvar defconst defcustom))
+             (string-match-p "-\\(hook\\|functions\\|map\\)\\'" name))))
 
   (defun qg-api-definition (form)
     (let* ((head (car form))

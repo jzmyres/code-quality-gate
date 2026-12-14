@@ -1196,13 +1196,16 @@ def _elisp_interface_finding(row: _ApiRow, owners: dict[str, set[str]]) -> ApiFi
     return None
 
 
+def is_private_name(name: str) -> bool:
+    """Recognize the double-hyphen separator that marks an Emacs Lisp name as internal."""
+    return "--" in name
+
+
 def _elisp_unused_public(
     row: _ApiRow, referenced: Mapping[str, Set[str]], entries: frozenset[str],
 ) -> ApiFinding | None:
     path, kind, line, name, _, exempt = row
-    if kind != "definition" or exempt or name in entries:
-        return None
-    if name.startswith(PurePosixPath(path).stem + "--"):
+    if kind != "definition" or exempt or name in entries or is_private_name(name):
         return None
     if not (referenced.get(name, frozenset()) - {path}):
         return ApiFinding(

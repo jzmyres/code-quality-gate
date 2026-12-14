@@ -307,7 +307,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         api_shape=elisp_lang.measure_api_shape,
         surfaces=elisp_lang.measure_surfaces,
         suppressions=None,
-        private_name=lambda name: "--" in name,
+        private_name=elisp_lang.is_private_name,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments,

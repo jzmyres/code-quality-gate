@@ -76,7 +76,15 @@ class _ApiShapeTests(FixtureCase):
 (defun sample-keyed () 4)
 (defun sample--secret () 4)
 (defvar sample-mode-hook nil)
+(defvar sample-filter-functions nil)
 (defvar-keymap sample-mode-map)
+;;;###autoload
+(defun sample-autoloaded () 4)
+;; Not an autoload cookie.
+(defun sample-commented () 4)
+(defun sample-declared () "Run it." (declare (obsolete nil "1")) (interactive) 4)
+(define-minor-mode sample-minor-mode "Toggle it.")
+(define-derived-mode sample-view-mode special-mode "View")
 (provide 'sample)
 ''')
         self.add_file("caller.el", '''
@@ -85,7 +93,10 @@ class _ApiShapeTests(FixtureCase):
 (add-hook 'sample-mode-hook #'sample-hooked)
 (global-set-key (kbd "C-c x") #'sample-keyed)
 ''')
-        self.assertEqual(self._findings(1), {("sample.el", "sample-fetch", "unused-public")})
+        self.assertEqual(self._findings(1), {
+            ("sample.el", "sample-fetch", "unused-public"),
+            ("sample.el", "sample-commented", "unused-public"),
+        })
 
     def test_unused_python_exports_include_test_only_imports(self) -> None:
         self.add_file("helpers.py", "def fetch():\n    return 4\n\nclass Store:\n    pass\nfetch()\n")
