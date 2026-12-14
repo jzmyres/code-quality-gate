@@ -659,9 +659,12 @@ reasons.function_mutants = "exercise one mutant per function"
 
         config = load_config(self.repo)
         registry = dict(adapters.language_drivers())
-        registry["bash"] = dataclasses.replace(
-            registry["bash"], mutation_runner=languages.MutationRunner(required_suite=required_suite),
+        bash = dataclasses.replace(registry["bash"])
+        object.__setattr__(
+            bash, "mutation_runner",
+            SimpleNamespace(modes=(), required_suite=required_suite),
         )
+        registry["bash"] = bash
         with mock.patch.object(checks, "language_drivers", return_value=registry):
             result = self.run_adapter(config, "mutation", {"value.sh": "shell"})
         self.assertEqual(result.outcome, "pass", result.reason)

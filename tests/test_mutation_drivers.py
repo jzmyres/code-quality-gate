@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import signal
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -11,7 +12,7 @@ from support_mutation import MutationCase, mutation_attempt, mutation_config
 
 from quality_gate import adapters, languages, output_patterns, python_lang, python_tests
 from quality_gate import mutation as engine
-from quality_gate.files import DiffBase, MeasurementUnavailableError
+from quality_gate.files import MeasurementUnavailableError
 from quality_gate.policy import ConfigError, GateError
 from quality_gate.runner import RunResult
 
@@ -26,12 +27,11 @@ STRONG = (
 )
 
 SKIPPED = (
-    "import unittest\n"
-    "from pkg.app import flag\n\n"
+    "import unittest\n\n"
     "class FlagTests(unittest.TestCase):\n"
     "    @unittest.skip('later')\n"
     "    def test_flag(self):\n"
-    "        self.assertTrue(flag())\n"
+    "        self.fail('skipped test ran')\n"
 )
 
 SKIPPED_CLASS = (
@@ -194,24 +194,30 @@ base = "HEAD"
         self.assertEqual(check["outcome"], "unsupported", output(result))
         self.assertIn("make: mutation sites not measured", report_text(check, "reason"))
 
-    def test_killing_test_records_a_kill_beside_a_skipped_class(self) -> None:
+    def test_discovery_helper_with_no_cases_cannot_cancel_a_kill(self) -> None:
         self.assert_suite_kills({
             "tests/test_a_strong.py": STRONG,
-            "tests/test_b_skipped.py": SKIPPED_CLASS,
-        }, "pkg/app.py")
-
-    def test_killing_test_records_a_kill_beside_a_skipped_test_file(self) -> None:
-        self.assert_suite_kills({
-            "tests/test_a_strong.py": STRONG,
-            "tests/test_b_skipped.py": SKIPPED,
+            "tests/test_b_helper.py": "from pkg.app import flag\n",
         }, "pkg/app.py")
 
     def test_only_a_skipped_class_is_not_measured(self) -> None:
         self.assert_original_unmeasured(SKIPPED_CLASS, "0 tests ran")
 
+    def test_discovery_with_only_a_skipped_subtest_is_not_measured(self) -> None:
+        self.assert_original_unmeasured(
+            STRONG.replace(
+                "        self.assertTrue(flag())",
+                "        with self.subTest(value=flag()):\n            self.skipTest('later')",
+            ),
+            "1 of 1 tests skipped",
+        )
+
     def test_required_only_a_skipped_class_is_not_measured(self) -> None:
         self.write_config(mutation_config(requires="tests"))
-        self.assert_original_unmeasured(SKIPPED_CLASS, "0 tests ran")
+        skipped_class = SKIPPED_CLASS.replace("from pkg.app import flag\n", "").replace(
+            "self.assertTrue(flag())", "self.fail('skipped test ran')",
+        )
+        self.assert_original_unmeasured(skipped_class, "0 tests ran")
 
     def test_configured_summary_of_only_skipped_cases_is_refused(self) -> None:
         self.write_config(mutation_config(requires="tests").replace(
@@ -336,20 +342,25 @@ class DriverDeclarationTests(MutationCase):
         with self.assertRaisesRegex(ConfigError, r"\.requires and .*\.test_runner"):
             adapters.load_config(self.repo)
 
-    def test_unknown_test_runner_is_refused_at_parse(self) -> None:
-        self.write_config(mutation_config(test_runner="bogus"))
-        with self.assertRaisesRegex(
-            ConfigError, r"test_runner: expected one of unittest, pytest; got 'bogus'",
+    def test_policy_refuses_a_mode_missing_from_the_registered_runner(self) -> None:
+        self.write_config(mutation_config(test_runner="unittest"))
+        record = replace(
+            adapters.language_drivers()["python"],
+            mutation_runner=languages.MutationRunner(modes=("fixture",)),
+        )
+        registry = {**adapters.ADAPTERS, "mutation": engine.bind({"python": record})}
+        with mock.patch.object(adapters, "ADAPTERS", registry), self.assertRaisesRegex(
+            ConfigError, r"test_runner: expected one of fixture; got 'unittest'",
         ):
             adapters.load_config(self.repo)
 
     def test_unknown_test_runner_is_refused_at_execution(self) -> None:
         from support import fixture_check, fixture_context
 
+        self.base_commit()
         spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10, "bogus")
-        context = fixture_context(check=fixture_check("mutation", "mutation", spec))
-        with mock.patch.object(engine, "diff_base", return_value=DiffBase("HEAD", "base")):
-            result = engine._run_mutation(context)
+        check = fixture_check("mutation", "mutation", spec)
+        result = engine._run_mutation(fixture_context(root=self.repo, check=check))
         self.assertEqual(result.outcome, "error")
         reason = result.reason or ""
         self.assertIn("test_runner", reason)

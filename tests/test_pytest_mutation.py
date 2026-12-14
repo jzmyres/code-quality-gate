@@ -24,7 +24,7 @@ from quality_gate.runner import RunResult
 from quality_gate.languages import Mutation
 
 if TYPE_CHECKING:
-    from quality_gate.languages import CohortEvidence, CohortResult, FunctionShape
+    from quality_gate.languages import CohortEvidence, CohortResult
 
 __all__ = ()
 
@@ -618,24 +618,23 @@ class ReceiptTests(PytestMutationCase):
         self.prepare("def test_flag():\n    assert flag()\n")
         node = "tests/app_test.py::test_flag"
         remaining = 5.0
-        compare = python_lang._pytest_outcome
+        read_text = Path.read_text
 
         def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
             failures = [] if cwd.name == "copy-0000" else [node]
             return self.write_receipt(argv, [node], failures)
 
-        def compare_then_expire(
-            function: FunctionShape, *, baseline: bool | CohortEvidence,
-            evidence: python_lang._PytestEvidence | None,
-        ) -> str:
+        def read_report(path: Path, *, encoding: str) -> str:
             nonlocal remaining
-            outcome = compare(function, baseline=baseline, evidence=evidence)
-            remaining = 0.0
-            return outcome
+            text = read_text(path, encoding=encoding)
+            if path.name == "copy-0001.pytest.json":
+                remaining = 0.0
+            return text
 
         with (
             mock.patch.object(python_lang, "run", side_effect=complete),
-            mock.patch.object(python_lang, "_pytest_outcome", side_effect=compare_then_expire),
+            mock.patch.object(engine, "run", side_effect=complete),
+            mock.patch.object(Path, "read_text", read_report),
             mock.patch.object(engine, "_remaining", side_effect=lambda *_args: remaining),
         ):
             result, _document, check = self.run_mutation()

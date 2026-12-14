@@ -4897,23 +4897,29 @@ for root in {import_roots!r}:
 sys.path.insert(0, os.getcwd())
 
 class _CompletedResult(unittest.TextTestResult):
-    active = None
+    active = False
     skipped_case = False
+    completed_subtest = False
     completed = 0
 
     def startTest(self, test):
-        self.active = test
+        self.active = True
         self.skipped_case = False
+        self.completed_subtest = False
         super().startTest(test)
 
     def addSkip(self, test, reason):
-        if test is self.active:
+        if self.active:
             self.skipped_case = True
         super().addSkip(test, reason)
 
+    def addSubTest(self, test, subtest, err):
+        self.completed_subtest = True
+        super().addSubTest(test, subtest, err)
+
     def stopTest(self, test):
-        self.completed += not self.skipped_case
-        self.active = None
+        self.completed += not self.skipped_case or self.completed_subtest
+        self.active = False
         super().stopTest(test)
 
     def stopTestRun(self):
@@ -5120,17 +5126,19 @@ def _read_pytest_evidence(report: Path, returncode: int | None) -> _PytestEviden
         raise ValueError("; ".join(errors[:3]))
     cohorts = {key: _pytest_names(receipt, key) for key in _PytestEvidence.__annotations__}
     evidence = _PytestEvidence(**cohorts)
-    _validate_pytest_evidence(evidence, returncode)
+    if (reason := _pytest_evidence_reason(evidence, returncode)) is not None:
+        raise ValueError(reason)
     return evidence
 
 
-def _validate_pytest_evidence(evidence: _PytestEvidence, returncode: int | None) -> None:
+def _pytest_evidence_reason(evidence: _PytestEvidence, returncode: int | None) -> str | None:
     if not evidence.executed:
-        raise ValueError("pytest executed zero selected tests")
+        return "pytest executed zero selected tests"
     if not set(evidence.assertions) <= set(evidence.executed) <= set(evidence.collected):
-        raise ValueError("inconsistent collection and execution in pytest evidence")
+        return "inconsistent collection and execution in pytest evidence"
     if returncode != int(bool(evidence.assertions)):
-        raise ValueError(f"pytest exited {returncode} without a verified test outcome")
+        return f"pytest exited {returncode} without a verified test outcome"
+    return None
 
 
 def _run_pytest(

@@ -602,17 +602,19 @@ reasons.function_mutants = "exercise one mutant per function"
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_mutant(check, "-ne", 'test "$1" -ne 1', "killed")
 
-    def test_shell_mutants_run_the_required_ert_suite(self) -> None:
+    def test_shell_mutant_with_only_skipped_ert_cases_is_not_measured(self) -> None:
         result, check = self.check_native(
             "src/value.sh", 'value() {\n    test "$1" -eq 1\n}\n', "tests/values.el",
             'adapter = "tests"\n[checks.native-tests.lisp]\nsuite = "tests/values.el"',
             "(require 'ert)\n"
             '(ert-deftest shell-value ()\n'
-            '  (should (eq 0 (call-process "bash" nil nil nil "-c"\n'
-            '                              "source src/value.sh; value 1"))))\n',
+            '  (unless (eq 0 (call-process "bash" nil nil nil "-c"\n'
+            '                              "source src/value.sh; value 1"))\n'
+            '    (ert-skip "unavailable")))\n',
         )
-        self.assertEqual(check["outcome"], "pass", output(result))
-        self.assert_mutant(check, "-ne", 'test "$1" -ne 1', "killed")
+        self.assertEqual(check["outcome"], "unsupported", output(result))
+        self.assertIn("mutant run for src/value.sh:value: 1 of 1 tests skipped",
+                      report_text(check, "reason"))
 
     def test_shell_function_without_mutants_has_no_finding(self) -> None:
         result, check = self.check_shell(
