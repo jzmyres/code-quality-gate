@@ -326,6 +326,21 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(skipped["value"], 3)
         self.assertEqual(skipped.get("measurement"), {"ran": 10, "skipped": 3})
 
+    def test_command_producer_counts_are_carried_into_verification(self) -> None:
+        self.command_producer("Ran 10 tests in 0.1s\nskipped=2")
+        result, document, check = self.run_verification()
+        self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
+        skipped = self.finding(check, "tests:tests:skipped")
+        self.assertEqual(skipped["value"], 2)
+        self.assertEqual(skipped.get("measurement"), {"ran": 10, "skipped": 2})
+        subjects = [str(row["subject"]) for row in report_rows(check, "findings")]
+        self.assertFalse(any(":not-run:" in subject for subject in subjects))
+        self.assertIn("check: verification: tests: not measured (no test source)", result.stderr)
+        self.assertIn(
+            {"language": None, "driver": "test source", "paths": []},
+            report_rows(check, "measurement", "missing_readers"),
+        )
+
     def test_verification_requires_accepts_command_producer(self) -> None:
         self.command_producer("Ran 1 test in 0.1s", requires="tests")
         result, _document, check = self.run_verification()
@@ -460,6 +475,21 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertIsNone(self.finding(check, "tests:tests:skipped")["bound"])
         self.assertIn("tests:tests:skipped: value 1 exceeds threshold 0", result.stderr)
 
+    def test_a_new_skip_is_reported_above_zero(self) -> None:
+        self.add_file(
+            "tests/test_sample.py",
+            PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
+            "    @unittest.skip('deliberate')\n"
+            "    def test_0(self):\n        self.assertTrue(True)\n\n"
+            "    def test_1(self):\n        self.assertTrue(True)\n",
+        )
+        result, _document, check = self.failed_verification()
+        measured = [
+            (row["subject"], row["value"]) for row in report_rows(check, "findings")
+        ]
+        self.assertIn(("tests:tests:skipped", 1), measured)
+        self.assertIn("tests:tests:skipped: value 1 exceeds threshold 0", result.stderr)
+
     def test_verification_ceiling_accepts_the_bound_and_rejects_an_increase(self) -> None:
         self.add_test()
         self.add_file("pkg/ceiling.py", noqa_source(1))
@@ -478,7 +508,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_added_no_cover_pragma_fails(self) -> None:
         self.enable_crap()
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "VALUE = 1\nOTHER = 2  # pragma: no cover\n",
@@ -590,7 +619,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def test_a_crap_only_file_counts_its_no_cover_lines(self) -> None:
         self.enable_crap(with_crap_only_class(verification_with_crap_config()))
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "lib/hidden.py",
             "def hidden():\n"
@@ -609,6 +637,21 @@ class VerificationTests(FindingMixin, FixtureCase):
                 if item["subject"] == "exclusions:lib/hidden.py:noqa"
             ]
         )
+
+    def test_crap_only_files_count_no_cover_but_not_noqa(self) -> None:
+        self.enable_crap(with_crap_only_class(verification_with_crap_config()))
+        self.add_test()
+        self.add_file(
+            "lib/secret.py",
+            "def secret():\n"
+            "    marker = 1  # noqa: E501\n"
+            "    return marker  # pragma: no cover\n",
+        )
+        result, _document, check = self.failed_verification()
+        self.assertEqual(self.finding(check, "exclusions:lib/secret.py:no-cover")["value"], 1)
+        subjects = {row["subject"] for row in report_rows(check, "findings")}
+        self.assertNotIn("exclusions:lib/secret.py:noqa", subjects)
+        self.assertIn("exclusions:lib/secret.py:no-cover", result.stderr)
 
     def test_a_pyw_file_counts_its_no_cover_lines(self) -> None:
         self.enable_crap(with_pyw_pattern(verification_with_crap_config()))
@@ -819,7 +862,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_python_program_without_the_suffix_is_scanned(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "program",
             "#!/usr/bin/env python3.13.1\nimport os  # noqa: F401\nVALUE = 1\n",
@@ -833,7 +875,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_a_versioned_python_interpreter_is_scanned(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "direct",
             "#!/usr/bin/python3.12\nimport os  # noqa: F401\nVALUE = 1\n",
@@ -850,6 +891,24 @@ class VerificationTests(FindingMixin, FixtureCase):
                 self.assertEqual(finding["value"], 1)
                 self.assertEqual(finding["bound"], None)
                 self.assertIn(f"exclusions:{relative}:noqa", result.stderr)
+
+    def test_shebang_python_programs_without_a_suffix_are_scanned(self) -> None:
+        self.add_test()
+        self.add_file(
+            "launcher",
+            "#!/usr/bin/env python3.13\nimport os  # noqa: F401\nVALUE = 1\n",
+        )
+        self.add_file(
+            "runner",
+            "#!/usr/bin/python3.12\nimport os  # noqa: F401\nVALUE = 1\n",
+        )
+        self.add_rule("launcher", "runner")
+        result, _document, check = self.failed_verification()
+        counts = {row["subject"]: row["value"] for row in report_rows(check, "findings")}
+        self.assertEqual(counts["exclusions:launcher:noqa"], 1)
+        self.assertEqual(counts["exclusions:runner:noqa"], 1)
+        self.assertIn("exclusions:launcher:noqa", result.stderr)
+        self.assertIn("exclusions:runner:noqa", result.stderr)
 
     def test_a_selected_shell_script_is_not_scanned(self) -> None:
         self.add_test()
@@ -946,7 +1005,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_added_noqa_comment_fails(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         self.add_file(
             "pkg/mod.py",
             "import os  # noqa: F401\nVALUE = 1\n",
@@ -959,7 +1017,6 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_added_ruff_file_noqa_fails_with_and_without_codes(self) -> None:
         self.add_test()
-        self.write_verification_baseline([])
         for directive in (
             "# ruff: noqa",
             "# ruff: noqa: E501",
@@ -974,6 +1031,17 @@ class VerificationTests(FindingMixin, FixtureCase):
                 self.assertEqual(self.finding(check, "exclusions:pkg/mod.py:noqa")["value"], 0)
                 self.assertIn("pkg/mod.py:1", result.stderr)
                 self.assertIn(directive, result.stderr)
+
+    def test_ruff_file_noqa_spellings_are_each_counted(self) -> None:
+        self.add_test()
+        for spelling in ("# ruff: noqa", "# ruff: noqa: E501", "#\u00a0ruff:\u00a0noqa:\u00a0E501"):
+            with self.subTest(spelling=spelling):
+                self.add_file("pkg/mod.py", f"{spelling}\nVALUE = 1\n")
+                result, _document, check = self.failed_verification()
+                counted = self.finding(check, "exclusions:pkg/mod.py:file-suppression")
+                self.assertEqual(counted["value"], 1)
+                self.assertEqual(self.finding(check, "exclusions:pkg/mod.py:noqa")["value"], 0)
+                self.assertIn("pkg/mod.py:1", result.stderr)
 
     def test_replacing_inline_noqa_with_file_noqa_fails_and_refuses_prune(self) -> None:
         self.add_test()

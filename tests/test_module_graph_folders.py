@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from unittest import mock
 
 from support import BASE_CONFIG, FixtureCase, output, report_array, report_object, report_rows
@@ -44,18 +45,23 @@ enforcement = "enforced"
         for part in parts:
             self.assertIn(part, str(finding["location"]))
 
-    def test_module_graph_reports_file_cycles_and_subtree_bypasses_together(self) -> None:
+    def run_cycle_tree(
+        self,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], list[dict[str, object]], mock.MagicMock]:
         self.add_file("a/x.py", "import a.y\nimport b.internal.z\n")
         self.add_file("a/y.py", "import a.x\n")
         self.add_file("b/__init__.py", "")
         self.add_file("b/internal/z.py", "")
-
         with mock.patch.object(module_graph, "_dependencies", wraps=module_graph._dependencies) as extract:
             result, document = self.run_json("--only", "module-graph")
+        findings = report_rows(self.check_by_id(document, "module-graph"), "findings")
+        return result, document, findings, extract
+
+    def test_module_graph_reports_file_cycles_and_subtree_bypasses_together(self) -> None:
+        result, document, findings, extract = self.run_cycle_tree()
         extract.assert_called_once()
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "module-graph")
-        findings = report_rows(check, "findings")
         self.assertCountEqual(
             [measurement["rule"] for finding in findings
              if "rule" in (measurement := report_object(finding, "measurement"))],
@@ -198,6 +204,23 @@ reason = "Measure shell dependencies"
         self.add_file("a/a.py", "")
         self.add_file("b/helper.py", "import a.a\n")
         self.assert_finding("folder-cycle", "a/test_x.py:1", "b/helper.py:1")
+
+    def test_cycles_and_subtree_bypasses_are_reported_together(self) -> None:
+        result, _document, findings, extract = self.run_cycle_tree()
+        extract.assert_called_once()
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(_document, "module-graph")
+        rules = [
+            report_object(finding, "measurement")["rule"]
+            for finding in findings
+            if "rule" in report_object(finding, "measurement")
+        ]
+        self.assertEqual(rules, ["subtree-internal"])
+        self.assertEqual(report_object(check, "measurement")["value"], 2)
+        cycle, = [row for row in findings if "cycle" in report_object(row, "measurement")]
+        self.assertEqual(
+            report_array(cycle, "measurement", "component"), ["a/x.py", "a/y.py"],
+        )
 
     def test_baseline_accepts_the_same_edge_after_a_line_move(self) -> None:
         self.add_file("a/x.py", "import b.helper\n")

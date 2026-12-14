@@ -211,6 +211,34 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(measurement.get("branches"), 2, output(result))
         self.assertEqual(measurement.get("covered_branches"), 1, output(result))
 
+    def test_fractional_excess_over_the_mark_is_printed_exactly(self) -> None:
+        self.write_config(crap_config(threshold=6))
+        total, cut = 10000, 4980
+        head = [
+            "def split(stop):", "    if stop < 0:", "        return -1",
+            "    if stop < 1:", "        return 0",
+        ]
+        body = [f"    part{index} = {index}" for index in range(total)]
+        source = "\n".join([
+            *head, *body[:cut], "    if stop == 5000:", f"        return part{cut - 1}",
+            *body[cut:], f"    return part{total - 1}",
+        ]) + "\n"
+        self.add_file("pkg/split.py", source)
+        self.add_tests(
+            "    def test_split(self):\n"
+            "        from pkg.split import split\n"
+            f"        self.assertEqual(split(5000), {cut - 1})\n"
+        )
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 1, output(result))
+        finding, = [
+            row for row in report_rows(check, "findings") if row["subject"] == "pkg/split.py:split"
+        ]
+        value = report_field(finding, float, "value")
+        self.assertEqual(f"{value:.1f}", "6.0")
+        self.assertGreater(value, 6.0)
+        self.assertIn(f"value {value!r} exceeds threshold 6.0", result.stderr)
+
     def test_crap_rejects_a_baseline_from_the_other_coverage_mode(self) -> None:
         self.add_file("pkg/one.py", "def one():\n    return 1\n")
         self.add_default_test()

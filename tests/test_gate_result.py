@@ -75,6 +75,19 @@ class RepoMapProjectionTests(unittest.TestCase):
         self.assertEqual(evidence, {"files": {"a.py": 3}, "errors": {}})
         churn.assert_called_once_with(GATE, "a.py", "revision")
 
+    def test_churn_is_measured_once_per_rankable_file(self) -> None:
+        check = policy.CheckDef("detail", "crap", "enforced", "fixture/1", (), None, 2, None)
+        findings: list[dict[str, object]] = [
+            {"subject": "direct", "value": 4, "blocking": True, "location": "src/a.py:2"},
+            {"subject": "again", "value": 5, "blocking": True, "location": "src/a.py:9"},
+            {"subject": "quiet", "value": 1, "blocking": False, "location": "src/b.py:1"},
+        ]
+        result = gate_result.check_result(check, None, "fail", findings=findings)
+        with mock.patch.object(gate_result, "worklist_file_churn", return_value=7) as churn:
+            evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
+        self.assertEqual(evidence, {"files": {"src/a.py": 7}, "errors": {}})
+        churn.assert_called_once_with(GATE, "src/a.py", "revision")
+
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
         document: dict[str, object] = {**gate_result.error_document(None, "fixture"), "scope": "full"}
         skipped = {

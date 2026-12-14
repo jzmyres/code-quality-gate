@@ -554,6 +554,35 @@ class LayerOrderTests(FixtureCase):
         self.assertEqual(report["active_layer"], "architecture")
         self.assertEqual([item["check"] for item in report_rows(report, "advisory_findings")], ["detail"])
 
+    def break_detail_crap(self) -> None:
+        branches = "".join(f"    if flag == {number}:\n        return {number}\n" for number in range(2, 10))
+        self.add_file(
+            "app.py",
+            "def choose(flag):\n    if flag == 1:\n        return 1\n" + branches + "    return 2\n",
+        )
+
+    def test_check_names_the_first_failing_layer(self) -> None:
+        self.add_file("left.py", "import right\n")
+        self.add_file("right.py", "import left\n")
+        self.break_detail_crap()
+        completed, _report = self.check(1)
+        self.assertIn(
+            "first failing layer architecture; findings in detail wait for architecture",
+            completed.stderr,
+        )
+
+    def test_default_worklist_rows_come_from_the_active_layer(self) -> None:
+        self.write_config(self.config + ADVISORY.replace('"detail"', '"architecture"'))
+        self.add_file("README.md", "Existing finding\n")
+        self.break_detail_crap()
+        self.commit_all("Record architecture advisory and detail failures")
+        completed, report = self.worklist_json()
+        self.assertEqual(completed.returncode, 0, output(completed))
+        self.assertEqual(report["active_layer"], "architecture")
+        self.assertNotIn("check: crap", completed.stderr)
+        ranged = {row["check"] for row in report_rows(report, "rows")}
+        self.assertNotIn("crap", ranged)
+
     def test_worklist_prints_findings_for_an_explicit_advisory_command(self) -> None:
         self.write_config(self.config + ADVISORY)
         self.add_file("README.md", "Existing finding\n")

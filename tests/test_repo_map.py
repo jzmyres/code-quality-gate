@@ -747,6 +747,126 @@ class RepoMapTests(FixtureCase):
             "Fix guidance", "Classes", "Run details", "Layer ledger", "Clean-up plan",
         ])
 
+    def test_outline_opens_a_failing_check_and_its_ranked_item(self) -> None:
+        self.add_file(
+            "pkg/a:literal.py",
+            "def choose(flag):\n    if flag:\n        return 1\n    return 0\n",
+        )
+        note_block = (
+            '\n[checks.note]\nadapter = "command"\n'
+            + 'enforcement = "advisory"\nlayer = "detail"\n'
+            + 'run = ["python3", "-c", "from pathlib import Path\\n'
+            + "raise SystemExit(Path('README.md').read_text().startswith('Existing'))\"]\n"
+        )
+        self.write_config(
+            MAP_CONFIG.replace(
+                'checks = ["tests", "crap", "tree"]', 'checks = ["tests", "crap", "tree", "note"]',
+            ) + note_block
+        )
+        self.add_file("README.md", "Existing finding\n")
+        self.commit_all("make the coverage subject branchy")
+        path = self.base / "opened-map.json"
+        completed = self.run_qg(
+            "check", "--full", "--map", str(path), env=self.default_tool_env(),
+        )
+        self.assertTrue(path.is_file(), output(completed))
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        package = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
+        literal = next(
+            row for row in report_rows(package, "files") if row["path"] == "pkg/a:literal.py"
+        )
+        neighbour = next(
+            row for row in report_rows(package, "files") if row["path"] == "pkg/loader.py"
+        )
+        pair = {
+            "left": report_text(literal, "path"), "right": report_text(neighbour, "path"),
+            "degree": 40, "shared_revisions": 3,
+        }
+        snapshot["coupling"] = {"status": "measured", "pairs": [pair]}
+        literal["changes_with"] = {"status": "measured", "files": [
+            {"path": pair["right"], "degree": 40, "shared_revisions": 3},
+        ]}
+        gate_result.write_repository_map(str(path), snapshot)
+
+        lines = self.outline_lines(path)
+        headings = [line for line in lines if not line.startswith(" ")]
+        self.assertEqual(headings, ["1 Status", "2 Modules", "3 Design", "4 Checks", "5 Records"])
+        status_line = next(line for line in lines if line.startswith("  Repository  "))
+        self.assertIn(report_text(snapshot, "revision")[:12], status_line)
+        self.assertIn("whole repository", status_line)
+
+        checks_section = self.outline_lines(path, "--section", "4")
+        failure_at = next(
+            index for index, line in enumerate(checks_section) if line.startswith("    fail  crap  ")
+        )
+        crap_row = next(row for row in report_rows(snapshot, "checks") if row["id"] == "crap")
+        advice = report_object(snapshot, "guidance", "adapters", report_text(crap_row, "adapter"))
+        fixes = " · ".join(f"{number}. {fix}" for number, fix in enumerate(report_array(advice, "fixes"), 1))
+        refusals = " · ".join(map(str, report_array(advice, "refused")))
+        self.assertEqual(checks_section[failure_at + 1:failure_at + 4], [
+            f"      Why: {advice['principle']}",
+            f"      Fix: {fixes}",
+            f"      Do not: {refusals}",
+        ])
+        ranked_at = checks_section.index("    Fix first:")
+        active_name = report_text(snapshot, "plan", "active_layer")
+        active_layer = next(
+            layer for layer in report_rows(snapshot, "plan", "layers") if layer["name"] == active_name
+        )
+        top_check = next(
+            row for row in report_rows(active_layer, "checks") if row["check"] == "crap"
+        )
+        top_item, = report_rows(top_check, "top_items")
+        expected_ranked = (
+            f"       1  {top_item['check']:16} "
+            f"{top_item['churn_x_value']:8}  {top_item['location']}"
+        )
+        self.assertEqual(checks_section[ranked_at + 1], expected_ranked)
+
+        design = self.outline_lines(path, "--section", "3", "--depth", "2")
+        degree = f"{pair['degree']:.1f}%"
+        self.assertIn(
+            f"    {degree:>6}  {pair['shared_revisions']:4} shared  {pair['left']} ↔ {pair['right']}",
+            design,
+        )
+
+        module_lines = self.outline_lines(path, "--module", "pkg")
+        self.assertTrue(module_lines[0].startswith("pkg  ("))
+        self.assertTrue(any(line.startswith("  Uses  ") for line in module_lines), module_lines)
+        self.assertTrue(any(line.startswith("  Used by  ") for line in module_lines), module_lines)
+        for child in report_rows(package, "tree"):
+            self.assertTrue(
+                any(line.startswith(f"  {child['name']}  CRAP ") for line in module_lines),
+                child["name"],
+            )
+        self.assertFalse(any(line.startswith("    Imports  ") for line in module_lines))
+
+        file_path = report_text(literal, "path")
+        shallow = self.outline_lines(path, "--file", file_path, "--depth", "1")
+        deep = self.outline_lines(path, "--file", file_path, "--depth", "2")
+        self.assertTrue(deep[0].startswith(f"{file_path}  CRAP "))
+        self.assertIn(
+            f"  Changes with  {pair['right']} {pair['degree']:.1f}%, 3 shared revisions", deep,
+        )
+        function = next(
+            row for row in report_rows(literal, "functions") if row["name"] == "choose"
+        )
+        self.assertTrue(any(line.startswith("  choose  CRAP ") for line in shallow))
+        for check_id, overlay in report_object(function, "findings").items():
+            if report_rows(overlay, "items"):
+                self.assertTrue(any(line.startswith(f"    {check_id}  ") for line in deep))
+                self.assertFalse(any(line.startswith(f"    {check_id}  ") for line in shallow))
+        expanded = self.outline_lines(path, "--module", "pkg", "--depth", "2")
+        tree_name = next(
+            child["name"]
+            for folder in report_rows(package, "tree") if folder["kind"] == "folder"
+            for child in report_rows(folder, "children") if child["path"] == file_path
+        )
+        suffix = deep[0].split("  CRAP ", 1)[1]
+        self.assertIn(f"    {tree_name}  CRAP {suffix}", expanded)
+        self.assertEqual(self.outline_lines(path, "--section", "5")[0], "5 Records")
+        self.assertEqual(lines[-1], "5 Records")
+
     def test_outline_rows_render_module_rows(self) -> None:
         self.add_file("leaf/target.py", "pass\n")
         self.add_file("other/source.py", "pass\n")
@@ -1129,6 +1249,28 @@ run = ["true"]
             load_guidance(ADAPTERS), (report_text(row, "adapter") for row in report_rows(document, "checks")),
         )
 
+    def shape_plan(
+        self, document: dict[str, object],
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        shape = {
+            "id": "shape", "adapter": "shape", "execution": "not_run", "outcome": "unsupported",
+            "satisfied": False, "findings": [], "reason": "pass --diff-base",
+        }
+        violation = {
+            **shape, "id": "shape-limits", "execution": "completed", "outcome": "fail",
+            "reason": "shape limit exceeded", "findings": [{
+                "subject": "shape debt", "value": 3, "blocking": True,
+                "locations": [{"path": "pkg/a:literal.py", "start_line": 1, "end_line": 1}],
+            }],
+        }
+        report_array(document, "checks").extend([shape, violation, {**shape, "id": "fails-first"}])
+        self.add_guidance(document)
+        ledger = report_rows(document, "layers")
+        ledger[-2]["checks"] = ["shape", "shape-limits"]
+        ledger[-1]["checks"] = ["crap"]
+        document["active_layer"] = "architecture"
+        return report_object(self._map_document(document), "plan"), shape
+
     def test_real_comment_finding_counts_once_on_its_file(self) -> None:
         source = GATE / "tests" / "fixtures" / "repo-map-comments-19eec1b.md"
         document = report_object(json.loads(source.read_text(encoding="utf-8")))
@@ -1435,24 +1577,7 @@ run = ["true"]
             row.pop("findings", None)
         self.assertEqual(layers[-1]["worklist"], worklist["rows"])
 
-        shape = {
-            "id": "shape", "adapter": "shape", "execution": "not_run", "outcome": "unsupported",
-            "satisfied": False, "findings": [], "reason": "pass --diff-base",
-        }
-        violation = {
-            **shape, "id": "shape-limits", "execution": "completed", "outcome": "fail",
-            "reason": "shape limit exceeded", "findings": [{
-                "subject": "shape debt", "value": 3, "blocking": True,
-                "locations": [{"path": "pkg/a:literal.py", "start_line": 1, "end_line": 1}],
-            }],
-        }
-        report_array(document, "checks").extend([shape, violation, {**shape, "id": "fails-first"}])
-        self.add_guidance(document)
-        ledger = report_rows(document, "layers")
-        ledger[-2]["checks"] = ["shape", "shape-limits"]
-        ledger[-1]["checks"] = ["crap"]
-        document["active_layer"] = "architecture"
-        plan = report_object(self._map_document(document), "plan")
+        plan, shape = self.shape_plan(document)
         layers = report_rows(plan, "layers")
         self.assertEqual([layer["status"] for layer in layers], ["done", "active"] + ["waiting"] * 3)
         missing, blocked = report_rows(layers[-2], "checks")
@@ -1473,6 +1598,45 @@ run = ["true"]
         top_items = [{key: value for key, value in row.items() if key != "findings"}
                      for row in report_rows(baseline, "top_items")]
         self.assertEqual(top_items, worklist["rows"])
+
+    def test_plan_marks_waiting_layers_and_unlayered_checks(self) -> None:
+        run_document, _saved = self.snapshot("--full")
+        run_document["worklist_churn"] = {"files": {"pkg/a:literal.py": 3}, "errors": {}}
+        plan, shape = self.shape_plan(run_document)
+        layers = report_rows(plan, "layers")
+        self.assertEqual([layer["status"] for layer in layers], ["done", "active"] + ["waiting"] * 3)
+        checks = report_rows(layers[-2], "checks")
+        self.assertEqual(
+            {row["check"]: row["reasons"] for row in checks},
+            {
+                "shape": [{"kind": "not measured", "count": 0, "reason": shape["reason"]}],
+                "shape-limits": [{"kind": "blocking", "count": 1, "reason": "blocking findings"}],
+            },
+        )
+        top, = report_rows(checks[1], "top_items")
+        self.assertEqual(top["subject"], "shape debt")
+        self.assertEqual(top["churn_x_value"], 9)
+        unlayered, = report_rows(plan, "unlayered_checks")
+        self.assertEqual(unlayered["check"], "fails-first")
+
+    def test_plan_orders_top_items_by_exact_product(self) -> None:
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        target = "pkg/loader.py"
+        document["worklist_churn"] = {"files": {target: 2}, "errors": {}}
+        span = {"path": target, "start_line": 1, "end_line": 1}
+        self.check_by_id(document, "tree")["findings"] = [
+            {"subject": "lower", "value": 2.01, "blocking": True, "locations": [span]},
+            {"subject": "higher", "value": 2.02, "blocking": True, "locations": [span]},
+        ]
+        snapshot = self._map_document(document)
+        entry = next(
+            check for layer in report_rows(snapshot, "plan", "layers")
+            for check in report_rows(layer, "checks") if check["check"] == "tree"
+        )
+        items = report_rows(entry, "top_items")
+        self.assertEqual([row["subject"] for row in items], ["higher", "lower"])
+        self.assertGreater(f"{items[0]['churn_x_value']:.6f}", f"{items[1]['churn_x_value']:.6f}")
+        self.assertEqual(f"{items[0]['churn_x_value']:.1f}", f"{items[1]['churn_x_value']:.1f}")
 
     def test_saved_result_rejects_an_unknown_decision(self) -> None:
         source = self.base / "result.json"
@@ -1510,6 +1674,52 @@ run = ["true"]
         self.assertEqual(report_value(files["pkg/empty.py"], "crap", "crap"), {
             "status": "not measured", "reason": "no function measurement in result for this node",
         })
+
+    def test_saved_map_matches_the_run_it_came_from(self) -> None:
+        run_document, saved_map = self.snapshot("--full")
+        self.assertEqual(saved_map["schema"], "repo-map/3")
+        self.assertEqual(saved_map["scope"], "full")
+        for field in ("revision", "policy_sha256", "decision"):
+            with self.subTest(field=field):
+                self.assertEqual(saved_map[field], run_document[field])
+        self.assertEqual(saved_map["failed_checks"], ["crap"])
+        self.assertEqual(
+            [layer["name"] for layer in report_rows(saved_map, "plan", "layers")],
+            [layer["name"] for layer in report_rows(run_document, "layers")],
+        )
+        first_module = report_rows(saved_map, "modules")[0]
+        measured_file = next(
+            file for file in report_rows(first_module, "files") if file["path"] == "pkg/a:literal.py"
+        )
+        measured_function = next(
+            fn for fn in report_rows(measured_file, "functions")
+            if fn["subject"] == "pkg/a:literal.py:choose"
+        )
+        score = report_object(measured_function, "crap", "crap")
+        self.assertEqual(report_value(score, "measurement", "cc"), 1)
+        self.assertEqual(report_value(score, "measurement", "coverage"), 0)
+        self.assertEqual(score["value"], 2)
+        self.assertEqual(report_value(measured_file, "clone_groups", "status"), "not measured")
+        finding_rows = report_rows(measured_function, "findings", "crap", "items")
+        self.assertEqual(report_value(finding_rows[0], "location", "path"), "pkg/a:literal.py")
+        self.assertEqual(saved_map["active_layer"], run_document["active_layer"])
+        tree_check = self.check_by_id(run_document, "tree")
+        self.assertEqual(report_value(tree_check, "measurement", "edges"), [])
+        self.assertEqual(saved_map["module_graph_edges"], [])
+        self.assertEqual(saved_map["unresolved_edges"], [
+            {"check": "tree", "edge": report_array(tree_check, "measurement", "unresolved")[0]},
+        ])
+        self.assertEqual(
+            report_value(measured_file, "findings", "tree"), {"status": "measured", "items": []},
+        )
+        package_module = next(
+            row for row in report_rows(saved_map, "modules") if row["name"] == "pkg"
+        )
+        self.assertEqual(package_module["ownership"], {"status": "derived", "rule": "top-level folder"})
+        self.assertEqual(
+            package_module["public_definitions"],
+            {"status": "measured", "names": ["choose"], "count": 1},
+        )
 
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
         self.store_crap_baseline()

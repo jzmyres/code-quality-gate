@@ -301,6 +301,11 @@ class CheckTests(FixtureCase):
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn("invalid choice: 'clones'", result.stderr)
 
+    def test_the_clones_subcommand_no_longer_exists(self) -> None:
+        completed = self.run_qg("clones")
+        self.assertEqual(completed.returncode, 2, output(completed))
+        self.assertIn("invalid choice: 'clones'", completed.stderr)
+
     def test_retired_option_is_rejected(self) -> None:
         result = self.run_qg("check", "--reuse-store", str(self.base / "store"))
         self.assertEqual(result.returncode, 2, output(result))

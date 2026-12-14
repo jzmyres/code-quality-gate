@@ -546,6 +546,27 @@ requires = "legacy-tests"
                 self.assertEqual(report_text(check, "reason"),
                                  f"no test executed: {total} ran, {total} skipped; zero tests is not a pass")
 
+    def test_unexpected_results_carry_their_failure_outcomes(self) -> None:
+        suite = (
+            "(require 'ert)\n"
+            "(ert-deftest broken () (should (= 1 2)))\n"
+            "(ert-deftest unexpected-pass () :expected-result :failed (should t))\n"
+            "(ert-run-tests-batch-and-exit t)\n"
+        )
+        self.add_file("tests/suite.el", suite)
+        _result, check = self.assert_outcome("fail", "broken", "unexpected-pass")
+        outcomes = {row["id"]: row for row in report_rows(check, "test_results")}
+        by_subject = {row["subject"]: row for row in report_rows(check, "findings")}
+        self.assertEqual(sorted(by_subject), ["broken", "unexpected-pass"])
+        for subject, finding in by_subject.items():
+            with self.subTest(subject=subject):
+                self.assertEqual(finding["value"], 1)
+                self.assertEqual(finding["location"], "tests/suite.el")
+                evidence = report_object(finding, "measurement")
+                self.assertEqual(evidence["outcome"], outcomes[subject]["outcome"])
+                self.assertEqual(evidence["failure"], outcomes[subject]["condition"])
+        self.assertIn("(= 1 2)", str(report_object(by_subject["broken"], "measurement")["failure"]))
+
     def test_expected_failures_and_unexpected_passes_follow_ert(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest expected () :expected-result :failed (should nil))\n"

@@ -575,6 +575,11 @@ enforcement = "enforced"
         with self.assertRaisesRegex(ConfigError, r"checks.crap.*5.*min.*standard.*6"):
             load_config(self.repo)
 
+    def test_a_tighter_crap_threshold_loads(self) -> None:
+        raised = PROFILE_POLICY.replace("threshold = 6", "threshold = 4")
+        self.write_config(raised)
+        self.assertEqual(load_config(self.repo).checks["crap"].threshold, 4)
+
     def test_measurement_cutoffs_cannot_be_raised(self) -> None:
         for table, setting, value, standard in (
             ("clones", "min_tokens", 51, 50),

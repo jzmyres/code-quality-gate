@@ -92,17 +92,17 @@ class ShellCrapTests(FixtureCase):
             "status": "not measured", "reason": "no public-name rule for shell-crap",
         })
 
-    def test_uncovered_branchy_function_is_flagged_with_its_score(self) -> None:
-        self.add_file("example.sh", SIMPLE_SCRIPT + """
-branchy:rare() {
+    def add_branchy_file(self, branchy_name: str) -> None:
+        self.add_file("example.sh", SIMPLE_SCRIPT + f"""
+{branchy_name}() {{
     if true && false; then
         printf 'first\\n'
     else
         printf 'second\\n'
     fi
-}
+}}
 
-decisions() {
+decisions() {{
     if true; then :; elif false; then :; fi
     while false; do :; done
     until true; do :; done
@@ -110,8 +110,11 @@ decisions() {
     case "$value" in first|second) :;; *) :;; esac
     true || false
     [[ true && false ]]
-}
+}}
 """).chmod(0o755)
+
+    def test_uncovered_branchy_function_is_flagged_with_its_score(self) -> None:
+        self.add_branchy_file("branchy:rare")
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "shell-crap")
@@ -131,6 +134,21 @@ decisions() {
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
         self.assertTrue(self.check_by_id(document, "shell-crap")["satisfied"])
+
+    def test_branchy_shell_functions_carry_their_scores(self) -> None:
+        self.add_branchy_file("branchy:uncovered")
+        completed, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
+        self.assertEqual(completed.returncode, 1, output(completed))
+        scores = {
+            row["subject"]: row["value"]
+            for row in report_rows(self.check_by_id(document, "shell-crap"), "findings")
+        }
+        self.assertEqual(scores["example.sh:decisions"], 110.0)
+        self.assertEqual(scores["example.sh:branchy:uncovered"], 12.0)
+        self.assertIn(
+            "example.sh:branchy:uncovered: value 12.0 exceeds threshold 0.0",
+            completed.stderr,
+        )
 
     def test_sh_shebang_is_reported_as_not_measured(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT.replace("#!/bin/bash", "#!/bin/sh")).chmod(0o755)

@@ -328,11 +328,7 @@ class CloneGateTests(FixtureCase):
         self.assertIn("clones: 0 clones", result.stdout)
 
     def test_ignore_directives_fail_before_clone_evidence(self) -> None:
-        self.write_config(with_clones(baseline=True))
-        self.add_file(
-            "quality-gate-clones.toml",
-            baseline_text([], check="clones"),
-        )
+        self.write_config(with_clones())
         (self.repo / "a.py").unlink()
         self.add_file(
             "first.py",
