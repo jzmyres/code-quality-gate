@@ -2943,7 +2943,7 @@ def _argv_program(operand: ast.expr | None) -> ast.expr | None:
 def _launch_operands(call: ast.Call, target: str) -> tuple[ast.expr | None, ast.expr | None]:
     """Read argv and any separately specified executable from a launch."""
     if target in SUBPROCESS_LAUNCHES:
-        executable = _surface_operand(call, -1, "executable")
+        executable = _surface_operand(call, 2, "executable")
         if isinstance(executable, ast.Constant) and executable.value is None:
             executable = None
         return _surface_operand(call, 0, "args"), executable

@@ -510,15 +510,18 @@ class SurfaceOwnerTests(FixtureCase):
             'subprocess.run(["shared", "--flag"], executable="first")\n'
             'os.execv("second", ["shared", "--flag"])\n'
             'os.execv("first", ["distinct", "--flag"])\n'
+            'subprocess.Popen(["shared", "--flag"], -1, "first")\n'
+            'subprocess.run(["shared", "--flag"], -1, "second")\n'
         ))
         check = self._check_surfaces(1)
-        duplicate = "duplicate launch ('first', ('shared', '--flag'))"
-        self.assertEqual(self._subjects(check), [duplicate])
-        finding = self._by_subject(check, duplicate)
-        self.assertEqual(report_rows(finding, "locations"), [
-            {"path": "launcher.py", "start_line": 3, "end_line": 3},
-            {"path": "launcher.py", "start_line": 4, "end_line": 4},
-        ])
+        first = "duplicate launch ('first', ('shared', '--flag'))"
+        second = "duplicate launch ('second', ('shared', '--flag'))"
+        self.assertEqual(self._subjects(check), [first, second])
+        for subject, lines in ((first, (3, 4, 7)), (second, (5, 8))):
+            finding = self._by_subject(check, subject)
+            self.assertEqual(report_rows(finding, "locations"), [
+                {"path": "launcher.py", "start_line": line, "end_line": line} for line in lines
+            ])
 
     def test_duplicate_blocks_when_command_baseline_covers_ownership(self) -> None:
         self.write_config(_POLICY + 'baseline = "surface-baseline.toml"\n')
