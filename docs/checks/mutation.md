@@ -17,7 +17,7 @@ a selected language has no mutation site reader. `python_mutation` is an unknown
 
 Use `requires` to name an earlier test check. Emacs Lisp uses the ERT suite and load paths
 from the required `tests` check with a Lisp runner. Bash accepts a command check with test
-summary patterns or a Python unittest suite. The suite can establish that it reaches a Bash
+summary patterns, a Python unittest suite, or an ERT suite. The suite can establish that it reaches a Bash
 function in a separate copy with a function-entry probe. A Bash function no test reaches is
 a finding.
 
@@ -228,7 +228,7 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
   The gate's shipped policy contains no checks using this adapter. `make mutation` runs the
   gate's Python, Emacs Lisp, and shell mutation tests on demand.
   For Emacs Lisp this is an ERT suite from the Lisp runner. Bash uses a test-producing command or
-  Python unittest suite and reports functions with neither a test reference nor observed reach.
+  Python unittest or ERT suite and reports functions with neither a test reference nor observed reach.
   Python runs a named unittest suite with `requires`. Omit `requires` to use discovery. Discovery
   accepts `test_runner = "unittest"` (the default) or `test_runner = "pytest"`. A policy that sets both
   `requires` and `test_runner` is an error. Test homes and temporary directories are created

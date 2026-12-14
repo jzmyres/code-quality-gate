@@ -602,6 +602,18 @@ reasons.function_mutants = "exercise one mutant per function"
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_mutant(check, "-ne", 'test "$1" -ne 1', "killed")
 
+    def test_shell_mutants_run_the_required_ert_suite(self) -> None:
+        result, check = self.check_native(
+            "src/value.sh", 'value() {\n    test "$1" -eq 1\n}\n', "tests/values.el",
+            'adapter = "tests"\n[checks.native-tests.lisp]\nsuite = "tests/values.el"',
+            "(require 'ert)\n"
+            '(ert-deftest shell-value ()\n'
+            '  (should (eq 0 (call-process "bash" nil nil nil "-c"\n'
+            '                              "source src/value.sh; value 1"))))\n',
+        )
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assert_mutant(check, "-ne", 'test "$1" -ne 1', "killed")
+
     def test_shell_function_without_mutants_has_no_finding(self) -> None:
         result, check = self.check_shell(
             "value() {\n    printf result\n}\n", "self.assertEqual(result.stdout, 'result')"

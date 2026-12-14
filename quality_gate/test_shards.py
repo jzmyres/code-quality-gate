@@ -27,6 +27,7 @@ from fnmatch import fnmatch
 from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
+from textwrap import indent
 from time import process_time
 from time import time as wall_time
 from types import CodeType, FunctionType, ModuleType, TracebackType
@@ -1120,7 +1121,8 @@ def _worker_failure(
     outstanding = _position_labels(ids, missing) or "none"
     with path.with_suffix(".log").open(encoding="utf-8", errors="replace") as stream:
         tail = "".join(deque(stream, maxlen=50))
-    return ValueError(f"shard worker {path.name}: {reason}\nUnrecorded tests: {outstanding}\n{tail}")
+    log = indent(tail.rstrip(), "  ")
+    return ValueError(f"Unrecorded tests: {outstanding}\n{log}\nshard worker {path.name}: {reason}")
 
 
 def _load_worker_report(path: Path) -> list[str]:
@@ -1133,13 +1135,20 @@ def _load_worker_report(path: Path) -> list[str]:
     return ids
 
 
+def _worker_exit_reason(status: int) -> str:
+    reason = f"expected exit status 0, got {status}"
+    if status < 0:
+        return f"{reason} (terminated by signal {-status})"
+    return reason
+
+
 def _worker_records(path: Path, ids: list[str], positions: list[int], status: int) -> _WorkerFrames:
     try:
         return _worker_journal(path.with_suffix(".jsonl"), interrupted=bool(status))
     except (OSError, ValueError, RecursionError) as error:
         reason = f"invalid worker journal: {error}"
         if status:
-            reason = f"expected exit status 0, got {status}; {reason}"
+            reason = f"{_worker_exit_reason(status)}; {reason}"
         raise _worker_failure(path, ids, positions, [], reason) from error
 
 
@@ -1149,7 +1158,7 @@ def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int
     records, fixtures, started = events["terminal"], events["fixture"], events["started"]
     try:
         if status:
-            raise ValueError(f"expected exit status 0, got {status}")
+            raise ValueError(_worker_exit_reason(status))
         discovered = _load_worker_report(path)
         if ids == discovered:
             _validate_records(ids, records, fixtures, claimed, started=started)

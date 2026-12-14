@@ -4774,10 +4774,13 @@ def _mutation_test_cohorts(
 
 _DEFAULT_TEST_PATTERN = "test*.py"
 _BUDGET_EXECUTION = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.budget)
-_RAN_PATTERN = re.compile(r"^Ran ([0-9]+) tests? in", re.MULTILINE)
 _SKIPPED_PATTERN = re.compile(r"\bskipped=([0-9]+)")
 _COMPLETED_PATTERN = re.compile(r"^CompletedUnskippedTests: ([0-9]+)$", re.MULTILINE)
-_UNITTEST_STATUS = re.compile(r"^(?:OK|FAILED) \(([^\n]*)\)$", re.MULTILINE)
+_UNITTEST_SUMMARY = re.compile(
+    r"^Ran ([0-9]+) tests? in [^\n]*\n\n?(OK|FAILED|NO TESTS RAN)(?: \(([^\n]*)\))?$",
+    re.MULTILINE,
+)
+_UNITTEST_EXIT_CODES = {"OK": (0,), "FAILED": (1,), "NO TESTS RAN": (0, 5)}
 
 
 def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
@@ -4991,21 +4994,31 @@ def _completed_unskipped(text: str) -> int | None:
     return int(completed[-1]) if completed else None
 
 
-def _unittest_counts(text: str) -> tuple[int, int] | None:
-    ran = _RAN_PATTERN.findall(text)
-    if not ran:
-        return None
+def _unittest_evidence(result: RunResult) -> tuple[int, int, str | None]:
+    """Read a complete unittest summary and require agreement with the process exit."""
+    text = output_patterns.retained_output(result)
+    summaries = _UNITTEST_SUMMARY.findall(text)
+    if not summaries:
+        return 0, 0, "pattern did not match: no native unittest summary in test output"
+    ran_text, status, details = summaries[-1]
+    ran = int(ran_text)
+    expected = _UNITTEST_EXIT_CODES[status]
+    if result.returncode not in expected:
+        expected_text = " or ".join(map(str, expected))
+        return ran, 0, (
+            f"exit status {result.returncode} disagrees with unittest outcome {status} "
+            f"(expected {expected_text})"
+        )
     completed = _completed_unskipped(text)
     if completed is not None:
-        return int(ran[-1]), max(int(ran[-1]) - completed, 0)
-    summaries = _UNITTEST_STATUS.findall(text)
-    skipped = _SKIPPED_PATTERN.findall(summaries[-1]) if summaries else []
-    return int(ran[-1]), int(skipped[-1]) if skipped else 0
+        return ran, max(ran - completed, 0), None
+    skipped = _SKIPPED_PATTERN.findall(details)
+    return ran, int(skipped[-1]) if skipped else 0, None
 
 
 def _unittest_file(
     attempt: MutationAttempt, relative: str, deadline: float, failure: RunResult | None,
-) -> tuple[CohortResult | None, RunResult | None, tuple[int, int] | None]:
+) -> tuple[CohortResult | None, RunResult | None, tuple[int, int] | str | None]:
     """Run one discovered test file, raising on signal and reporting budget refusal."""
     result = _run_one_test(attempt, relative, deadline)
     execution = execution_outcome(result.execution)
@@ -5021,16 +5034,15 @@ def _unittest_file(
         )
     if attempt.remaining() <= 0:
         return CohortResult(completed=False, over_budget=True), failure, None
-    return None, _first_failure(failure, result), _unittest_counts(output_patterns.retained_output(result))
+    ran, skipped, reason = _unittest_evidence(result)
+    return None, _first_failure(failure, result), (ran, skipped) if reason is None else reason
 
 
 def _unittest_result(
-    failure: RunResult | None, ran: int, skipped: int, unmatched: int,
+    failure: RunResult | None, ran: int, skipped: int, refusal: str | None,
 ) -> CohortResult:
     """Score the cohort's aggregated unittest summaries as mutation evidence."""
-    reason = output_patterns.completed_tests_reason(ran, skipped)
-    if unmatched:
-        reason = "pattern did not match: no unittest summary in test output"
+    reason = refusal or output_patterns.completed_tests_reason(ran, skipped)
     detail: str | None = None
     if failure is not None:
         detail = failure.stderr_text.strip() or failure.stdout_text.strip()
@@ -5045,21 +5057,22 @@ def _run_unittest(attempt: MutationAttempt) -> CohortResult:
     failure: RunResult | None = None
     ran_total = 0
     skipped_total = 0
-    unmatched = 0
+    refusal: str | None = None
     for relative in attempt.tests:
         if attempt.remaining() <= 0:
             return CohortResult(completed=False, failed=failure is not None, over_budget=True)
         outcome, failure, counts = _unittest_file(attempt, relative, deadline, failure)
         if outcome is not None:
             return outcome
-        if counts is None:
-            unmatched += 1
+        if isinstance(counts, str):
+            refusal = counts
         else:
+            assert counts is not None
             ran_total += counts[0]
             skipped_total += counts[1]
     if attempt.remaining() <= 0:
         return CohortResult(completed=False, over_budget=True)
-    return _unittest_result(failure, ran_total, skipped_total, unmatched)
+    return _unittest_result(failure, ran_total, skipped_total, refusal)
 
 
 @dataclass(frozen=True)
@@ -5306,12 +5319,12 @@ def _required_unittest_reason(
     ran, skipped, error = output_patterns.match_summary(spec, result, remaining)
     if error is not None:
         return error
-    counts = _unittest_counts(output_patterns.retained_output(result))
-    if counts is None:
-        return "pattern did not match: no native unittest summary in test output"
+    native_ran, native_skipped, reason = _unittest_evidence(result)
+    if reason is not None:
+        return reason
     assert ran is not None and skipped is not None
     return (
-        output_patterns.completed_tests_reason(*counts)
+        output_patterns.completed_tests_reason(native_ran, native_skipped)
         or output_patterns.completed_tests_reason(ran, skipped)
     )
 

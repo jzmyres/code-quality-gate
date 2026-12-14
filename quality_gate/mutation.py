@@ -522,10 +522,11 @@ def _baseline_failure(
         "could not run in the allowlisted mutation environment",
     )
     if result.failed:
+        detail = "\n".join(item for item in (result.reason, (result.error or "")[-2000:]) if item)
         raise GateError(
             f"mutation: the original tests do not pass for {function.identity} "
             f"in the allowlisted mutation environment within {allowance:g} s: "
-            f"{(result.error or '')[-2000:]}"
+            f"{detail}"
         )
 
 

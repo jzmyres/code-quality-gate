@@ -59,8 +59,7 @@ KILL_ON_FALSY = (
 class RequiredSuiteDriverTests(MutationCase):
     """A required Python suite measures mutants in its isolated copy (decisions 1-3)."""
 
-    def assert_required_kill(self, test_files: dict[str, str]) -> None:
-        source = "src/pkg/app.py"
+    def assert_suite_kills(self, test_files: dict[str, str], source: str = "src/pkg/app.py") -> None:
         self.base_commit({
             source: "def flag():\n    return False\n",
             **test_files,
@@ -79,7 +78,7 @@ class RequiredSuiteDriverTests(MutationCase):
             "        self.assertEqual(Path(app.__file__).resolve(), Path.cwd() / 'src/pkg/app.py')\n"
             "        self.assertTrue(flag())",
         )
-        self.assert_required_kill({"tests/test_app.py": suite})
+        self.assert_suite_kills({"tests/test_app.py": suite})
 
     def required_shard_config(self) -> str:
         shard_runner = (
@@ -92,11 +91,11 @@ class RequiredSuiteDriverTests(MutationCase):
 
     def test_required_shard_suite_kills_a_mutant_with_src_imports(self) -> None:
         self.write_config(self.required_shard_config())
-        self.assert_required_kill({"tests/test_app.py": STRONG})
+        self.assert_suite_kills({"tests/test_app.py": STRONG})
 
     def test_required_shard_kill_beside_a_skipped_class(self) -> None:
         self.write_config(self.required_shard_config())
-        self.assert_required_kill({
+        self.assert_suite_kills({
             "tests/test_strong.py": STRONG,
             "tests/test_skipped.py": SKIPPED_CLASS,
         })
@@ -113,7 +112,7 @@ class RequiredSuiteDriverTests(MutationCase):
             'run = ["{python}", "run_suite.py"]',
         )
         self.write_config('python_import_roots = ["src"]\n' + config)
-        self.assert_required_kill({
+        self.assert_suite_kills({
             "run_suite.py": runner,
             "tests/test_app.py": STRONG,
         })
@@ -132,6 +131,34 @@ class RequiredSuiteDriverTests(MutationCase):
     def test_required_suite_of_only_skipped_tests_is_not_measured(self) -> None:
         self.write_config(mutation_config(requires="tests"))
         self.assert_original_unmeasured(SKIPPED, "1 of 1 tests skipped")
+
+    def test_unittest_count_without_terminal_outcome_is_not_measured(self) -> None:
+        self.write_config(mutation_config(requires="tests"))
+        self.assert_original_unmeasured(
+            'from pkg.app import flag\nprint("Ran 1 test in 0.001s", flush=True)\n'
+            'import os\nos._exit(0)\n',
+            "pattern did not match: no native unittest summary",
+        )
+
+    def test_required_mutant_cannot_use_a_successful_suite_as_a_kill(self) -> None:
+        config = mutation_config(requires="tests").replace(
+            'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
+            'run = ["{python}", "run_suite.py"]',
+        )
+        self.write_config(config)
+        self.base_commit({
+            "pkg/app.py": "def flag():\n    return False\n",
+            "run_suite.py": (
+                'import unittest\nfrom pkg.app import flag\n'
+                'unittest.TextTestRunner().run(unittest.defaultTestLoader.discover("tests"))\n'
+                'raise SystemExit(int(not flag()))\n'
+            ),
+            "tests/test_app.py": STRONG.replace("self.assertTrue(flag())", "self.assertTrue(callable(flag))"),
+        })
+        self.commit({"pkg/app.py": "def flag():\n    return True\n"})
+        _result, _document, check = self.run_mutation()
+        self.assertEqual(check["outcome"], "error", check)
+        self.assertIn("exit status 1 disagrees with unittest outcome OK", report_text(check, "reason"))
 
     def test_language_without_a_mutation_site_driver_is_not_measured(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -157,20 +184,16 @@ base = "HEAD"
         self.assertIn("make: mutation sites not measured", report_text(check, "reason"))
 
     def test_killing_test_records_a_kill_beside_a_skipped_class(self) -> None:
-        source = "pkg/app.py"
-        changed = "def flag():\n    return False\n"
-        self.add_file(source, changed)
-        self.add_file("tests/test_strong.py", STRONG)
-        self.add_file("tests/test_skipped.py", SKIPPED_CLASS)
-        attempt = mutation_attempt(
-            shape_function(changed, path=source),
-            ("tests/test_skipped.py", "tests/test_strong.py"), root=self.repo,
-        )
-        runner = adapters.language_drivers()["python"].mutation_runner
-        assert runner is not None and runner.run_cohort is not None
-        observed = runner.run_cohort(attempt)
-        self.assertTrue(observed.completed)
-        self.assertTrue(observed.failed)
+        self.assert_suite_kills({
+            "tests/test_a_strong.py": STRONG,
+            "tests/test_b_skipped.py": SKIPPED_CLASS,
+        }, "pkg/app.py")
+
+    def test_killing_test_records_a_kill_beside_a_skipped_test_file(self) -> None:
+        self.assert_suite_kills({
+            "tests/test_a_strong.py": STRONG,
+            "tests/test_b_skipped.py": SKIPPED,
+        }, "pkg/app.py")
 
     def test_only_a_skipped_class_is_not_measured(self) -> None:
         self.assert_original_unmeasured(SKIPPED_CLASS, "0 tests ran")
@@ -255,6 +278,27 @@ class SignalDriverTests(MutationCase):
         self.base_commit({
             "pkg/app.py": "def flag():\n    return False\n",
             "tests/test_app.py": KILL_ON_FALSY,
+        })
+        self.commit({"pkg/app.py": "def flag():\n    return True\n"})
+        self.assert_signal_error("mutant run")
+
+    def test_required_shard_worker_signal_is_a_check_error(self) -> None:
+        shard_runner = (Path(__file__).resolve().parents[1] / "quality_gate" / "test_shards.py").as_posix()
+        config = mutation_config(requires="tests").replace(
+            '"-m", "unittest", "discover"', f'"{shard_runner}"',
+        )
+        self.write_config(config)
+        killing = KILL_ON_FALSY.replace(
+            "            os.kill(os.getpid(), signal.SIGTERM)",
+            "            print('Ran 1 test in 0.001s\\n\\nFAILED (failures=1)', flush=True)\n"
+            "            os.kill(os.getpid(), signal.SIGTERM)",
+        )
+        self.base_commit({
+            "pkg/app.py": "def flag():\n    return False\n",
+            "tests/test_first.py": STRONG.replace(
+                "self.assertTrue(flag())", "self.assertTrue(callable(flag))",
+            ),
+            "tests/test_app.py": killing,
         })
         self.commit({"pkg/app.py": "def flag():\n    return True\n"})
         self.assert_signal_error("mutant run")
@@ -670,7 +714,7 @@ class DriverHelperTests(unittest.TestCase):
     def test_bash_reports_a_required_suite_from_an_unsupported_producer(self) -> None:
         from support import fixture_context
 
-        check = fixture_check("unit", "tests", elisp_tests.ElispTestsSpec("tests/suite.el", (), 10))
+        check = fixture_check("unit", "tests")
         runner = adapters.language_drivers()["bash"].mutation_runner
         assert runner is not None
         drivers = engine._SuiteDrivers(suites={}, runners={"bash": runner})
@@ -707,7 +751,7 @@ class DriverHelperTests(unittest.TestCase):
         self.assertIsNone(failure)
         self.assertIsNone(counts)
         failed = RunResult(
-            (), "completed", 1, stderr=b"Ran 2 tests in 0.1s\n\nOK (skipped=1)\n",
+            (), "completed", 1, stderr=b"Ran 2 tests in 0.1s\n\nFAILED (failures=1, skipped=1)\n",
         )
         with mock.patch.object(python_lang, "run", return_value=failed):
             outcome, failure, counts = python_lang._unittest_file(
@@ -718,21 +762,19 @@ class DriverHelperTests(unittest.TestCase):
         self.assertEqual(counts, (2, 1))
 
     def test_unittest_result_scoring(self) -> None:
-        passed = python_lang._unittest_result(None, 2, 1, 0)
+        passed = python_lang._unittest_result(None, 2, 1, None)
         self.assertTrue(passed.completed)
         self.assertFalse(passed.failed)
         self.assertIsNone(passed.reason)
         self.assertIsNone(passed.error)
-        skipped = python_lang._unittest_result(None, 1, 1, 0)
+        skipped = python_lang._unittest_result(None, 1, 1, None)
         self.assertEqual(skipped.reason, "1 of 1 tests skipped")
-        unmatched = python_lang._unittest_result(None, 2, 0, 1)
-        self.assertEqual(
-            unmatched.reason, "pattern did not match: no unittest summary in test output",
-        )
+        unmatched = python_lang._unittest_result(None, 2, 0, "summary missing")
+        self.assertEqual(unmatched.reason, "summary missing")
         stderr_failure = RunResult((), "completed", 1, stdout=b"note\n", stderr=b"boom\n")
-        self.assertEqual(python_lang._unittest_result(stderr_failure, 1, 0, 0).error, "boom")
+        self.assertEqual(python_lang._unittest_result(stderr_failure, 1, 0, None).error, "boom")
         stdout_failure = RunResult((), "completed", 1, stdout=b"note\n")
-        self.assertEqual(python_lang._unittest_result(stdout_failure, 1, 0, 0).error, "note")
+        self.assertEqual(python_lang._unittest_result(stdout_failure, 1, 0, None).error, "note")
 
     def test_run_unittest_remaining_and_unmatched_branches(self) -> None:
         function = shape_function("def flag():\n    return True\n")
@@ -754,7 +796,7 @@ class DriverHelperTests(unittest.TestCase):
             result = python_lang._run_unittest(silent)
         self.assertFalse(result.completed)
         self.assertEqual(
-            result.reason, "pattern did not match: no unittest summary in test output",
+            result.reason, "pattern did not match: no native unittest summary in test output",
         )
 
     def test_completed_unittest_cohort_is_over_budget_after_its_final_file(self) -> None:

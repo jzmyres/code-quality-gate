@@ -230,6 +230,8 @@ def _bash_mutation_suite(
 ) -> languages.MutationSuite | None:
     if isinstance(check.spec, command.CommandSpec):
         return command.mutation_suite(context, check)
+    if isinstance(check.spec, elisp_tests.ElispTestsSpec):
+        return elisp_tests.required_mutation_suite(context, check)
     return python_lang.required_mutation_suite(context, check)
 
 
