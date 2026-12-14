@@ -644,6 +644,16 @@ class ModuleGraphTests(_GraphFixture):
         ))
         self.assertTrue(self.graph(0)["satisfied"])
 
+    def test_elisp_loader_cycle_keeps_the_require_and_call_witnesses(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("library.el", "(provide 'library)\n(defun run () (entry))\n")
+        forms = (("require", "'library"), ("load", '"library"'), ("load-file", '"library.el"'))
+        for loader, operand in forms:
+            with self.subTest(loader=loader):
+                self.add_file("main.el", f"(defun entry () t)\n({loader} {operand})\n")
+                graph = self.graph(1)
+                self.assert_sourcer_cycle(graph, "library.el", "main.el", 2, 1)
+
     def test_elisp_library_ignores_own_and_third_file_functions(self) -> None:
         self.configure_graph(elisp=True)
         self.add_file("main.el", "(defun own () t)\n(defun main-answer () t)\n(require 'library)\n")
@@ -3569,6 +3579,25 @@ sh ./caller.sh
         self.assert_edge_rows(report_rows(check, "measurement", "edges"), occurrences)
         blocking = {row["subject"] for row in report_rows(check, "findings") if row["blocking"]}
         self.assertEqual(blocking, {'["subtree-internal","apps","lisp/core.el","apps/start.py","require"]'})
+
+    def test_cycle_edges_and_rollups_are_measured_in_the_current_tree(self) -> None:
+        self.configure_graph(elisp=True, shell=True)
+        self.cycle_fixture(0)
+        self.commit_all()
+        trusted = str(self.trusted_directory("HEAD"))
+        trees, occurrences = self.cycle_fixture(4, extra=True)
+        with self.mock_shell_parser(trees):
+            check = self.tree(1)
+            completed, document = self.run_json("--policy-from", trusted, "--base", "HEAD",
+                                                env=self.default_tool_env())
+        self.assertEqual(completed.returncode, 1, output(completed))
+        full = report_object(check, "measurement")
+        self.assert_edge_rows(report_rows(full, "edges"), occurrences)
+        self.assert_rollups(report_rows(full, "directory_rollups"),
+                            self.assert_tree_leaves(report_object(full, "tree")), occurrences)
+        partial = report_object(self.check_by_id(document, "module-graph"), "measurement")
+        self.assertEqual(partial["edge_count"], len(occurrences))
+        self.assertNotIn("edges", partial)
 
     def test_module_graph_singleton_self_loop_requires_own_baseline(self) -> None:
         self.configure_graph('baseline = "tree-baseline.toml"')
