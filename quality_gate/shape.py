@@ -42,6 +42,7 @@ from .gate_result import (
     ADDED_FIELD,
     NAME_FIELD,
     CheckResult,
+    Measurement,
     RatchetRecord,
     configuration_error,
     finish_ratchet,
@@ -188,6 +189,7 @@ class _ShapeInput:
     spec: _ShapeSpec
     limit: float
     paths: tuple[str, ...] = ()
+    unresolved_calls: tuple[CallSite, ...] = ()
 
 
 def _after_path(header: str) -> str | None:
@@ -445,8 +447,9 @@ def _sites_by_name(
     """Group callable occurrences by their unqualified names."""
     grouped: dict[str, list[CallSite]] = {}
     for site in sites:
-        if names is None or site.name in names:
-            grouped.setdefault(site.name, []).append(site)
+        name = site.dispatch_name or site.name
+        if names is None or name in names:
+            grouped.setdefault(name, []).append(site)
     return {name: tuple(matches) for name, matches in grouped.items()}
 
 
@@ -584,8 +587,14 @@ def _shape_input(
                   corpus,
                   reference_evidence=_ShapeReferences(prior=prior, current=current),
                   indexes_by_tree=_ShapeTrees(indexes=indexes, previous=previous))
+    unresolved = _unresolved_sites(indexes)
     return _ShapeInput(functions, _base_complexities(base_functions), added, candidates,
-                      orphans, current, spec, limit, tuple(scoped))
+                      orphans, current, spec, limit, tuple(scoped), unresolved)
+
+
+def _unresolved_sites(indexes: ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
+    sites = itertools.chain.from_iterable(index.calls for index in indexes.values())
+    return tuple(site for site in sites if site.unresolved)
 
 
 def _prior_uses(
@@ -834,11 +843,11 @@ def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite |
     if any(_outside_sites(values, function)):
         return None
     sites = list(_outside_sites(shape.uses.calls.get(name, ()), function))
-    return sites[0] if len(sites) == 1 else None
+    return sites[0] if len(sites) == 1 and not sites[0].unresolved else None
 
 
 def _outside(site: CallSite, function: FunctionShape) -> bool:
-    if site.definition is not None and site.definition != function.identity:
+    if site.use_key not in (function.identity, function.final_name):
         return False
     if site.enclosing is not None:
         return function.identity not in site.enclosing
@@ -847,7 +856,7 @@ def _outside(site: CallSite, function: FunctionShape) -> bool:
 
 def _cpf_call_site(shape: _ShapeInput, helper: FunctionShape) -> CallSite | None:
     """Find the single production call to a helper with no test or outside value reference."""
-    if helper.final_name in shape.uses.tests:
+    if _has_direct_test(helper, shape.uses):
         return None
     return _single_call_site(shape, helper)
 
@@ -857,17 +866,23 @@ def _outside_sites(sites: Iterable[CallSite], function: FunctionShape) -> Iterat
     return (site for site in sites if _outside(site, function))
 
 
-def _test_consumers(indexes: ShapeIndexes[FunctionShape], paths: set[str]) -> dict[str, set[str]]:
+def _test_call_keys(index: FileIndex[FunctionShape]) -> Iterator[str]:
+    yield from index.tests
+    for site in index.calls:
+        if (key := site.use_key) is not None:
+            yield key
+
+
+def _test_consumers[Function: FunctionShape](
+    indexes: ShapeIndexes[Function], paths: set[str],
+) -> dict[str, set[str]]:
     consumers: dict[str, set[str]] = defaultdict(set)
     for path in paths:
-        index = indexes[path]
-        for name in index.tests:
-            consumers[name].add(path)
-        for site in index.calls:
-            consumers[site.name].add(path)
+        for key in _test_call_keys(indexes[path]):
+            consumers[key].add(path)
     for site in indexes.references:
         if site.path in paths:
-            consumers[site.use_key].add(site.path)
+            consumers[site.definition or site.name].add(site.path)
     return consumers
 
 
@@ -908,8 +923,12 @@ def _has_use(
     )
 
 
+def _has_direct_test(function: FunctionShape, uses: _ShapeUses) -> bool:
+    return function.final_name in uses.tests or function.identity in uses.tests
+
+
 def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
-    return function.final_name not in uses.tests and not _has_use(function, uses.calls, uses.references)
+    return not _has_direct_test(function, uses) and not _has_use(function, uses.calls, uses.references)
 
 
 def _span(function: FunctionShape) -> str:
@@ -1032,7 +1051,7 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
         wrapper = function.wrapper
         if (
             _single_call_site(shape, function) is not None
-            and function.final_name not in shape.uses.tests
+            and not _has_direct_test(function, shape.uses)
             and wrapper is not None
         ):
             subject = (
@@ -1287,17 +1306,30 @@ def _finish_shape(
     findings = sorted(
         itertools.chain.from_iterable(map(_findings, shapes)), key=lambda item: item.subject,
     )
+    measurement = _shape_measurement(shapes, base, len(functions), context.prefix)
     return finish_ratchet(
         context.check,
         context.prefix,
         start,
         _shape_summary(spec, base, len(functions)),
-        record=RatchetRecord(findings=findings, entries=[], domain=measured, measurement={
-            "functions": len(functions),
-            ADDED_FIELD: sum(len(shape.added) for shape in shapes),
-            "base": base.measurement(),
-        }),
+        record=RatchetRecord(findings=findings, entries=[], domain=measured, measurement=measurement),
     )
+
+
+def _shape_measurement(shapes: list[_ShapeInput], base: DiffBase, count: int, prefix: str) -> Measurement:
+    measurement: Measurement = {
+        "functions": count,
+        ADDED_FIELD: sum(len(shape.added) for shape in shapes),
+        "base": base.measurement(),
+    }
+    sites = itertools.chain.from_iterable(shape.unresolved_calls for shape in shapes)
+    unresolved: list[Measurement] = [
+        {"file": site.path, "line": site.line, "target": site.target} for site in sites
+    ]
+    if unresolved:
+        print(f"{prefix}: {len(unresolved)} unresolved calls", flush=True)
+        return {**measurement, "unresolved_calls": unresolved}
+    return measurement
 
 
 def _shape_summary(spec: _ShapeSpec, base: DiffBase, count: int) -> str:

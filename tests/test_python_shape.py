@@ -2756,5 +2756,322 @@ class Vehicle:
         self.assert_called(ORDINARY_CALLS_SOURCE, "Grandchild.run")
 
 
+class DispatchResolutionTests(ShapeCase):
+    def measured(self, sources: dict[str, str]) -> ShapeIndexes[ShapeFunction]:
+        for path, source in sources.items():
+            self.add_file(path, source)
+        return python_lang.measure_shape_facts(
+            ShapeSources(self.repo, dict.fromkeys(sources),
+                         suites=frozenset(path for path in sources if path.startswith("tests/")))
+        )
+
+    def test_super_init_links_to_its_own_base_across_files(self) -> None:
+        indexes = self.measured({
+            "base.py": "class Parent:\n    def __init__(self): pass\n",
+            "unrelated.py": "class Unrelated:\n    def __init__(self): pass\n",
+            "child.py": "from base import Parent\nclass Child(Parent):\n"
+                        "    def __init__(self): super().__init__()\n",
+        })
+        sites = [site for site in indexes["child.py"].calls if site.name == "__init__"]
+        self.assertEqual([site.definition for site in sites], ["base.py:Parent.__init__"])
+        self.assertFalse(sites[0].unresolved)
+
+    def test_constructors_link_to_their_own_init_across_files(self) -> None:
+        indexes = self.measured({
+            "first.py": "class First:\n    def __init__(self): pass\n",
+            "second.py": "class Second:\n    def __init__(self): pass\n",
+            "caller.py": "from first import First as Alias\nimport second as mod\n"
+                         "import third\n"
+                         "Alias()\nmod.Second()\nthird.Child()\n",
+            "third.py": "from first import First\nclass Child(First): pass\n",
+        })
+        self.assertEqual(
+            [site.definition for site in indexes["caller.py"].calls],
+            ["first.py:First.__init__", "second.py:Second.__init__", "first.py:First.__init__"],
+        )
+
+    def test_package_attribute_needs_import_evidence(self) -> None:
+        indexes = self.measured({
+            "pkg/__init__.py": "",
+            "pkg/loaded.py": "class Loaded:\n    def __init__(self): pass\n",
+            "pkg/other.py": "class Other:\n    def __init__(self): pass\n",
+            "dynamic/__init__.py": "def __getattr__(name): return dynamic_member(name)\n",
+            "dynamic/unloaded.py": "class Unknown:\n    def __init__(self): pass\n",
+            "caller.py": "import pkg.loaded\nfrom dynamic import unloaded\n"
+                         "pkg.loaded.Loaded()\npkg.other.Other()\nunloaded.Unknown()\n",
+        })
+        self.assertEqual(
+            [(site.definition, site.exact) for site in indexes["caller.py"].calls],
+            [("pkg/loaded.py:Loaded.__init__", True), (None, False), (None, False)],
+        )
+
+    def test_import_cycles_do_not_prove_constructor_bindings(self) -> None:
+        indexes = self.measured({
+            "first.py": "from second import Target\n",
+            "second.py": "from first import Target\n",
+            "caller.py": "from first import Target\nTarget()\n",
+        })
+        site, = indexes["caller.py"].calls
+        self.assertEqual((site.definition, site.exact, site.unresolved), (None, False, False))
+
+    def test_captured_names_do_not_link_to_a_global_class(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Target:
+    def __init__(self): pass
+
+
+def match_value(value):
+    match value:
+        case {"call": Target}:
+            Target()
+
+
+def catch_value():
+    try:
+        run()
+    except Exception as Target:
+        Target()
+"""})
+        matches = [site for site in indexes["app.py"].calls if site.target == "Target"]
+        self.assertEqual([(site.definition, site.exact) for site in matches], [(None, False)] * 2)
+
+    def test_global_rebinding_does_not_link_to_the_original_class(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Target:
+    def __init__(self): pass
+
+
+def install(replacement):
+    global Target
+    Target = replacement
+
+
+def call():
+    Target()
+"""})
+        matches = [site for site in indexes["app.py"].calls if site.target == "Target"]
+        self.assertEqual([(site.definition, site.exact) for site in matches], [(None, False)])
+
+    def test_annotation_without_value_does_not_bind_a_construction_hook(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Parent:
+    def __init__(self): pass
+
+
+class Child(Parent):
+    __new__: object
+
+
+Child()
+"""})
+        site, = indexes["app.py"].calls
+        self.assertEqual((site.definition, site.unresolved), ("app.py:Parent.__init__", False))
+
+    def test_super_uses_the_defining_class_to_mangle_private_names(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Root:
+    def __work(self): pass
+    def _Child__work(self): pass
+
+
+class Child(Root):
+    def dispatch(self):
+        super().__work()
+        super()._Root__work()
+"""})
+        self.assertEqual(
+            [site.definition for site in indexes["app.py"].calls if site.definition],
+            ["app.py:Root._Child__work", "app.py:Root.__work"],
+        )
+
+    def test_super_does_not_skip_a_nonmethod_class_binding(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Root:
+    def work(self): pass
+
+
+class Middle(Root):
+    work = target
+
+
+class Child(Middle):
+    def dispatch(self):
+        super().work()
+"""})
+        sites = [site for site in indexes["app.py"].calls if site.name == "work"]
+        self.assertEqual([(site.definition, site.unresolved) for site in sites], [(None, True)])
+
+    def test_inconsistent_orders_leave_construction_unresolved(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Root: pass
+class Other: pass
+class Left(Root, Other): pass
+class Right(Other, Root): pass
+class Broken(Left, Right):
+    def __init__(self): pass
+
+
+Broken()
+"""})
+        site, = indexes["app.py"].calls
+        self.assertEqual((site.definition, site.unresolved), (None, True))
+
+    def test_super_in_a_diamond_is_reported_as_unresolved(self) -> None:
+        self.base_commit({"pkg/app.py": "VALUE = 0\n"})
+        self.commit({"pkg/app.py": """\
+class Root:
+    def work(self):
+        return 1
+
+
+class Left(Root):
+    def dispatch(self):
+        return super().work()
+
+
+class Right(Root):
+    def work(self):
+        return 2
+
+
+class Leaf(Left, Right):
+    pass
+"""})
+        result, _document, check = self.run_shape()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(report_value(check, "measurement", "unresolved_calls"), [
+            {"file": "pkg/app.py", "line": 8, "target": "work"},
+        ])
+        findings = [report_text(row["subject"]) for row in report_rows(check, "findings")]
+        self.assertFalse(any("UNCALLED pkg/app.py:Right.work " in row for row in findings))
+        indexes = python_lang.measure_shape_facts(ShapeSources(self.repo, {"pkg/app.py": None}))
+        sites = [site for site in indexes["pkg/app.py"].calls if site.name == "work"]
+        self.assertEqual([(site.definition, site.unresolved) for site in sites], [(None, True)])
+
+    def test_super_reaches_one_definition_through_single_inheritance(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Root(object):
+    def work(self):
+        return 1
+
+
+class Left(Root):
+    def dispatch(self):
+        return super().work()
+
+
+class Leaf(Left):
+    pass
+
+
+class Next(Leaf):
+    pass
+"""})
+        self.assertEqual(
+            [site.definition for site in indexes["app.py"].calls if site.name == "work"],
+            ["app.py:Root.work"],
+        )
+
+    def test_nonstandard_constructors_are_unresolved(self) -> None:
+        variants = {
+            "new": "class Original:\n    def __new__(cls): return object()\n",
+            "inherited new": "class Base:\n    def __new__(cls): return object()\n"
+                             "class Original(Base):\n",
+            "metaclass": "class Meta(type):\n    def __call__(cls): return object()\n"
+                         "class Original(metaclass=Meta):\n",
+            "decorator": "@decorate\nclass Original:\n",
+            "external base": "from external import Ancestor\nclass Original(Ancestor):\n",
+            "dynamic base": "class Original(choose()):\n",
+            "subclass hook": "class Base:\n    def __init_subclass__(cls): pass\n"
+                             "class Middle(Base): pass\nclass Original(Middle):\n",
+            "type parameters": "class Original[T]:\n",
+            "class keyword": "class Original(setting=True):\n",
+        }
+        for label, source in variants.items():
+            with self.subTest(label=label):
+                indexes = self.measured({
+                    "app.py": source + "    def __init__(self): pass\nOriginal()\n",
+                })
+                sites = [site for site in indexes["app.py"].calls if site.target == "Original"]
+                self.assertEqual(
+                    [(site.definition, site.unresolved) for site in sites],
+                    [(None, True)],
+                )
+
+    def test_unknown_descendant_order_makes_super_unresolved(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Root:
+    def work(self): pass
+
+
+class Left(Root):
+    def dispatch(self): super().work()
+
+
+class Leaf(Left, choose_base()):
+    pass
+"""})
+        sites = [site for site in indexes["app.py"].calls if site.name == "work"]
+        self.assertEqual([(site.definition, site.unresolved) for site in sites], [(None, True)])
+
+    def test_super_and_constructor_without_a_source_definition_are_exact(self) -> None:
+        indexes = self.measured({"app.py": """\
+class Item:
+    def run(self):
+        super().missing()
+
+
+Item()
+"""})
+        sites = [site for site in indexes["app.py"].calls if site.target in ("missing", "Item")]
+        self.assertEqual(
+            [(site.dispatch_name, site.definition, site.exact, site.unresolved) for site in sites],
+            [("missing", None, True, False), ("__init__", None, True, False)],
+        )
+
+    def test_ordinary_calls_have_no_exact_link_or_unresolved_report(self) -> None:
+        indexes = self.measured({"app.py": ORDINARY_CALLS_SOURCE})
+        self.assertEqual(
+            [(site.caller, site.target, site.definition, site.exact, site.unresolved)
+             for site in indexes["app.py"].calls],
+            [
+                ("app.py:Parent.make", "cls", None, False, False),
+                ("app.py:Child.dispatch", "self.run", None, False, False),
+                ("app.py:exercise", "item.run", None, False, False),
+            ],
+        )
+
+    def test_unresolved_super_is_possible_use_in_production(self) -> None:
+        self.base_commit()
+        self.commit({"pkg/app.py": """\
+class Base:
+    def work(self, value):
+        return process(value, 1)
+
+
+class Child(Base, unknown_base()):
+    def dispatch(self):
+        super().work(2)
+"""})
+        check = self.run_shape()[2]
+        self.assertEqual(report_value(check, "measurement", "unresolved_calls"), [
+            {"file": "pkg/app.py", "line": 8, "target": "work"},
+        ])
+        findings = [report_text(row["subject"]) for row in report_rows(check, "findings")]
+        self.assertFalse(any("pkg/app.py:Base.work " in row for row in findings))
+
+    def test_exact_super_test_evidence_is_scoped_to_the_reached_definition(self) -> None:
+        indexes = self.measured({
+            "app.py": "class Base:\n    def work(self): pass\n"
+                      "class Unrelated:\n    def work(self): pass\n",
+            "tests/test_app.py": "from app import Base\nclass TestCase(Base):\n"
+                                 "    def test_work(self): super().work()\n",
+        })
+        paths = {"tests/test_app.py"}
+        consumers = shape._test_consumers(indexes, paths)
+        self.assertEqual(consumers["app.py:Base.work"], paths)
+        self.assertNotIn("work", consumers)
+
+
 if __name__ == "__main__":
     unittest.main()

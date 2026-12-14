@@ -350,11 +350,16 @@ class CallSite:
     enclosing: tuple[str, ...] | None = None
     direct_callee: bool = False
     definition: str | None = None
+    exact: bool = False
+    unresolved: bool = False
+    dispatch_name: str | None = None
 
     @property
-    def use_key(self) -> str:
-        """Use a resolved definition identity when the reader supplies one."""
-        return self.definition or self.name
+    def use_key(self) -> str | None:
+        """Use the definition identity for a resolved call, including absence."""
+        if self.exact:
+            return self.definition
+        return self.definition or self.dispatch_name or self.name
 
 
 _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)

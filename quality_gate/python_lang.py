@@ -16,6 +16,7 @@ import sys
 import tokenize
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, singledispatch
 from importlib import import_module
@@ -1592,6 +1593,7 @@ class _GeneralityScope:
     bindings: dict[str, list[_GeneralityBinding]] = field(default_factory=lambda: defaultdict(list))
     globals: set[str] = field(default_factory=set)
     nonlocals: set[str] = field(default_factory=set)
+    imported_modules: set[str] = field(default_factory=set)
 
     def qualified(self, name: str) -> str:
         if self.owner is None:
@@ -1700,6 +1702,16 @@ class _GeneralityPython(ast.NodeVisitor):
         self.modules[str(self.imports.root / path)] = self.scope
         self.visit(tree)
 
+    @override
+    def generic_visit(self, node: ast.AST) -> None:
+        match node:
+            case (
+                ast.ExceptHandler(name=str(name)) | ast.MatchAs(name=str(name))
+                | ast.MatchStar(name=str(name)) | ast.MatchMapping(rest=str(name))
+            ):
+                self.scope.bindings[name].append(None)
+        super().generic_visit(node)
+
     def _visit_scope(
         self, node: _Function | ast.ClassDef, body: list[ast.stmt], arguments: Sequence[ast.arg] = (),
     ) -> None:
@@ -1799,11 +1811,13 @@ class _GeneralityPython(ast.NodeVisitor):
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.annotations.append((self.scope, node))
-        self._visit_assignment([node.target], node.value)
+        if node.value is not None or isinstance(self.scope.owner, _Function):
+            self._visit_assignment([node.target], node.value)
 
     def visit_Import(self, node: ast.Import) -> None:
         directories = tuple(self.imports.directories(Path(self.scope.path)))
         for item in node.names:
+            self.scope.imported_modules.add(item.name)
             first = item.name.partition(".")[0]
             imports = self.scope.bindings[item.asname or first]
             binding = _GeneralityImport(item.name if item.asname else first, directories)
@@ -3189,6 +3203,7 @@ class _PythonShapeSites:
 
     path: str
     identities: dict[int, str]
+    links: Mapping[ast.Call, _ShapeLink] = field(default_factory=dict)
     calls: list[CallSite] = field(default_factory=list)
     references: list[CallSite] = field(default_factory=list)
     strings: list[tuple[str, int]] = field(default_factory=list)
@@ -3199,7 +3214,7 @@ class _PythonShapeSites:
         """Visit each expression and record calls and loaded names in their scopes."""
         for child, owner, body_owners in _shape_children(node, caller, enclosing, self.identities):
             if isinstance(child, ast.Call) and (target := _dotted(child.func)) is not None:
-                self.calls.append(CallSite(target.rpartition(".")[2], target, self.path, child.lineno, owner))
+                self.calls.append(_shape_site(self.links.get(child), target, self.path, child.lineno, owner))
             if (value := _shape_value_location(child, node)) is not None:
                 name, line = value
                 self.references.append(CallSite(name, name, self.path, line, owner, body_owners))
@@ -3220,33 +3235,50 @@ class _PythonShapeSites:
                 )
 
 
-def _references(node: ast.AST) -> set[str]:
-    """The names a test function mentions, by name and by attribute."""
-    found: set[str] = set()
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name):
-            found.add(child.id)
-        elif isinstance(child, ast.Attribute):
-            found.add(child.attr)
-    return found
+def _shape_site(
+    link: _ShapeLink | None, target: str, path: str, line: int, owner: str | None,
+) -> CallSite:
+    name = target.rpartition(".")[2]
+    if link is None:
+        return CallSite(name, target, path, line, owner)
+    return CallSite(
+        name, target, path, line, owner, definition=link.definition,
+        exact=not link.unresolved, unresolved=link.unresolved, dispatch_name=link.name,
+    )
+
+
+def _shape_spelling(node: ast.AST) -> str | None:
+    match node:
+        case ast.Name(id=name) | ast.Attribute(attr=name):
+            return name
+    return None
+
+
+def _references(node: ast.AST, links: Mapping[ast.AST, str | None] | None = None) -> set[str]:
+    """The names or exact definitions a test function mentions."""
+    overrides = links or {}
+    return set(filter(None, (overrides.get(child, _shape_spelling(child)) for child in ast.walk(node))))
 
 
 def _test_functions(
-    nodes: Sequence[ast.AST], *, in_test: bool, found: set[str]
+    nodes: Sequence[ast.AST], *, in_test: bool, found: set[str],
+    links: Mapping[ast.AST, str | None] | None = None,
 ) -> None:
     """Collect the names the test functions mention into found."""
     for node in nodes:
         if not isinstance(
             node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
         ):
-            _test_functions(list(ast.iter_child_nodes(node)), in_test=in_test, found=found)
+            _test_functions(list(ast.iter_child_nodes(node)), in_test=in_test, found=found, links=links)
             continue
         if not isinstance(node, ast.ClassDef) and (
             in_test or node.name.startswith("test")
         ):
-            found.update(_references(node))
+            found.update(_references(node, links))
             continue
-        _test_functions(list(node.body), in_test=_inside_test(node, in_test=in_test), found=found)
+        _test_functions(
+            node.body, in_test=_inside_test(node, in_test=in_test), found=found, links=links,
+        )
 
 
 def _inside_test(node: ast.AST, *, in_test: bool) -> bool:
@@ -3281,26 +3313,42 @@ def _module_values(node: ast.AST) -> Iterator[tuple[str, int]]:
                 yield from _module_values(child)
 
 
+@contextmanager
+def _indexing_shape(path: str) -> Iterator[None]:
+    try:
+        yield
+    except RecursionError as error:
+        raise GateError(f"cannot index {path}: {error}") from error
+
+
 def _file_index(
     relative: str, source: str | ast.Module, *, is_test: bool = False,
+    links: Mapping[ast.Call, _ShapeLink] | None = None,
 ) -> FileIndex[ShapeFunction]:
     """Index definitions, calls, value references and direct tests in one Python source."""
     tree = read_python(relative, source).tree if isinstance(source, str) else source
     functions: list[ShapeFunction] = []
-    tests: set[str] = set()
-    try:
+    with _indexing_shape(relative):
         _collect_definitions(tree.body, "", relative, functions)
-        sites = _PythonShapeSites(relative, {id(item.node): item.identity for item in functions})
+        sites = _PythonShapeSites(
+            relative, {id(item.node): item.identity for item in functions}, links or {},
+        )
         sites.walk(tree)
         values = tuple(_module_values(tree))
-        if is_test:
-            _test_functions(tree.body, in_test=False, found=tests)
-    except RecursionError as error:
-        raise GateError(f"cannot index {relative}: {error}") from error
+        tests = _shape_direct_tests(tree, sites.links) if is_test else frozenset()
     return FileIndex(
-        tuple(functions), tuple(sites.calls), frozenset(tests), is_test,
+        tuple(functions), tuple(sites.calls), tests, is_test,
         references=tuple(sites.references), strings=tuple(sites.strings), values=values,
     )
+
+
+def _shape_direct_tests(tree: ast.Module, links: Mapping[ast.Call, _ShapeLink]) -> frozenset[str]:
+    names: set[str] = set()
+    overrides: dict[ast.AST, str | None] = {
+        call.func: link.name if link.unresolved else link.definition for call, link in links.items()
+    }
+    _test_functions(tree.body, in_test=False, found=names, links=overrides)
+    return frozenset(names)
 
 
 def _own_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
@@ -3481,12 +3529,318 @@ def _shape_protocol_methods(
     }
 
 
+@dataclass(frozen=True)
+class _ShapeLink:
+    name: str
+    definition: str | None = None
+    unresolved: bool = False
+
+
+type _ShapeClass = ast.ClassDef | type
+
+
+def _shape_identity(scope: _GeneralityScope, method: _Function) -> str:
+    """Use the same owner and accessor names as the definition index."""
+    owners = []
+    while scope.owner is not None:
+        owner = scope.owner
+        owners.append(function_identity(owner, "") if isinstance(owner, _Function) else owner.name)
+        assert scope.parent is not None
+        scope = scope.parent
+    prefix = "".join(f"{name}." for name in reversed(owners))
+    return f"{scope.path}:{function_identity(method, prefix)}"
+
+
+def _shape_imported_package(scope: _GeneralityScope | None, package: str) -> bool:
+    if scope is None:
+        return False
+    return any(
+        module == package or module.startswith(package + ".") for module in scope.imported_modules
+    )
+
+
+def _shape_submodule(
+    importing: _GeneralityScope, namespace: _GeneralityScope | None,
+    imported: _GeneralityImport, name: str,
+) -> _GeneralityImport | None:
+    if namespace is not None and namespace.bindings.keys() & {"*", "__getattr__"}:
+        return None
+    module = f"{imported.module}.{name}"
+    scopes = (importing, namespace)
+    if imported.name == name or any(_shape_imported_package(scope, module) for scope in scopes):
+        return _GeneralityImport(module, imported.directories)
+    return None
+
+
+def _shape_export(
+    bindings: _GeneralityPython, importing: _GeneralityScope,
+    imported: _GeneralityImport, path: tuple[str, ...],
+) -> tuple[_GeneralityBinding, tuple[str, ...], _GeneralityScope]:
+    """Follow an explicit export or a submodule established by an import."""
+    if not path:
+        return None, (), importing
+    name, *members = path
+    namespace = bindings._import_scope(imported)
+    if namespace is not None and name in namespace.bindings:
+        if "*" not in namespace.bindings:
+            return namespace.lookup(name)[1], tuple(members), namespace
+        return None, (), importing
+    return _shape_submodule(importing, namespace, imported, name), tuple(members), importing
+
+
+def _shape_imported_class(
+    bindings: _GeneralityPython, owner: _GeneralityScope,
+    binding: _GeneralityBinding, members: tuple[str, ...],
+) -> _ShapeClass | None:
+    seen: set[_GeneralityImport] = set()
+    while isinstance(binding, _GeneralityImport):
+        if binding in seen:
+            return None
+        seen.add(binding)
+        path = (binding.name, *members) if binding.name else members
+        binding, members, owner = _shape_export(bindings, owner, binding, path)
+    return binding if isinstance(binding, ast.ClassDef) and not members else None
+
+
+def _shape_class_name(
+    bindings: _GeneralityPython, scope: _GeneralityScope, expression: ast.expr,
+) -> _ShapeClass | None:
+    """Follow only names or module members whose sole binding is a class statement."""
+    parts = callee_parts(expression)
+    if not parts:
+        return None
+    name, *members = parts
+    owner, binding = scope.lookup(name)
+    if "*" in owner.bindings:
+        return None
+    if parts == ("object",) and name not in owner.bindings:
+        return object
+    return _shape_imported_class(bindings, owner, binding, tuple(members))
+
+
+def _shape_binds(bindings: _GeneralityPython, cls: _ShapeClass | None, name: str) -> bool:
+    if not isinstance(cls, ast.ClassDef):
+        return False
+    namespace = bindings.scopes[cls].bindings
+    return name in namespace or "*" in namespace
+
+
+def _plain_class_statement(cls: ast.ClassDef) -> bool:
+    return not (cls.decorator_list or cls.keywords or cls.type_params)
+
+
+def _shape_bases_ready(bases: tuple[_ShapeClass | None, ...], proxies: dict[ast.ClassDef, type]) -> bool:
+    return all(base is object or base in proxies for base in bases)
+
+
+def _shape_proxy_bases(
+    bases: tuple[_ShapeClass | None, ...], proxies: dict[ast.ClassDef, type],
+) -> tuple[type, ...]:
+    return tuple(proxies[base] if isinstance(base, ast.ClassDef) else object for base in bases)
+
+
+def _shape_class_proxy(
+    cls: ast.ClassDef, bases: tuple[_ShapeClass | None, ...],
+    proxies: dict[ast.ClassDef, type], bindings: _GeneralityPython,
+) -> type | None:
+    """Compute Python's order using empty classes. Source bodies and hooks never run."""
+    if any(_shape_binds(bindings, base, "__init_subclass__") for base in bases):
+        return None
+    try:
+        return type(cls.name, _shape_proxy_bases(bases, proxies), {})
+    except TypeError:
+        return None
+
+
+def _shape_ready_classes(
+    pending: set[ast.ClassDef], bases: dict[ast.ClassDef, tuple[_ShapeClass | None, ...]],
+    proxies: dict[ast.ClassDef, type],
+) -> set[ast.ClassDef]:
+    return {cls for cls in pending if _shape_bases_ready(bases[cls], proxies)}
+
+
+def _shape_plain_classes(
+    bindings: _GeneralityPython, bases: dict[ast.ClassDef, tuple[_ShapeClass | None, ...]],
+) -> dict[ast.ClassDef, type]:
+    """Classes with unknown bases, hooks or inconsistent orders have no proxy."""
+    proxies: dict[ast.ClassDef, type] = {}
+    pending = set(filter(_plain_class_statement, bases))
+    while ready := _shape_ready_classes(pending, bases, proxies):
+        pending.difference_update(ready)
+        for cls in ready:
+            if (proxy := _shape_class_proxy(cls, bases[cls], proxies, bindings)) is not None:
+                proxies[cls] = proxy
+    return proxies
+
+
+def _shape_orders(proxies: dict[ast.ClassDef, type]) -> dict[ast.ClassDef, tuple[_ShapeClass, ...]]:
+    nodes = {proxy: cls for cls, proxy in proxies.items()}
+    return {cls: tuple(nodes.get(base, object) for base in proxy.__mro__) for cls, proxy in proxies.items()}
+
+
+def _shape_body_method(cls: ast.ClassDef, items: Sequence[_GeneralityBinding]) -> _Function | None:
+    match items:
+        case [ast.FunctionDef() | ast.AsyncFunctionDef() as method] if method in cls.body:
+            return method
+    return None
+
+
+def _shape_mangle(cls: ast.ClassDef, name: str) -> str:
+    owner = cls.name.lstrip("_")
+    if owner and name.startswith("__") and not name.endswith("__"):
+        return f"_{owner}{name}"
+    return name
+
+
+def _shape_method_bindings(
+    cls: ast.ClassDef, scope: _GeneralityScope, name: str,
+) -> Sequence[_GeneralityBinding]:
+    direct = scope.bindings.get(name, ()) if _shape_mangle(cls, name) == name else ()
+    private = name.removeprefix(f"_{cls.name.lstrip('_')}")
+    if private != name and _shape_mangle(cls, private) == name:
+        return (*direct, *scope.bindings.get(private, ()))
+    return direct
+
+
+def _shape_first(
+    bindings: _GeneralityPython, order: tuple[_ShapeClass, ...], name: str,
+) -> _ShapeLink:
+    """Stop at the first binding, including bindings without a provable definition."""
+    for cls in order:
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        scope = bindings.scopes[cls]
+        items = _shape_method_bindings(cls, scope, name)
+        if not items:
+            continue
+        method = _shape_body_method(cls, items)
+        if method is None:
+            return _ShapeLink(name, unresolved=True)
+        return _ShapeLink(method.name, _shape_identity(scope, method))
+    return _ShapeLink(name)
+
+
+def _shape_descendants(
+    children: Mapping[_ShapeClass, set[ast.ClassDef]], cls: ast.ClassDef,
+) -> Iterator[ast.ClassDef]:
+    pending = {cls}
+    seen: set[ast.ClassDef] = set()
+    while pending:
+        child = pending.pop()
+        seen.add(child)
+        yield child
+        pending.update(children.get(child, set()) - seen)
+
+
+def _shape_builtin_super(scope: _GeneralityScope) -> bool:
+    owner, _ = scope.lookup("super")
+    return "super" not in owner.bindings and "*" not in owner.bindings
+
+
+def _shape_super_receiver(method: _Function) -> bool:
+    return not _GeneralityPython._static(method) and bool(method.args.posonlyargs or method.args.args)
+
+
+def _shape_super_class(scope: _GeneralityScope) -> ast.ClassDef | None:
+    """Find the class of a method that uses the built-in zero-argument super."""
+    match scope:
+        case _GeneralityScope(
+            owner=ast.FunctionDef() | ast.AsyncFunctionDef() as method,
+            parent=_GeneralityScope(owner=ast.ClassDef() as cls),
+        ) if _shape_builtin_super(scope) and _shape_super_receiver(method):
+            return cls
+    return None
+
+
+@dataclass(frozen=True)
+class _ShapeHierarchy:
+    bindings: _GeneralityPython
+    orders: dict[ast.ClassDef, tuple[_ShapeClass, ...]]
+    children: Mapping[_ShapeClass, set[ast.ClassDef]]
+
+
+def _shape_runtime_link(
+    hierarchy: _ShapeHierarchy, runtime: ast.ClassDef, defining: ast.ClassDef, name: str,
+) -> _ShapeLink:
+    order = hierarchy.orders.get(runtime, ())
+    if defining not in order:
+        return _ShapeLink(name, unresolved=True)
+    link = _shape_first(hierarchy.bindings, order[order.index(defining) + 1:], _shape_mangle(defining, name))
+    return _ShapeLink(name, unresolved=True) if link.unresolved else link
+
+
+def _shape_inherited(hierarchy: _ShapeHierarchy, cls: ast.ClassDef, name: str) -> _ShapeLink:
+    reached = {
+        _shape_runtime_link(hierarchy, runtime, cls, name)
+        for runtime in _shape_descendants(hierarchy.children, cls)
+    }
+    unknown = _ShapeLink(name, unresolved=True)
+    if unknown in reached:
+        return unknown
+    definitions = {link.definition: link for link in reached}
+    definitions.pop(None, None)
+    if len(definitions) > 1:
+        return unknown
+    return next(iter(definitions.values()), _ShapeLink(name))
+
+
+def _shape_constructor(hierarchy: _ShapeHierarchy, cls: ast.ClassDef) -> _ShapeLink:
+    order = hierarchy.orders.get(cls)
+    if order is None or any(_shape_binds(hierarchy.bindings, base, "__new__") for base in order):
+        return _ShapeLink("__init__", unresolved=True)
+    return _shape_first(hierarchy.bindings, order, "__init__")
+
+
+def _shape_link(
+    hierarchy: _ShapeHierarchy, scope: _GeneralityScope, call: ast.Call,
+) -> _ShapeLink | None:
+    match call.func:
+        case ast.Attribute(value=ast.Call(func=ast.Name(id="super"), args=[], keywords=[]), attr=name):
+            cls = _shape_super_class(scope)
+            if cls is not None:
+                return _shape_inherited(hierarchy, cls, name)
+        case ast.Name() | ast.Attribute():
+            constructed = _shape_class_name(hierarchy.bindings, scope, call.func)
+            if isinstance(constructed, ast.ClassDef):
+                return _shape_constructor(hierarchy, constructed)
+    return None
+
+
+def _shape_subclasses(
+    bases: dict[ast.ClassDef, tuple[_ShapeClass | None, ...]],
+) -> dict[_ShapeClass, set[ast.ClassDef]]:
+    children: dict[_ShapeClass, set[ast.ClassDef]] = defaultdict(set)
+    for cls, direct in bases.items():
+        for base in direct:
+            if base is not None:
+                children[base].add(cls)
+    return children
+
+
+def _shape_hierarchy(bindings: _GeneralityPython) -> _ShapeHierarchy:
+    bases = {
+        cls: tuple(_shape_class_name(bindings, scope, base) for base in cls.bases) or (object,)
+        for cls, scope in bindings.classes.items()
+    }
+    proxies = _shape_plain_classes(bindings, bases)
+    return _ShapeHierarchy(bindings, _shape_orders(proxies), _shape_subclasses(bases))
+
+
+def _shape_links(bindings: _GeneralityPython) -> dict[str, dict[ast.Call, _ShapeLink]]:
+    hierarchy = _shape_hierarchy(bindings)
+    by_path: dict[str, dict[ast.Call, _ShapeLink]] = defaultdict(dict)
+    for scope, expression in bindings.expressions:
+        if isinstance(expression, ast.Call):
+            if (link := _shape_link(hierarchy, scope, expression)) is not None:
+                by_path[scope.path][expression] = link
+    return by_path
+
+
 def _shape_bindings(
-    sources: ShapeSources, indexes: dict[str, FileIndex[ShapeFunction]], trees: Mapping[str, ast.Module],
+    bindings: _GeneralityPython,
+    indexes: dict[str, FileIndex[ShapeFunction]],
+    trees: Mapping[str, ast.Module],
 ) -> None:
-    bindings = _GeneralityPython(sources)
-    for path, tree in trees.items():
-        bindings.register_module(path, tree)
     identities, methods = _shape_definitions(bindings, indexes)
     external = _shape_protocol_methods(bindings, methods)
     nodes = itertools.chain.from_iterable(ast.walk(tree) for tree in trees.values())
@@ -3504,18 +3858,38 @@ def _shape_bindings(
         )
 
 
+def _shape_redirected_writes(bindings: _GeneralityPython) -> None:
+    """Make names assigned through global and nonlocal declarations ambiguous."""
+    for scope in bindings.scopes.values():
+        for name in scope.bindings.keys() & (scope.globals | scope.nonlocals):
+            owner, _ = scope.lookup(name)
+            owner.bindings[name].append(None)
+
+
+def _shape_lexical_bindings(sources: ShapeSources, trees: dict[str, ast.Module]) -> _GeneralityPython:
+    bindings = _GeneralityPython(sources)
+    for path, tree in trees.items():
+        with _indexing_shape(path):
+            bindings.register_module(path, tree)
+    _shape_redirected_writes(bindings)
+    return bindings
+
+
 def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
     """Index each live or historical Python file using the supplied revision bytes."""
     trees = {
         path: read_python(path, sources.root / path if content is None else content).tree
         for path, content in sources.contents.items()
     }
+    bindings = _shape_lexical_bindings(sources, trees)
+    by_path = _shape_links(bindings)
     indexes = {
-        path: _file_index(path, tree, is_test=path in sources.suites) for path, tree in trees.items()
+        path: _file_index(path, tree, is_test=path in sources.suites, links=by_path[path])
+        for path, tree in trees.items()
     }
-    _shape_bindings(sources, indexes, trees)
-    references = tuple(site for index in indexes.values() for site in index.references)
-    return ShapeIndexes(indexes, references)
+    _shape_bindings(bindings, indexes, trees)
+    references = itertools.chain.from_iterable(index.references for index in indexes.values())
+    return ShapeIndexes(indexes, tuple(references))
 
 
 @dataclass(frozen=True)
