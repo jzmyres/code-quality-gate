@@ -32,34 +32,31 @@ def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Find
 
 
 def _duplicate_launches(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Finding]:
-    grouped: dict[tuple[str, ...], dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
-    sites: dict[tuple[str, ...], int] = defaultdict(int)
+    grouped: dict[tuple[str, tuple[str, ...]], list[ratchet.Location]] = defaultdict(list)
     for row in rows:
-        if row.role is languages.SurfaceRole.COMMAND and row.vector is not None:
-            grouped[row.vector][row.path].add(row.line)
-            sites[row.vector] += 1
-    for vector, owners in sorted(grouped.items()):
-        if sites[vector] > 1:
-            yield _duplicate_finding(vector, owners, sites[vector])
+        if row.vector is not None:
+            program = row.literal if row.executable is None else row.executable
+            grouped[program, row.vector].append(ratchet.Location(row.path, row.line, row.line))
+    for (program, vector), sites in sorted(grouped.items()):
+        if len(sites) > 1:
+            locations = tuple(sorted(sites, key=lambda site: (site.path, site.start_line)))
+            yield _duplicate_finding(program, vector, locations)
 
 
 def _duplicate_finding(
-    vector: tuple[str, ...], owners: dict[str, set[int]], site_count: int,
+    program: str, vector: tuple[str, ...], locations: tuple[ratchet.Location, ...],
 ) -> ratchet.Finding:
-    locations = tuple(
-        ratchet.Location(path, line, line)
-        for path, lines in sorted(owners.items()) for line in sorted(lines)
-    )
-    spelling = repr(vector).replace(":", r"\x3a")
+    command = vector if program == vector[0] else (program, vector)
+    spelling = repr(command).replace(":", r"\x3a")
     recommendation = (
-        f"use one launcher for {vector[0]!r} from each site, "
+        f"use one launcher for {program!r} from each site, "
         "taking what differs between the sites as its inputs"
     )
     return ratchet.Finding(
-        f"{ratchet.DUPLICATE_LAUNCH} {spelling}", site_count - 1,
+        f"{ratchet.DUPLICATE_LAUNCH} {spelling}", len(locations) - 1,
         f"{', '.join(map(str, locations))}; {recommendation}",
         {
-            "role": languages.SurfaceRole.COMMAND, "literal": vector[0], "vector": list(vector),
+            "role": languages.SurfaceRole.COMMAND, "literal": program, "vector": list(vector),
             "recommendation": recommendation,
         },
         locations,

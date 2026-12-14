@@ -2910,14 +2910,9 @@ def measure_variant_shapes(
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
 
 
-_LAUNCH_OPERANDS: dict[str, tuple[int, str]] = {
-    **{target: (0, "args") for target in SUBPROCESS_LAUNCHES},
-    "os.execv": (1, ""),
-    "os.execve": (1, "argv"),
-    "os.execvp": (1, "args"),
-    "os.execvpe": (1, "args"),
+_EXEC_SIGNATURES = {
+    f"os.{name}": signature(getattr(os, name)) for name in ("execv", "execve", "execvp", "execvpe")
 }
-_EXEC_ARGV_LAUNCHES = frozenset(_LAUNCH_OPERANDS) - SUBPROCESS_LAUNCHES
 _FILE_OPEN_PARAMETERS = {
     "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
 }
@@ -2945,11 +2940,20 @@ def _argv_program(operand: ast.expr | None) -> ast.expr | None:
     return None
 
 
-def _launch_operand(call: ast.Call, target: str) -> ast.expr | None:
-    if target not in _LAUNCH_OPERANDS:
-        return None
-    position, keyword = _LAUNCH_OPERANDS[target]
-    return _surface_operand(call, position, keyword)
+def _launch_operands(call: ast.Call, target: str) -> tuple[ast.expr | None, ast.expr | None]:
+    """Read argv and any separately specified executable from a launch."""
+    if target in SUBPROCESS_LAUNCHES:
+        executable = _surface_operand(call, -1, "executable")
+        if isinstance(executable, ast.Constant) and executable.value is None:
+            executable = None
+        return _surface_operand(call, 0, "args"), executable
+    if (parameters := _EXEC_SIGNATURES.get(target)) is None:
+        return None, None
+    try:
+        executable, argv, *_environment = _call_arguments(call, parameters).values()
+    except TypeError:
+        return None, None
+    return argv, executable
 
 
 def _literal_vector(operand: ast.expr | None) -> tuple[str, ...] | None:
@@ -2972,7 +2976,7 @@ def _subprocess_program(call: ast.Call) -> ast.expr | None:
 def _variant_command_operand(call: ast.Call, target: str) -> ast.expr | None:
     if target in SUBPROCESS_LAUNCHES:
         return _subprocess_program(call)
-    if target in _EXEC_ARGV_LAUNCHES:
+    if target in _EXEC_SIGNATURES:
         return _surface_operand(call, 0, "file" if target.endswith(("p", "pe")) else "path")
     return None
 
@@ -3029,9 +3033,10 @@ class _SurfaceReader(ast.NodeVisitor):
 
     def _append(
         self, role: SurfaceRole, node: ast.expr | None, vector: tuple[str, ...] | None = None,
+        executable: str | None = None,
     ) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            self.rows.append(Surface(self.path, node.lineno, role, node.value, vector))
+            self.rows.append(Surface(self.path, node.lineno, role, node.value, vector, executable))
 
     def _path_literal(self, node: ast.expr | None) -> ast.Constant | None:
         match node:
@@ -3056,8 +3061,10 @@ class _SurfaceReader(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         target = _surface_name(node.func, self.imports)
-        launched = _launch_operand(node, target)
-        self._append(SurfaceRole.COMMAND, _argv_program(launched), _literal_vector(launched))
+        launched, executable_node = _launch_operands(node, target)
+        executable = string_literal(executable_node)
+        vector = _literal_vector(launched) if executable_node is None or executable is not None else None
+        self._append(SurfaceRole.COMMAND, _argv_program(launched), vector, executable)
         operand = None
         if (parameter := _FILE_OPEN_PARAMETERS.get(target)) is not None:
             operand = _surface_operand(node, 0, parameter)

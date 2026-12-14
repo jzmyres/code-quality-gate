@@ -56,6 +56,13 @@ MODULE_CONTRACT_RULES = (
 )
 
 
+def baseline_subject_is_ineligible(metric_version: str, subject: str) -> bool:
+    """Identify absolute findings in the metric that defines them."""
+    if metric_version.startswith("surface-owner/"):
+        return subject.startswith(f"{DUPLICATE_LAUNCH} ")
+    return metric_version.startswith("module-graph/") and subject in MODULE_CONTRACT_RULES
+
+
 class _RatchetDescriptor(Protocol):
     @property
     def subject_noun(self) -> str:
@@ -532,12 +539,6 @@ class BaselineMetric:
     descriptor: _RatchetDescriptor | None = None
     direction: str = "max"
 
-    def subject_is_ineligible(self, subject: str) -> bool:
-        """Whether a baseline for this metric may never carry the given subject."""
-        return subject.startswith(f"{DUPLICATE_LAUNCH} ") or (
-            self.metric_version.startswith("module-graph/") and subject in MODULE_CONTRACT_RULES
-        )
-
 
 @dataclass(frozen=True, kw_only=True)
 class _MetricSeverity:
@@ -634,7 +635,7 @@ def load_baseline(
         entry = _parse_baseline_entry(
             path, f"entry[{index}]", raw, metric.allowed_extras
         )
-        if metric.subject_is_ineligible(entry.subject):
+        if baseline_subject_is_ineligible(metric.metric_version, entry.subject):
             raise _baseline_error(
                 path, f"entry[{index}].subject", "a baseline-eligible subject",
                 f"ineligible baseline subject {entry.subject!r}",

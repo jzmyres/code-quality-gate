@@ -94,8 +94,6 @@ from .policy import (
     GateError as GateError,
 )
 from .ratchet import (
-    DUPLICATE_LAUNCH,
-    MODULE_CONTRACT_RULES,
     RUN_DATE,
     UNSELECTED_SUBJECTS,
     BaselineEntry,
@@ -103,6 +101,7 @@ from .ratchet import (
     FindingResult,
     RatchetResult,
     baseline_scope,
+    baseline_subject_is_ineligible,
     pruned_entries,
     recorded_entries,
     resolve_stale,
@@ -2085,13 +2084,9 @@ def _require_recordable_result(result: CheckResult) -> None:
     if not result.completed_with_verdict():
         raise GateError(f"{result.id}: incomplete measurement ({result.outcome})")
     for finding in result.findings:
-        match finding:
-            case FindingResult(subject=subject) if subject.startswith(f"{DUPLICATE_LAUNCH} "):
-                raise GateError(f"{result.id}: {subject!r} cannot be recorded in a baseline")
-            case {"rule": rule} if rule in MODULE_CONTRACT_RULES:
-                raise GateError(f"{result.id}: {rule!r} cannot be recorded in a baseline")
-            case _:
-                pass
+        subject = finding.subject if isinstance(finding, FindingResult) else finding.get("rule")
+        if isinstance(subject, str) and baseline_subject_is_ineligible(result.metric_version, subject):
+            raise GateError(f"{result.id}: {subject!r} cannot be recorded in a baseline")
 
 
 def _recordable_check(check: CheckDef | None, result: CheckResult) -> CheckDef | None:

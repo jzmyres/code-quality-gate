@@ -292,16 +292,14 @@ def definition_names(root: Path, files: list[str], budget: float) -> Iterator[st
 
 
 def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
+    invalid_row = f"{path}: invalid Emacs surface row"
     for row in _form_rows(reports, path):
         match row:
-            case [int() as line, str() as role, str() as literal, None] if line > 0:
-                yield Surface(path, line, SurfaceRole(role), literal)
-            case [int() as line, str() as role, str() as literal, list() as vector] if line > 0:
-                yield Surface(path, line, SurfaceRole(role), literal, tuple(
-                    json_field(item, str, f"{path}: invalid Emacs surface row") for item in vector
-                ))
+            case [int() as line, str() as role, str() as literal, vector] if type(line) is int and line > 0:
+                arguments = None if vector is None else tuple(_elisp_text_list(vector, invalid_row))
+                yield Surface(path, line, SurfaceRole(role), literal, arguments)
             case _:
-                raise ValueError(f"{path}: invalid Emacs surface row")
+                raise ValueError(invalid_row)
 
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:

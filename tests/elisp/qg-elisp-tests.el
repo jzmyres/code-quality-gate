@@ -825,11 +825,13 @@ gate's instrumentation."
                     "(message \"cat\")\n"
                     "'(call-process \"quoted\")\n"
                     "(expand-file-name \"unused.json\" root)\n"
-                    "(make-process :command (list \"cp\" dynamic-argument))\n"
+                    "(make-process :name \"worker\" :command (list \"cp\" dynamic-argument))\n"
                     "(let ((path \"input.txt\")) (insert-file-contents path))\n"
                     "(list (list :version \"response/4\"))\n"
                     "`((schema . \"response/5\"))\n"
-                    "(make-process :command \"solo\")\n"))
+                    "(make-process :name \"worker\" :command \"solo\")\n"
+                    "(make-process :name \"worker\" :command (list \"list-tool\" \"argument\"))\n"
+                    "(make-process :command '(\"unnamed\"))\n"))
           (with-temp-file manifest
             (insert (json-encode (vector source))))
           (let* ((command-line-args-left (list manifest))
@@ -846,7 +848,8 @@ gate's instrumentation."
                         [15 "command" "cp" nil]
                         [16 "state path" "input.txt" nil]
                         [17 "data format" "response/4" nil]
-                        [18 "data format" "response/5" nil]]))
+                        [18 "data format" "response/5" nil]
+                        [20 "command" "list-tool" ["list-tool" "argument"]]]))
             (should (equal report (vector (vector source rows nil))))))
       (delete-file source)
       (delete-file manifest))))

@@ -78,6 +78,7 @@ class Surface:
     role: SurfaceRole
     literal: str
     vector: tuple[str, ...] | None = None
+    executable: str | None = None
 
 
 class TableScope(StrEnum):

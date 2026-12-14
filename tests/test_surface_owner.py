@@ -23,31 +23,34 @@ _ELISP = {
 _RECEIVERS = {
     ("python", "request"): (
         "receiver.py",
-        "import sys\nrole = sys.stdin.read()\n"
+        "#!/usr/bin/python3\nimport sys\nrole = sys.stdin.readline().rstrip('\\n')\n"
         'request = {"model": "fixed-model", "role": role}\nprint(request)\n',
     ),
     ("python", "dispatch"): (
         "receiver.py",
-        "import sys\nrole = sys.stdin.read()\n"
+        "#!/usr/bin/python3\nimport sys\nrole = sys.stdin.readline().rstrip('\\n')\n"
         'if role == "build":\n    print("build-operation")\nelse:\n    print("review-operation")\n',
     ),
     ("elisp", "request"): (
         "receiver.el",
-        "(defun receiver-main ()\n"
-        "  (let ((role (buffer-string)))\n"
-        "    (list (cons 'model \"fixed-model\") (cons 'role role))))\n",
+        "#!/usr/bin/emacs --script\n"
+        "(let ((role (read-string \"\")))\n"
+        "  (prin1 (list (cons 'model \"fixed-model\") (cons 'role role))))\n",
     ),
     ("elisp", "dispatch"): (
         "receiver.el",
-        "(defun receiver-main ()\n"
-        "  (let ((role (buffer-string)))\n"
-        "    (cond ((equal role \"build\") (message \"build-operation\"))\n"
-        "          (t (message \"review-operation\")))))\n",
+        "#!/usr/bin/emacs --script\n"
+        "(let ((role (read-string \"\")))\n"
+        "  (if (equal role \"build\") (princ \"build-operation\") (princ \"review-operation\")))\n",
     ),
 }
 _MODE_RECEIVER = (
-    "import sys\nmode = sys.argv[sys.argv.index('--mode') + 1]\n"
+    "#!/usr/bin/python3\nimport sys\nmode = sys.argv[2].removeprefix('--mode=')\n"
     'request = {"model": "fixed-model", "role": mode}\nprint(request)\n'
+)
+_JAILED_MODEL = (
+    "bwrap", "--unshare-all", "--ro-bind", "/usr", "/usr", "--ro-bind", ".", "/workspace",
+    "--chdir", "/workspace", "--", "/usr/bin/model",
 )
 _POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "surface-owner"]') + """
 [[rule]]
@@ -178,7 +181,7 @@ class SurfaceOwnerTests(FixtureCase):
         self.add_file(
             "first.py",
             'from subprocess import run as launch\nfrom os import execv\n'
-            'launch(args=["shared"])\nexecv("/launcher", ["shared"])\nopen("shared")\n',
+            'launch(args=["shared"])\nexecv("shared", ["shared"])\nopen("shared")\n',
         )
         self.add_file("second.el", "(make-process :name \"worker\" :command '(\n  \"shared\"))\n")
         check = self._check_surfaces(1)
@@ -239,7 +242,7 @@ class SurfaceOwnerTests(FixtureCase):
         self.assertTrue(blocked["blocking"])
 
     def _python_run(self, program: str, text: str | None, indent: str = "") -> str:
-        suffix = f', input="{text}", text=True' if text is not None else ""
+        suffix = f', input="{text}\\n", text=True' if text is not None else ""
         return f'{indent}subprocess.run(["{program}"]{suffix})\n'
 
     def _elisp_body(self, name: str, program: str, text: str | None) -> str:
@@ -247,7 +250,7 @@ class SurfaceOwnerTests(FixtureCase):
             return f'(call-process "{program}" nil nil nil)'
         return (
             f'(let ((process (start-process "{name}" nil "{program}")))'
-            f' (process-send-string process "{text}"))'
+            f' (process-send-string process "{text}\\n"))'
         )
 
     def _matrix_row(
@@ -288,18 +291,42 @@ class SurfaceOwnerTests(FixtureCase):
         self.write_config(_POLICY)
         rows = []
         for setting in ("python", "elisp", "cross"):
-            rows.append(self._matrix_row(setting, "model", "build-request", "review-request", "absent"))
             rows.append(self._matrix_row(setting, "model", None, None, "absent"))
             language = "elisp" if setting == "elisp" else "python"
-            receiver_program = "receiver.el" if language == "elisp" else "receiver.py"
+            receiver_program = "./receiver.el" if language == "elisp" else "./receiver.py"
             for kind in ("absent", "request", "dispatch"):
                 rows.append(self._matrix_row(setting, receiver_program, "build", "review", kind))
         launcher = (
-            "import subprocess\n"
-            "def launch(request, workspace):\n"
-            '    subprocess.run(["model"], input=request, cwd=workspace, text=True)\n'
+            "import json\nimport subprocess\n"
+            "def launch(role, model, workspace_mode):\n"
+            '    request = json.dumps({"role": role, "model": model})\n'
+            f'    subprocess.run({_JAILED_MODEL!r}, input=request, '
+            'cwd="workspaces/" + workspace_mode, text=True)\n'
         )
+        callers = {
+            "builder.py": 'from launcher import launch\nlaunch("builder", "build-model", "build")\n',
+            "reviewer.py": 'from launcher import launch\nlaunch("reviewer", "review-model", "review")\n',
+        }
         rows += [
+            (
+                "fail:independent jailed model launches",
+                {
+                    "roles.py": "import subprocess\n"
+                    'def build():\n'
+                    f'    subprocess.run({_JAILED_MODEL!r}, '
+                    'input=\'{"role":"builder","model":"build-model"}\', '
+                    'cwd="workspaces/build", text=True)\n'
+                    'def review():\n'
+                    f'    subprocess.run({_JAILED_MODEL!r}, '
+                    'input=\'{"role":"reviewer","model":"review-model"}\', '
+                    'cwd="workspaces/review", text=True)\n',
+                },
+                [f"duplicate launch {_JAILED_MODEL!r}"],
+                [
+                    {"path": "roles.py", "start_line": 3, "end_line": 3},
+                    {"path": "roles.py", "start_line": 5, "end_line": 5},
+                ],
+            ),
             (
                 "pass:git pair",
                 {
@@ -308,6 +335,18 @@ class SurfaceOwnerTests(FixtureCase):
                 },
                 [],
                 [],
+            ),
+            (
+                "fail:git pair with two owners",
+                {
+                    "status.py": 'import subprocess\nsubprocess.run(["git", "status"])\n',
+                    "diff.el": '(call-process "git" nil nil nil "diff")\n',
+                },
+                ["command 'git'"],
+                [
+                    {"path": "diff.el", "start_line": 1, "end_line": 1},
+                    {"path": "status.py", "start_line": 2, "end_line": 2},
+                ],
             ),
             (
                 "pass:mode pair without receiver",
@@ -323,8 +362,8 @@ class SurfaceOwnerTests(FixtureCase):
                 "pass:mode pair with receiver",
                 {
                     "modes.py": "import subprocess\n"
-                    'subprocess.run(["receiver.py", "run", "--mode=build"])\n'
-                    'subprocess.run(["receiver.py", "run", "--mode=review"])\n',
+                    'subprocess.run(["./receiver.py", "run", "--mode=build"])\n'
+                    'subprocess.run(["./receiver.py", "run", "--mode=review"])\n',
                     "receiver.py": _MODE_RECEIVER,
                 },
                 [],
@@ -333,7 +372,7 @@ class SurfaceOwnerTests(FixtureCase):
             (
                 "pass:bare make-process string",
                 {
-                    "solo.el": '(make-process :command "solo")\n',
+                    "solo.el": '(make-process :name "worker" :command "solo")\n',
                     "solo.py": 'import subprocess\nsubprocess.run(["solo"])\n',
                 },
                 [],
@@ -341,13 +380,7 @@ class SurfaceOwnerTests(FixtureCase):
             ),
             (
                 "pass:one launcher",
-                {
-                    "launcher.py": launcher,
-                    "builder.py": 'from launcher import launch\nlaunch("build-request", "build-workspace")\n',
-                    "reviewer.py": (
-                        'from launcher import launch\nlaunch("review-request", "review-workspace")\n'
-                    ),
-                },
+                {"launcher.py": launcher, **callers},
                 [],
                 [],
             ),
@@ -355,14 +388,10 @@ class SurfaceOwnerTests(FixtureCase):
                 "pass:many callers",
                 {
                     "launcher.py": launcher,
-                    "first.py": 'from launcher import launch\nlaunch("first-request", "first-workspace")\n',
-                    "second.py": (
-                        'from launcher import launch\nlaunch("second-request", "second-workspace")\n'
-                    ),
-                    "third.py": 'from launcher import launch\nlaunch("third-request", "third-workspace")\n',
-                    "fourth.py": (
-                        'from launcher import launch\nlaunch("fourth-request", "fourth-workspace")\n'
-                    ),
+                    **callers,
+                    "first.py": 'from launcher import launch\nlaunch("builder", "first-model", "build")\n',
+                    "second.py": 'from launcher import launch\n'
+                    'launch("reviewer", "second-model", "review")\n',
                 },
                 [],
                 [],
@@ -387,14 +416,32 @@ class SurfaceOwnerTests(FixtureCase):
                     (self.repo / path).unlink(missing_ok=True)
                 placed = []
                 for path, source in files.items():
-                    self.add_file(path, source)
+                    file = self.add_file(path, source)
+                    if source.startswith("#!"):
+                        file.chmod(0o755)
                     placed.append(path)
                 check = self._check_surfaces(1 if expected else 0)
                 self.assertEqual(self._subjects(check), expected)
                 if expected:
                     finding = self._by_subject(check, expected[-1])
                     self.assertEqual(report_rows(finding, "locations"), locations)
-                    self.assertIn("use one launcher", str(finding["location"]))
+                    if expected[-1].startswith("duplicate launch"):
+                        self.assertIn("use one launcher", str(finding["location"]))
+
+    def test_literal_elisp_list_launches_on_the_same_line(self) -> None:
+        self.write_config(_POLICY)
+        self.add_file("launcher.el", (
+            '(make-process :name "worker" :command (list "model" "run")) '
+            '(call-process "model" nil nil nil "run")\n'
+        ))
+        check = self._check_surfaces(1)
+        duplicate = "duplicate launch ('model', 'run')"
+        self.assertEqual(self._subjects(check), [duplicate])
+        finding = self._by_subject(check, duplicate)
+        self.assertEqual(report_rows(finding, "locations"), [
+            {"path": "launcher.el", "start_line": 1, "end_line": 1},
+            {"path": "launcher.el", "start_line": 1, "end_line": 1},
+        ])
 
     def test_python_launch_spellings(self) -> None:
         self.write_config(_POLICY)
@@ -409,9 +456,13 @@ class SurfaceOwnerTests(FixtureCase):
                 f'import subprocess\nsubprocess.{primitive}(args=["shared", "--flag"])\n',
             ))
         accepted += [
-            ("os.execv positional", 'import os\nos.execv("/launcher", ["shared", "--flag"])\n'),
-            ("os.execve positional", 'import os\nos.execve("/launcher", ["shared", "--flag"], {})\n'),
-            ("os.execve argv", 'import os\nos.execve("/launcher", argv=["shared", "--flag"], env={})\n'),
+            (
+                "subprocess.run default executable",
+                'import subprocess\nsubprocess.run(["shared", "--flag"], executable=None)\n',
+            ),
+            ("os.execv positional", 'import os\nos.execv("shared", ["shared", "--flag"])\n'),
+            ("os.execve positional", 'import os\nos.execve("shared", ["shared", "--flag"], {})\n'),
+            ("os.execve argv", 'import os\nos.execve("shared", argv=["shared", "--flag"], env={})\n'),
             ("os.execvp positional", 'import os\nos.execvp("shared", ["shared", "--flag"])\n'),
             ("os.execvp args", 'import os\nos.execvp("shared", args=["shared", "--flag"])\n'),
             ("os.execvpe positional", 'import os\nos.execvpe("shared", ["shared", "--flag"], {})\n'),
@@ -423,26 +474,51 @@ class SurfaceOwnerTests(FixtureCase):
             ("os.execve args", 'import os\nos.execve("/launcher", args=["shared", "--flag"], env={})\n'),
             ("os.execvp argv", 'import os\nos.execvp("shared", argv=["shared", "--flag"])\n'),
             ("os.execvpe argv", 'import os\nos.execvpe("shared", argv=["shared", "--flag"], env={})\n'),
+            (
+                "os.execv keyword path",
+                'import os\nos.execv("shared", ["shared", "--flag"], path="shared")\n',
+            ),
+            ("os.execve missing path", 'import os\nos.execve(argv=["shared", "--flag"], env={})\n'),
+            ("os.execve missing env", 'import os\nos.execve("shared", argv=["shared", "--flag"])\n'),
         ]
-        duplicate = "duplicate launch ('shared', '--flag')"
-        locations = [
-            {"path": "first.py", "start_line": 2, "end_line": 2},
-            {"path": "second.py", "start_line": 3, "end_line": 3},
-        ]
-        for name, source in accepted:
-            with self.subTest(spelling=name):
-                self.add_file("first.py", source)
-                self.add_file("second.py", "\n" + source)
-                check = self._check_surfaces(1)
-                self.assertEqual(self._subjects(check), ["command 'shared'", duplicate])
-                for subject in ("command 'shared'", duplicate):
-                    finding = self._by_subject(check, subject)
-                    self.assertEqual(report_rows(finding, "locations"), locations)
-        for name, source in rejected:
-            with self.subTest(spelling=name):
-                self.add_file("first.py", source)
-                self.add_file("second.py", "\n" + source)
-                self.assertEqual(self._subjects(self._check_surfaces(0)), [])
+        lines = ["import os", "import subprocess"]
+        expected = {}
+        for index, (name, source) in enumerate(accepted + rejected):
+            program = f"model-{name.replace(' ', '-')}"
+            lines.append(source.splitlines()[-1].replace('"shared"', f'"{program}"'))
+            if index < len(accepted):
+                for subject in (f"command {program!r}", f"duplicate launch {(program, '--flag')!r}"):
+                    line = len(lines)
+                    expected[subject] = [
+                        {"path": "first.py", "start_line": line, "end_line": line},
+                        {"path": "second.py", "start_line": line + 1, "end_line": line + 1},
+                    ]
+        source = "\n".join(lines) + "\n"
+        self.add_file("first.py", source)
+        self.add_file("second.py", "\n" + source)
+        check = self._check_surfaces(1)
+        self.assertEqual(self._subjects(check), sorted(expected))
+        for subject, locations in expected.items():
+            finding = self._by_subject(check, subject)
+            self.assertEqual(report_rows(finding, "locations"), locations)
+
+    def test_fixed_executable_and_explicit_argv_zero_both_identify_a_command(self) -> None:
+        self.write_config(_POLICY)
+        self.add_file("launcher.py", (
+            'import os\nimport subprocess\n'
+            'os.execv("first", ["shared", "--flag"])\n'
+            'subprocess.run(["shared", "--flag"], executable="first")\n'
+            'os.execv("second", ["shared", "--flag"])\n'
+            'os.execv("first", ["distinct", "--flag"])\n'
+        ))
+        check = self._check_surfaces(1)
+        duplicate = "duplicate launch ('first', ('shared', '--flag'))"
+        self.assertEqual(self._subjects(check), [duplicate])
+        finding = self._by_subject(check, duplicate)
+        self.assertEqual(report_rows(finding, "locations"), [
+            {"path": "launcher.py", "start_line": 3, "end_line": 3},
+            {"path": "launcher.py", "start_line": 4, "end_line": 4},
+        ])
 
     def test_duplicate_blocks_when_command_baseline_covers_ownership(self) -> None:
         self.write_config(_POLICY + 'baseline = "surface-baseline.toml"\n')
@@ -467,11 +543,13 @@ class SurfaceOwnerTests(FixtureCase):
         result, report = self.run_json("--only", "surface-owner")
         self.assertNotEqual(result.returncode, 0, output(result))
         self.assertIn(subject, result.stderr)
-        self.assertEqual(self.check_by_id(report, "surface-owner")["outcome"], "error")
+        check = self.check_by_id(report, "surface-owner")
+        self.assertEqual(check["outcome"], "error")
+        self.assertEqual(self._subjects(check), [])
 
     def test_recording_refuses_duplicate_and_leaves_baselines(self) -> None:
         policy = _POLICY.replace(
-            'checks = ["smoke", "surface-owner"]', 'checks = ["smoke", "surface-owner", "other"]',
+            'checks = ["smoke", "surface-owner"]', 'checks = ["smoke", "other", "surface-owner"]',
         ) + 'baseline = "surface-baseline.toml"\n\n[checks.other]\nadapter = "command"\n'
         policy += (
             'enforcement = "enforced"\nlayer = "architecture"\nbaseline = "other.toml"\n'
@@ -498,6 +576,9 @@ class SurfaceOwnerTests(FixtureCase):
         )
         self.assertNotEqual(result.returncode, 0, output(result))
         self.assertIn("duplicate launch ('model',)", result.stderr)
+        self.assertEqual(
+            self._subjects(self.check_by_id(report, "surface-owner")), ["duplicate launch ('model',)"],
+        )
         self.assertEqual(report_object(report, "record", "entries"), {})
         self.assertEqual(
             {

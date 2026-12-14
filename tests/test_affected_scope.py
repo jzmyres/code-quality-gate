@@ -136,7 +136,7 @@ run = ["python3", "-c", "raise SystemExit(1)"]
                     checks._recordable_check(missing, failure)
 
     def test_record_refuses_an_absolute_module_contract_finding(self) -> None:
-        check = fixture_check("module-graph")
+        check = replace(fixture_check("module-graph"), metric_version="module-graph/4")
         result = gate_result.check_result(check, None, "fail", findings=[{"rule": "module-interface"}])
         with self.assertRaisesRegex(checks.GateError, "module-interface.*cannot be recorded"):
             checks._require_recordable_result(result)
