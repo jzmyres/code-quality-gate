@@ -188,6 +188,12 @@ def advisory_crap_config() -> str:
     )
 
 
+DEBT_ENTRIES: list[dict[str, object]] = [
+    {"subject": "pkg/alpha.py:alpha", "bound": 25, "reason": "alpha debt"},
+    {"subject": "pkg/beta.py:beta", "bound": 15, "reason": "beta debt"},
+]
+
+
 def write_debt_fixture(case: FixtureCase, *, baseline: bool = True) -> None:
     (case.repo / "a.py").unlink()
     config = crap_config(baseline="quality-gate-crap.toml") if baseline else advisory_crap_config()
@@ -196,15 +202,7 @@ def write_debt_fixture(case: FixtureCase, *, baseline: bool = True) -> None:
     case.add_file("pkg/beta.py", BETA)
     case.add_file("tests/test_sample.py", DEBT_TEST)
     if baseline:
-        case.add_file(
-            "quality-gate-crap.toml",
-            python_baseline(
-                [
-                    {"subject": "pkg/alpha.py:alpha", "bound": 25, "reason": "alpha debt"},
-                    {"subject": "pkg/beta.py:beta", "bound": 15, "reason": "beta debt"},
-                ]
-            ),
-        )
+        case.add_file("quality-gate-crap.toml", python_baseline(DEBT_ENTRIES))
     case.commit_all("initial")
     case.add_file("pkg/alpha.py", ALPHA + "# alpha churn\n")
     case.commit_all("alpha change")
@@ -453,8 +451,17 @@ def snapshot_tree(repo: Path) -> dict[str, bytes]:
 
 
 class WorklistOrderTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        write_debt_fixture(self, baseline=False)
+
+    def store_debt_baseline(self) -> None:
+        self.write_config(crap_config(baseline="quality-gate-crap.toml"))
+        self.add_file("quality-gate-crap.toml", python_baseline(DEBT_ENTRIES))
+        self.commit_all("store the debt baseline")
+
     def test_accepted_entry_is_counted_but_stays_out_of_debt_and_worklist(self) -> None:
-        write_debt_fixture(self)
+        self.store_debt_baseline()
         path = "quality-gate-crap.toml"
         self.add_file(path, self.read_file(path) + "expires = 2999-01-01\naccepted = true\n")
         debt = run_debt(self, "--json")
@@ -473,7 +480,7 @@ class WorklistOrderTests(FixtureCase):
         self.assertEqual([row["subject"] for row in report_rows(ranked, "rows")], ["pkg/alpha.py:alpha"])
 
     def test_rows_ranked_by_unrounded_product(self) -> None:
-        write_debt_fixture(self)
+        self.store_debt_baseline()
         result = run_worklist(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
         document = self.parse_json(result)
@@ -498,7 +505,7 @@ class WorklistOrderTests(FixtureCase):
         self.assertTrue(report_text(rows[1], "location").startswith("pkg/alpha.py:"))
 
     def test_equal_displayed_products_are_sorted_by_their_actual_values(self) -> None:
-        write_debt_fixture(self)
+        self.store_debt_baseline()
         (self.repo / "pkg/alpha.py").unlink()
         (self.repo / "pkg/beta.py").unlink()
         assignments = "".join(f"    value += {number}\n" for number in range(10))
@@ -551,7 +558,6 @@ class WorklistOrderTests(FixtureCase):
         self.assertEqual(f"{report_value(rows[0], "churn_x_value"):.1f}", f"{rows[1]['churn_x_value']:.1f}")
 
     def test_a_worklist_run_leaves_no_run_directory(self) -> None:
-        write_debt_fixture(self, baseline=False)
         result, root = run_worklist_with_tmpdir(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("ResourceWarning", result.stderr)

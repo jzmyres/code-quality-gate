@@ -416,13 +416,18 @@ class MissingBaselineTrustTests(TrustCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(with_clones(baseline=True))
+        self.write_config(with_clones())
         self.add_file("b.py", "print('b')\n")
-        self.write_clones_baseline()
         self.directory = self.directory_revision()
         self.baseline = Path(self.directory) / "quality-gate-clones.toml"
-        (self.repo / "quality-gate-clones.toml").unlink()
         self.clone_environment = self.clone_env()
+
+    def name_a_deleted_baseline(self) -> None:
+        self.write_config(with_clones(baseline=True))
+        self.write_clones_baseline()
+        self.directory = str(self.trusted_directory(self.commit_revision(), "trusted-with-baseline"))
+        self.baseline = Path(self.directory) / "quality-gate-clones.toml"
+        (self.repo / "quality-gate-clones.toml").unlink()
 
     def assert_refused(
         self, result: subprocess.CompletedProcess[str]
@@ -441,6 +446,7 @@ class MissingBaselineTrustTests(TrustCase):
         self.baseline.unlink()
 
     def test_candidate_deleting_a_named_baseline_is_refused(self) -> None:
+        self.name_a_deleted_baseline()
         result = self.run_qg(
             "check", "--policy-from", self.directory,
             env=self.clone_environment,
@@ -450,6 +456,7 @@ class MissingBaselineTrustTests(TrustCase):
     def test_authorizing_the_baseline_file_does_not_allow_its_deletion(
         self,
     ) -> None:
+        self.name_a_deleted_baseline()
         result = self.run_qg(
             "check", "--policy-from", self.directory,
             "--allow-protected", "quality-gate-clones.toml",
@@ -474,6 +481,7 @@ class MissingBaselineTrustTests(TrustCase):
     def test_an_authorized_policy_removing_the_key_allows_the_deletion(
         self,
     ) -> None:
+        self.name_a_deleted_baseline()
         self.write_config(with_clones().replace(
             'baseline = "quality-gate-clones.toml"\n', ""
         ))
@@ -491,6 +499,7 @@ class MissingBaselineTrustTests(TrustCase):
     def test_a_trusted_policy_naming_a_missing_baseline_names_the_relative_path(
         self,
     ) -> None:
+        self.name_a_deleted_baseline()
         self.refuse_from_the_trusted_source()
         result = self.run_qg(
             "check", "--policy-from", self.directory,
@@ -501,12 +510,14 @@ class MissingBaselineTrustTests(TrustCase):
     def test_inventory_refuses_a_candidate_missing_a_named_baseline(
         self,
     ) -> None:
+        self.name_a_deleted_baseline()
         result = self.run_qg("inventory", "--policy-from", self.directory)
         self.assert_refused(result)
 
     def test_inventory_refuses_a_trusted_policy_naming_a_missing_baseline(
         self,
     ) -> None:
+        self.name_a_deleted_baseline()
         self.refuse_from_the_trusted_source()
         result = self.run_qg("inventory", "--policy-from", self.directory)
         self.assert_refused(result)
@@ -524,6 +535,7 @@ class MissingBaselineTrustTests(TrustCase):
         self.assertIn("quality-gate-clones.toml", str(raised.exception))
 
     def test_a_candidate_directory_named_as_the_baseline_is_refused(self) -> None:
+        self.name_a_deleted_baseline()
         (self.repo / "quality-gate-clones.toml").mkdir()
         result = self.run_qg(
             "check", "--policy-from", self.directory,

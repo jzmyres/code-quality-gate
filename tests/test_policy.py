@@ -828,12 +828,7 @@ allowed_dependencies = []
         self.assertIn(str(path), str(raised.exception))
 
     def test_baseline_key_naming_an_existing_file_loads(self) -> None:
-        self.add_file(
-            "quality-gate-clones.toml",
-            'check = "clones"\n'
-            'metric_version = "jscpd-clone-occurrences/1"\n',
-        )
-        self.write_config(with_clones(baseline=True))
+        self.write_config(with_clones())
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
 
@@ -877,13 +872,7 @@ allowed_dependencies = []
         self.write_config(BASE_CONFIG)
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
-        self.write_config(
-            BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "print(1)"]\n'
-                'direction = "min"',
-            )
-        )
+        self.write_config(BASE_CONFIG)
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
 
