@@ -9,7 +9,7 @@ from unittest import mock
 from support import BASE_CONFIG, fixture_check, output, report_text, shape_function
 from support_mutation import MutationCase, mutation_attempt, mutation_config
 
-from quality_gate import adapters, elisp_tests, languages, output_patterns, python_lang, python_tests
+from quality_gate import adapters, languages, output_patterns, python_lang, python_tests
 from quality_gate import mutation as engine
 from quality_gate.files import DiffBase, MeasurementUnavailableError
 from quality_gate.policy import ConfigError, GateError

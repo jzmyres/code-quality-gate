@@ -97,7 +97,7 @@ from .python_crap import (
 )
 from .python_syntax import assignment_names, read_python
 from .runner import (
-    COMPLETED, EXECUTION_OUTCOMES, RunLimits, RunResult, copy_environment, default_workers,
+    BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, copy_environment, default_workers,
     execution_outcome, mark_step, run,
 )
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -4773,7 +4773,6 @@ def _mutation_test_cohorts(
 
 
 _DEFAULT_TEST_PATTERN = "test*.py"
-_BUDGET_EXECUTION = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.budget)
 _SKIPPED_PATTERN = re.compile(r"\bskipped=([0-9]+)")
 _COMPLETED_PATTERN = re.compile(r"^CompletedUnskippedTests: ([0-9]+)$", re.MULTILINE)
 _UNITTEST_SUMMARY = re.compile(
@@ -4955,7 +4954,7 @@ def _discover_argv(
 
 def _budget_result(argv: list[str]) -> RunResult:
     return RunResult(
-        argv=tuple(argv), execution=_BUDGET_EXECUTION, returncode=None, timed_out=True
+        argv=tuple(argv), execution=BUDGET_EXCEEDED, returncode=None, timed_out=True
     )
 
 
