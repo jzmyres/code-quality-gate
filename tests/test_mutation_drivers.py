@@ -117,6 +117,17 @@ class RequiredSuiteDriverTests(MutationCase):
             "tests/test_app.py": STRONG,
         })
 
+    def test_required_command_suite_kills_a_python_mutant_as_it_does_for_bash(self) -> None:
+        self.write_config(mutation_config(tests_check=False, requires="smoke").replace(
+            'run = ["python3", "-c", "print(1)"]', 'run = ["python3", "-I", "checks/run_checks.py"]',
+        ))
+        self.assert_suite_kills({
+            "checks/run_checks.py": (
+                "import sys\nsys.path.insert(0, 'src')\nfrom pkg.app import flag\n"
+                "print(1)\nraise SystemExit(0 if flag() else 1)\n"
+            ),
+        })
+
     def assert_original_unmeasured(self, tests: str, reason: str) -> None:
         self.base_commit({
             "pkg/app.py": "def flag():\n    return False\n",
@@ -572,6 +583,13 @@ class DriverHelperTests(unittest.TestCase):
                 function, languages.CohortResult(completed=False, failed=True, reason="no summary"),
             )
 
+    def test_an_unrun_file_after_an_earlier_failure_names_its_error(self) -> None:
+        function = shape_function("def work():\n    return 1\n")
+        with self.assertRaisesRegex(GateError, "mutant run for .*: could not start"):
+            engine._cohort_outcome(
+                function, languages.CohortResult(completed=False, failed=True, error="could not start"),
+            )
+
     def test_required_outcome_reports_each_result_kind(self) -> None:
         function = shape_function("def work():\n    return 1\n")
 
@@ -724,7 +742,7 @@ class DriverHelperTests(unittest.TestCase):
     def test_explicit_required_suite_cannot_fall_through_to_python_discovery(self) -> None:
         from support import fixture_context
 
-        check = fixture_check("unit", "tests", elisp_tests.ElispTestsSpec("tests/suite.el", (), 10))
+        check = fixture_check("unit", "tests")
         runner = adapters.language_drivers()["python"].mutation_runner
         assert runner is not None
         drivers = engine._SuiteDrivers(suites={}, runners={"python": runner})

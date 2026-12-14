@@ -5348,7 +5348,6 @@ def required_mutation_suite(context: AdapterContext, check: CheckDef) -> Mutatio
 MUTATION_RUNNER = MutationRunner(
     modes=("unittest", "pytest"),
     freeze=lambda mode: mode == "pytest",
-    required_suite=required_mutation_suite,
     run_cohort=_run_mutation_cohort,
     test_files=_mutation_test_files,
     cohorts=_mutation_test_cohorts,

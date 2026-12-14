@@ -16,8 +16,9 @@ a selected language has no mutation site reader. `python_mutation` is an unknown
     requires = "elisp-tests"
 
 Use `requires` to name an earlier test check. Emacs Lisp uses the ERT suite and load paths
-from the required `tests` check with a Lisp runner. Bash accepts a command check with test
-summary patterns, a Python unittest suite, or an ERT suite. The suite can establish that it reaches a Bash
+from the required `tests` check with a Lisp runner. Python and Bash accept the same required
+checks: a command check with test summary patterns, a Python unittest suite, or an ERT suite.
+The suite can establish that it reaches a Bash
 function in a separate copy with a function-entry probe. A Bash function no test reaches is
 a finding.
 
@@ -126,8 +127,8 @@ the failing test. By default, the selected test files run against the original f
 function and against each mutant, using separate copies. The bounded runner starts
 `unittest discover -s DIR -p FILE` in isolated Python, one file at a time.
 
-Use `requires` to run a named Python unittest suite as a cohort. The isolated interpreter for
-required suites and unittest discovery can import from the copy root and the configured
+Use `requires` to run a named Python unittest suite or test-producing command as a cohort.
+The isolated interpreter for required suites and unittest discovery can import from the copy root and the configured
 `python_import_roots` within that copy. Unittest cohorts must complete at least one unskipped
 case. Skipped fixtures contribute zero cases. A required suite must also satisfy its configured
 summary checks, with `skipped_pattern` optional. A run containing only skipped cases is reported
@@ -229,8 +230,8 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
   gate's Python, Emacs Lisp, and shell mutation tests on demand.
   For Emacs Lisp this is an ERT suite from the Lisp runner. Bash uses a test-producing command or
   Python unittest or ERT suite and reports functions with neither a test reference nor observed reach.
-  Python runs a named unittest suite with `requires`. Omit `requires` to use discovery. Discovery
-  accepts `test_runner = "unittest"` (the default) or `test_runner = "pytest"`. A policy that sets both
+  Python runs the same required suites as Bash with `requires`. Omit `requires` to use
+  discovery. Discovery accepts `test_runner = "unittest"` (the default) or `test_runner = "pytest"`. A policy that sets both
   `requires` and `test_runner` is an error. Test homes and temporary directories are created
   alongside the copied tree so fixture repositories can discover their own configuration.
   Pytest mode requires verified collection and test execution in both copied trees.

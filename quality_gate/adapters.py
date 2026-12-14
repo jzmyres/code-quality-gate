@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import fields
+from dataclasses import fields, replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -225,9 +225,10 @@ def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, 
     return _environment_occurrences(shell_lang.measure_env_surface(root, [path]))
 
 
-def _bash_mutation_suite(
+def _required_mutation_suite(
     context: AdapterContext, check: policy.CheckDef,
 ) -> languages.MutationSuite | None:
+    """Build the mutation suite that the required check's own producer supplies."""
     if isinstance(check.spec, command.CommandSpec):
         return command.mutation_suite(context, check)
     if isinstance(check.spec, elisp_tests.ElispTestsSpec):
@@ -334,7 +335,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         table_scope=languages.TableScope.SOURCED,
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
-        mutation_runner=languages.MutationRunner(required_suite=_bash_mutation_suite),
+        mutation_runner=languages.MutationRunner(required_suite=_required_mutation_suite),
         suppressions=None,
     ),
     languages.PYTHON: languages.Language(
@@ -373,7 +374,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         names=python_lang.measure_names,
         shape_facts=_python_shape_facts,
         mutants=python_lang.measure_mutants,
-        mutation_runner=python_lang.MUTATION_RUNNER,
+        mutation_runner=replace(python_lang.MUTATION_RUNNER, required_suite=_required_mutation_suite),
         types=python_types.measure,
         api_shape=python_api.measure,
         untyped_interior=python_lang.measure_untyped_interior,

@@ -644,7 +644,7 @@ def _cohort_outcome(function: FunctionShape, result: CohortResult) -> str:
     _unrun_error(function, result, "the mutant run", "failed")
     if not result.completed:
         refusal = GateError if result.failed else MeasurementUnavailableError
-        raise refusal(f"mutation: mutant run for {function.identity}: {result.reason}")
+        raise refusal(f"mutation: mutant run for {function.identity}: {result.reason or result.error}")
     return "killed" if result.failed else "survived"
 
 
