@@ -38,8 +38,8 @@ from support_verification import (
     verification_config,
 )
 
-from quality_gate import adapters, checks, policy, worklist
-from quality_gate.adapter_core import AdapterContext
+from quality_gate import adapters, checks, crap, policy, worklist
+from quality_gate.adapter_core import AdapterContext, Measurement
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import (
     CheckResult, RatchetRecord, check_result, finish_ratchet, load_check_baseline,
@@ -75,15 +75,17 @@ GHOST = """def ghost(value):
     return 0
 """
 
+PASSING_TEST = (
+    PYTHON_TEST_HEADER
+    + "\nclass Sample(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        self.assertTrue(True)\n"
+)
+
 FAILING_TEST = (
     PYTHON_TEST_HEADER
-    + "\nfrom pkg.alpha import alpha\n"
-    "\nclass Sample(unittest.TestCase):\n"
+    + "\nclass Sample(unittest.TestCase):\n"
     "    def test_fails(self):\n"
-    "        alpha(0)\n"
-    "        alpha(1)\n"
-    "        alpha(2)\n"
-    "        alpha(3)\n"
     "        self.fail('boom')\n"
 )
 
@@ -500,15 +502,35 @@ class WorklistOrderTests(FixtureCase):
                       + "\nfrom pkg.fractions import smaller, bigger\n"
                       + "\nclass Sample(unittest.TestCase):\n"
                       + "    def test_both(self):\n"
-                      + "        smaller(False)\n        bigger(False)\n")
+                      + "        smaller(False)\n        smaller(True)\n"
+                      + "        bigger(False)\n        bigger(True)\n")
         self.add_file("quality-gate-crap.toml", python_baseline([
             {"subject": "pkg/fractions.py:smaller", "bound": 7, "reason": "smaller"},
             {"subject": "pkg/fractions.py:bigger", "bound": 7, "reason": "bigger"},
         ]))
         self.commit_all("fractional scores")
-        result = run_worklist(self, "--json", "crap")
-        self.assertEqual(result.returncode, 0, output(result))
-        rows = report_rows(self.parse_json(result), "rows")
+        real_score = crap.score
+        fractional = {"pkg/fractions.py:smaller": 2.01, "pkg/fractions.py:bigger": 2.02}
+
+        def score_for_ranking(records: list[Measurement]) -> crap.Scores:
+            scores = real_score(records)
+            self.assertEqual(
+                {finding.subject: finding.value for finding in scores.findings
+                 if finding.subject in fractional},
+                dict.fromkeys(fractional, 2.0),
+            )
+            scores.findings = [
+                dataclasses.replace(finding, value=fractional.get(finding.subject, finding.value))
+                for finding in scores.findings
+            ]
+            return scores
+
+        with mock.patch.object(crap, "score", side_effect=score_for_ranking), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            code = worklist.command_worklist(self.repo, load_config(self.repo), ["crap"], json_output=True)
+        self.assertEqual(code, 0, stderr.getvalue())
+        rows = report_rows(json.loads(stdout.getvalue()), "rows")
         self.assertEqual([row["subject"] for row in rows], [
             "pkg/fractions.py:bigger", "pkg/fractions.py:smaller",
         ])
@@ -1438,7 +1460,7 @@ class DebtBaselineStagingFailureTests(FixtureCase):
         (self.repo / "a.py").unlink()
         self.write_config(crap_config(baseline=self.baseline))
         self.add_file("pkg/alpha.py", SIMPLE)
-        self.add_file("tests/test_sample.py", SIMPLE_TEST)
+        self.add_file("tests/test_sample.py", PASSING_TEST)
         self.add_file(self.baseline, python_baseline([]))
         self.revision = commit_revision(self, "nested baseline")
 
