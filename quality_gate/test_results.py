@@ -23,6 +23,7 @@ from .gate_result import (
     CheckResult,
     EdebugDefinition,
     MemorySummary,
+    ReaderGap,
     TestEvidence,
     TestResourceReport,
     TestResultRow,
@@ -31,7 +32,6 @@ from .gate_result import (
     check_result,
     combined_reason,
     finish_test_result,
-    measurement_payload,
     merge_temporary_reason,
     tests_result,
 )
@@ -370,29 +370,16 @@ def _no_assertion_reason(findings: Sequence[FindingResult]) -> str:
 
 
 def _apply_assertion_evidence(
-    context: _SuiteContext, language: str,
-    records: Sequence[TestRecord] | None, location: str, result: CheckResult,
+    language: str, records: Sequence[TestRecord] | None, location: str, result: CheckResult,
 ) -> None:
-    """Attach assertion-free findings and decide a passing result from assertion evidence."""
+    """Attach assertion-free findings, name an assertion reader gap, and decide a passing result."""
     findings = _assertion_findings(records, location)
     result.findings = [*result.findings, *findings]
     if _assertions_unmeasured(records, result):
-        _report_assertions_unmeasured(context.prefix, context.check.id, language, result)
+        result.reader_gaps = (*result.reader_gaps, ReaderGap(language, "test assertions"))
     if result.outcome == "pass" and findings:
         result.outcome = "fail"
         result.reason = _no_assertion_reason(findings)
-
-
-def _report_assertions_unmeasured(
-    prefix: str, check_id: str, language: str, result: CheckResult,
-) -> None:
-    """Report explicitly that per-test assertion evidence was not measured."""
-    print(f"{prefix}: {check_id}: not measured (no per-test assertion evidence)", file=sys.stderr, flush=True)
-    evidence = measurement_payload({
-        "missing_readers": [{"language": language, "driver": "test assertions", "paths": []}],
-    })
-    assert evidence is not None
-    result.measurement = {**(result.measurement or {}), **evidence}
 
 
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
@@ -657,7 +644,7 @@ def finish_ert(
         findings=[*_findings(failures, spec.suite)],
         test_sources=_executed_sources(records), **counts.fields(),
     )
-    _apply_assertion_evidence(context, "lisp", records, spec.suite, result)
+    _apply_assertion_evidence("lisp", records, spec.suite, result)
     merge_temporary_reason(result, temporary_reason)
     if result.reason is not None:
         print(f"{context.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
@@ -866,7 +853,7 @@ def finish_python(
             error=error, sampler=report_tools.sampler
         ),
     )
-    _apply_assertion_evidence(context, "python", records, report_files.driver, result)
+    _apply_assertion_evidence("python", records, report_files.driver, result)
     if result.outcome != "pass" or temporary_reason is not None:
         return finish_test_result(result, temporary_reason, context.prefix, combined)
     return result

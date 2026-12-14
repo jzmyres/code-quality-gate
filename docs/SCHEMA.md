@@ -283,7 +283,9 @@ reads the language by policy. If any files the check reads have no detected lang
 the runner prints `{prefix}: unknown language: not measured (3 files: a.x, b.y, c.z)`
 once and adds a row with `language: null`, the named `driver`, and all unknown-language
 paths. For more than 10 files, the printed line lists the first 10 in path order and
-ends the list with `and <n> more`. The runner is the sole
+ends the list with `and <n> more`. An adapter that finds while measuring that it could
+not read a language's evidence names the language and driver in its result, and the
+runner reports it in the same form with empty `paths`. The runner is the sole
 reporter of missing language readers, and `measurement.missing_readers` is the only result
 field for these gaps. The field is absent when there are no reader gaps.
 File-level `measurement.not_measured` rows use `path` and `reason` when a

@@ -16,6 +16,7 @@ from typing import (
     Iterable,
     Literal,
     Mapping,
+    NamedTuple,
     NotRequired,
     Protocol,
     Sequence,
@@ -287,6 +288,12 @@ class _CheckReport(_SuiteReportFields):
     definitions: NotRequired[Sequence[EdebugDefinition]]
 
 
+class ReaderGap(NamedTuple):
+    """Name a language whose evidence an adapter found unreadable while measuring."""
+    language: str
+    driver: str
+
+
 @dataclass
 class CheckResult:
     """Retain an adapter's execution, raw outcome and evidence for later decision assembly."""
@@ -324,6 +331,7 @@ class CheckResult:
     declared_location_coverage: str = "none"
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
+    reader_gaps: tuple[ReaderGap, ...] = ()
 
     def is_satisfied(self) -> bool:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""

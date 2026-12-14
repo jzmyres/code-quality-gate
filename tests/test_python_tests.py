@@ -46,7 +46,7 @@ from support_python_tests import tests_config, write_probe_suite
 
 from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results
 from quality_gate.adapter_core import AdapterContext
-from quality_gate.gate_result import CheckResult, CoverageEvidence
+from quality_gate.gate_result import CheckResult, CoverageEvidence, ReaderGap
 from quality_gate.payload import payload_digest
 from quality_gate.resources import Sampler
 
@@ -466,7 +466,7 @@ class PythonTestsTests(FixtureCase):
         )
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 3, assertions_unmeasured=True)
-        self.assertIn("not measured (no per-test assertion evidence)", result.stderr)
+        self.assertIn("check: tests: python: not measured (no test assertions reader)", result.stderr)
 
     def test_an_opaque_test_command_reports_assertions_not_measured(self) -> None:
         self.add_file(
@@ -478,7 +478,10 @@ class PythonTestsTests(FixtureCase):
         )
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 2, assertions_unmeasured=True)
-        self.assertIn("not measured (no per-test assertion evidence)", result.stderr)
+        self.assertEqual(
+            [line for line in result.stderr.splitlines() if "assertion" in line],
+            ["check: tests: python: not measured (no test assertions reader)"],
+        )
 
     def test_a_lost_summary_names_the_capture_limit(self) -> None:
         self.add_file(
@@ -2121,17 +2124,8 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             result = self.counts("Ran 3 tests in 0.1s\nskipped=1")
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(
-            (result.tests_ran, result.tests_skipped, result.measurement),
-            (
-                3,
-                1,
-                {
-                    "tests": 2,
-                    "missing_readers": [
-                        {"language": "python", "driver": "test assertions", "paths": []}
-                    ],
-                },
-            ),
+            (result.tests_ran, result.tests_skipped, result.measurement, result.reader_gaps),
+            (3, 1, {"tests": 2}, (ReaderGap("python", "test assertions"),)),
         )
 
     def test_evidence_builds_the_pass_result(self) -> None:
@@ -2144,15 +2138,8 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         with mock.patch.object(python_tests, "combine_coverage", return_value=None):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(
-            result.measurement,
-            {
-                "tests": 2,
-                "missing_readers": [
-                    {"language": "python", "driver": "test assertions", "paths": []}
-                ],
-            },
-        )
+        self.assertEqual(result.measurement, {"tests": 2})
+        self.assertEqual(result.reader_gaps, (ReaderGap("python", "test assertions"),))
         self.assertEqual(result.tests_ran, 3)
         self.assertEqual(result.tests_skipped, 1)
         self.assertEqual(

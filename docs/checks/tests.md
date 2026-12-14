@@ -20,9 +20,10 @@ A passing test must execute an assertion. Python workers observe instructions at
 warning checks. The ERT child reads the `should` forms recorded in the test's
 result. Both include assertions reached through helpers. A passing test with
 zero evidence fails with a `test executed no assertion` finding naming that
-test. When per-test assertion measurement is unavailable, the check prints
-`not measured (no per-test assertion evidence)` and records a `missing_readers`
-entry with the language and driver `test assertions`.
+test. When per-test assertion measurement is unavailable, the result names the
+language and the driver `test assertions`, and the runner reports that reader gap
+like any other: it prints `check: tests: python: not measured (no test assertions
+reader)` and records the row in `measurement.missing_readers` with empty `paths`.
 The gate's module contracts give each suite runner its own dependency boundary. Both depend on
 core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
 

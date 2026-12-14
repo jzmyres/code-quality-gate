@@ -11,7 +11,7 @@ from support import GATE, fixture_context
 
 from quality_gate import adapters, elisp_tests, resources, runner, test_results
 from quality_gate.files import MeasurementUnavailableError
-from quality_gate.gate_result import CheckResult, check_result
+from quality_gate.gate_result import CheckResult, ReaderGap, check_result
 from quality_gate.policy import CheckDef
 from quality_gate.runner import RunResult
 from quality_gate.ratchet import FindingResult
@@ -91,10 +91,8 @@ class SuiteResultsTests(unittest.TestCase):
         record = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
         result = self.judge([record])
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(result.measurement, {
-            "tests": 1,
-            "missing_readers": [{"language": "lisp", "driver": "test assertions", "paths": []}],
-        })
+        self.assertEqual(result.measurement, {"tests": 1})
+        self.assertEqual(result.reader_gaps, (ReaderGap("lisp", "test assertions"),))
 
     def test_assertion_free_passing_test_keeps_an_existing_failure_reason(self) -> None:
         failing = TestRecord(
