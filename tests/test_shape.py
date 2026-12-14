@@ -553,7 +553,6 @@ description = "Native suite flagged as tests, naming no tests check"
     def test_shell_rules(self) -> None:
         self.add_file("tests/shape-suite.sh", "#!/bin/bash\nsuite_setup\n")
         self.configure_shape("sh")
-        self.add_file("src/other.sh", 'echo "$forgotten"\n')
         for rule, (before, _) in SHELL_CASES.items():
             self.add_file(f"src/{rule.lower()}.sh", before)
         self.commit_all("fixture base")
@@ -567,6 +566,16 @@ description = "Native suite flagged as tests, naming no tests check"
             "src/ltc.sh": "LTC",
             "src/uncalled.sh": "UNCALLED",
         }, 11)
+
+    def test_bash_expansion_does_not_use_a_function(self) -> None:
+        self.add_file("tests/shape-suite.sh", "#!/bin/bash\nsuite_setup\n")
+        self.configure_shape("sh")
+        self.add_file("src/uncalled.sh", "")
+        self.add_file("src/other.sh", "")
+        self.commit_all("fixture base")
+        self.add_file("src/uncalled.sh", "forgotten() { :; }\n")
+        self.add_file("src/other.sh", 'echo "$forgotten"\n')
+        self.assert_single_shape_run({"src/uncalled.sh": "UNCALLED"}, 1)
 
     def test_elisp_bare_symbol_does_not_use_a_function(self) -> None:
         self.add_file("tests/shape-suite.el", "")
