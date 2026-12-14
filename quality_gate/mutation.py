@@ -468,10 +468,9 @@ def _required_outcome(
     if time_left() <= 0:
         return "timed out"
     if reason is not None:
-        detail = result.stderr_text.strip() or result.stdout_text.strip()
-        raise GateError(
-            f"mutation: tests could not run for {function.identity}: {reason}: {detail[-2000:]}"
-        )
+        refusal = MeasurementUnavailableError if outcome == "survived" else GateError
+        detail = result.combined_text.strip()[-2000:]
+        raise refusal(f"mutation: mutant run for {function.identity}: {reason}: {detail}")
     return outcome
 
 
@@ -537,7 +536,7 @@ def _baseline_cohort(
         return _over_budget_baseline(function, result, allowance, mutant_seconds)
     _baseline_failure(function, result, allowance)
     if not result.completed:
-        raise GateError(
+        raise MeasurementUnavailableError(
             f"mutation: no completed tests in the original suite for "
             f"{function.identity}: {result.reason}"
         )
@@ -589,7 +588,7 @@ def _baseline_required(
     if _remaining(session.start, session.spec) <= 0:
         return False
     if reason is not None:
-        raise GateError(
+        raise MeasurementUnavailableError(
             f"mutation: no completed tests in the original suite for "
             f"{function.identity}: {reason}"
         )
@@ -643,9 +642,8 @@ def _cohort_outcome(function: FunctionShape, result: CohortResult) -> str:
         return "timed out"
     _unrun_error(function, result, "the mutant run", "failed")
     if not result.completed:
-        raise GateError(
-            f"mutation: tests could not run for {function.identity}: {result.reason}"
-        )
+        refusal = GateError if result.failed else MeasurementUnavailableError
+        raise refusal(f"mutation: mutant run for {function.identity}: {result.reason}")
     return "killed" if result.failed else "survived"
 
 
@@ -795,12 +793,10 @@ def _reached(
 
 
 def _reach_evidence(function: FunctionShape, result: RunResult, marker: Path) -> bool:
-    reached = marker.is_file()
-    execution = execution_outcome(result.execution)
-    if execution.error or (execution.budget and not reached):
+    if not execution_outcome(result.execution).completed:
         detail = result.error or result.execution
         raise GateError(f"mutation: could not check test references for {function.identity}: {detail}")
-    return reached
+    return marker.is_file()
 
 
 def _run_mutant(
@@ -823,8 +819,9 @@ def _run_mutant(
         return "not run (over budget)", True
     allowance = min(spec.mutant_seconds, remaining)
     outcome = _mutant_outcome(function, tests, copy_root, baseline=baseline, session=session)
-    over_budget = outcome == "timed out" and allowance < spec.mutant_seconds
-    return outcome, over_budget or _remaining(start, spec) <= 0
+    if _remaining(start, spec) <= 0:
+        return "timed out", True
+    return outcome, outcome == "timed out" and allowance < spec.mutant_seconds
 
 
 def _mutant_outcome(
@@ -1195,9 +1192,12 @@ def _suite_for_language(
 ) -> MutationSuite | None:
     runner = drivers.runners.get(language, MutationRunner())
     suite = None
-    if required and runner.required_suite is not None:
-        suite = runner.required_suite(context, required[0])
-    if suite is not None or runner.run_cohort is not None:
+    if required:
+        build = runner.required_suite
+        suite = build(context, required[0]) if build is not None else None
+    elif runner.run_cohort is not None:
+        return None
+    if suite is not None:
         return suite
     if runner.required_message:
         raise GateError(f"check {context.check.id}: {runner.required_message}")

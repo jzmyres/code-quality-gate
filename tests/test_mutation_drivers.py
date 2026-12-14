@@ -9,8 +9,9 @@ from unittest import mock
 from support import BASE_CONFIG, fixture_check, output, report_text, shape_function
 from support_mutation import MutationCase, mutation_attempt, mutation_config
 
-from quality_gate import adapters, languages, mutation as engine, output_patterns, python_lang, python_tests
-from quality_gate.files import DiffBase
+from quality_gate import adapters, elisp_tests, languages, output_patterns, python_lang, python_tests
+from quality_gate import mutation as engine
+from quality_gate.files import DiffBase, MeasurementUnavailableError
 from quality_gate.policy import ConfigError, GateError
 from quality_gate.runner import RunResult
 
@@ -73,7 +74,12 @@ class RequiredSuiteDriverTests(MutationCase):
 
     def test_required_suite_kills_a_mutant_with_src_imports(self) -> None:
         self.write_config('python_import_roots = ["src"]\n' + mutation_config(requires="tests"))
-        self.assert_required_kill({"tests/test_app.py": STRONG})
+        suite = "from pathlib import Path\nfrom pkg import app\n" + STRONG.replace(
+            "        self.assertTrue(flag())",
+            "        self.assertEqual(Path(app.__file__).resolve(), Path.cwd() / 'src/pkg/app.py')\n"
+            "        self.assertTrue(flag())",
+        )
+        self.assert_required_kill({"tests/test_app.py": suite})
 
     def required_shard_config(self) -> str:
         shard_runner = (
@@ -112,16 +118,20 @@ class RequiredSuiteDriverTests(MutationCase):
             "tests/test_app.py": STRONG,
         })
 
-    def test_required_suite_of_only_skipped_tests_is_not_measured(self) -> None:
-        self.write_config(mutation_config(requires="tests"))
+    def assert_original_unmeasured(self, tests: str, reason: str) -> None:
         self.base_commit({
             "pkg/app.py": "def flag():\n    return False\n",
-            "tests/test_app.py": SKIPPED,
+            "tests/test_app.py": tests,
         })
         self.commit({"pkg/app.py": "def flag():\n    return True\n"})
-        check = self.assert_check_error()
-        self.assertIn("1 of 1 tests skipped", report_text(check, "reason"))
-        self.assertIn("no completed tests in the original suite", report_text(check, "reason"))
+        _result, _document, check = self.run_mutation()
+        self.assertEqual(check["outcome"], "unsupported", check)
+        self.assertIn(f"no completed tests in the original suite for pkg/app.py:flag: {reason}",
+                      report_text(check, "reason"))
+
+    def test_required_suite_of_only_skipped_tests_is_not_measured(self) -> None:
+        self.write_config(mutation_config(requires="tests"))
+        self.assert_original_unmeasured(SKIPPED, "1 of 1 tests skipped")
 
     def test_language_without_a_mutation_site_driver_is_not_measured(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -147,32 +157,49 @@ base = "HEAD"
         self.assertIn("make: mutation sites not measured", report_text(check, "reason"))
 
     def test_killing_test_records_a_kill_beside_a_skipped_class(self) -> None:
-        self.write_config('python_import_roots = ["src"]\n' + mutation_config(requires="tests"))
-        self.assert_required_kill({
-            "tests/test_strong.py": STRONG,
-            "tests/test_skipped.py": SKIPPED_CLASS,
-        })
+        source = "pkg/app.py"
+        changed = "def flag():\n    return False\n"
+        self.add_file(source, changed)
+        self.add_file("tests/test_strong.py", STRONG)
+        self.add_file("tests/test_skipped.py", SKIPPED_CLASS)
+        attempt = mutation_attempt(
+            shape_function(changed, path=source),
+            ("tests/test_skipped.py", "tests/test_strong.py"), root=self.repo,
+        )
+        runner = adapters.language_drivers()["python"].mutation_runner
+        assert runner is not None and runner.run_cohort is not None
+        observed = runner.run_cohort(attempt)
+        self.assertTrue(observed.completed)
+        self.assertTrue(observed.failed)
 
     def test_only_a_skipped_class_is_not_measured(self) -> None:
-        self.write_config(mutation_config())
-        self.base_commit({
-            "pkg/app.py": "def flag():\n    return False\n",
-            "tests/test_skipped.py": SKIPPED_CLASS,
-        })
-        self.commit({"pkg/app.py": "def flag():\n    return True\n"})
-        check = self.assert_check_error()
-        self.assertIn("0 tests ran", report_text(check, "reason"))
-        self.assertIn("no completed tests in the original suite", report_text(check, "reason"))
+        self.assert_original_unmeasured(SKIPPED_CLASS, "0 tests ran")
 
     def test_required_only_a_skipped_class_is_not_measured(self) -> None:
         self.write_config(mutation_config(requires="tests"))
+        self.assert_original_unmeasured(SKIPPED_CLASS, "0 tests ran")
+
+    def test_configured_summary_of_only_skipped_cases_is_refused(self) -> None:
+        self.write_config(mutation_config(requires="tests").replace(
+            'tests_pattern = "^Ran ([0-9]+) tests? in"',
+            'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
+            'skipped_pattern = "^pending=([0-9]+)$"',
+        ))
+        self.assert_original_unmeasured('print("pending=1")\n' + STRONG, "1 of 1 tests skipped")
+
+    def test_required_mutant_that_skips_its_only_case_is_not_measured(self) -> None:
+        self.write_config(mutation_config(requires="tests"))
         self.base_commit({
             "pkg/app.py": "def flag():\n    return False\n",
-            "tests/test_skipped.py": SKIPPED_CLASS,
+            "tests/test_app.py": STRONG.replace(
+                "        self.assertTrue(flag())",
+                "        if not flag():\n            self.skipTest('later')",
+            ),
         })
         self.commit({"pkg/app.py": "def flag():\n    return True\n"})
-        check = self.assert_check_error()
-        self.assertIn("0 tests ran", report_text(check, "reason"))
+        _result, _document, check = self.run_mutation()
+        self.assertEqual(check["outcome"], "unsupported", check)
+        self.assertIn("mutant run for pkg/app.py:flag: 1 of 1 tests skipped", report_text(check, "reason"))
 
 
 class SignalDriverTests(MutationCase):
@@ -402,6 +429,32 @@ class DriverEvidenceUnitTests(unittest.TestCase):
             "1 of 1 tests skipped",
         )
 
+    def test_custom_summary_alone_cannot_prove_native_cases(self) -> None:
+        configured = python_tests.parse_spec(
+            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^custom=(\d+)$"},
+            Path("quality-gate.toml"), "checks.unit",
+        )
+        result = RunResult((), "completed", 0, stdout=b"custom=1\n")
+        self.assertIn(
+            "no native unittest summary",
+            python_lang._required_unittest_reason(configured, result, 5.0) or "",
+        )
+
+    def test_required_unittest_summary_recovers_the_retained_tail(self) -> None:
+        configured = python_tests.parse_spec(
+            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
+            Path("quality-gate.toml"), "checks.unit",
+        )
+        result = RunResult(
+            (), "completed", 0, stdout=b"verbose head\n", output_bytes=1000,
+            output_truncated=True, output_tail=b"verbose tail\nRan 1 test in 0.1s\nOK\n",
+        )
+        self.assertIsNone(python_lang._required_unittest_reason(configured, result, 5.0))
+        _ran, _skipped, reason = output_patterns.match_summary(
+            configured, result, 5.0, must_match=r"^started correctly$",
+        )
+        self.assertIn("must_match '^started correctly$' did not match", reason or "")
+
 
 class DriverHelperTests(unittest.TestCase):
     """Each extracted refusal and selection helper names its own evidence branches."""
@@ -434,7 +487,7 @@ class DriverHelperTests(unittest.TestCase):
             engine._over_budget_baseline(
                 function, languages.CohortResult(completed=False, over_budget=True), 10, 10,
             )
-        with self.assertRaisesRegex(GateError, "no completed tests in the original suite"):
+        with self.assertRaisesRegex(MeasurementUnavailableError, "no completed tests in the original suite"):
             engine._baseline_cohort(
                 function, languages.CohortResult(completed=False, reason="0 tests ran"), 10, 10,
             )
@@ -468,6 +521,12 @@ class DriverHelperTests(unittest.TestCase):
             engine._cohort_outcome(function, languages.CohortResult(completed=False, over_budget=True)),
             "timed out",
         )
+        with self.assertRaisesRegex(MeasurementUnavailableError, "all skipped"):
+            engine._cohort_outcome(function, languages.CohortResult(completed=False, reason="all skipped"))
+        with self.assertRaisesRegex(GateError, "no summary"):
+            engine._cohort_outcome(
+                function, languages.CohortResult(completed=False, failed=True, reason="no summary"),
+            )
 
     def test_required_outcome_reports_each_result_kind(self) -> None:
         function = shape_function("def work():\n    return 1\n")
@@ -501,17 +560,23 @@ class DriverHelperTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "pattern did not match: ERR text"):
             engine._required_outcome(
                 refusing, function,
-                RunResult((), "completed", 0, stderr=b"ERR text"), lambda: 5.0,
+                RunResult((), "completed", 1, stderr=b"ERR text"), lambda: 5.0,
             )
         with self.assertRaisesRegex(GateError, "pattern did not match: OUT text"):
             engine._required_outcome(
                 refusing, function,
-                RunResult((), "completed", 0, stdout=b"OUT text"), lambda: 5.0,
+                RunResult((), "completed", 1, stdout=b"OUT text"), lambda: 5.0,
             )
-        with self.assertRaisesRegex(GateError, "could not run for"):
+        with self.assertRaisesRegex(MeasurementUnavailableError, "mutant run for"):
             engine._required_outcome(
                 refusing, function, RunResult((), "completed", 0), lambda: 5.0,
             )
+
+    def test_timed_out_reference_probe_cannot_supply_a_marker(self) -> None:
+        function = shape_function("def work():\n    return 1\n")
+        with mock.patch.object(Path, "is_file", return_value=True):
+            with self.assertRaisesRegex(GateError, "could not check test references.*budget"):
+                engine._reach_evidence(function, RunResult((), "budget", None), Path("marker"))
 
     def test_required_suite_verification_that_expires_reports_budget(self) -> None:
         function = shape_function("def work():\n    return 1\n")
@@ -570,6 +635,22 @@ class DriverHelperTests(unittest.TestCase):
         self.assertEqual(engine._language_functions(changed, "lisp"), [second])
         self.assertEqual(engine._language_functions(changed, "bash"), [])
 
+    def test_discovery_refuses_a_mode_the_selected_language_does_not_declare(self) -> None:
+        from support import fixture_context
+
+        function = shape_function("def work():\n    return 1\n")
+        changed = engine._ChangedFunctions(
+            [function], {}, {function.path: "first"}, set(),
+        )
+        discover = languages.MutationRunner(
+            modes=("custom",), test_files=lambda _context, _mode: [],
+            cohorts=lambda _context, _functions, _paths, _mode, _read: ({}, {}),
+        )
+        drivers = engine._SuiteDrivers(suites={}, runners={"empty": discover, "first": discover})
+        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10, "other")
+        with self.assertRaisesRegex(MeasurementUnavailableError, "first: test_runner 'other'.*custom"):
+            engine._discovery_cohorts(fixture_context(), spec, changed, drivers, engine._SelectedSources())
+
     def test_elisp_driver_refuses_a_required_suite_for_another_language(self) -> None:
         from support import fixture_context
 
@@ -588,8 +669,6 @@ class DriverHelperTests(unittest.TestCase):
 
     def test_bash_reports_a_required_suite_from_an_unsupported_producer(self) -> None:
         from support import fixture_context
-        from quality_gate import elisp_tests
-        from quality_gate.files import MeasurementUnavailableError
 
         check = fixture_check("unit", "tests", elisp_tests.ElispTestsSpec("tests/suite.el", (), 10))
         runner = adapters.language_drivers()["bash"].mutation_runner
@@ -597,6 +676,16 @@ class DriverHelperTests(unittest.TestCase):
         drivers = engine._SuiteDrivers(suites={}, runners={"bash": runner})
         with self.assertRaisesRegex(MeasurementUnavailableError, "bash: no supported test runner"):
             engine._suite_for_language(fixture_context(), "bash", (check,), drivers)
+
+    def test_explicit_required_suite_cannot_fall_through_to_python_discovery(self) -> None:
+        from support import fixture_context
+
+        check = fixture_check("unit", "tests", elisp_tests.ElispTestsSpec("tests/suite.el", (), 10))
+        runner = adapters.language_drivers()["python"].mutation_runner
+        assert runner is not None
+        drivers = engine._SuiteDrivers(suites={}, runners={"python": runner})
+        with self.assertRaisesRegex(MeasurementUnavailableError, "python: no supported test runner"):
+            engine._suite_for_language(fixture_context(), "python", (check,), drivers)
 
     def test_unittest_file_outcomes(self) -> None:
         function = shape_function("def flag():\n    return True\n")

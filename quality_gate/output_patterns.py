@@ -119,16 +119,19 @@ def capture_reason(result: RunResult, error: str | None) -> str | None:
 
 
 def match_summary(
-    spec: SummaryPatterns, text: str, remaining: float, *, must_match: str | None = None,
+    spec: SummaryPatterns, result: RunResult, remaining: float, *, must_match: str | None = None,
 ) -> tuple[int | None, int | None, str | None]:
     """Verify the configured test summary and return counts or a refusal reason."""
-    matches, evaluation = pattern_matches(command_patterns(spec, must_match), text, remaining)
+    matches, evaluation = pattern_matches(
+        command_patterns(spec, must_match), retained_output(result), remaining,
+    )
     if matches is None:
         detail = "no matching result" if evaluation is None else evaluation.error or evaluation.execution
         return None, None, f"could not match the configured test summary: {detail}"
     if must_match is not None and not matches.get("must_match"):
         return None, None, f"must_match {must_match!r} did not match the command output"
-    return summarize_matches(spec, matches.get("tests", []), matches.get("skipped", []))
+    ran, skipped, reason = summarize_matches(spec, matches.get("tests", []), matches.get("skipped", []))
+    return ran, skipped, capture_reason(result, reason)
 
 
 def completed_tests_reason(ran: int, skipped: int) -> str | None:

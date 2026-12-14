@@ -4,8 +4,9 @@ Standard profile: optional; threshold 0; skips test files; skips `code = false` 
 
 ## Mutation testing
 
-The `mutation` adapter measures changed Python, Emacs Lisp, and shell functions. It replaces
-`python_mutation`. Policies using the old identifier receive the unknown-adapter error.
+The `mutation` adapter gets mutation sites and test runners from the language registry.
+Python, Emacs Lisp, and Bash currently provide both. The check reports `not measured` when
+a selected language has no mutation site reader. `python_mutation` is an unknown adapter.
 
     [checks.elisp-mutation]
     adapter = "mutation"
@@ -15,10 +16,10 @@ The `mutation` adapter measures changed Python, Emacs Lisp, and shell functions.
     requires = "elisp-tests"
 
 Use `requires` to name an earlier test check. Emacs Lisp uses the ERT suite and load paths
-from the required `tests` check with a Lisp runner. Shell runs the required test check's suite, including suites in
-another language such as Python. A declared shell suite supplies direct references under the
-same rule as `shape`. A cross-language suite can establish that it reaches a shell function
-in a separate copy with a function-entry probe. A shell function no test reaches is a finding.
+from the required `tests` check with a Lisp runner. Bash accepts a command check with test
+summary patterns or a Python unittest suite. The suite can establish that it reaches a Bash
+function in a separate copy with a function-entry probe. A Bash function no test reaches is
+a finding.
 
 All three languages use the changed-definition selection shared with `shape`. The gate compares
 definitions by path, qualified name and the language reader's structural representation. It
@@ -101,13 +102,12 @@ suppressed it.
 
 A surviving mutant is answered with a test or by fixing a generation rule here.
 
-The test files for a function are the Python files the required `tests` check with a Python runner discovers whose parsed source names the function or imports the function's module in any form:
+In discovery mode, the Python driver selects test files whose parsed source names the function
+or imports the function's module in any form:
 `import pkg.mod`, `import pkg.mod as m`, `from pkg import mod`, `from pkg.mod import name` and
 `from pkg.mod import *` all select it. Module names are relative to `python_import_roots`.
-In unittest mode, the copied repository root is added to the isolated interpreter's import path.
-A suite with imports from other directories must make those packages importable. With no `requires`,
-mutation uses the configured `tests` check with a Python runners. With no such check it considers every
-selected test-shaped Python file. A function no such file names is a finding with
+Discovery uses the configured Python `tests` check to find tests. When no Python `tests` check
+is configured, it considers every selected test-shaped Python file. A function no such file names is a finding with
 `no test names it`: it has no tests, and mutation testing cannot show its tests can fail. Each
 mutant is written to a copy of the repository in a temporary directory; the working tree is never
 written. The mutant run, and the baseline run of the unmutated copy, get a fresh allowlisted
@@ -125,6 +125,14 @@ functions without generated mutants. A baseline failure in this environment is a
 the failing test. By default, the selected test files run against the original for each changed
 function and against each mutant, using separate copies. The bounded runner starts
 `unittest discover -s DIR -p FILE` in isolated Python, one file at a time.
+
+Use `requires` to run a named Python unittest suite as a cohort. The isolated interpreter for
+required suites and unittest discovery can import from the copy root and the configured
+`python_import_roots` within that copy. Unittest cohorts must complete at least one unskipped
+case. Skipped fixtures contribute zero cases. A required suite must also satisfy its configured
+summary checks, with `skipped_pattern` optional. A run containing only skipped cases is reported
+as `not measured` with the reason. A signal-terminated run is a check error naming the function,
+the original or mutant run, and the signal.
 
 Use `test_runner = "pytest"` to run ordinary pytest test functions and fixtures. Install pytest
 in the same Python environment that runs the gate. This mode considers `test_*.py` and
@@ -219,13 +227,13 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
   replacement in a repository copy. `requires` names an earlier test-producing check.
   The gate's shipped policy contains no checks using this adapter. `make mutation` runs the
   gate's Python, Emacs Lisp, and shell mutation tests on demand.
-  For Emacs Lisp this is an ERT suite from the Lisp runner. Shell uses the required suite
-  in any language and reports functions with neither a test reference nor observed reach.
-  Python uses the named `tests` check with a Python runner or falls back to discovery when `requires`
-  is omitted. `test_runner` is `unittest` by default. The copied repository root is on the
-  isolated unittest interpreter's import path. Test homes and temporary directories are created
+  For Emacs Lisp this is an ERT suite from the Lisp runner. Bash uses a test-producing command or
+  Python unittest suite and reports functions with neither a test reference nor observed reach.
+  Python runs a named unittest suite with `requires`. Omit `requires` to use discovery. Discovery
+  accepts `test_runner = "unittest"` (the default) or `test_runner = "pytest"`. A policy that sets both
+  `requires` and `test_runner` is an error. Test homes and temporary directories are created
   alongside the copied tree so fixture repositories can discover their own configuration.
-  Set it to `pytest` to require verified collection and test execution in both copied trees.
+  Pytest mode requires verified collection and test execution in both copied trees.
   A strict subset ranked by explicit module and symbol use can run first. References to the exact
   changed function rank ahead of references to other symbols. When directly bound calls inside
   unique top-level `test_` functions support a smaller cohort, the preferred run can use

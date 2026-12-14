@@ -24,7 +24,7 @@ from quality_gate.runner import RunResult
 from quality_gate.languages import Mutation
 
 if TYPE_CHECKING:
-    from quality_gate.languages import CohortEvidence, CohortResult
+    from quality_gate.languages import CohortEvidence, CohortResult, FunctionShape
 
 __all__ = ()
 
@@ -613,6 +613,34 @@ class ReceiptTests(PytestMutationCase):
 
     def test_completed_mutant_without_a_report_is_over_budget(self) -> None:
         self.assert_expired_child_is_over_budget("copy-0001")
+
+    def test_a_kill_verified_after_the_deadline_has_no_kill_record(self) -> None:
+        self.prepare("def test_flag():\n    assert flag()\n")
+        node = "tests/app_test.py::test_flag"
+        remaining = 5.0
+        compare = python_lang._pytest_outcome
+
+        def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
+            failures = [] if cwd.name == "copy-0000" else [node]
+            return self.write_receipt(argv, [node], failures)
+
+        def compare_then_expire(
+            function: FunctionShape, *, baseline: bool | CohortEvidence,
+            evidence: python_lang._PytestEvidence | None,
+        ) -> str:
+            nonlocal remaining
+            outcome = compare(function, baseline=baseline, evidence=evidence)
+            remaining = 0.0
+            return outcome
+
+        with (
+            mock.patch.object(python_lang, "run", side_effect=complete),
+            mock.patch.object(python_lang, "_pytest_outcome", side_effect=compare_then_expire),
+            mock.patch.object(engine, "_remaining", side_effect=lambda *_args: remaining),
+        ):
+            result, _document, check = self.run_mutation()
+        self.assert_over_budget(result, check)
+        self.assertNotIn("killed", {row["outcome"] for row in self.mutants(check)})
 
     def assert_expired_child_is_over_budget(self, stage: str) -> None:
         self.prepare("def test_flag():\n    assert flag()\n")

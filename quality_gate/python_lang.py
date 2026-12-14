@@ -5021,7 +5021,7 @@ def _unittest_file(
         )
     if attempt.remaining() <= 0:
         return CohortResult(completed=False, over_budget=True), failure, None
-    return None, _first_failure(failure, result), _unittest_counts(result.combined_text)
+    return None, _first_failure(failure, result), _unittest_counts(output_patterns.retained_output(result))
 
 
 def _unittest_result(
@@ -5303,13 +5303,17 @@ def _required_unittest_reason(
 ) -> str | None:
     if remaining <= 0:
         return "budget exhausted before evidence verification"
-    _ran, _skipped, error = output_patterns.match_summary(spec, result.combined_text, remaining)
+    ran, skipped, error = output_patterns.match_summary(spec, result, remaining)
     if error is not None:
         return error
-    counts = _unittest_counts(result.combined_text)
+    counts = _unittest_counts(output_patterns.retained_output(result))
     if counts is None:
         return "pattern did not match: no native unittest summary in test output"
-    return output_patterns.completed_tests_reason(*counts)
+    assert ran is not None and skipped is not None
+    return (
+        output_patterns.completed_tests_reason(*counts)
+        or output_patterns.completed_tests_reason(ran, skipped)
+    )
 
 
 def required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite | None:

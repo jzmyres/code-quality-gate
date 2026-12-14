@@ -175,7 +175,7 @@ def mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
 
 def _mutation_reason(spec: CommandSpec, result: RunResult, remaining: float) -> str | None:
     ran, skipped, error = output_patterns.match_summary(
-        spec, result.combined_text, remaining, must_match=spec.must_match,
+        spec, result, remaining, must_match=spec.must_match,
     )
     if error is not None:
         return error

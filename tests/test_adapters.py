@@ -42,6 +42,7 @@ from quality_gate import (
     elisp_tests,
     files,
     gate_result,
+    languages,
     lint,
     mutation,
     policy,
@@ -54,7 +55,7 @@ from quality_gate import (
     swallowed_errors,
     trust,
 )
-from quality_gate.adapter_core import occurrence_spec
+from quality_gate.adapter_core import AdapterContext, occurrence_spec
 from quality_gate.coverage_tool import CoverageMode
 from quality_gate.adapters import load_config
 from quality_gate.runner import RunResult
@@ -626,6 +627,46 @@ requires = "python-suite"
         self.assertEqual(report_value(result.measurement, "diagnostics"), [
             {"path": "a.py", "line": 3, "rule": "fixture", "message": "a diagnostic"},
         ])
+
+    def test_bash_mutants_run_the_registered_driver_command(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[classes.shell]
+code = true
+description = "Shell source"
+checks = ["mutation"]
+
+[[rule]]
+pattern = "*.sh"
+class = "shell"
+reason = "Bash mutation fixture"
+
+[checks.mutation]
+adapter = "mutation"
+enforcement = "enforced"
+base = "HEAD"
+requires = "smoke"
+function_mutants = 1
+reasons.function_mutants = "exercise one mutant per function"
+""")
+        self.commit_all("base")
+        self.add_file("value.sh", 'flag() { test "$1" -eq 1; }\nready() { test "$1" -eq 2; }\n')
+
+        def required_suite(context: AdapterContext, check: policy.CheckDef) -> languages.MutationSuite:
+            suite = command.mutation_suite(context, check)
+            return dataclasses.replace(suite, command=(
+                "bash", "-c", 'source value.sh; echo 1; flag 1 && ready 2',
+            ))
+
+        config = load_config(self.repo)
+        registry = dict(adapters.language_drivers())
+        registry["bash"] = dataclasses.replace(
+            registry["bash"], mutation_runner=languages.MutationRunner(required_suite=required_suite),
+        )
+        with mock.patch.object(checks, "language_drivers", return_value=registry):
+            result = self.run_adapter(config, "mutation", {"value.sh": "shell"})
+        self.assertEqual(result.outcome, "pass", result.reason)
+        rows = report_rows(result.measurement, "mutants")
+        self.assertEqual([report_value(row, "outcome") for row in rows], ["killed", "killed"])
 
     def test_lint_refuses_invalid_ruff_json(self) -> None:
         spec = lint.LintSpec((), 20)

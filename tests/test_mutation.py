@@ -579,7 +579,7 @@ reasons.function_mutants = "exercise one mutant per function"
 
     def test_elisp_skipped_original_cannot_supply_mutation_evidence(self) -> None:
         result, check = self.check_elisp("(defun value (item)\n  (< item 1))\n", '(ert-skip "later")')
-        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(check["outcome"], "unsupported", output(result))
         self.assertIn("1 of 1 tests skipped", report_text(check, "reason"))
 
     def test_elisp_function_without_mutants_has_no_finding(self) -> None:
@@ -613,11 +613,9 @@ reasons.function_mutants = "exercise one mutant per function"
         result, check = self.check_native(
             "src/value.sh", 'value() { test "$1" -eq 1; }\n',
             "tests/test_value.py",
-            'adapter = "command"\nrun = ["python3", "tests/test_value.py", "{workers}"]\n'
+            'adapter = "command"\nrun = ["python3", "tests/test_value.py"]\n'
             "tests_pattern = '^Ran ([0-9]+) tests?'",
             "import subprocess\n"
-            "import sys\n"
-            "assert int(sys.argv[1]) > 0\n"
             "result = subprocess.run(['bash', '-c', 'source src/value.sh; value 1'])\n"
             "print('Ran 1 test')\n"
             "raise SystemExit(result.returncode)\n",
