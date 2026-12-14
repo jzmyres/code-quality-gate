@@ -120,11 +120,19 @@
     (backward-up-list)
     (list name (point) (scan-sexps (point) 1) body)))
 
-(defun qg-elisp-complexity--binding (binding)
-  "Describe a local function BINDING, if it has an argument list."
-  (when (listp (cadr binding))
-    (qg-elisp-complexity--local
-     binding (symbol-name (car binding)) (cddr binding))))
+(defconst qg-elisp-complexity--expression-binding-forms '(cl-flet cl-flet*)
+  "Binding forms that also accept (FUNC EXP), binding FUNC to the value of EXP.")
+
+(defun qg-elisp-complexity--binding (head binding)
+  "Find the local functions in BINDING of the form headed by HEAD.
+A (FUNC EXP) binding defines no function itself: EXP runs in the
+enclosing body, so only the definitions inside EXP are returned."
+  (cond ((and (memq head qg-elisp-complexity--expression-binding-forms)
+              (null (cddr binding)))
+         (qg-elisp-complexity--direct (cadr binding)))
+        ((listp (cadr binding))
+         (list (qg-elisp-complexity--local
+                binding (symbol-name (car binding)) (cddr binding))))))
 
 (defun qg-elisp-complexity--direct (form)
   "Find definitions immediately owned by the function containing FORM."
@@ -137,7 +145,8 @@
                form (when (eq reader 'cdddr) (symbol-name (cadr form)))
                (funcall reader form))))
        ((memq head qg-elisp-complexity--binding-forms)
-        (nconc (delq nil (mapcar #'qg-elisp-complexity--binding (cadr form)))
+        (nconc (mapcan (lambda (binding) (qg-elisp-complexity--binding head binding))
+                       (cadr form))
                (mapcan #'qg-elisp-complexity--direct (cddr form))))
        (t (mapcan #'qg-elisp-complexity--direct
                   (qg-elisp-swallowed-children form head)))))))

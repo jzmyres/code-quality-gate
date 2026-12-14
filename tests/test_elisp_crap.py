@@ -321,6 +321,22 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(set(findings), set(shifted))
         self.assertEqual(findings[top_subject]["value"], 1.0)
 
+    def test_a_local_bound_to_an_expression_defines_no_function_of_its_own(self) -> None:
+        self.add_file(
+            "src/core.el",
+            "(defun pair (xs)\n"
+            "  (cl-flet ((head #'car)\n"
+            "            (tail (lambda (x)\n"
+            "                    (cdr x))))\n"
+            "    (cons (head xs) (tail xs))))\n",
+        )
+        self.add_file("tests/suite.el", simple_suite("(should (equal (pair '(1 2)) '(1 2)))"))
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(
+            set(by_subject(check)), {"src/core.el:pair", 'src/core.el:["pair",[null,1]]'},
+        )
+
     def test_adjacent_definitions_have_exclusive_end_positions(self) -> None:
         self.add_file("src/core.el", "(defun first () (+ 1 2))(defun second () (+ 3 4))\n")
         self.add_file("tests/suite.el", simple_suite("(should (= (second) 7))"))
