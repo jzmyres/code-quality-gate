@@ -241,13 +241,15 @@ def _read_shapes(
     """Read shapes, recording files the shape reader refuses alongside their reasons."""
     try:
         return reader(request)
-    except ValueError:
+    except ValueError as error:
         kept = dict(request.contents)
         for path, source in request.contents.items():
             reason = _refusal(reader, replace(request, contents={path: source}))
             if reason is not None:
                 refusals[path] = f"{path}: {reason}"
                 del kept[path]
+        if kept == request.contents:
+            raise error
     return reader(replace(request, contents=kept))
 
 
@@ -367,7 +369,6 @@ def _withhold(
 
 def _collect_shapes(
     context: AdapterContext, owners: Mapping[str, str], refusals: dict[str, str],
-    sizes: Mapping[str, _ModuleSize],
 ) -> dict[str, _ProductionFile]:
     """Read production shapes and record the sources no reader can measure."""
     classified = source_languages(context.root, sorted(owners), context.config, context.classes)
@@ -381,9 +382,8 @@ def _collect_shapes(
         try:
             reader = driver_for(language)
             edge_driver_for(language)
-        except MeasurementUnavailableError:
-            for path in paths:
-                sizes[owners[path]].measured = False
+        except MeasurementUnavailableError as error:
+            refusals.update({path: f"{path}: {error}" for path in paths})
             continue
         assert language is not None
         sources = _read_sources(context.root, paths, refusals)
@@ -435,7 +435,7 @@ def _measure(
         row["file"]: f"{row['file']}:{row['line']}: {row['message']}"
         for row in extraction.evidence.reader_refusals
     }
-    files = _collect_shapes(context, owners, refusals, sizes)
+    files = _collect_shapes(context, owners, refusals)
     for path, reason in sorted(refusals.items()):
         print(f"{context.prefix}: module {owners[path]} not measured: {reason}", file=sys.stderr)
         sizes[owners[path]].measured = False

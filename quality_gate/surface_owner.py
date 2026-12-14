@@ -6,8 +6,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import languages, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, optional_driver
+from .files import partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
 from .languages import shape_suites as _shape_suites
 from .policy import GateError, ParsedSpec, RawTable
@@ -87,15 +87,12 @@ def _read_surfaces(
 ) -> list[languages.Surface]:
     classified = source_languages(context.root, selected, context.config, context.classes)
     rows: list[languages.Surface] = []
-    unavailable: list[MeasurementUnavailableError] = []
     for language, paths in partition_languages(classified).items():
         production = _production_paths(paths, suites_for(context, language or ""))
         if not production:
             continue
-        try:
-            reader = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable.append(error)
+        reader = optional_driver(driver_for, language)
+        if reader is None:
             continue
         else:
             rows.extend(reader(context.root, production))

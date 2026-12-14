@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from . import policy, static_findings
 from .adapter_core import (
+    optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -17,7 +18,7 @@ from .adapter_core import (
     language_measurement,
     spec_budget,
 )
-from .files import MeasurementUnavailableError, partition_languages, read_regular, source_languages
+from .files import partition_languages, read_regular, source_languages
 from .gate_result import (
     measurement_payload,
     CheckResult,
@@ -121,11 +122,8 @@ def collect[Spec](
     """Collect diagnostics."""
     diagnostics: list[Diagnostic] = []
     for language, paths in partition_languages(sources).items():
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError:
-            continue
-        else:
+        driver = optional_driver(driver_for, language)
+        if driver is not None:
             diagnostics.extend(driver(root, paths, spec))
     return _DiagnosticBatch(sorted(diagnostics))
 

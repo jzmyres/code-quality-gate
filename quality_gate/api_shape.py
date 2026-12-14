@@ -10,13 +10,14 @@ from pathlib import Path, PurePosixPath
 
 from . import policy, static_findings
 from .adapter_core import (
+    optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
 )
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .files import partition_languages, source_languages
 from .gate_result import (
     measurement_payload,
     CheckResult,
@@ -84,14 +85,11 @@ def _collect(
     entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
     active = frozenset(selected)
     findings: list[ApiFinding] = []
-    unavailable: list[MeasurementUnavailableError] = []
     for language, paths in partition_languages(files).items():
         if not active.intersection(paths):
             continue
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable.append(error)
+        driver = optional_driver(driver_for, language)
+        if driver is None:
             continue
         sources = ApiSources(
             root=context.root, paths=paths, selected=active, entry_files=entry_files,

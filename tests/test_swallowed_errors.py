@@ -1,6 +1,4 @@
 """Exercise swallowed-error findings through the gate command."""
-import ast
-import unittest
 from unittest import mock
 
 from support import report_rows, report_text, report_value
@@ -86,18 +84,6 @@ class SwallowedErrorsTests(FixtureCase):
     def test_elisp_constructs(self) -> None:
         self.assert_constructs("lisp", LISP, (1, 1, 1, 2, 1))
 
-    def test_near_misses_pass(self) -> None:
-        self.add_file("sample.py", "try:\n    work()\nexcept ValueError as problem:\n    report(problem)\n"
-                      "try:\n    work()\nexcept Exception as problem:\n    report(problem)\n")
-        self.add_file("sample.sh", "work || echo 'work failed'\nwork && true\nwork || ! true\n")
-        self.add_file("sample-assign.sh", "work || status=failed\n")
-        self.add_file("sample.el", "(condition-case err (work) (error (message \"%S\" err)))\n"
-                      "'(ignore-errors (work))\n"
-                      "`(ignore-errors (work))\n"
-                      "(let ((ignore-errors 1)) ignore-errors)\n"
-                      "(lambda (ignore-error) ignore-error)\n")
-        self.assertEqual(report_value(self.check_errors(0), "measurement", "findings"), [])
-
     def test_python_logging_exception_and_exc_info_preserve_errors(self) -> None:
         self.add_file(
             "sample-fixed.py",
@@ -118,7 +104,7 @@ class SwallowedErrorsTests(FixtureCase):
         )
         self.add_file(
             "sample-exc-info.py",
-            "try:\n    work()\nexcept Exception:\n    logger.error('work failed', exc_info=True)\n",
+            "try:\n    work()\nexcept OSError:\n    logger.error('work failed', exc_info=True)\n",
         )
         rows = report_rows(self.check_errors(1), "measurement", "findings")
         self.assertEqual(
@@ -128,6 +114,7 @@ class SwallowedErrorsTests(FixtureCase):
 
     def test_python_broad_exception_forms_with_fixed_logging_are_findings(self) -> None:
         samples = {
+            "sample-other-call.py": "try:\n    work()\nexcept Exception:\n    result.release()\n",
             "sample-bare.py": "try:\n    work()\nexcept:\n    logging.error('work failed')\n",
             "sample-builtins.py": "try:\n    work()\nexcept builtins.Exception:\n"
             "    logging.error('work failed')\n",
@@ -151,6 +138,7 @@ class SwallowedErrorsTests(FixtureCase):
                 ("sample-bare.py", 3),
                 ("sample-builtins.py", 3),
                 ("sample-nested.py", 3),
+                ("sample-other-call.py", 3),
                 ("sample-subscript.py", 3),
                 ("sample-tuple-narrow.py", 3),
                 ("sample-tuple.py", 3),
@@ -189,15 +177,45 @@ class SwallowedErrorsTests(FixtureCase):
             "import contextlib\ndef run(contextlib):\n"
             "    with contextlib.suppress(ValueError):\n        work()\n",
         )
+        self.add_file(
+            "sample-reimport.py",
+            "def run(suppress):\n    from contextlib import suppress\n"
+            "    with suppress(ValueError):\n        work()\n"
+            "    def inner():\n        return 1\n    del suppress\n",
+        )
+        self.add_file(
+            "sample-replaced.py",
+            "from contextlib import suppress\nsuppress = another_manager\n"
+            "with suppress(ValueError):\n    work()\n",
+        )
+        self.add_file(
+            "sample-empty.py", "import contextlib\nwith contextlib.suppress():\n    work()\n",
+        )
+        self.add_file(
+            "sample-unused.py", "import contextlib\nmanager = contextlib.suppress(ValueError)\n",
+        )
+        self.add_file(
+            "sample-class.py",
+            "class Example:\n    import contextlib as ctx\n"
+            "    with ctx.suppress(ValueError):\n        work()\n"
+            "    def method(self):\n        with ctx.suppress(ValueError):\n            work()\n",
+        )
+        self.add_file(
+            "sample-with-binding.py",
+            "from contextlib import suppress\nwith another_manager() as suppress:\n"
+            "    with suppress(ValueError):\n        work()\n",
+        )
         rows = report_rows(self.check_errors(1), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["line"], row["construct"]) for row in rows],
             [
                 ("sample-alias.py", 2, "suppress(ValueError)"),
+                ("sample-class.py", 3, "suppress(ValueError)"),
                 ("sample-direct.py", 2, "suppress(ValueError)"),
                 ("sample-local.py", 3, "suppress(ValueError)"),
                 ("sample-module-alias.py", 2, "suppress(ValueError)"),
                 ("sample-module.py", 2, "suppress(ValueError)"),
+                ("sample-reimport.py", 3, "suppress(ValueError)"),
             ],
         )
 
@@ -210,10 +228,18 @@ class SwallowedErrorsTests(FixtureCase):
         self.add_file(
             "sample-outer.py",
             "try:\n    work()\nexcept Exception as problem:\n    try:\n        risky()\n"
-            "    except ValueError:\n        report(problem)\n",
+            "    except ValueError as inner:\n        report(problem, inner)\n",
+        )
+        self.add_file(
+            "sample-active.py",
+            "try:\n    work()\nexcept Exception:\n    try:\n        risky()\n"
+            "    except ValueError:\n        logger.exception('inner')\n",
         )
         rows = report_rows(self.check_errors(1), "measurement", "findings")
-        self.assertEqual([(row["path"], row["line"]) for row in rows], [("sample-shadowed.py", 3)])
+        self.assertEqual(
+            [(row["path"], row["line"]) for row in rows],
+            [("sample-active.py", 3), ("sample-shadowed.py", 3)],
+        )
 
     def test_python_bare_reference_and_unused_sys_exception_discard(self) -> None:
         self.add_file(
@@ -263,10 +289,25 @@ class SwallowedErrorsTests(FixtureCase):
         self.add_file("sample-quoted.sh", "work || true '$?'\n")
         self.add_file("sample-status.sh", 'work || true "$?"\n')
         self.add_file("sample-report.sh", 'work || echo "failed with $?"\n')
+        self.add_file("sample-expansion.sh", 'work || : "$(printf "%s" "$?" >&2)"\n')
+        self.add_file("sample-captured.sh", 'work || : "$(printf "%s" "$?" 2>&1)"\n')
+        self.add_file("sample-input.sh", 'work || : "$(printf "%s" "$?" </dev/null)"\n')
+        self.add_file("sample-null.sh", 'work || : "$(printf "%s" "$?" >&2 >/dev/null)"\n')
+        self.add_file("sample-negated.sh", "work || ! false\n")
+        self.add_file("sample-store.sh", 'work || status=$?\n')
+        self.add_file(
+            "sample-shell-near.sh", "work || echo 'work failed'\nwork && true\nwork || ! true\n",
+        )
         rows = report_rows(self.check_errors(1), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["construct"]) for row in rows],
-            [("sample-colon.sh", "|| :"), ("sample-home.sh", "|| true"), ("sample-quoted.sh", "|| true")],
+            [
+                ("sample-captured.sh", "|| :"), ("sample-colon.sh", "|| :"),
+                ("sample-home.sh", "|| true"), ("sample-input.sh", "|| :"),
+                ("sample-negated.sh", "|| ! false"),
+                ("sample-null.sh", "|| :"), ("sample-quoted.sh", "|| true"),
+                ("sample-status.sh", "|| true"),
+            ],
         )
 
     def test_shell_unmeasurable_fallback_fails_with_its_location(self) -> None:
@@ -281,15 +322,20 @@ class SwallowedErrorsTests(FixtureCase):
 
     def test_elisp_success_clause_and_named_handlers(self) -> None:
         self.add_file("sample-success.el", "(condition-case err (work) (:success nil))\n")
+        self.add_file("sample-fixed.el", '(condition-case err (work) (error (message "failed")))\n')
         self.add_file("sample-named.el", "(condition-case err (work) (file-error))\n")
         self.add_file(
             "sample-report.el",
-            '(condition-case err (work) (error (message "%S" err)))\n',
+            '(condition-case err (work) (error (message "%S" err)))\n'
+            "'(ignore-errors (work))\n"
+            "`(ignore-errors (work))\n"
+            "(let ((ignore-errors 1)) ignore-errors)\n"
+            "(lambda (ignore-error) ignore-error)\n",
         )
         rows = report_rows(self.check_errors(1), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["construct"]) for row in rows],
-            [("sample-named.el", "condition-case file-error")],
+            [("sample-fixed.el", "condition-case error"), ("sample-named.el", "condition-case file-error")],
         )
 
     def test_unparsable_files_fail_with_their_paths(self) -> None:
@@ -360,60 +406,3 @@ reason = "The legacy file intentionally ignores errors"
         self.assertTrue(all("report for each selected file" in error.text for error in errors))
         with self.assertRaisesRegex(ValueError, "invalid reader form"):
             elisp_lang._swallowed_file({paths[0]: (None, "invalid reader form")}, self.repo, paths[0])
-
-
-class SysExceptionUseTests(unittest.TestCase):
-    """Pin which sys.exception() results count as used, node by node."""
-
-    def handler_parts(
-        self, source: str,
-    ) -> tuple[list[ast.AST], dict[int, ast.AST], set[int]]:
-        tree = ast.parse(source)
-        handler = next(node for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler))
-        assert isinstance(handler, ast.ExceptHandler)
-        nodes = list(python_lang._handler_nodes(handler))
-        parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
-        return nodes, parents, python_lang._bare_value_ids(nodes)
-
-    def exception_call(self, nodes: list[ast.AST]) -> ast.Call:
-        call = next(
-            node for node in nodes
-            if isinstance(node, ast.Call) and python_lang._is_sys_exception_call(node)
-        )
-        assert isinstance(call, ast.Call)
-        return call
-
-    def test_bare_and_unused_results_do_not_count(self) -> None:
-        for source in (
-            "try:\n    work()\nexcept Exception:\n    sys.exception()\n",
-            "try:\n    work()\nexcept Exception:\n    captured = sys.exception()\n",
-            "try:\n    work()\nexcept Exception:\n    captured: object = sys.exception()\n",
-            "try:\n    work()\nexcept Exception:\n    first, second = sys.exception()\n",
-        ):
-            nodes, parents, bare_ids = self.handler_parts(source)
-            call = self.exception_call(nodes)
-            self.assertFalse(
-                python_lang._exception_result_used(call, parents, nodes, bare_ids), source,
-            )
-            self.assertFalse(python_lang._sys_exception_used(nodes, bare_ids), source)
-
-    def test_used_results_count(self) -> None:
-        for source in (
-            "try:\n    work()\nexcept Exception:\n"
-            "    captured = sys.exception()\n    report(captured)\n",
-            "try:\n    work()\nexcept Exception:\n    report(sys.exception())\n",
-        ):
-            nodes, parents, bare_ids = self.handler_parts(source)
-            call = self.exception_call(nodes)
-            self.assertTrue(
-                python_lang._exception_result_used(call, parents, nodes, bare_ids), source,
-            )
-            self.assertTrue(python_lang._sys_exception_used(nodes, bare_ids), source)
-
-    def test_other_calls_are_not_sys_exception(self) -> None:
-        nodes, parents, bare_ids = self.handler_parts(
-            "try:\n    work()\nexcept Exception:\n    logging.exception('work failed')\n",
-        )
-        call = next(node for node in nodes if isinstance(node, ast.Call))
-        self.assertFalse(python_lang._is_sys_exception_call(call))
-        self.assertFalse(python_lang._exception_result_used(call, parents, nodes, bare_ids))

@@ -1084,9 +1084,11 @@ def _worker(options: _ShardOptions) -> None:
 
 def _worker_journal(path: Path, *, interrupted: bool) -> _WorkerFrames:
     events: _WorkerFrames = {"started": [], "terminal": [], "fixture": []}
-    if not path.is_file():
+    try:
+        journal = path.open(encoding="utf-8")
+    except FileNotFoundError:
         return events
-    with path.open(encoding="utf-8") as journal:
+    with journal:
         _read_worker_frames(journal, events, interrupted=interrupted)
     return events
 

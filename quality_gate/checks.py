@@ -773,9 +773,8 @@ class _UnitDelivery:
     results: list[CheckResult] | None
     output: list[_OutputCall]
     resolutions: dict[str, ResolvedTool] | None
-    failure: BaseException | None = None
+    failure: tuple[_FailureLink, ...] = ()
     check_id: str | None = None
-    failure_chain: tuple[_FailureLink, ...] | None = None
 
     def replay(self) -> None:
         for name, binary, chunk in self.output:
@@ -788,6 +787,13 @@ class _UnitDelivery:
                 stream.buffer.flush()
             else:
                 stream.flush()
+
+
+@dataclass(frozen=True)
+class _BatchDelivery:
+    units: Sequence[_UnitDelivery | None]
+    emitted: int = 0
+    failures: tuple[_UnitDelivery, ...] = ()
 
 
 def _merge_tool_resolutions(resolutions: dict[str, ResolvedTool] | None) -> None:
@@ -815,7 +821,7 @@ def _measure_unit_in_worker(
             results = list(dispatch.measure(unit))
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
-        return _UnitDelivery(None, output, None, error, failing, _failure_chain(error))
+        return _UnitDelivery(None, [], None, _failure_chain(error), failing)
     return _UnitDelivery(results, output, TOOL_RESOLUTIONS.get())
 
 
@@ -878,7 +884,7 @@ def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> It
             yield from _independent_batches(group, closures)
 
 
-def _worker_jobs(batch: list[_Unit], progress: CheckProgress) -> Iterator[tuple[str, _Unit]]:
+def _worker_jobs(batch: list[_Unit], progress: CheckProgress) -> Generator[tuple[str, _Unit]]:
     for unit in batch:
         progress.start(*(check.id for check in unit))
         yield unit[0].id, unit
@@ -892,28 +898,17 @@ def _exception_chain(error: BaseException) -> list[BaseException]:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         chain.append(current)
-        current = current.__cause__ if current.__cause__ is not None else current.__context__
+        if current.__cause__ is not None:
+            current = current.__cause__
+        elif current.__suppress_context__:
+            current = None
+        else:
+            current = current.__context__
     return chain
 
 
-def _exceptions_match(worker_error: BaseException, replay_error: BaseException) -> bool:
-    """Whether two failures agree in type, message and notes along their chains."""
-    worker_chain = _exception_chain(worker_error)
-    replay_chain = _exception_chain(replay_error)
-    if len(worker_chain) != len(replay_chain):
-        return False
-    return all(
-        (
-            type(worker_link), str(worker_link), tuple(vars(worker_link).get("__notes__", ())),
-        ) == (
-            type(replay_link), str(replay_link), tuple(vars(replay_link).get("__notes__", ())),
-        )
-        for worker_link, replay_link in zip(worker_chain, replay_chain, strict=True)
-    )
-
-
 def _failure_chain(error: BaseException) -> tuple[_FailureLink, ...]:
-    """The visible chain of ERROR in a form that survives being pickled."""
+    """Record the visible diagnostic without serializing exception instances."""
     return tuple(
         _FailureLink(
             f"{type(link).__module__}.{type(link).__qualname__}",
@@ -924,81 +919,42 @@ def _failure_chain(error: BaseException) -> tuple[_FailureLink, ...]:
     )
 
 
-def _link_exception(link: _FailureLink) -> BaseException:
-    """Rebuild one failure link, falling back to RuntimeError if it cannot be."""
-    try:
-        module_name, _, qualname = link.kind.rpartition(".")
-        target = sys.modules.get(module_name)
-        if target is None:
-            raise ImportError(module_name)
-        for part in qualname.split("."):
-            target = getattr(target, part)
-        assert isinstance(target, type)
-        created = target(link.message)
-        assert isinstance(created, BaseException)
-        error = created
-    except (AttributeError, ImportError, TypeError, ValueError):
-        error = RuntimeError(link.message)
-    for note in link.notes:
-        error.add_note(note)
-    return error
-
-
-def _reconstructed_failure(chain: tuple[_FailureLink, ...]) -> BaseException:
-    """Rebuild a worker failure with its cause chain linked."""
-    links = [_link_exception(link) for link in chain]
-    for link, cause in zip(links, links[1:], strict=False):
-        link.__cause__ = cause
-        link.__suppress_context__ = True
-    return links[0]
-
-
-def _restore_delivery(delivery: _UnitDelivery) -> _UnitDelivery:
-    """Give a received delivery the failure chain the pipe could not carry."""
-    if delivery.failure is None or delivery.failure_chain is None:
-        return delivery
-    return replace(delivery, failure=_reconstructed_failure(delivery.failure_chain))
-
-
-def _chain_description(failure: BaseException) -> str:
+def _chain_description(failure: tuple[_FailureLink, ...]) -> str:
     return " <- ".join(
-        f"{type(link).__name__}: {link}" for link in _exception_chain(failure)
+        "\n".join((f"{link.kind.rsplit('.', 1)[-1]}: {link.message}", *link.notes))
+        for link in failure
     )
 
 
-def _failure_note(check_id: str, failure: BaseException) -> str:
-    return f"concurrent worker for check {check_id} also failed: {_chain_description(failure)}"
-
-
-def _attach_worker_failures(error: BaseException, failures: list[tuple[str, BaseException]]) -> None:
-    for check_id, failure in failures:
-        error.add_note(_failure_note(check_id, failure))
-
-
-def _delivery_check_id(delivery: _UnitDelivery, unit: _Unit) -> str:
-    return delivery.check_id if delivery.check_id is not None else unit[0].id
+def _failure_note(delivery: _UnitDelivery) -> str:
+    detail = _chain_description(delivery.failure)
+    return f"concurrent worker for check {delivery.check_id} also failed: {detail}"
 
 
 def _dispatch_workers(
     dispatch: _ConfiguredDispatch, batch: list[_Unit],
     results: list[CheckResult], progress: CheckProgress,
-) -> tuple[list[_UnitDelivery], int]:
+) -> _BatchDelivery:
     """Collect every delivery, emitting the successful prefix as it arrives."""
     stdout_name: _StreamName = "stderr" if sys.stdout is sys.stderr else "stdout"
     execute = partial(_measure_unit_in_worker, dispatch=dispatch, stdout_name=stdout_name)
     with check_deadline(batch[0][0].id, time.monotonic(), 0.0) as deadline:
         deadline.step = "concurrent batch"
-        with runner.concurrent_workers(_worker_jobs(batch, progress), execute) as deliveries:
+        jobs = _worker_jobs(batch, progress)
+        with runner.concurrent_workers(jobs, execute) as deliveries:
             collected: list[_UnitDelivery] = []
+            failures: list[_UnitDelivery] = []
             emitted = 0
             for index, delivery in enumerate(deliveries):
                 deadline.check = batch[min(index + 1, len(batch) - 1)][0].id
-                delivery = _restore_delivery(delivery)
                 collected.append(delivery)
-                if delivery.failure is None and index == emitted:
+                if delivery.failure:
+                    failures.append(delivery)
+                    jobs.close()
+                elif index == emitted:
                     _emit_delivery(delivery, dispatch, results, progress)
                     emitted += 1
-    return collected, emitted
+    return _BatchDelivery(collected, emitted, tuple(failures))
 
 
 def _emit_delivery(
@@ -1014,23 +970,6 @@ def _emit_delivery(
     dispatch.completed.update({result.id: result for result in delivery.results})
 
 
-def _replay_unit(
-    dispatch: _ConfiguredDispatch, unit: _Unit,
-    results: list[CheckResult], progress: CheckProgress,
-) -> tuple[BaseException | None, str | None]:
-    """Run UNIT in-process, returning its failure and the check it stopped at."""
-    progress.start(*(check.id for check in unit))
-    yielded: set[str] = set()
-    try:
-        for result in dispatch.measure(unit):
-            yielded.add(result.id)
-            progress.done(result)
-            results.append(result)
-    except BaseException as error:
-        return error, _failing_check(unit, yielded)
-    return None, None
-
-
 def _dispatch_in_process(
     dispatch: _ConfiguredDispatch, unit: _Unit, results: list[CheckResult], progress: CheckProgress,
 ) -> None:
@@ -1040,80 +979,84 @@ def _dispatch_in_process(
         results.append(result)
 
 
-def _later_worker_failures(
-    batch: list[_Unit], deliveries: list[_UnitDelivery], index: int,
-) -> list[tuple[str, BaseException]]:
-    """The completed worker failures after INDEX, in policy order."""
-    return [
-        (_delivery_check_id(other, other_unit), other.failure)
-        for other_unit, other in zip(batch[index + 1:], deliveries[index + 1:], strict=True)
-        if other.failure is not None
-    ]
+def _add_worker_notes(error: BaseException, failures: Iterable[_UnitDelivery]) -> None:
+    for failure in failures:
+        error.add_note(_failure_note(failure))
 
 
-def _raise_replay_failure(
-    delivery: _UnitDelivery, unit: _Unit, replay_error: BaseException, replay_check: str | None,
-    others: list[tuple[str, BaseException]],
+def _replay_attribution(
+    error: BaseException, check_id: str | None, diagnostic: tuple[_FailureLink, ...],
+) -> str:
+    attribution = f"sequential replay for check {check_id} failed differently"
+    if isinstance(error, GateError) and len(diagnostic) > 1:
+        return f"{attribution}; cause: {_chain_description(diagnostic[1:])}"
+    return attribution
+
+
+def _note_replay_failure(
+    delivery: _UnitDelivery, replay_error: BaseException, replay_check: str | None,
+    failures: Sequence[_UnitDelivery],
 ) -> None:
-    """Raise a stopping replay failure, with every other worker failure attached.
-
-    OTHERS holds every completed worker failure in policy order, including
-    DELIVERY's own; a matching replay raises its failure already counted, so
-    the worker copy is dropped.
-    """
-    assert delivery.failure is not None
-    same_check = _delivery_check_id(delivery, unit) == replay_check
-    if same_check and _exceptions_match(delivery.failure, replay_error):
-        attached = [item for item in others if item[1] is not delivery.failure]
+    """Attribute each distinct failure to the worker or sequential replay."""
+    replay_chain = _failure_chain(replay_error)
+    if (delivery.check_id, delivery.failure) == (replay_check, replay_chain):
+        failures = [failure for failure in failures if failure is not delivery]
     else:
-        replay_note = (
-            f"sequential replay for check {_delivery_check_id(delivery, unit)} "
-            f"failed differently: {_chain_description(replay_error)}"
-        )
-        replay_error.add_note(replay_note)
-        attached = others
-    _attach_worker_failures(replay_error, attached)
-    raise replay_error
+        replay_error.add_note(_replay_attribution(replay_error, replay_check, replay_chain))
+    _add_worker_notes(replay_error, failures)
+
+
+def _raise_worker_failures(failures: Sequence[_UnitDelivery]) -> None:
+    if not failures:
+        return
+    first, *rest = failures
+    detail = _chain_description(first.failure)
+    error = GateError(f"concurrent worker for check {first.check_id} failed: {detail}")
+    _add_worker_notes(error, rest)
+    raise error
+
+
+@contextlib.contextmanager
+def _replay_diagnostics(
+    dispatch: _ConfiguredDispatch, unit: _Unit, delivery: _UnitDelivery | None,
+    failures: Sequence[_UnitDelivery], results: list[CheckResult],
+) -> Iterator[None]:
+    """Discard the failed unit's artifacts and attribute errors if replay stops."""
+    before = len(results)
+    try:
+        if delivery is not None:
+            dispatch.discard(unit)
+        yield
+    except BaseException as error:
+        if delivery is not None:
+            check_id = _failing_check(unit, {result.id for result in results[before:]})
+            _note_replay_failure(delivery, error, check_id, failures)
+        raise
 
 
 def _apply_deliveries(
-    dispatch: _ConfiguredDispatch, batch: list[_Unit], deliveries: list[_UnitDelivery],
+    dispatch: _ConfiguredDispatch, batch: list[_Unit], collected: _BatchDelivery,
     results: list[CheckResult], progress: CheckProgress,
 ) -> None:
-    """Emit worker deliveries in policy order, replaying each worker failure.
-
-    A matching replay raises the sequential failure once, with every other
-    completed worker failure attached. A successful replay keeps the gate
-    failing with the original worker failures, in policy order. BATCH and
-    DELIVERIES hold only the deliveries not already emitted.
-    """
-    pending: list[tuple[str, BaseException]] = []
-    for index, (unit, delivery) in enumerate(zip(batch, deliveries, strict=True)):
-        if delivery.failure is None:
+    """Emit completed work and run sequential and replay checks on the same path."""
+    measured = batch[collected.emitted:len(collected.units)]
+    for unit, delivery in zip(measured, collected.units[collected.emitted:], strict=True):
+        if delivery is not None and not delivery.failure:
             _emit_delivery(delivery, dispatch, results, progress)
             continue
-        dispatch.discard(unit)
-        replay_error, replay_check = _replay_unit(dispatch, unit, results, progress)
-        if replay_error is None:
-            pending.append((_delivery_check_id(delivery, unit), delivery.failure))
-            continue
-        others = pending + _later_worker_failures(batch, deliveries, index)
-        others.insert(len(pending), (_delivery_check_id(delivery, unit), delivery.failure))
-        _raise_replay_failure(delivery, unit, replay_error, replay_check, others)
-    if pending:
-        _attach_worker_failures(pending[0][1], pending[1:])
-        raise pending[0][1]
+        with _replay_diagnostics(dispatch, unit, delivery, collected.failures, results):
+            _dispatch_in_process(dispatch, unit, results, progress)
+    _raise_worker_failures(collected.failures)
 
 
 def _dispatch_batch(
     dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: CheckProgress,
 ) -> None:
-    if runner.CHECK_POOL <= 1 or len(batch) <= 1:
-        for unit in batch:
-            _dispatch_in_process(dispatch, unit, results, progress)
-        return
-    deliveries, emitted = _dispatch_workers(dispatch, batch, results, progress)
-    _apply_deliveries(dispatch, batch[emitted:], deliveries[emitted:], results, progress)
+    if runner.CHECK_POOL > 1 and len(batch) > 1:
+        collected = _dispatch_workers(dispatch, batch, results, progress)
+    else:
+        collected = _BatchDelivery([None] * len(batch))
+    _apply_deliveries(dispatch, batch, collected, results, progress)
 
 
 def _prepare_dispatch(

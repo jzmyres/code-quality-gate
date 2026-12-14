@@ -22,13 +22,28 @@ Return nil for a `:success' clause, which handles no error."
           ((memq t conditions) "t")
           (conditions (symbol-name (car conditions))))))
 
+(defun qg-elisp-swallowed--uses-condition (forms variable)
+  "Return whether evaluated FORMS refer to the caught VARIABLE."
+  (seq-some (lambda (form)
+              (or (eq variable form)
+                  (when (consp form)
+                    (qg-elisp-swallowed--uses-condition
+                     (qg-elisp-swallowed-children form (car-safe form)) variable))))
+            forms))
+
+(defun qg-elisp-swallowed--discarded-p (kind body variable)
+  "Return whether a handler of KIND discards VARIABLE in BODY."
+  (or (member body '(nil (nil)))
+      (when (member kind '("error" "t"))
+        (not (and variable (qg-elisp-swallowed--uses-condition body variable))))))
+
 (defun qg-elisp-swallowed--handlers (form)
-  "Find empty handlers in the `condition-case' FORM."
+  "Find handlers that discard the condition in the `condition-case' FORM."
   (let (rows)
     (dolist (handler (nthcdr 3 form))
       (let* ((head (car-safe handler))
              (kind (qg-elisp-swallowed--handler-kind head)))
-        (when (and kind (member (cdr handler) '(nil (nil))))
+        (when (and kind (qg-elisp-swallowed--discarded-p kind (cdr handler) (nth 1 form)))
           (push (qg-elisp-swallowed--row (if (consp head) (car head) head)
                                   (concat "condition-case " kind) form)
                 rows))))
@@ -95,6 +110,7 @@ The body readers serve the generality and swallowed-error checks respectively.")
     (cl-letf* qg-elisp-swallowed-binding-body sequential)
     (dlet qg-elisp-swallowed-binding-body parallel)
     (condition-case qg-elisp-swallowed-case-body)
+    (condition-case-unless-debug qg-elisp-swallowed-case-body)
     (ignore-errors cdr) (ignore-error cdr))
   "Readers and optional evaluation kinds for forms with special syntax.")
 
@@ -199,6 +215,7 @@ Each row holds the result of READER or a reader error."
                       "    (condition-case failure (work)\n"
                       "      ((error quit)) (t nil) (quit (message failure)))\n"
                       "    (condition-case failed (work) (file-error) (:success nil))\n"
+                      "    (condition-case-unless-debug failure (work) (error (message \"fixed\")))\n"
                       "    (lambda (ignore-errors) '(ignore-errors (work)))\n"
                       "    `[,(ignore-errors (work)) ,@(list 'word) `(,,word)]))\n"))
             (with-temp-file manifest
@@ -207,7 +224,7 @@ Each row holds the result of READER or a reader error."
                    (report (json-parse-string (with-output-to-string (qg-elisp-swallowed--main))))
                    (rows (aref (aref report 0) 1)))
               (should (equal (sort (mapcar (lambda (row) (aref row 1)) rows) #'string<)
-                             '("condition-case error" "condition-case file-error"
+                             '("condition-case error" "condition-case error" "condition-case file-error"
                                "condition-case t" "ignore-error" "ignore-errors")))
               (should (stringp (aref (aref report 1) 2)))))
         (delete-file source)

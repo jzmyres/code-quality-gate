@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import errno
 import fcntl
 import json
 import os
@@ -57,7 +58,19 @@ class ScratchTests(FixtureCase):
             "import os, pathlib, tempfile, time; tempfile.mkdtemp(); "
             f"pathlib.Path({str(ready)!r}).write_text(str(os.getpid())); time.sleep(30)",
         )
-        command = [*self.python_prefix(), str(self.fixture_runner()),
+        fixture_runner = self.fixture_runner()
+        source = fixture_runner.read_text(encoding="utf-8")
+        setup = (
+            "import os, signal\n"
+            "killpg = os.killpg\n"
+            "def signal_group(pid, sig):\n"
+            "    killpg(pid, sig)\n"
+            "    if sig == signal.SIGKILL:\n"
+            "        raise PermissionError('injected signal diagnostic')\n"
+            "os.killpg = signal_group\n"
+        )
+        fixture_runner.write_text(setup + source, encoding="utf-8")
+        command = [*self.python_prefix(), str(fixture_runner),
                    *self.gate_arguments(("check", "--only", "smoke"), None, include_repo=True)]
         with subprocess.Popen(command, cwd=self.repo, env=self.env(self.scratch_env),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -69,8 +82,9 @@ class ScratchTests(FixtureCase):
                 self.assertTrue(ready.is_file())
                 active_entries = list(self.scratch.iterdir())
                 gate.terminate()
-                gate.communicate(timeout=10)
+                _, stderr = gate.communicate(timeout=10)
                 self.assertIn(gate.returncode, (-signal.SIGTERM, 128 + signal.SIGTERM))
+                self.assertIn(b"injected signal diagnostic", stderr)
                 self.assertEqual(list(self.scratch.iterdir()), [])
                 root, = active_entries
                 self.assertTrue(root.name.startswith("qg-run-"))
@@ -81,7 +95,7 @@ class ScratchTests(FixtureCase):
                     try:
                         os.kill(int(ready.read_text()), signal.SIGKILL)
                     except ProcessLookupError as error:
-                        self.assertIsInstance(error, ProcessLookupError)
+                        self.assertEqual(error.errno, errno.ESRCH)
 
     def test_next_run_collects_only_unheld_stale_roots(self) -> None:
         """Keep fresh and locked roots and collect old roots with no lock."""

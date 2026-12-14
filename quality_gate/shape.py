@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from . import policy
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
 from .files import (
     GitInspectionError,
     DiffBase,
@@ -746,13 +746,10 @@ def _shape_drivers(
 ) -> dict[str, ShapeDriver]:
     """The shape reader of each named language whose driver has one."""
     drivers = {}
-    unavailable: list[MeasurementUnavailableError] = []
     for language in sorted(set(languages)):
-        try:
-            drivers[language] = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable.append(error)
-            continue
+        driver = optional_driver(driver_for, language)
+        if driver is not None:
+            drivers[language] = driver
     return drivers
 
 

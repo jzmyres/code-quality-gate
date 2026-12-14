@@ -16,12 +16,11 @@ from pathlib import Path, PurePosixPath
 from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import languages, policy, ratchet, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
 from .files import (
     PYTHON_SUFFIX,
     CheckSelection,
     InventoryClasses,
-    MeasurementUnavailableError,
     partition_languages,
     select_files,
     selection_classes,
@@ -547,13 +546,10 @@ def _measure_edges(
     driver_for: Callable[[str | None], EdgeDriver],
 ) -> list[Edge]:
     edges: list[Edge] = []
-    unavailable: list[MeasurementUnavailableError] = []
     for language in dict.fromkeys((languages.LISP, languages.BASH, languages.PYTHON, *groups)):
         sources = groups.get(language, [])
-        try:
-            _measure = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable.append(error)
+        _measure = optional_driver(driver_for, language)
+        if _measure is None:
             continue
         mark_step("module graph dependencies")
         edges.extend(_measure(graph, sources, None))

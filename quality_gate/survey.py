@@ -121,16 +121,16 @@ def _survey_inventory(root: Path) -> tuple[policy.Config, InventoryClasses]:
 
 
 def _external_scratch(root: Path) -> tempfile.TemporaryDirectory[str]:
-    failures: list[OSError] = []
+    failure = None
     for candidate in (root.parent, Path.home()):
         parent = candidate.resolve()
         if not parent.is_relative_to(root):
             try:
                 return temporary_directory(prefix="qg-survey-", dir=parent)
             except OSError as error:
-                failures.append(error)
-                continue
-    raise policy.UsageError(f"{root}: survey requires writable scratch outside the Git work tree")
+                failure = error
+    message = f"{root}: survey requires writable scratch outside the Git work tree"
+    raise policy.UsageError(message) from failure
 
 
 @contextmanager

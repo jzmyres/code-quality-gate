@@ -916,13 +916,12 @@ class ConcurrentCheckTests(TrustCase):
                 self.assertEqual(serial.returncode, pooled.returncode)
                 self.assertEqual(serial.stdout, pooled.stdout)
                 self.assertNotIn("third output", pooled.stdout)
-                self.assertEqual(
-                    serial.stderr.partition("Traceback")[0], pooled.stderr.partition("Traceback")[0],
-                )
-                self.assertEqual(serial.stderr.splitlines()[-1], pooled.stderr.splitlines()[-1])
+                self.assertEqual(serial.stderr, pooled.stderr)
                 self.assertIn("adapter raised", pooled.stderr)
 
-        started.unlink()
+    def test_worker_only_failure_survives_replay_with_in_flight_peers(self) -> None:
+        parent = os.getpid()
+        started = self.base / "third-started"
         fourth_started = self.base / "fourth-started"
 
         def recover(context: AdapterContext) -> CheckResult:
@@ -1016,8 +1015,8 @@ class ConcurrentCheckTests(TrustCase):
             dict.fromkeys(("first", "second"), 'adapter = "pooled-stub"'), run, 2,
         )
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("replay cause", result.stderr)
-        self.assertIn("worker cause", result.stderr)
+        self.assertEqual(result.stderr.count("replay cause"), 1)
+        self.assertEqual(result.stderr.count("worker cause"), 1)
         self.assertIn("concurrent worker for check second also failed", result.stderr)
         self.assert_check_runs("first", "second", "second")
 
@@ -1046,32 +1045,28 @@ class ConcurrentCheckTests(TrustCase):
         self.assertEqual(notes, sorted(notes))
         self.assert_check_runs("first", "second", "third", "first", "second")
 
-    def test_exception_matching_uses_the_visible_chain(self) -> None:
-        worker_note = ValueError("worker note")
-        replay_note = ValueError("worker note")
-        worker_note.add_note("worker detail")
-        replay_note.add_note("worker detail")
-        self.assertTrue(checks._exceptions_match(worker_note, replay_note))
-        chained_worker = policy.GateError("outer")
-        worker_error: BaseException = chained_worker
-        try:
-            raise chained_worker from ValueError("worker cause")
-        except policy.GateError as raised_worker:
-            worker_error = raised_worker
-        chained_replay = policy.GateError("outer")
-        replay_error: BaseException = chained_replay
-        try:
-            raise chained_replay from ValueError("replay cause")
-        except policy.GateError as raised_replay:
-            replay_error = raised_replay
-        self.assertFalse(checks._exceptions_match(worker_error, replay_error))
-        self.assertIn("ValueError: worker cause", checks._failure_note("second", worker_error))
-        fallback = checks._reconstructed_failure(
-            (checks._FailureLink("no_such_module.Missing", "lost", ("a note",)),)
-        )
-        self.assertIsInstance(fallback, RuntimeError)
-        self.assertEqual(str(fallback), "lost")
-        self.assertEqual(fallback.__notes__, ["a note"])
+    def test_worker_only_local_exception_preserves_visible_diagnostic(self) -> None:
+        parent = os.getpid()
+
+        class LocalError(RuntimeError):
+            pass
+
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "second" and os.getpid() != parent:
+                failure = LocalError("visible worker error")
+                failure.add_note("worker detail")
+                failure.__context__ = ValueError("hidden context")
+                raise failure from None
+            return stub_check_result(context.check, 60)
+
+        descriptors = {name: 'adapter = "pooled-stub"' for name in ("first", "second")}
+        self.configure_checks(descriptors, run)
+        with mock.patch.object(runner, "CHECK_POOL", 2):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.stderr.count("visible worker error"), 1)
+        self.assertEqual(result.stderr.count("worker detail"), 1)
+        self.assertNotIn("hidden context", result.stderr)
 
     def test_missing_delivery_names_the_check_and_worker_status(self) -> None:
         parent = os.getpid()
@@ -1333,7 +1328,7 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
         self.assertIsNone(delivery.results)
         self.assertEqual(delivery.output, [])
         self.assertIsNone(delivery.resolutions)
-        self.assertIsInstance(delivery.failure, RuntimeError)
+        self.assertEqual([link.kind for link in delivery.failure], ["builtins.RuntimeError"])
         self.assertEqual(delivery.check_id, "unit")
 
 

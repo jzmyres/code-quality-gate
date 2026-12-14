@@ -411,7 +411,7 @@ class ReadChunkTests(unittest.TestCase):
             mock.patch.object(runner, "_subreaper_failure", return_value=None),
             mock.patch.object(runner, "_spawn", return_value=(process, None)),
             mock.patch.object(runner, "_group_alive", return_value=False),
-            mock.patch.object(runner, "_signal_group"),
+            mock.patch.object(runner, "_signal_group", return_value=None),
             mock.patch.object(runner, "_read_chunk", return_value=b"x"),
         ):
             result = runner.run(
@@ -426,19 +426,19 @@ class ReadChunkTests(unittest.TestCase):
 class ReapTests(unittest.TestCase):
     def test_reap_returns_when_the_child_exits(self) -> None:
         process = _FakeProcess([0])
-        with mock.patch.object(runner, "_signal_group") as signal_group:
+        with mock.patch.object(runner, "_signal_group", return_value=None) as signal_group:
             runner._reap(process)
         signal_group.assert_not_called()
 
     def test_reap_kills_and_waits_after_the_grace(self) -> None:
         process = _FakeProcess([_timeout(), 0])
-        with mock.patch.object(runner, "_signal_group") as signal_group:
+        with mock.patch.object(runner, "_signal_group", return_value=None) as signal_group:
             runner._reap(process)
         signal_group.assert_called_once_with(process.pid, signal.SIGKILL)
 
     def test_reap_stops_after_a_second_timeout(self) -> None:
         process = _FakeProcess([_timeout(), _timeout()])
-        with mock.patch.object(runner, "_signal_group") as signal_group:
+        with mock.patch.object(runner, "_signal_group", return_value=None) as signal_group:
             runner._reap(process)
         signal_group.assert_called_once_with(process.pid, signal.SIGKILL)
 
@@ -619,36 +619,6 @@ class ChildProcessTests(unittest.TestCase):
         self.assertIn("process table", result.error or "")
         self.assertIn("PermissionError", result.error or "")
 
-    def test_kill_adopted_stops_and_reaps_a_child(self) -> None:
-        process = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(_kill_and_reap, process)
-        runner._kill_adopted({process.pid})
-        try:
-            process.wait(timeout=5.0)
-        except ChildProcessError as error:
-            self.assertIsInstance(error, ChildProcessError)
-        deadline = time.monotonic() + 5.0
-        while (
-            Path(f"/proc/{process.pid}").exists()
-            and time.monotonic() < deadline
-        ):
-            time.sleep(0.01)
-        self.assertFalse(Path(f"/proc/{process.pid}").exists())
-
-    def test_stop_adopted_checks_remaining_at_the_deadline(self) -> None:
-        with mock.patch.object(
-            runner.time, "monotonic", side_effect=[0.0, 2.0]
-        ), mock.patch.object(
-            runner, "_children", return_value={99}
-        ), mock.patch.object(
-            runner, "_kill_adopted", return_value=None
-        ) as kill, mock.patch.object(
-            runner, "_stop_remaining", return_value=None
-        ) as remaining:
-            self.assertIsNone(runner._stop_adopted(set()))
-        kill.assert_called_once_with({99})
-        remaining.assert_called_once_with(set())
-
     def test_stop_remaining_names_a_child_or_an_unreadable_table(self) -> None:
         with mock.patch.object(runner, "_children", return_value={99}):
             self.assertEqual(
@@ -662,23 +632,6 @@ class ChildProcessTests(unittest.TestCase):
             reason = runner._stop_remaining(set())
         self.assertIn("process table", reason or "")
         self.assertIn("PermissionError", reason or "")
-
-    def test_cleanup_error_names_the_failed_cleanup(self) -> None:
-        self.assertIsNone(runner._cleanup_error(group_error=None, adopted_error=None))
-        self.assertEqual(
-            runner._cleanup_error(group_error=runner.CLEANUP_ERROR, adopted_error=None),
-            runner.CLEANUP_ERROR,
-        )
-        self.assertEqual(
-            runner._cleanup_error(group_error=None, adopted_error=runner.DESCENDANT_ERROR),
-            runner.DESCENDANT_ERROR,
-        )
-        self.assertEqual(
-            runner._cleanup_error(
-                group_error=runner.CLEANUP_ERROR, adopted_error=runner.DESCENDANT_ERROR
-            ),
-            f"{runner.CLEANUP_ERROR}; {runner.DESCENDANT_ERROR}",
-        )
 
     def test_execution_fields_maps_each_outcome(self) -> None:
         self.assertEqual(
@@ -699,23 +652,21 @@ class ChildProcessTests(unittest.TestCase):
         )
 
     def test_an_interrupted_cleanup_notes_each_failure(self) -> None:
-        process = SimpleNamespace(pid=4242)
-        error = KeyboardInterrupt("test timer")
+        process = _FakeProcess([_timeout()])
+        error = KeyboardInterrupt("primary interruption")
         captured = io.StringIO()
-        with mock.patch.object(
-            runner, "_kill_and_wait", return_value=runner.CLEANUP_ERROR
-        ), mock.patch.object(
-            runner, "_stop_adopted", return_value=runner.DESCENDANT_ERROR
-        ), contextlib.redirect_stderr(captured):
+        with (
+            mock.patch.object(runner, "_signal_group", return_value=None),
+            mock.patch.object(runner, "_group_alive", return_value=False),
+            mock.patch.object(runner, "_stop_adopted", return_value=runner.DESCENDANT_ERROR),
+            contextlib.redirect_stderr(captured),
+        ):
             runner._finish_interrupted(error, process, set())
-        notes = error.__notes__
-        self.assertTrue(any(
-            runner.CLEANUP_ERROR in note for note in notes
-        ), notes)
-        self.assertTrue(any(
-            runner.DESCENDANT_ERROR in note for note in notes
-        ), notes)
-        self.assertIn(runner.CLEANUP_ERROR, captured.getvalue())
+        self.assertEqual(str(error), "primary interruption")
+        self.assertIn("TimeoutExpired", error.__notes__[0])
+        self.assertEqual(error.__notes__[1], runner.DESCENDANT_ERROR)
+        self.assertIn("TimeoutExpired", captured.getvalue())
+        self.assertIn(runner.DESCENDANT_ERROR, captured.getvalue())
 
     def test_a_command_that_cannot_start_is_an_error(self) -> None:
         result = runner.run(["/no/such/command"], limits=runner.RunLimits(budget_seconds=1))
@@ -911,7 +862,7 @@ class UnconfirmedCleanupTests(unittest.TestCase):
         self.assertLess(elapsed, runner.CLEANUP_SECONDS + 8.0)
         self.assertEqual(result.execution, "error")
         self.assertTrue(result.timed_out)
-        self.assertIn(runner.CLEANUP_ERROR, result.error or "")
+        self.assertEqual(result.error, runner.CLEANUP_ERROR)
         self.assertIn(signal.SIGTERM, signals_before_reap)
         after_sigterm = signals_before_reap.index(signal.SIGTERM) + 1
         self.assertIn(
@@ -932,6 +883,22 @@ class CleanupDiagnosticTests(unittest.TestCase):
         assert failure is not None
         self.assertIn("cannot wait for process 4242", failure)
         self.assertIn("TimeoutExpired", failure)
+
+    def test_group_absence_after_cleanup_deadline_is_unconfirmed(self) -> None:
+        now = 0.0
+
+        def group_alive(_pid: int) -> bool:
+            nonlocal now
+            now = runner.CLEANUP_SECONDS + 0.1
+            return False
+
+        with (
+            mock.patch.object(runner.time, "monotonic", side_effect=lambda: now),
+            mock.patch.object(runner, "_signal_group", return_value=None),
+            mock.patch.object(runner, "_group_alive", side_effect=group_alive),
+        ):
+            failure = runner._kill_and_wait(_FakeProcess([0]))
+        self.assertEqual(failure, runner.CLEANUP_ERROR)
 
     def test_a_surviving_group_reports_signalling_and_wait_failures(self) -> None:
         signal_failure = "cannot signal process group 4242 with signal 9: PermissionError: denied"
@@ -955,7 +922,7 @@ class CleanupDiagnosticTests(unittest.TestCase):
         self.assertIn("cannot signal process group 4242", failure)
         self.assertIn("PermissionError", failure)
 
-    def test_close_reports_the_first_stream_failure(self) -> None:
+    def test_close_reports_all_stream_failures(self) -> None:
         stream = mock.Mock()
         stream.close.side_effect = OSError("stream close failed")
         selector = mock.Mock()
@@ -963,6 +930,7 @@ class CleanupDiagnosticTests(unittest.TestCase):
         failure = runner._close(selector, {"stdout": stream})
         assert failure is not None
         self.assertIn("cannot close the capture selector", failure)
+        self.assertIn("cannot close the stdout stream", failure)
         healthy_selector = mock.Mock()
         healthy_stream = mock.Mock()
         self.assertIsNone(runner._close(healthy_selector, {"stdout": healthy_stream}))
@@ -1060,14 +1028,28 @@ class CleanupDiagnosticTests(unittest.TestCase):
         self.assertIn("cannot enumerate the process table", combined)
 
     def test_simultaneous_group_and_adopted_failures_keep_the_group_first(self) -> None:
-        combined = runner._cleanup_error(
-            group_error=runner.CLEANUP_ERROR, adopted_error=runner.DESCENDANT_ERROR
-        )
-        self.assertEqual(combined, f"{runner.CLEANUP_ERROR}; {runner.DESCENDANT_ERROR}")
-        self.assertEqual(
-            runner._execution_fields("completed", 0, combined),
-            ("error", combined, True),
-        )
+        group = f"{runner.CLEANUP_ERROR}; cannot signal process group: PermissionError: group denied"
+        enumerating = True
+
+        def children(_pid: int, *, strict: bool = True) -> set[int]:
+            if not enumerating:
+                raise PermissionError("enumeration denied")
+            return set()
+
+        def reap(_process: subprocess.Popen[bytes]) -> str:
+            nonlocal enumerating
+            enumerating = False
+            return group
+
+        with mock.patch.object(runner, "_reap", side_effect=reap), mock.patch.object(
+            runner, "_children", side_effect=children
+        ):
+            result = runner.run([sys.executable, "-c", "pass"], limits=runner.RunLimits(budget_seconds=5))
+        self.assertEqual((result.execution, result.timed_out), ("error", True))
+        assert result.error is not None
+        self.assertTrue(result.error.startswith(group), result.error)
+        self.assertIn("cannot enumerate the process table", result.error)
+        self.assertIn("PermissionError: enumeration denied", result.error)
 
     def test_collect_root_vanished_is_silent_only_when_absent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

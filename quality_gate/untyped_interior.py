@@ -10,13 +10,14 @@ from typing import TypedDict
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
+    optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
 )
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .files import partition_languages, source_languages
 from .gate_result import (
     measurement_payload,
     CheckResult,
@@ -105,9 +106,8 @@ def _measure(
     sources = source_languages(context.root, selected, context.config, context.classes)
     findings: list[Finding] = []
     for language, paths in partition_languages(sources).items():
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError:
+        driver = optional_driver(driver_for, language)
+        if driver is None:
             continue
         interior = sorted(set(paths) - spec.boundary)
         if interior:

@@ -227,19 +227,20 @@ class Sampler:
             and (self._known.get(pid) == process.birth or process.group in roots)
         }
 
+    def _worker_command(self, pid: int) -> list[bytes]:
+        try:
+            return (self.proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            raise OSError(f"cannot read worker {pid} command line: {error}") from error
+
     def _identify_workers(self, processes: dict[int, _Process], order: list[int], roots: set[int]) -> None:
-        unreadable: list[OSError] = []
         for pid in set(order) - self.direct_workers:
             if processes[pid].parent not in roots:
                 continue
-            if self.worker_argument is not None:
-                try:
-                    argv = (self.proc / str(pid) / "cmdline").read_bytes().split(b"\0")
-                except OSError as error:
-                    unreadable.append(error)
-                    continue
-                if self.worker_argument not in argv:
-                    continue
+            if self.worker_argument is not None and self.worker_argument not in self._worker_command(pid):
+                continue
             self.direct_workers.add(pid)
 
     def _read_memory(self, processes: dict[int, _Process], order: list[int]) -> dict[int, tuple[int, int]]:

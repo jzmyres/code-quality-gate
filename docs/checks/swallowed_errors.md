@@ -11,8 +11,8 @@ It uses the inventory language and the same registry as source comments.
 | Language | Finding |
 | --- | --- |
 | Python | A handler whose body is only `pass`, `continue`, or `...`; a broad handler (`Exception`, `BaseException`, a tuple containing one, or a bare `except`) that does not use, raise, or report the caught error (including fixed-message logging without `exc_info`); a logging handler that drops the error; or a genuine `contextlib.suppress` use |
-| Shell | An OR list ending in the fallback command `true` or `:`, with any arguments, unless an argument expands `$?` to report the failed status; a fallback that is not a literal simple command is unmeasurable and fails with its location |
-| Emacs Lisp | `ignore-errors`, `ignore-error`, or a `condition-case` handler for any condition other than `:success` with an empty body or a body of `nil` |
+| Shell | An OR list ending in the fallback command `true`, `:`, or `! false`, with any arguments, unless argument expansion reports the failed status through an observable side effect; a fallback that is not a literal simple command is unmeasurable and fails with its location |
+| Emacs Lisp | `ignore-errors`, `ignore-error`, or a `condition-case` handler for any condition other than `:success` with an empty body or a body of `nil`, or a broad handler that does not use the caught condition |
 
 A parse error or an unavailable driver produces an `error` outcome and names the file.
 For a deliberate file exception, give the exact repository-relative path a

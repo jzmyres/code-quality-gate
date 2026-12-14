@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from . import comments, policy, ratchet, static_findings
 from .adapter_core import (
+    optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -16,7 +17,7 @@ from .adapter_core import (
     language_measurement,
 )
 from .comments import CommentDriver, CommentSource
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .files import partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement_payload, ratchet_error
 from .policy import GateError, NamesPolicy, ParsedSpec, RawTable
 from .runner import remaining_budget
@@ -85,12 +86,9 @@ def _collect(
 ) -> tuple[list[Binding], list[str]]:
     bindings: list[Binding] = []
     errors: list[str] = []
-    unavailable: list[MeasurementUnavailableError] = []
     for language, paths in groups.items():
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            unavailable.append(error)
+        driver = optional_driver(driver_for, language)
+        if driver is None:
             continue
         rows, failures = driver(source, paths)
         bindings.extend(rows)

@@ -499,8 +499,8 @@ def _gate_identity(root: Path) -> GateFileIdentity:
             continue
         try:
             files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            files[path.relative_to(root).as_posix()] = "unreadable"
+        except OSError as error:
+            raise UsageError(f"cannot identify gate file {path}: {error}") from error
     encoded = "".join(
         f"{name}\0{digest}\n" for name, digest in sorted(files.items())
     )

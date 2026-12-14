@@ -66,8 +66,8 @@ DECISIONS = (
         "swallowed_python_noop_body",
         "quality_gate/python_lang.py",
         "_swallowed_handler",
-        "comparison",
-        "None in body",
+        "negate",
+        "None in body and not _nonnoop_swallowed(handler, subsequent_reads)",
         "A broad handler made up of no-op statements swallows the error.",
     ),
     Decision(
@@ -618,9 +618,12 @@ def _run_suite(
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                if Path(f"/proc/{process.pid}").exists():
+                try:
                     os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+                except ProcessLookupError:
+                    return "timed out", {}, f"suite exceeded {timeout:g} seconds"
+                finally:
+                    process.wait()
                 return "timed out", {}, f"suite exceeded {timeout:g} seconds"
             output.seek(0, os.SEEK_END)
             size = output.tell()
@@ -680,13 +683,11 @@ def _marker_events(marker: Path, token: str) -> list[_MarkerEvent]:
     except (OSError, UnicodeError):
         return []
     events: list[_MarkerEvent] = []
-    invalid: list[ValueError] = []
     for line in lines:
         try:
             event: object = json.loads(line)
         except ValueError as error:
-            invalid.append(error)
-            continue
+            raise MutationError(f"invalid probe event: {error}") from error
         if (
             isinstance(event, dict)
             and event.get("token") == token

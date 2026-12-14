@@ -918,11 +918,48 @@ def _is_status_expansion(node: JsonObject) -> bool:
     return (node.get("Type"), value) == ("ParamExp", "?")
 
 
-def _json_reports_status(node: JsonValue | list[JsonObject]) -> bool:
-    if isinstance(node, dict):
-        return _is_status_expansion(node) or any(_json_reports_status(value) for value in node.values())
-    if isinstance(node, list):
-        return any(_json_reports_status(value) for value in node)
+def _observable_output(redirects: list[JsonObject], fields: _ShellFields) -> bool:
+    for redirect in reversed(redirects):
+        descriptor = fields.optional_node(redirect, "N", "Redirect")
+        if descriptor is not None and fields.read(descriptor, "Value", str) != "1":
+            continue
+        if fields.read(redirect, "Op", str).startswith(">"):
+            word = fields.node(redirect, "Word")
+            target = _source_word(_shell_word(word, fields), fields, head=True)
+            return target not in {b"/dev/null", b"1", b"-"}
+    return False
+
+
+def _reporting_command(command: JsonObject, fields: _ShellFields) -> list[JsonObject]:
+    if fields.read(command, "Type", str) != _SHELL_CALL:
+        return []
+    args = fields.nodes(command, "Args", _SHELL_CALL)
+    if args and _source_word(_shell_word(args[0], fields), fields, head=True) in {b"echo", b"printf"}:
+        return args[1:]
+    return []
+
+
+def _substitution_reports_status(stmt: JsonObject, fields: _ShellFields) -> bool:
+    command = fields.optional_node(stmt, "Cmd", "Stmt")
+    if command is None:
+        return False
+    args = _reporting_command(command, fields)
+    redirects = fields.nodes(stmt, "Redirs", "Stmt")
+    if not _observable_output(redirects, fields):
+        return False
+    return any(
+        _is_status_expansion(node)
+        for argument in args for node, _ in _shell_nodes(argument, fields, root_kind="Word")
+    )
+
+
+def _arguments_report_status(args: list[JsonObject], fields: _ShellFields) -> bool:
+    for argument in args:
+        for node, kind in _shell_nodes(argument, fields, root_kind="Word"):
+            if kind == "CmdSubst":
+                statements = fields.nodes(node, "Stmts", kind)
+                if statements and _substitution_reports_status(statements[0], fields):
+                    return True
     return False
 
 
@@ -944,18 +981,21 @@ def _fallback_args(node: JsonObject, right: JsonObject, fields: _ShellFields) ->
     raise _unmeasurable_fallback(node, fields, "fallback has no command")
 
 
+_DISCARDING_FALLBACKS = {(b"true", False): b"true", (b":", False): b":", (b"false", True): b"! false"}
+
+
 def _shell_fallback(node: JsonObject, fields: _ShellFields) -> bytes | None:
     right = fields.node(node, "Y")
-    if fields.read(right, "Negated", bool, "Stmt"):
-        return None
     args = _fallback_args(node, right, fields)
     if not args:
         return None
     head = _source_word(_shell_word(args[0], fields), fields, head=True)
     if head is None:
         raise _unmeasurable_fallback(node, fields, "fallback command is not a literal word")
-    if head in {b"true", b":"} and not _json_reports_status(args[1:]):
-        return head
+    negated = fields.read(right, "Negated", bool, "Stmt")
+    target = _DISCARDING_FALLBACKS.get((head, negated))
+    if target is not None and not _arguments_report_status(args[1:], fields):
+        return target
     return None
 
 
@@ -964,7 +1004,7 @@ def _shell_swallowed_rows(fields: _ShellFields, tree: JsonObject) -> Iterator[sw
         if kind != _SHELL_BINARY_COMMAND or fields.read(node, "Op", str) != "||":
             continue
         target = _shell_fallback(node, fields)
-        if target in {b"true", b":"}:
+        if target is not None:
             line = fields.read(node, "OpPos.Line", int)
             start = fields.read(node, "Pos.Offset", int)
             end = fields.read(node, "End.Offset", int)

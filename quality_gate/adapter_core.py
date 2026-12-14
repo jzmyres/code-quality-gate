@@ -409,6 +409,16 @@ def language_measurement[**Args, Result](
     return driver
 
 
+def optional_driver[Language, Driver](
+    driver_for: Callable[[Language], Driver], language: Language,
+) -> Driver | None:
+    """Resolve a driver for a check whose existing coverage report allows missing drivers."""
+    try:
+        return driver_for(language)
+    except MeasurementUnavailableError:
+        return None
+
+
 def deferred_suite_translation[**Args, Result](
     registry: LanguageRegistry, language: str,
 ) -> Callable[Args, Result]:
