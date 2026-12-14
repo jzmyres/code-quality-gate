@@ -571,17 +571,17 @@ class LayerOrderTests(FixtureCase):
             completed.stderr,
         )
 
-    def test_default_worklist_rows_come_from_the_active_layer(self) -> None:
-        self.write_config(self.config + ADVISORY.replace('"detail"', '"architecture"'))
+    def test_default_worklist_selects_only_the_active_layer(self) -> None:
+        earlier = ADVISORY.replace("[checks.detail]", "[checks.earlier]").replace(
+            'layer = "detail"', 'layer = "architecture"',
+        )
+        self.write_config(self.config + earlier + ADVISORY)
         self.add_file("README.md", "Existing finding\n")
-        self.break_detail_crap()
-        self.commit_all("Record architecture advisory and detail failures")
         completed, report = self.worklist_json()
         self.assertEqual(completed.returncode, 0, output(completed))
         self.assertEqual(report["active_layer"], "architecture")
-        self.assertNotIn("check: crap", completed.stderr)
-        ranged = {row["check"] for row in report_rows(report, "rows")}
-        self.assertNotIn("crap", ranged)
+        self.assertEqual([row["check"] for row in report_rows(report, "advisory_findings")], ["earlier"])
+        self.assertNotIn("check: detail", completed.stderr)
 
     def test_worklist_prints_findings_for_an_explicit_advisory_command(self) -> None:
         self.write_config(self.config + ADVISORY)

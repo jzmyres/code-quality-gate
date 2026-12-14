@@ -193,6 +193,32 @@ class CompatShimsTests(FixtureCase):
         findings = report_rows(result.to_json(), "findings")
         self.assertEqual([row["location"] for row in findings], ["sample.py:2"])
 
+    def test_policy_exception_covers_only_the_selected_public_file(self) -> None:
+        self.write_config(CONFIG + """
+[classes.public]
+code = true
+description = "Public entry point"
+checks = ["smoke"]
+
+[[rule]]
+pattern = "public.py"
+class = "public"
+reason = "A supported public name"
+""")
+        alias = "def old(): pass\nnew = old\n"
+        for path in ("public.py", "sample.py"):
+            self.add_file(path, alias)
+        rejected = self.check_shims(1)
+        finding, = report_rows(rejected, "findings")
+        self.assertIn("sample.py", report_text(finding, "subject"))
+        self.assertFalse(rejected["satisfied"])
+        self.add_file("sample.py", alias + "unknown = missing\n")
+        unreadable = self.check_shims(1)
+        self.assertFalse(unreadable["satisfied"])
+        self.assertEqual(unreadable["outcome"], "error")
+        self.assertIn("sample.py:3: unknown aliases missing: target not measured",
+                      report_text(unreadable, "reason"))
+
     def test_policy_exception_and_baseline(self) -> None:
         self.write_config(CONFIG + '''baseline = "gate-baseline.toml"
 

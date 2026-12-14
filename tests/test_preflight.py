@@ -184,6 +184,40 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
 
 
 class FileLocalWideningTests(support_gate_delta.GateDeltaCase):
+    def test_file_local_check_widens_for_shared_inputs(self) -> None:
+        content = {
+            "quality-gate.toml": CONFIG + '''
+[[rule]]
+pattern = "gate/quality_gate/*.py"
+class = "source"
+reason = "Gate source"
+
+[[rule]]
+pattern = "gate/notes.txt"
+class = "data"
+reason = "Gate notes"
+''',
+            "gate/tools.lock.toml": "schema = 1\n",
+            "gate/quality_gate/source_chars.py": "value = 1\n",
+            "gate/notes.txt": "notes\n",
+        }
+        for path, source in content.items():
+            self.add_file(path, source)
+        base = self._commit()
+        gate = self.repo / "gate"
+        input_kinds = ("policy file", "tool lock", "gate source", "gate checkout")
+        for kind, path in zip(input_kinds, content, strict=True):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", base)
+                self.add_file(path, content[path] + "\n")
+                with gate_inputs_in(gate, gate / "tools.lock.toml"):
+                    completed, document = self.delta.run_gate("--preflight", "--diff-base", base)
+                self.assertEqual(completed.returncode, 0, output(completed))
+                self.assertNotIn("chars", report_array(document, "preflight", "changed_only"))
+                widened = {row["id"]: report_text(row, "reason")
+                           for row in report_rows(document, "preflight", "widened")}
+                self.assertIn(f"the {kind} {path} changed", widened["chars"])
+
     def _policy(self) -> str:
         return (CONFIG.split("[checks.chars]", 1)[0] + CHARACTERS + "[checks.tests]"
                 + CONFIG.split("[checks.tests]", 1)[1]

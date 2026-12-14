@@ -538,16 +538,28 @@ class TestCostTests(FixtureCase):
             "def test_fast_two() -> None:\n    assert True\n\n"
             "def test_fast_three() -> None:\n    assert True\n"
         )
+        self.add_file("tests/conftest.py", textwrap.dedent("""\
+            from itertools import accumulate
+            import sys
+
+
+            def pytest_collection_finish(session):
+                recorder = sys.modules.get("quality_gate.pytest_cost")
+                if recorder is None:
+                    return
+                intervals = (
+                    seconds
+                    for item in session.items
+                    for seconds in (0, 0.5 if item.name == "test_expensive" else 0.01)
+                )
+                recorder.cpu_time = accumulate(intervals).__next__
+            """))
         self.add_file("tests/test_sample.py", base_tests)
         self.commit_all()
         self.add_file(
             "tests/test_sample.py",
             base_tests + "\n"
             "def test_expensive() -> None:\n"
-            "    from time import process_time as now\n"
-            "    deadline = now() + 0.12\n"
-            "    while now() < deadline:\n"
-            "        pass\n"
             "    assert True\n",
         )
         with mock.patch.object(sys, "executable", str(pytest_python)):

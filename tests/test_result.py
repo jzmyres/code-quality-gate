@@ -266,6 +266,38 @@ class ResultTests(FixtureCase):
             self.assertEqual(builtin["outcome"], "pass")
             self.assertTrue(builtin["satisfied"])
 
+    def test_full_run_reports_identity_and_check_evidence(self) -> None:
+        self.commit_all()
+        completed, document = self.run_json("--full")
+        self.assertEqual(completed.returncode, 0, output(completed))
+        identity = {
+            "schema": 3, "decision": "accepted", "dirty": False,
+            "revision": self.git("rev-parse", "HEAD").stdout.strip(),
+            "policy_sha256": hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
+        }
+        self.assertEqual({key: document[key] for key in identity}, identity)
+        self.assertTrue(document["gate_version"])
+        self.assertNotIn("obligations", document)
+        smoke = self.check_by_id(document, "smoke")
+        evidence = {
+            "id": "smoke", "kind": "check", "adapter": "command", "enforcement": "enforced",
+            "execution": "completed", "outcome": "pass", "satisfied": True, "reason": None,
+            "evidence": ["tests"], "caused_by": None, "budget_seconds": 600, "measurement": {"tests": 1},
+        }
+        self.assertEqual({key: smoke[key] for key in evidence}, evidence)
+        self.assertLessEqual({"metric_version", "findings"}, smoke.keys())
+        self.assertNotIn("tier", smoke)
+        self.assertIsInstance(smoke["duration_seconds"], float)
+        diagnostics = report_object(smoke, "diagnostics")
+        self.assertLessEqual({"argv", "output_truncated"}, diagnostics.keys())
+        self.assertEqual((diagnostics["exit_code"], diagnostics["signal"]), (0, None))
+        self.assertIsInstance(diagnostics["output_bytes"], int)
+        self.assertIsInstance(diagnostics["output_tail"], str)
+        for name in ("inventory", "hygiene"):
+            builtin = self.check_by_id(document, name)
+            fields = ("kind", "outcome", "satisfied")
+            self.assertEqual(tuple(builtin[field] for field in fields), (name, "pass", True))
+
     def test_dirty_tracks_a_changed_tree(self) -> None:
         self.commit_all()
         self.add_file("a.py", "print('changed')\n")
@@ -273,6 +305,23 @@ class ResultTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         document = self.parse_json(result)
         self.assertTrue(document["dirty"])
+
+    def test_clone_failure_keeps_its_subject_and_both_source_ranges(self) -> None:
+        self.write_config(with_clones())
+        self.add_file("b.py", "print('b')\n")
+        ranges = [("a.py", 1, 3), ("b.py", 2, 5)]
+        report = sarif_report([("fp1", ranges)])
+        completed, document = self.run_json(env=self.install_fake_jscpd(report))
+        self.assertEqual(completed.returncode, 1, output(completed))
+        check = self.check_by_id(document, "clones")
+        self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False))
+        finding, = report_rows(check, "findings")
+        self.assertEqual((finding["subject"], finding["value"], finding["threshold"]), ("fp1", 1, 0))
+        self.assertTrue(finding["blocking"])
+        self.assertIn("a.py:1-3", report_text(finding, "location"))
+        self.assertEqual(report_rows(finding, "locations"), [
+            {"path": path, "start_line": start, "end_line": end} for path, start, end in ranges
+        ])
 
     def test_enforced_failure_is_rejected_and_exits_one(self) -> None:
         self.write_config(

@@ -139,9 +139,11 @@ decisions() {{
         self.add_branchy_file("branchy:uncovered")
         completed, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
         self.assertEqual(completed.returncode, 1, output(completed))
+        check = self.check_by_id(document, "shell-crap")
+        self.assertEqual(check["outcome"], "fail")
         scores = {
             row["subject"]: row["value"]
-            for row in report_rows(self.check_by_id(document, "shell-crap"), "findings")
+            for row in report_rows(check, "findings")
         }
         self.assertEqual(scores["example.sh:decisions"], 110.0)
         self.assertEqual(scores["example.sh:branchy:uncovered"], 12.0)

@@ -790,14 +790,17 @@ class WorklistFileChurnTests(FixtureCase):
         self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/a[1].py"), 1)
         self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/a1.py"), 4)
 
-    def test_truncated_history_output_is_an_error(self) -> None:
-        truncated = mock.Mock(output_truncated=True, stdout_text="")
-        with mock.patch.object(gate_result, "run_git", return_value=truncated):
+    def test_history_is_counted_completely_or_reported_as_truncated(self) -> None:
+        history = mock.Mock(output_truncated=False, stdout_text=("a" * 40 + "\n") * 26_002)
+        with mock.patch.object(gate_result, "run_git", return_value=history) as git:
+            self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/alpha.py"), 26_002)
+            self.assertIsNone(git.call_args.kwargs["execution"].limits.capture_limit)
+            history.output_truncated = True
             with self.assertRaisesRegex(policy.GateError, "truncat"):
                 gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
 
     def test_churn_failure_names_the_git_log_command(self) -> None:
-        for failure, wording in (("exit 128", "expected exit status 0"), ('kill -TERM "$$"', "git signal")):
+        for failure, wording in (("exit 128", "got 128"), ('kill -TERM "$$"', "git signal")):
             with self.subTest(failure=failure):
                 env = fake_git_failing(self, failure)
                 with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
@@ -943,6 +946,60 @@ class WorklistArgumentTests(FixtureCase):
         self.assertIn("crap", result.stderr)
         self.assertIn("duplicate", result.stderr)
         self.assertNotIn("rows", self.parse_json(result))
+
+
+class WorklistProducerTests(FixtureCase):
+    def test_advisory_worklist_runs_transitive_producers_first(self) -> None:
+        bridge = adapters.AdapterDescriptor(
+            "bridge", ("requires",), _bridge_parse, _bridge_run,
+            runs_suite=False, judges_tests=True, judges_non_code=True, measures="tree",
+            requires_adapter="tests", profile_rule=STUB_PROFILE_RULE,
+        )
+        config = verification_config(requires="bridge").replace(
+            '[checks.verification]\nadapter = "verification"\nenforcement = "enforced"',
+            '[checks.bridge]\nadapter = "bridge"\nenforcement = "enforced"\nrequires = "tests"\n\n'
+            '[checks.verification]\nadapter = "verification"\nenforcement = "advisory"',
+        )
+        (self.repo / "a.py").unlink()
+        self.add_file("tests/test_sample.py", ALPHA_TEST)
+        self.add_file("pkg/alpha.py", ALPHA + "\nVALUE = 1  # noqa: E501\n")
+        self.write_config(config)
+        with mock.patch.dict(adapters.ADAPTERS, bridge=bridge):
+            completed = run_worklist(self, "--json", "verification")
+        self.assertEqual(completed.returncode, 0, output(completed))
+        runs = [line.split()[1] for line in completed.stderr.splitlines()
+                if line in ("check: tests (tests)", "check: bridge (bridge)")]
+        self.assertEqual(runs, ["tests", "bridge"])
+        findings = report_rows(self.parse_json(completed), "advisory_findings")
+        self.assertEqual(
+            [(row["subject"], row["value"]) for row in findings], [("exclusions:pkg/alpha.py:noqa", 1)],
+        )
+
+    def test_advisory_verification_uses_all_earlier_producers_or_its_named_one(self) -> None:
+        producer = (
+            '[checks.other]\nadapter = "tests"\nenforcement = "enforced"\n'
+            '[checks.other.python]\nrun = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
+            'tests_pattern = "Ran ([0-9]+) test"\n\n'
+        )
+        (self.repo / "a.py").unlink()
+        self.add_file("tests/test_sample.py", ALPHA_TEST)
+        self.add_file("pkg/alpha.py", ALPHA + "\nVALUE = 1  # noqa: E501\n")
+        for required in (None, "tests"):
+            with self.subTest(required=required):
+                config = verification_config(requires=required).replace(
+                    '[checks.verification]\nadapter = "verification"\nenforcement = "enforced"',
+                    producer + '[checks.verification]\nadapter = "verification"\nenforcement = "advisory"',
+                )
+                self.write_config(config)
+                completed = run_worklist(self, "--json", "verification")
+                self.assertEqual(completed.returncode, 0, output(completed))
+                self.assertIn("check: tests (tests)", completed.stderr)
+                self.assertEqual("check: other (tests)" in completed.stderr, required is None)
+                report = self.parse_json(completed)
+                self.assertEqual(
+                    [(row["subject"], row["value"]) for row in report_rows(report, "advisory_findings")],
+                    [("exclusions:pkg/alpha.py:noqa", 1)],
+                )
 
 
 class WorklistMinimumTests(FixtureCase):

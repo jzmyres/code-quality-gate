@@ -269,13 +269,6 @@ class VerificationTests(FindingMixin, FixtureCase):
             verification_with_crap_config() if config is None else config
         )
 
-    def empty_verification_baseline(self) -> None:
-        self.declare_verification_baseline()
-        self.add_file(
-            BASELINE,
-            f'check = "verification"\nmetric_version = "{METRIC_VERSION}"\n',
-        )
-
     def run_verification(
         self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
@@ -450,8 +443,22 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual((finding["value"], finding["bound"]), (1, None))
         self.assertIn(f"{subject}: value 1 exceeds threshold 0", result.stderr)
 
+    def test_a_selected_test_file_missed_by_discovery_is_reported(self) -> None:
+        self.add_file("tests/helper.py", "VALUE = True\n")
+        self.add_file("tests/test_sample.py", "import unittest\nfrom helper import VALUE\n\n"
+                      "class Sample(unittest.TestCase):\n"
+                      "    def test_value(self):\n        self.assertTrue(VALUE)\n")
+        self.add_file("tests/check_missed.py", "import unittest\n\n"
+                      "class Missed(unittest.TestCase):\n"
+                      "    def test_one(self):\n        self.assertTrue(True)\n")
+        completed, _document, check = self.failed_verification()
+        subject = "tests:tests:not-run:tests/check_missed.py"
+        missed = [(row["subject"], row["value"]) for row in report_rows(check, "findings")
+                  if ":not-run:" in report_text(row, "subject")]
+        self.assertEqual(missed, [(subject, 1)])
+        self.assertIn(f"{subject}: value 1 exceeds threshold 0", completed.stderr)
+
     def test_added_skip_raises_skipped_above_its_ceiling(self) -> None:
-        self.empty_verification_baseline()
         self.add_file(
             "tests/test_sample.py",
             PYTHON_TEST_HEADER + "\nclass Sample(unittest.TestCase):\n"
@@ -487,7 +494,10 @@ class VerificationTests(FindingMixin, FixtureCase):
         measured = [
             (row["subject"], row["value"]) for row in report_rows(check, "findings")
         ]
-        self.assertIn(("tests:tests:skipped", 1), measured)
+        exclusions = [(f"exclusions:{path}:{kind}", 0)
+                      for path in ("pkg/__init__.py", "pkg/mod.py", "tests/test_sample.py")
+                      for kind in ("file-suppression", "noqa")]
+        self.assertEqual(measured, [*exclusions, ("tests:tests:skipped", 1)])
         self.assertIn("tests:tests:skipped: value 1 exceeds threshold 0", result.stderr)
 
     def test_verification_ceiling_accepts_the_bound_and_rejects_an_increase(self) -> None:
@@ -1042,6 +1052,14 @@ class VerificationTests(FindingMixin, FixtureCase):
                 self.assertEqual(self.finding(check, "exclusions:pkg/mod.py:noqa")["value"], 0)
                 self.assertIn("pkg/mod.py:1", result.stderr)
                 self.assertIn(spelling, result.stderr)
+
+    def test_inline_noqa_is_counted_as_a_finding(self) -> None:
+        self.add_test()
+        self.add_file("pkg/mod.py", "import os  # noqa: F401\nVALUE = 1\n")
+        completed, _document, check = self.failed_verification()
+        subject = "exclusions:pkg/mod.py:noqa"
+        self.assertEqual(self.finding(check, subject)["value"], 1)
+        self.assertIn(subject, completed.stderr)
 
     def test_replacing_inline_noqa_with_file_noqa_fails_and_refuses_prune(self) -> None:
         self.add_test()
