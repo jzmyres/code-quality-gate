@@ -32,8 +32,10 @@ from quality_gate.gate_result import (
     tests_result,
 )
 from quality_gate.json_input import JsonObject, load_json
+from quality_gate.languages import MutationRunner, MutationSuite
 from quality_gate.policy import (
     AdapterSpec,
+    CheckDef,
     GateError,
     RawTable,
     UsageError,
@@ -146,6 +148,51 @@ def parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispT
     suite = string(raw, "suite", path, f"{key}.suite")
     lint.validate_relative_path(root, suite, path, f"{key}.suite", Path.is_file)
     return ElispTestsSpec(suite, *lint.common_spec(raw, root, path, key))
+
+
+_ERT_SUMMARY = re.compile(
+    r"^Ran ([0-9]+) tests?, [0-9]+ results? as expected, ([0-9]+) unexpected"
+    r"(?:, ([0-9]+) skipped)?",
+    re.MULTILINE,
+)
+
+
+def _ert_mutation_reason(result: RunResult, _remaining: float) -> str | None:
+    """Name why an ERT run is not mutation evidence, or None when it is."""
+    summaries = _ERT_SUMMARY.findall(result.combined_text)
+    if not summaries:
+        return "pattern did not match: no ERT summary in test output"
+    total_text, unexpected_text, skipped_text = summaries[-1]
+    total, unexpected = int(total_text), int(unexpected_text)
+    skipped = int(skipped_text) if skipped_text else 0
+    if total - skipped <= 0:
+        return f"{skipped} of {total} tests skipped"
+    if int(unexpected > 0) != result.returncode:
+        return (
+            f"exit status {result.returncode} disagrees with unexpected count {unexpected}"
+        )
+    return None
+
+
+def _mutation_suite(spec: ElispTestsSpec) -> MutationSuite:
+    """Build the batch ERT command a mutation copy runs for one required suite."""
+    load_path = tuple(argument for path in spec.load_path for argument in ("-L", path))
+    return MutationSuite(
+        (*BATCH_PREFIX, *load_path, "-l", spec.suite, "-f", "ert-run-tests-batch-and-exit"),
+        (spec.suite,), failure_exit=1, verify=_ert_mutation_reason,
+    )
+
+
+def _required_mutation_suite(_context: AdapterContext, check: CheckDef) -> MutationSuite:
+    assert isinstance(check.spec, ElispTestsSpec)
+    return _mutation_suite(check.spec)
+
+
+MUTATION_RUNNER = MutationRunner(
+    required_suite=_required_mutation_suite,
+    requires_suite=True,
+    required_message="Emacs Lisp mutation requires a tests check with a lisp runner",
+)
 
 
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:

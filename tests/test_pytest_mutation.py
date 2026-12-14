@@ -21,7 +21,7 @@ from quality_gate import pytest_mutation_run, python_lang, mutation as engine
 from quality_gate.policy import GateError
 from quality_gate.runner import RunResult
 
-from quality_gate.languages import Mutation
+from quality_gate.languages import CohortEvidence, CohortResult, Mutation
 
 __all__ = ()
 
@@ -233,7 +233,7 @@ class PytestMutationTests(PytestMutationCase):
                 return RunResult(tuple(argv), "budget", None, timed_out=True)
             return real_run(argv, **kwargs)
 
-        with mock.patch.object(engine, "run", side_effect=time_out_mutant):
+        with mock.patch.object(python_lang, "run", side_effect=time_out_mutant):
             self.assert_pytest_error("mutant run", "timed out after 2 s")
 
 
@@ -309,7 +309,7 @@ class PreferredCohortTests(PytestMutationCase):
             "def test_flag():\n    if not target():\n        raise RuntimeError()\n",
             other_tests="def test_indirect_flag():\n    assert getattr(app, 'flag')()\n",
         )
-        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
+        with mock.patch.object(python_lang, "_run_pytest", wraps=python_lang._run_pytest) as runs:
             self.assert_pytest_error("mutant run", f"call error in {self.fallback_file}::test_flag")
         precise = [self.fallback_file]
         self.assertEqual(self.attempts(runs), [("original tests", precise), ("mutant run", precise)])
@@ -377,13 +377,13 @@ class PreferredCohortTests(PytestMutationCase):
             IMPORT + "def test_preferred():\n    if not flag():\n        raise RuntimeError()\n",
             "from pkg import app\ndef test_other():\n    assert getattr(app, 'flag')()\n",
         )
-        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
+        with mock.patch.object(python_lang, "_run_pytest", wraps=python_lang._run_pytest) as runs:
             self.assert_pytest_error("mutant run", f"call error in {self.preferred_file}::test_preferred")
         preferred = [self.preferred_file]
         self.assertEqual(self.attempts(runs), [("original tests", preferred), ("mutant run", preferred)])
 
     def record_passing_attempts(self) -> tuple[dict[str, object], list[tuple[str, list[str]]]]:
-        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
+        with mock.patch.object(python_lang, "_run_pytest", wraps=python_lang._run_pytest) as runs:
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         return check, self.attempts(runs)
@@ -404,25 +404,26 @@ class ExactFunctionCohortTests(PytestMutationCase):
 
     def run_and_observe(
         self,
-    ) -> tuple[dict[str, object], list[tuple[str, tuple[str, ...], engine._PytestEvidence]]]:
-        real = engine._run_pytest
-        attempts = []
+    ) -> tuple[dict[str, object], list[tuple[str, tuple[str, ...], python_lang._PytestEvidence]]]:
+        real = python_lang._run_pytest
+        attempts: list[tuple[str, tuple[str, ...], python_lang._PytestEvidence]] = []
 
         def observe(
-            tests: tuple[str, ...], target: str, *, stage: str, session: engine._PytestSession,
-        ) -> engine._PytestEvidence:
-            evidence = real(tests, target, stage=stage, session=session)
-            assert evidence is not None
+            tests: tuple[str, ...], target: str, *, stage: str, session: python_lang._PytestSession,
+        ) -> CohortResult:
+            result = real(tests, target, stage=stage, session=session)
+            evidence = result.evidence
+            assert isinstance(evidence, python_lang._PytestEvidence)
             attempts.append((stage, tests, evidence))
-            return evidence
+            return result
 
-        with mock.patch.object(engine, "_run_pytest", side_effect=observe):
+        with mock.patch.object(python_lang, "_run_pytest", side_effect=observe):
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         return self.mutants(check)[-1], attempts
 
     def assert_exact_mutant_error(self, detail: str) -> None:
-        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
+        with mock.patch.object(python_lang, "_run_pytest", wraps=python_lang._run_pytest) as runs:
             self.assert_pytest_error("mutant run", detail)
         exact = (f"{self.test_path}::test_direct",)
         self.assertEqual([call.args[0] for call in runs.call_args_list], [exact, exact])
@@ -495,7 +496,7 @@ class ExactFunctionCohortTests(PytestMutationCase):
                 return RunResult(tuple(argv), "budget", None, timed_out=True)
             return real_run(argv, **kwargs)
 
-        with mock.patch.object(engine, "run", side_effect=run_or_timeout):
+        with mock.patch.object(python_lang, "run", side_effect=run_or_timeout):
             self.assert_pytest_error("mutant run", "timed out after 3 s")
         self.assertEqual(selected, [f"{self.test_path}::test_direct"])
 
@@ -593,7 +594,7 @@ class OriginalReuseTests(PytestMutationCase):
         self.assertEqual(killed, ["pkg/app.py:flag", "pkg/app.py:ready"])
 
     def run_and_record_kills(self) -> tuple[list[tuple[str, str, tuple[str, ...]]], list[str]]:
-        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
+        with mock.patch.object(python_lang, "_run_pytest", wraps=python_lang._run_pytest) as runs:
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         copy_roots = [call.kwargs["session"].copy_root for call in runs.call_args_list]
@@ -615,7 +616,7 @@ class ReceiptTests(PytestMutationCase):
             with (
                 mock.patch.object(engine, "_remaining", side_effect=[1, 0]),
                 mock.patch.object(engine, "_fresh_copy", return_value=root),
-                mock.patch.object(engine, "_run_pytest") as run_pytest,
+                mock.patch.object(python_lang, "_run_pytest") as run_pytest,
             ):
                 result = engine._run_mutant(
                     function,
@@ -659,11 +660,11 @@ class ReceiptTests(PytestMutationCase):
         function = shape_function(APP)
         cohort = ("tests/test_first.py", "tests/test_second.py")
         reverse = cohort[::-1]
-        receipt = engine._PytestEvidence(("one",), ("one",), ())
-        other = engine._PytestEvidence(("two",), ("two",), ())
+        receipt = python_lang._PytestEvidence(("one",), ("one",), ())
+        other = python_lang._PytestEvidence(("two",), ("two",), ())
         copies_used = [0]
 
-        def original(tests: tuple[str, ...]) -> bool | engine._PytestEvidence:
+        def original(tests: tuple[str, ...]) -> bool | CohortEvidence:
             return engine._original_baseline(
                 function,
                 tests,
@@ -697,7 +698,7 @@ class ReceiptTests(PytestMutationCase):
 
         with (
             mock.patch.object(engine, "_copy_tree", side_effect=copy_then_change),
-            mock.patch.object(engine, "_run_pytest") as run_pytest,
+            mock.patch.object(python_lang, "_run_pytest") as run_pytest,
         ):
             check = self.assert_check_error()
         self.assertIn("measured source changed while copying pkg/app.py", report_text(check, "reason"))
@@ -722,7 +723,7 @@ class ReceiptTests(PytestMutationCase):
         with (
             mock.patch.object(engine, "_copy_tree", side_effect=change_then_copy),
             mock.patch.object(
-                engine, "_run_pytest", wraps=engine._run_pytest,
+                python_lang, "_run_pytest", wraps=python_lang._run_pytest,
             ) as run_pytest,
         ):
             check = self.assert_check_error()
@@ -753,14 +754,14 @@ class ReceiptTests(PytestMutationCase):
         def cutoff(
             function: python_lang.ShapeFunction, tests: tuple[str, ...],
             copies: engine._Copies, number: int, *, session: engine._BaselineSession,
-        ) -> bool | engine._PytestEvidence:
+        ) -> bool | CohortEvidence:
             if list(tests) != preferred:
                 return False
             return real_baseline(function, tests, copies, number, session=session)
 
         invocations.clear()
         with (
-            mock.patch.object(engine, "run", side_effect=complete),
+            mock.patch.object(python_lang, "run", side_effect=complete),
             mock.patch.object(engine, "_baseline", side_effect=cutoff),
         ):
             result, _document, check = self.run_mutation()
@@ -769,7 +770,7 @@ class ReceiptTests(PytestMutationCase):
         self.assertEqual(self.mutants(check)[-1]["tests"], preferred)
 
     def passing_receipts(self, complete: Callable[..., RunResult]) -> dict[str, object]:
-        with mock.patch.object(engine, "run", side_effect=complete):
+        with mock.patch.object(python_lang, "run", side_effect=complete):
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         return check
@@ -779,6 +780,12 @@ class ReceiptTests(PytestMutationCase):
         script = next(index for index, argument in enumerate(argv)
                       if Path(argument).name == "pytest_mutation_run.py")
         return argv[script + 1:]
+
+    def pytest_session(self, *, cut: bool = False) -> python_lang._PytestSession:
+        return python_lang._PytestSession(
+            source_root=self.base, copy_root=self.base, seconds=4,
+            tools_dir=self.base, total_budget_cut=cut, import_roots=(),
+        )
 
     def write_receipt(self, argv: list[str], nodes: list[str], assertions: list[str]) -> RunResult:
         _source, report, _target, _roots, *_tests = self.pytest_child_arguments(argv)
@@ -792,6 +799,7 @@ class ReceiptTests(PytestMutationCase):
         valid = {"collected": ["selected"], "executed": ["selected"], "assertions": [], "errors": []}
         cases: tuple[tuple[dict[str, object], int, str], ...] = (
             ({"executed": "not a list"}, 0, "invalid executed"),
+            ({"executed": [1]}, 0, "invalid executed"),
             ({"collected": ["selected", "selected"]}, 0, "duplicate collected"),
             ({"errors": ["collection error"]}, 0, "collection error"),
             ({"executed": []}, 0, "executed zero"),
@@ -803,48 +811,50 @@ class ReceiptTests(PytestMutationCase):
                 report.write_text(json.dumps(valid | changed), encoding="utf-8")
                 result = RunResult((), "completed", code)
                 with self.assertRaisesRegex(GateError, message):
-                    engine._pytest_result(result, report, "pytest", 4, total_budget_cut=False)
+                    python_lang._pytest_result(result, report, "pytest", self.pytest_session())
         report.write_text("[]", encoding="utf-8")
         with self.assertRaisesRegex(GateError, "invalid pytest evidence"):
-            engine._pytest_result(
-                RunResult((), "completed", 0), report, "pytest", 4, total_budget_cut=False
+            python_lang._pytest_result(
+                RunResult((), "completed", 0), report, "pytest", self.pytest_session()
             )
 
     def test_pytest_result_separates_budgets_and_runner_failure(self) -> None:
         report = self.base / "report.json"
         timeout = RunResult((), "budget", None, timed_out=True)
-        self.assertIsNone(engine._pytest_result(timeout, report, "pytest", 4, total_budget_cut=True))
+        cut = python_lang._pytest_result(timeout, report, "pytest", self.pytest_session(cut=True))
+        self.assertFalse(cut.completed)
+        self.assertTrue(cut.over_budget)
         with self.assertRaisesRegex(GateError, "timed out"):
-            engine._pytest_result(timeout, report, "pytest", 4, total_budget_cut=False)
-        with self.assertRaisesRegex(GateError, "could not complete"):
-            engine._pytest_result(
-                RunResult((), "signal", -15), report, "pytest", 4, total_budget_cut=False
+            python_lang._pytest_result(timeout, report, "pytest", self.pytest_session())
+        with self.assertRaisesRegex(GateError, "terminated by signal 15"):
+            python_lang._pytest_result(
+                RunResult((), "signal", -15), report, "pytest", self.pytest_session()
             )
 
     def test_mutant_outcome_requires_identical_cohort(self) -> None:
         function = shape_function(APP)
         collected = ("one", "two")
         executed = ("one",)
-        baseline = engine._PytestEvidence(collected, executed, ())
-        killed = engine._PytestEvidence(collected, executed, executed)
+        baseline = python_lang._PytestEvidence(collected, executed, ())
+        killed = python_lang._PytestEvidence(collected, executed, executed)
         self.assertEqual(
-            engine._pytest_outcome(function, baseline=baseline, evidence=None), "timed out"
+            python_lang._pytest_outcome(function, baseline=baseline, evidence=None), "timed out"
         )
         self.assertEqual(
-            engine._pytest_outcome(function, baseline=baseline, evidence=baseline), "survived"
+            python_lang._pytest_outcome(function, baseline=baseline, evidence=baseline), "survived"
         )
         self.assertEqual(
-            engine._pytest_outcome(function, baseline=baseline, evidence=killed), "killed"
+            python_lang._pytest_outcome(function, baseline=baseline, evidence=killed), "killed"
         )
         changed_cohorts = (
-            engine._PytestEvidence(("one", "three"), executed, executed),
-            engine._PytestEvidence(collected, ("two",), ("two",)),
+            python_lang._PytestEvidence(("one", "three"), executed, executed),
+            python_lang._PytestEvidence(collected, ("two",), ("two",)),
         )
         for other in changed_cohorts:
             with self.subTest(other=other), self.assertRaisesRegex(
                 GateError, "collected or executed different tests from the original",
             ):
-                engine._pytest_outcome(function, baseline=baseline, evidence=other)
+                python_lang._pytest_outcome(function, baseline=baseline, evidence=other)
 
 
 @dataclass(frozen=True, kw_only=True)

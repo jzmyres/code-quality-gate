@@ -2,24 +2,18 @@
 from __future__ import annotations
 
 import itertools
-import json
-import os
 import re
 import shutil
-import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from fnmatch import fnmatchcase
 from functools import partial
-from pathlib import Path, PurePosixPath
-from typing import Protocol, TypedDict, runtime_checkable
+from pathlib import Path
+from typing import TypedDict
 
-from . import command, elisp_tests, languages, policy, python_lang, shape
+from . import command, policy, shape
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
-from .elisp_tests import BATCH_PREFIX
 from .files import (
-    SOURCE_LANGUAGE_BY_SUFFIX,
     DiffBase,
     diff_base,
     partition_languages,
@@ -34,15 +28,17 @@ from .gate_result import (
     ratchet_result,
     measurement_payload,
 )
-from .json_input import load_json
 from .languages import (
-    LISP,
-    PYTHON,
+    CohortEvidence,
+    CohortResult,
     FileIndex,
     FunctionShape,
     Language,
     MutantDriver,
     Mutation,
+    MutationAttempt,
+    MutationRunner,
+    MutationSuite,
     ShapeDriver,
     ShapeSources,
     driver,
@@ -50,6 +46,7 @@ from .languages import (
     language_records,
     is_test_path,
     shape_suites,
+    mutation_modes,
 )
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
@@ -67,10 +64,9 @@ from .policy import (
 )
 from .ratchet import Finding, Location
 from .runner import (
-    EXECUTION_OUTCOMES,
     RunLimits,
     RunResult,
-    default_workers,
+    copy_environment,
     execution_outcome,
     mark_step,
     temporary_directory,
@@ -78,16 +74,13 @@ from .runner import (
 from .runner import (
     run as run,
 )
-from .test_results import SuiteDriver
-from .tools import python_tool_args, tool_binary, tool_cache_dir
+from .tools import tool_binary, tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
 DEFAULT_MUTANT_SECONDS = 10
 DEFAULT_FUNCTION_MUTANTS = 20
 DEFAULT_RUN_SECONDS = 300
 SCOPES = ("changed",)
-_DEFAULT_TEST_PATTERN = "test*.py"
-_BUDGET_EXECUTION = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.budget)
 
 
 @dataclass(frozen=True)
@@ -107,8 +100,30 @@ def _budget(spec: _MutationSpec) -> int:
     return spec.run_seconds
 
 
+def _check_runner_combination(raw: RawTable, path: Path, full_key: str) -> None:
+    """Refuse a spec naming both a required suite and a discovery test runner."""
+    if "requires" in raw and "test_runner" in raw:
+        raise ConfigError(
+            f"{path}: {full_key}.requires and {full_key}.test_runner: "
+            f"requires and test_runner must not both be set; "
+            f"got requires={raw['requires']!r}, test_runner={raw['test_runner']!r}"
+        )
+
+
+def _validate_test_runner(
+    test_runner: str, modes: tuple[str, ...], path: Path, full_key: str,
+) -> None:
+    """Refuse a discovery mode the bound mutation drivers do not declare."""
+    if modes and test_runner not in modes:
+        raise ConfigError(
+            f"{path}: {full_key}.test_runner: expected one of {', '.join(modes)}; "
+            f"got {test_runner!r}"
+        )
+
+
 def _parse_spec(
-    raw: RawTable, root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str, *,
+    modes: tuple[str, ...] = (),
 ) -> ParsedSpec:
     """Parse the changed-scope base and the three mutation budgets."""
     scope = optional_string(raw, "scope", "changed", path, full_key)
@@ -116,11 +131,9 @@ def _parse_spec(
         raise ConfigError(
             f"{path}: {full_key}.scope: expected changed; got {scope!r}"
         )
-    test_runner = optional_string(raw, "test_runner", "unittest", path, full_key)
-    if test_runner not in ("unittest", "pytest"):
-        raise ConfigError(
-            f"{path}: {full_key}.test_runner: expected unittest or pytest; got {test_runner!r}"
-        )
+    _check_runner_combination(raw, path, full_key)
+    test_runner = optional_string(raw, "test_runner", modes[0] if modes else "", path, full_key)
+    _validate_test_runner(test_runner, modes, path, full_key)
     spec = _MutationSpec(
         scope,
         string(raw, "base", path, f"{full_key}.base"),
@@ -153,16 +166,6 @@ def _parse_spec(
 
 
 @dataclass(frozen=True, kw_only=True)
-class _PytestSession:
-    source_root: Path
-    copy_root: Path
-    seconds: float
-    tools_dir: Path
-    total_budget_cut: bool
-    import_roots: tuple[str, ...]
-
-
-@dataclass(frozen=True, kw_only=True)
 class _MutationSelection:
     tests: dict[str, tuple[str, ...]]
     selected: dict[str, bytes]
@@ -175,7 +178,8 @@ class _BaselineSession:
     spec: _MutationSpec
     start: float
     tools_dir: Path
-    suite: _Suite | None = None
+    suite: MutationSuite | None = None
+    runner: MutationRunner | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -186,7 +190,8 @@ class _MutationSession:
     copies: _Copies
     numbers: list[int]
     tools_dir: Path
-    suite: _Suite | None = None
+    suite: MutationSuite | None = None
+    runner: MutationRunner | None = None
     source: bytes | None = None
 
 
@@ -197,8 +202,10 @@ class _MutationInputs:
     preferred: dict[str, tuple[str, ...]]
     selected: dict[str, bytes]
     drivers: Mapping[str, MutantDriver]
-    suite: _Suite | None = None
-    native_paths: frozenset[str] = frozenset()
+    suites: Mapping[str, MutationSuite] = field(default_factory=dict)
+    runners: Mapping[str, MutationRunner] = field(default_factory=dict)
+    languages: Mapping[str, str] = field(default_factory=dict)
+    mode: str = ""
     referenced: frozenset[str] = frozenset()
 
 
@@ -212,26 +219,11 @@ class _MutationSummary:
 
 
 @dataclass(frozen=True)
-class _Suite:
-    """Run the required test check inside a mutation copy."""
-
-    command: tuple[str, ...]
-    files: tuple[str, ...]
-    failure_exit: int | None = None
-    verified: Callable[[RunResult], bool] | None = None
-
-
-@dataclass(frozen=True)
 class _MutationDrivers:
-    """Supply registered readers, native test references and a required test launcher."""
+    """Supply registered readers and native test references."""
 
     languages: Mapping[str, Language]
     suites_for: Callable[[AdapterContext, str, tuple[CheckDef, ...]], frozenset[str]]
-    suite_for: Callable[[AdapterContext, CheckDef], _Suite]
-    python_cohorts: Callable[
-        [AdapterContext, list[FunctionShape], list[str], str, Callable[[Path, str], str]],
-        tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
-    ]
 
 
 def _required_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
@@ -335,288 +327,6 @@ class _ChangedFunctions:
     referenced: set[str]
 
 
-def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
-    configured = _required_checks(context) or tuple(context.config.checks.values())
-    return tuple(check for check in configured if policy.suite_language(check) == PYTHON)
-
-
-def _selected_test_files(context: AdapterContext) -> list[str]:
-    selected: list[str] = []
-    for check in _python_checks(context):
-        files, _names = select_files(
-            context.config, check, context.inventory_files, context.classes
-        )
-        selected.extend(files)
-    return selected
-
-
-def _discover_directory(run: tuple[str, ...]) -> str:
-    for index, argument in enumerate(run[:-1]):
-        if argument == "-s":
-            return run[index + 1].removeprefix("./").strip("/")
-    return ""
-
-
-def _discover_pattern(run: tuple[str, ...]) -> str:
-    for index, argument in enumerate(run[:-1]):
-        if argument == "-p":
-            return run[index + 1]
-    return _DEFAULT_TEST_PATTERN
-
-
-@runtime_checkable
-class _SuiteCommand(Protocol):
-    @property
-    def run(self) -> tuple[str, ...]:
-        ...
-
-
-def _test_discovery(context: AdapterContext) -> list[tuple[str, str]]:
-    discovery = []
-    for check in _python_checks(context):
-        spec = check.spec
-        run = spec.run if isinstance(spec, _SuiteCommand) else ()
-        discovery.append((_discover_directory(run), _discover_pattern(run)))
-    return discovery
-
-
-def _in_test_directory(relative: str, directory: str) -> bool:
-    if directory in ("", "."):
-        return is_test_path(relative)
-    return relative == directory or relative.startswith(directory + "/")
-
-
-def _matches_discovery(relative: str, discovery: list[tuple[str, str]]) -> bool:
-    name = PurePosixPath(relative).name
-    return any(
-        fnmatchcase(name, pattern)
-        and (not directory or _in_test_directory(relative, directory))
-        for directory, pattern in discovery
-    )
-
-
-def _fallback_test_paths(context: AdapterContext) -> list[str]:
-    selected = _selected_test_files(context) or context.inventory_files
-    return [
-        relative for relative in selected
-        if is_test_path(relative)
-    ]
-
-
-def _matching_test_paths(
-    paths: Iterable[str], discovery: list[tuple[str, str]],
-) -> list[str]:
-    return sorted(
-        relative for relative in paths
-        if SOURCE_LANGUAGE_BY_SUFFIX.get(PurePosixPath(relative).suffix) == PYTHON
-        and _matches_discovery(relative, discovery)
-    )
-
-
-def _pytest_test_file_paths(context: AdapterContext) -> list[str]:
-    return _matching_test_paths(
-        _fallback_test_paths(context), [("", "test_*.py"), ("", "*_test.py")],
-    )
-
-
-def _test_file_paths(context: AdapterContext) -> list[str]:
-    discovery = _test_discovery(context)
-    directory_rules = [
-        (directory, pattern) for directory, pattern in discovery if directory
-    ]
-    if directory_rules:
-        return _matching_test_paths(context.inventory_files, directory_rules)
-    return _matching_test_paths(
-        _fallback_test_paths(context), discovery or [("", _DEFAULT_TEST_PATTERN)],
-    )
-
-
-def _copy_directory(copy_root: Path, name: str) -> Path:
-    path = copy_root / name
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def _inherited_path(source_root: Path, copy_root: Path) -> str:
-    """PATH, absolute, with each entry inside SOURCE_ROOT moved into COPY_ROOT."""
-    source = Path(os.path.realpath(source_root))
-    copy = Path(os.path.realpath(copy_root))
-    entries = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        resolved = Path(os.path.realpath(entry))
-        if resolved.is_relative_to(source):
-            entries.append(str(copy / resolved.relative_to(source)))
-        else:
-            entries.append(str(resolved))
-    return os.pathsep.join(entries)
-
-
-def _environment(source_root: Path, copy_root: Path) -> dict[str, str]:
-    """The allowlisted environment for a test running inside the copy."""
-    environment = {
-        name: value for name, value in (
-            ("LANG", os.getenv("LANG")), ("LC_ALL", os.getenv("LC_ALL")),
-        ) if value is not None
-    }
-    if "PATH" in os.environ:
-        environment["PATH"] = _inherited_path(source_root, copy_root)
-    environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    environment["PWD"] = str(copy_root)
-    workspace = copy_root.with_name(f"{copy_root.name}-environment")
-    environment["HOME"] = str(_copy_directory(workspace, "home"))
-    environment["TMPDIR"] = str(_copy_directory(workspace, "tmp"))
-    return environment
-
-
-_UNITTEST_DISCOVERY = """import os
-import sys
-import unittest
-
-sys.path.insert(0, os.getcwd())
-unittest.main(module=None)
-"""
-
-
-def _discover_argv(relative: str, tools_dir: Path) -> list[str]:
-    path = PurePosixPath(relative)
-    start = path.parent.as_posix() or "."
-    return [
-        sys.executable, "-I", "-B", *python_tool_args(tools_dir), "-c", _UNITTEST_DISCOVERY, "discover",
-        "-s", start, "-p", path.name,
-    ]
-
-
-def _budget_result(argv: list[str]) -> RunResult:
-    return RunResult(
-        argv=tuple(argv), execution=_BUDGET_EXECUTION, returncode=None, timed_out=True
-    )
-
-
-def _run_one_test(
-    source_root: Path, copy_root: Path, relative: str, deadline: float,
-    tools_dir: Path,
-) -> RunResult:
-    argv = _discover_argv(relative, tools_dir)
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return _budget_result(argv)
-    return run(
-        argv, cwd=copy_root, env=_environment(source_root, copy_root),
-        limits=RunLimits(budget_seconds=remaining),
-    )
-
-
-def _first_failure(
-    failure: RunResult | None, result: RunResult
-) -> RunResult | None:
-    if failure is not None:
-        return failure
-    return result if result.returncode != 0 else None
-
-
-def _result_or_failure(
-    result: RunResult, failure: RunResult | None
-) -> RunResult:
-    return failure if failure is not None else result
-
-
-def _run_unittest(
-    source_root: Path, copy_root: Path, tests: tuple[str, ...], seconds: float,
-    tools_dir: Path,
-) -> RunResult:
-    assert tests
-    deadline = time.monotonic() + seconds
-    failure: RunResult | None = None
-    for relative in tests:
-        result = _run_one_test(source_root, copy_root, relative, deadline, tools_dir)
-        if not execution_outcome(result.execution).completed:
-            return result
-        failure = _first_failure(failure, result)
-    return _result_or_failure(result, failure)
-
-
-@dataclass(frozen=True)
-class _PytestEvidence:
-    collected: tuple[str, ...]
-    executed: tuple[str, ...]
-    assertions: tuple[str, ...]
-
-
-def _pytest_names(receipt: RawTable, key: str) -> tuple[str, ...]:
-    values = receipt.get(key)
-    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-        raise ValueError(f"invalid {key} in pytest evidence")
-    if len(set(values)) != len(values):
-        raise ValueError(f"duplicate {key} in pytest evidence")
-    return tuple(sorted(values))
-
-
-def _read_pytest_evidence(report: Path, returncode: int | None) -> _PytestEvidence:
-    receipt = load_json(report.read_text(encoding="utf-8"))
-    if not isinstance(receipt, dict):
-        raise ValueError("invalid pytest evidence")
-    errors = _pytest_names(dict(receipt), "errors")
-    if errors:
-        raise ValueError("; ".join(errors[:3]))
-    cohorts = {key: _pytest_names(dict(receipt), key) for key in _PytestEvidence.__annotations__}
-    evidence = _PytestEvidence(**cohorts)
-    _validate_pytest_evidence(evidence, returncode)
-    return evidence
-
-
-def _validate_pytest_evidence(evidence: _PytestEvidence, returncode: int | None) -> None:
-    if not evidence.executed:
-        raise ValueError("pytest executed zero selected tests")
-    if not set(evidence.assertions) <= set(evidence.executed) <= set(evidence.collected):
-        raise ValueError("inconsistent collection and execution in pytest evidence")
-    if returncode != int(bool(evidence.assertions)):
-        raise ValueError(f"pytest exited {returncode} without a verified test outcome")
-
-
-def _run_pytest(
-    tests: tuple[str, ...],
-    target: str,
-    *,
-    stage: str,
-    session: _PytestSession,
-) -> _PytestEvidence | None:
-    copy_root = session.copy_root
-    script = Path(__file__).resolve().with_name("pytest_mutation_run.py")
-    report = copy_root.with_suffix(".pytest.json")
-    result = run(
-        [
-            sys.executable, "-I", "-B", *python_tool_args(session.tools_dir),
-            str(script), str(session.source_root),
-            str(report), target, json.dumps(session.import_roots), *tests,
-        ],
-        cwd=copy_root, env=_environment(session.source_root, copy_root),
-        limits=RunLimits(budget_seconds=session.seconds),
-    )
-    subject = f"mutation: pytest {stage} for {target}"
-    return _pytest_result(result, report, subject, session.seconds, total_budget_cut=session.total_budget_cut)
-
-
-def _pytest_result(
-    result: RunResult, report: Path, subject: str, seconds: float, *, total_budget_cut: bool,
-) -> _PytestEvidence | None:
-    execution = execution_outcome(result.execution)
-    if execution.budget:
-        if total_budget_cut:
-            return None
-        raise GateError(f"{subject} timed out after {seconds:g} s")
-    if not execution.completed:
-        raise GateError(f"{subject} could not complete: {result.error or result.execution}")
-    return _verify_pytest_report(result, report, subject)
-
-
-def _verify_pytest_report(result: RunResult, report: Path, subject: str) -> _PytestEvidence:
-    try:
-        return _read_pytest_evidence(report, result.returncode)
-    except (OSError, ValueError) as error:
-        detail = result.stderr_text.strip() or result.stdout_text.strip()
-        raise GateError(f"{subject} could not be verified: {error}\n{detail[-2000:]}") from error
-
-
 class _SelectedSources:
     """Retain the exact bytes used to plan the measured functions and pytest cohorts."""
 
@@ -639,7 +349,9 @@ class _SelectedSources:
 class _Copies:
     directory: Path
     source: Path
-    originals: dict[tuple[str, tuple[str, ...]], bool | _PytestEvidence] = field(default_factory=dict)
+    originals: dict[tuple[str, tuple[str, ...]], bool | CohortEvidence] = field(
+        default_factory=dict
+    )
 
 
 def _copy_tree(source: Path, destination: Path) -> Path:
@@ -684,6 +396,26 @@ def _passed(result: RunResult) -> bool:
     )
 
 
+def _signal_number(result: RunResult) -> int | str:
+    return -result.returncode if result.returncode is not None and result.returncode < 0 else result.execution
+
+
+def _baseline_refusal(function: FunctionShape, result: RunResult) -> None:
+    """Refuse a baseline run that was terminated or could not execute."""
+    execution = execution_outcome(result.execution)
+    if execution.signal:
+        raise GateError(
+            f"mutation: the original tests for {function.identity} "
+            f"terminated by signal {_signal_number(result)}"
+        )
+    if execution.error:
+        raise GateError(
+            f"mutation: the original tests for {function.identity} "
+            f"could not run in the allowlisted mutation environment: "
+            f"{result.error}"
+        )
+
+
 def _baseline_passed(
     function: FunctionShape, result: RunResult,
     allowance: float, mutant_seconds: int,
@@ -691,13 +423,8 @@ def _baseline_passed(
     """Whether the baseline passed, was cut by the budget, or was an error."""
     if _passed(result):
         return True
+    _baseline_refusal(function, result)
     execution = execution_outcome(result.execution)
-    if execution.error:
-        raise GateError(
-            f"mutation: the original tests for {function.identity} "
-            f"could not run in the allowlisted mutation environment: "
-            f"{result.error}"
-        )
     if execution.budget and allowance < mutant_seconds:
         return False
     detail = result.stderr_text.strip() or result.stdout_text.strip()
@@ -709,26 +436,110 @@ def _baseline_passed(
 
 
 def _run_required(
-    suite: _Suite, copy_root: Path, allowance: float, *, session: _BaselineSession | _MutationSession,
+    suite: MutationSuite, copy_root: Path, allowance: float, *, session: _BaselineSession | _MutationSession,
 ) -> RunResult:
     return run(
         list(suite.command), cwd=copy_root,
-        env=_environment(session.root, copy_root),
+        env=copy_environment(session.root, copy_root),
         limits=RunLimits(budget_seconds=allowance),
     )
 
 
-def _required_outcome(suite: _Suite, function: FunctionShape, result: RunResult) -> str:
+def _suite_reason(suite: MutationSuite, result: RunResult, remaining: float) -> str | None:
+    if suite.failure_exit is not None and result.returncode not in (0, suite.failure_exit):
+        return (
+            f"exit status {result.returncode} disagrees with expected "
+            f"0 or {suite.failure_exit}"
+        )
+    if suite.verify is not None:
+        return suite.verify(result, remaining)
+    return None
+
+
+def _required_outcome(
+    suite: MutationSuite, function: FunctionShape, result: RunResult, remaining: float,
+) -> str:
     outcome = _outcome(result, function)
-    if outcome != "timed out" and not _suite_verified(suite, result):
+    if outcome == "timed out":
+        return outcome
+    if remaining <= 0:
+        return "timed out"
+    reason = _suite_reason(suite, result, remaining)
+    if reason is not None:
         detail = result.stderr_text.strip() or result.stdout_text.strip()
-        raise GateError(f"mutation: tests could not run for {function.identity}: {detail[-2000:]}")
+        raise GateError(
+            f"mutation: tests could not run for {function.identity}: {reason}: {detail[-2000:]}"
+        )
     return outcome
 
 
-def _suite_verified(suite: _Suite, result: RunResult) -> bool:
-    exit_ok = suite.failure_exit is None or result.returncode in (0, suite.failure_exit)
-    return exit_ok and (suite.verified is None or suite.verified(result))
+def _attempt(
+    function: FunctionShape, tests: tuple[str, ...], copy_root: Path,
+    *, stage: str, session: _BaselineSession | _MutationSession,
+) -> MutationAttempt:
+    spec = session.spec
+    seconds = min(spec.mutant_seconds, _remaining(session.start, spec))
+    return MutationAttempt(
+        function=function, tests=tests, stage=stage, mode=spec.test_runner,
+        copy_root=copy_root, source_root=session.root, seconds=seconds,
+        budget_cut=seconds < spec.mutant_seconds, tools_dir=session.tools_dir,
+        import_roots=spec.import_roots,
+        environment=copy_environment(session.root, copy_root),
+        remaining=lambda: _remaining(session.start, spec),
+    )
+
+
+def _over_budget_baseline(
+    function: FunctionShape, result: CohortResult, allowance: float, mutant_seconds: int,
+) -> bool:
+    """Report an original cohort cut by the aggregate budget inside a mutant allowance."""
+    if allowance < mutant_seconds:
+        return False
+    raise GateError(
+        f"mutation: the original tests do not pass for {function.identity} "
+        f"in the allowlisted mutation environment within {allowance:g} s: "
+        f"{result.error or 'over budget'}"
+    )
+
+
+def _unrun_error(
+    function: FunctionShape, result: CohortResult, subject: str, refusal: str,
+) -> None:
+    """Refuse a run that could not execute at all, naming what was attempted."""
+    if result.error is not None and not result.completed and not result.failed:
+        raise GateError(
+            f"mutation: {subject} for {function.identity} {refusal}: {result.error}"
+        )
+
+
+def _baseline_failure(
+    function: FunctionShape, result: CohortResult, allowance: float,
+) -> None:
+    """Refuse an original cohort that errored or failed instead of completing."""
+    _unrun_error(
+        function, result, "the original tests",
+        "could not run in the allowlisted mutation environment",
+    )
+    if result.failed:
+        raise GateError(
+            f"mutation: the original tests do not pass for {function.identity} "
+            f"in the allowlisted mutation environment within {allowance:g} s: "
+            f"{(result.error or '')[-2000:]}"
+        )
+
+
+def _baseline_cohort(
+    function: FunctionShape, result: CohortResult, allowance: float, mutant_seconds: int,
+) -> bool | CohortEvidence:
+    if result.over_budget:
+        return _over_budget_baseline(function, result, allowance, mutant_seconds)
+    _baseline_failure(function, result, allowance)
+    if not result.completed:
+        raise GateError(
+            f"mutation: no completed tests in the original suite for "
+            f"{function.identity}: {result.reason}"
+        )
+    return result.evidence if result.evidence is not None else True
 
 
 def _baseline(
@@ -737,8 +548,8 @@ def _baseline(
     copies: _Copies,
     number: int,
     *,
-    session: _BaselineSession,
-) -> bool | _PytestEvidence:
+    session: _BaselineSession | _MutationSession,
+) -> bool | CohortEvidence:
     spec = session.spec
     if _remaining(session.start, spec) <= 0:
         return False
@@ -747,61 +558,36 @@ def _baseline(
     if remaining <= 0:
         return False
     allowance = min(spec.mutant_seconds, remaining)
-    if session.suite is None and spec.test_runner == "pytest":
-        return _pytest_baseline(function, tests, copy_root, allowance, session=session)
-    return _baseline_suite(function, tests, copy_root, allowance, session=session)
+    if session.suite is not None:
+        return _baseline_required(function, copy_root, allowance, session=session)
+    assert session.runner is not None and session.runner.run_cohort is not None
+    attempt = _attempt(function, tests, copy_root, stage="original tests", session=session)
+    result = session.runner.run_cohort(attempt)
+    baseline = _baseline_cohort(function, result, allowance, spec.mutant_seconds)
+    return baseline if _remaining(session.start, spec) > 0 else False
 
 
-def _baseline_suite(
+def _baseline_required(
     function: FunctionShape,
-    tests: tuple[str, ...],
     copy_root: Path,
     allowance: float,
     *,
-    session: _BaselineSession,
+    session: _BaselineSession | _MutationSession,
 ) -> bool:
-    suite = session.suite
-    result = (
-        _run_required(suite, copy_root, allowance, session=session) if suite is not None
-        else _run_unittest(session.root, copy_root, tests, allowance, session.tools_dir)
-    )
+    assert session.suite is not None
+    result = _run_required(session.suite, copy_root, allowance, session=session)
     if not _baseline_passed(function, result, allowance, session.spec.mutant_seconds):
         return False
-    if suite is not None and not _suite_verified(suite, result):
-        raise GateError(f"mutation: no completed tests in the original suite for {function.identity}")
-    return _remaining(session.start, session.spec) > 0
-
-
-def _pytest_baseline(
-    function: FunctionShape,
-    tests: tuple[str, ...],
-    copy_root: Path,
-    allowance: float,
-    *,
-    session: _BaselineSession,
-) -> bool | _PytestEvidence:
-    spec = session.spec
-    evidence = _run_pytest(
-        tests,
-        function.path,
-        stage="original tests",
-        session=_PytestSession(
-            source_root=session.root,
-            copy_root=copy_root,
-            seconds=allowance,
-            tools_dir=session.tools_dir,
-            total_budget_cut=allowance < spec.mutant_seconds,
-            import_roots=spec.import_roots,
-        ),
-    )
-    if evidence is None:
+    remaining = _remaining(session.start, session.spec)
+    if remaining <= 0:
         return False
-    if evidence.assertions:
+    reason = _suite_reason(session.suite, result, remaining)
+    if reason is not None:
         raise GateError(
-            f"mutation: pytest original tests for {function.identity} failed: "
-            + ", ".join(evidence.assertions[:3])
+            f"mutation: no completed tests in the original suite for "
+            f"{function.identity}: {reason}"
         )
-    return evidence if _remaining(session.start, spec) > 0 else False
+    return True
 
 
 def _original_baseline(
@@ -810,8 +596,8 @@ def _original_baseline(
     copies: _Copies,
     numbers: list[int],
     *,
-    session: _BaselineSession,
-) -> bool | _PytestEvidence:
+    session: _BaselineSession | _MutationSession,
+) -> bool | CohortEvidence:
     if _remaining(session.start, session.spec) <= 0:
         return False
     key = (function.path, tests)
@@ -824,7 +610,7 @@ def _original_baseline(
                    numbers[0],
                    session=session)
     numbers[0] += 1
-    if isinstance(baseline, _PytestEvidence) or (session.suite is not None and baseline):
+    if not isinstance(baseline, bool) or (session.suite is not None and baseline):
         copies.originals[key] = baseline
     return baseline
 
@@ -833,12 +619,28 @@ def _outcome(result: RunResult, function: FunctionShape) -> str:
     execution = execution_outcome(result.execution)
     if execution.budget:
         return "timed out"
+    if execution.signal:
+        raise GateError(
+            f"mutation: mutant run for {function.identity} "
+            f"terminated by signal {_signal_number(result)}"
+        )
     if execution.error:
         raise GateError(
             f"mutation: the mutant run for {function.identity} failed: "
             f"{result.error}"
         )
     return "survived" if result.returncode == 0 else "killed"
+
+
+def _cohort_outcome(function: FunctionShape, result: CohortResult) -> str:
+    if result.over_budget:
+        return "timed out"
+    _unrun_error(function, result, "the mutant run", "failed")
+    if not result.completed:
+        raise GateError(
+            f"mutation: tests could not run for {function.identity}: {result.reason}"
+        )
+    return "killed" if result.failed else "survived"
 
 
 class _MutationRecord(TypedDict):
@@ -995,7 +797,7 @@ def _run_mutant(
     mutation: Mutation,
     tests: tuple[str, ...],
     *,
-    baseline: bool | _PytestEvidence = True,
+    baseline: bool | CohortEvidence = True,
     session: _MutationSession,
 ) -> tuple[str, bool]:
     spec = session.spec
@@ -1009,7 +811,7 @@ def _run_mutant(
     if remaining <= 0:
         return "not run (over budget)", True
     allowance = min(spec.mutant_seconds, remaining)
-    outcome = _mutant_outcome(function, tests, allowance, baseline=baseline, run=(session, copy_root))
+    outcome = _mutant_outcome(function, tests, copy_root, baseline=baseline, session=session)
     over_budget = outcome == "timed out" and allowance < spec.mutant_seconds
     return outcome, over_budget or _remaining(start, spec) <= 0
 
@@ -1017,53 +819,31 @@ def _run_mutant(
 def _mutant_outcome(
     function: FunctionShape,
     tests: tuple[str, ...],
-    allowance: float,
+    copy_root: Path,
     *,
-    baseline: bool | _PytestEvidence,
-    run: tuple[_MutationSession, Path],
+    baseline: bool | CohortEvidence,
+    session: _MutationSession,
 ) -> str:
-    session, copy_root = run
     if session.suite is not None:
-        result = _run_required(session.suite, copy_root, allowance, session=session)
-        return _required_outcome(session.suite, function, result)
-    spec = session.spec
-    if spec.test_runner != "pytest":
-        result = _run_unittest(session.root, copy_root, tests, allowance, session.tools_dir)
-        return _outcome(result, function)
-    evidence = _run_pytest(
-        tests,
-        function.path,
-        stage="mutant run",
-        session=_PytestSession(
-            source_root=session.root,
-            copy_root=copy_root,
-            seconds=allowance,
-            tools_dir=session.tools_dir,
-            total_budget_cut=allowance < spec.mutant_seconds,
-            import_roots=spec.import_roots,
-        ),
-    )
-    return _pytest_outcome(function, baseline=baseline, evidence=evidence)
-
-
-def _pytest_outcome(
-    function: FunctionShape, *, baseline: bool | _PytestEvidence,
-    evidence: _PytestEvidence | None,
-) -> str:
-    assert isinstance(baseline, _PytestEvidence)
-    if evidence is None:
-        return "timed out"
-    if (evidence.collected, evidence.executed) != (baseline.collected, baseline.executed):
-        raise GateError(
-            f"mutation: pytest mutant run for {function.identity} "
-            "collected or executed different tests from the original"
+        allowance = min(
+            session.spec.mutant_seconds, _remaining(session.start, session.spec),
         )
-    return "killed" if evidence.assertions else "survived"
+        result = _run_required(session.suite, copy_root, allowance, session=session)
+        return _required_outcome(
+            session.suite, function, result, _remaining(session.start, session.spec),
+        )
+    assert session.runner is not None and session.runner.run_cohort is not None
+    attempt = _attempt(
+        function, tests, copy_root, stage="mutant run", session=session,
+    )
+    return _cohort_outcome(
+        function, session.runner.run_cohort(replace(attempt, baseline=baseline)),
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
 class _FallbackCohorts:
-    baseline: bool | _PytestEvidence
+    baseline: bool | CohortEvidence
     fallback: tuple[str, ...]
 
 
@@ -1096,9 +876,7 @@ def _run_with_fallback(
         fallback,
         session.copies,
         session.numbers,
-        session=_BaselineSession(
-            root=session.root, spec=session.spec, start=session.start, tools_dir=session.tools_dir
-        ),
+        session=session,
     )
     if not original:
         return tests, outcome, True
@@ -1114,7 +892,7 @@ def _run_with_fallback(
 
 @dataclass(frozen=True, kw_only=True)
 class _MutantCohorts:
-    baseline: bool | _PytestEvidence = True
+    baseline: bool | CohortEvidence = True
     fallback: tuple[str, ...] = ()
 
 
@@ -1207,10 +985,7 @@ def _test_generated(
         initial,
         session.copies,
         session.numbers,
-        session=_BaselineSession(
-            root=session.root, spec=session.spec, start=session.start, tools_dir=session.tools_dir,
-            suite=session.suite,
-        ),
+        session=session,
     )
     if not baseline:
         return output.records + _not_run_records(function, output.mutations, initial), [], False
@@ -1280,7 +1055,7 @@ def _measure(
             start,
             selection=_MutationSelection(
                 tests=selection.tests, selected=selection.selected,
-                freeze=selection.suite is not None or spec.test_runner == "pytest",
+                freeze=_freeze(selection),
             ),
         )
         records, findings, unfinished = _measure_functions(
@@ -1289,6 +1064,15 @@ def _measure(
             ),
         )
     return records, findings, _unfinished_after_cleanup(selection.functions, unfinished, start, spec)
+
+
+def _freeze(selection: _MutationInputs) -> bool:
+    if selection.suites:
+        return True
+    return any(
+        runner.freeze is not None and runner.freeze(selection.mode)
+        for runner in selection.runners.values()
+    )
 
 
 def _measure_functions(
@@ -1321,13 +1105,15 @@ def _measure_one(
     source = _source_for(session.root, function.path, sources, snapshot=session.copies.source)
     if selection.selected.get(function.path, source) != source:
         raise GateError(f"mutation: selected source changed: {function.path}")
+    language = selection.languages[function.path]
     return _run_function(
         function,
         source,
         generate=selection.drivers[function.path],
         session=replace(
             session, source=source,
-            suite=selection.suite if function.path in selection.native_paths else None,
+            suite=selection.suites.get(language),
+            runner=selection.runners.get(language),
         ),
         cohort=_SelectionCohort(
             tests=function_tests, preferred=selection.preferred.get(function.identity, ()),
@@ -1371,61 +1157,153 @@ def _mutation_result(
     return result
 
 
-def _python_cohorts(
-    context: AdapterContext, functions: list[FunctionShape], selected: _SelectedSources,
-    *, drivers: _MutationDrivers, spec: _MutationSpec,
-) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], list[str]]:
-    if not functions:
-        return {}, {}, []
-    test_files = (
-        _pytest_test_file_paths(context) if spec.test_runner == "pytest" else _test_file_paths(context)
+def _validate_mode(
+    context: AdapterContext, spec: _MutationSpec, required: tuple[CheckDef, ...],
+    *, drivers: _MutationDrivers,
+) -> None:
+    modes = mutation_modes(drivers.languages)
+    if required or spec.test_runner in modes:
+        return
+    raise GateError(
+        f"check {context.check.id}: test_runner: expected one of {', '.join(modes)}; "
+        f"got {spec.test_runner!r}"
     )
-    tests, preferred = drivers.python_cohorts(context, functions, test_files, spec.test_runner, selected.read)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _SuiteDrivers:
+    suites: dict[str, MutationSuite]
+    runners: Mapping[str, MutationRunner]
+
+
+def _matching_check(
+    required: tuple[CheckDef, ...], language: str,
+) -> CheckDef | None:
+    return next(
+        (check for check in required if policy.suite_language(check) == language), None,
+    )
+
+
+def _matching_suite(
+    context: AdapterContext, language: str, required: tuple[CheckDef, ...],
+    drivers: _SuiteDrivers,
+) -> MutationSuite | None:
+    runner = drivers.runners.get(language)
+    matching = _matching_check(required, language)
+    if runner is not None and runner.required_suite is not None and matching is not None:
+        return runner.required_suite(context, matching)
+    if runner is not None and runner.requires_suite:
+        raise GateError(f"check {context.check.id}: {runner.required_message}")
+    return None
+
+
+def _suite_for_language(
+    context: AdapterContext, language: str, required: tuple[CheckDef, ...],
+    drivers: _SuiteDrivers,
+) -> MutationSuite | None:
+    suite = _matching_suite(context, language, required, drivers)
+    if suite is not None:
+        return suite
+    if not required:
+        return None
+    check = required[0]
+    check_runner = drivers.runners.get(policy.suite_language(check) or "")
+    if check_runner is not None:
+        assert check_runner.required_suite is not None
+        return check_runner.required_suite(context, check)
+    return _generic_mutation_suite(context, check)
+
+
+def _discovery_runners(drivers: _SuiteDrivers) -> dict[str, MutationRunner]:
+    """List the language runners that discover cohorts for languages without a suite."""
+    return {
+        language: runner
+        for language, runner in drivers.runners.items()
+        if language not in drivers.suites
+        and runner.test_files is not None
+        and runner.cohorts is not None
+    }
+
+
+def _language_functions(
+    changed: _ChangedFunctions, language: str,
+) -> list[FunctionShape]:
+    return [
+        function for function in changed.functions
+        if changed.languages[function.path] == language
+    ]
+
+
+def _discovery_cohorts(
+    context: AdapterContext, spec: _MutationSpec, changed: _ChangedFunctions,
+    drivers: _SuiteDrivers, selected: _SelectedSources,
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], list[str]]:
+    tests: dict[str, tuple[str, ...]] = {}
+    preferred: dict[str, tuple[str, ...]] = {}
+    test_files: list[str] = []
+    for language, runner in _discovery_runners(drivers).items():
+        functions = _language_functions(changed, language)
+        if not functions:
+            continue
+        assert runner.test_files is not None and runner.cohorts is not None
+        files = runner.test_files(context, spec.test_runner)
+        found, ranked = runner.cohorts(context, functions, files, spec.test_runner, selected.read)
+        tests.update(found)
+        preferred.update(ranked)
+        test_files.extend(files)
     return tests, preferred, test_files
 
 
-def _native_suite(
-    context: AdapterContext, functions: list[FunctionShape], source_kinds: Mapping[str, str],
-    required: tuple[CheckDef, ...], *, drivers: _MutationDrivers,
-) -> _Suite | None:
-    if any(source_kinds[function.path] == LISP for function in functions):
-        _require_ert(context, required, drivers.languages[LISP].suite)
-    return drivers.suite_for(context, required[0]) if functions and required else None
+def _fill_suites(
+    context: AdapterContext, required: tuple[CheckDef, ...], changed: _ChangedFunctions,
+    drivers: _SuiteDrivers,
+) -> None:
+    """Select the required suite for every changed language that declares one."""
+    for language in dict.fromkeys(changed.languages.values()):
+        suite = _suite_for_language(context, language, required, drivers)
+        if suite is not None:
+            drivers.suites[language] = suite
 
 
-def _require_ert(context: AdapterContext, required: tuple[CheckDef, ...], ert: SuiteDriver | None) -> None:
-    if ert is None or not required or policy.suite_language(required[0]) != LISP:
-        raise GateError(
-            f"check {context.check.id}: Emacs Lisp mutation requires a tests check with a lisp runner",
-        )
+def _required_suite_tests(
+    changed: _ChangedFunctions, suites: Mapping[str, MutationSuite],
+    tests: dict[str, tuple[str, ...]],
+) -> None:
+    """Assign each changed function's cohort to its language's required suite files."""
+    for function in changed.functions:
+        language = changed.languages[function.path]
+        if language in suites:
+            tests[function.identity] = suites[language].files
 
 
 def _select_mutations(
     context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: _MutationDrivers,
 ) -> tuple[_MutationInputs, list[str]]:
     mark_step("mutation selection")
+    required = _required_checks(context)
+    _validate_mode(context, spec, required, drivers=drivers)
     selected = _SelectedSources()
     changed = _changed_functions(context, spec, base, drivers=drivers, selected=selected)
-    python, native = _suite_functions(changed)
-    tests, preferred, test_files = _python_cohorts(context, python, selected, drivers=drivers, spec=spec)
-    suite = _native_suite(context, native, changed.languages, _required_checks(context), drivers=drivers)
-    native_files = suite.files if suite else ()
-    tests.update(dict.fromkeys((function.identity for function in native), native_files))
+    runners = {
+        name: record.mutation_runner
+        for name, record in drivers.languages.items()
+        if record.mutation_runner is not None
+    }
+    suites: dict[str, MutationSuite] = {}
+    suite_drivers = _SuiteDrivers(suites=suites, runners=runners)
+    _fill_suites(context, required, changed, suite_drivers)
+    tests, preferred, test_files = _discovery_cohorts(
+        context, spec, changed, suite_drivers, selected,
+    )
+    _required_suite_tests(changed, suites, tests)
     inputs = _MutationInputs(
         functions=changed.functions, tests=tests, preferred=preferred, selected=selected.contents,
-        drivers=changed.drivers, suite=suite, native_paths=frozenset(function.path for function in native),
+        drivers=changed.drivers, suites=suites, runners=runners,
+        languages=changed.languages, mode=spec.test_runner,
         referenced=frozenset(changed.referenced),
     )
-    return inputs, sorted(set(test_files).union(native_files))
-
-
-def _suite_functions(changed: _ChangedFunctions) -> tuple[list[FunctionShape], list[FunctionShape]]:
-    python: list[FunctionShape] = []
-    native: list[FunctionShape] = []
-    for function in changed.functions:
-        target = python if changed.languages[function.path] == PYTHON else native
-        target.append(function)
-    return python, native
+    suite_files = [name for suite in suites.values() for name in suite.files]
+    return inputs, sorted(set(test_files).union(suite_files))
 
 
 def _run_mutation(context: AdapterContext) -> CheckResult:
@@ -1473,32 +1351,6 @@ def _mutation_suite_paths(
     return shape_suites(context, language, required)
 
 
-def _ert_mutation_verified(result: RunResult) -> bool:
-    summaries = re.findall(
-        r"^Ran ([0-9]+) tests?, [0-9]+ results? as expected, ([0-9]+) unexpected",
-        result.combined_text, flags=re.MULTILINE,
-    )
-    if not summaries:
-        return False
-    total, unexpected = map(int, summaries[-1])
-    return total > 0 and int(unexpected > 0) == result.returncode
-
-
-def _ert_mutation_suite(spec: elisp_tests.ElispTestsSpec) -> _Suite:
-    load_path = tuple(argument for path in spec.load_path for argument in ("-L", path))
-    return _Suite(
-        (*BATCH_PREFIX, *load_path, "-l", spec.suite, "-f", "ert-run-tests-batch-and-exit"),
-        (spec.suite,), failure_exit=1, verified=_ert_mutation_verified,
-    )
-
-
-@runtime_checkable
-class _PythonSuite(Protocol):
-    @property
-    def run(self) -> tuple[str, ...]:
-        ...
-
-
 def _mutation_command_argument(argument: str, files: list[str]) -> Iterable[str]:
     if command.is_files_argument(argument):
         return (f"./{name}" if name.startswith("-") else name for name in files)
@@ -1507,51 +1359,22 @@ def _mutation_command_argument(argument: str, files: list[str]) -> Iterable[str]
     return (argument,)
 
 
-def _python_mutation_argv(root: Path, run: tuple[str, ...]) -> tuple[str, ...]:
-    prefix = (sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve()))
-    parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
-    argv = tuple(arg for token in run for arg in parts.get(token, (token,)))
-    if _uses_unittest_shards(root, run):
-        return (*argv, "--workers", str(default_workers()), "--python-prefix", json.dumps(prefix))
-    return argv
-
-
-def _uses_unittest_shards(root: Path, run: tuple[str, ...]) -> bool:
-    if len(run) < 2 or run[0] != "{python}":
-        return False
-    shard_runner = Path(__file__).with_name("test_shards.py")
-    try:
-        return (root / run[1]).samefile(shard_runner)
-    except OSError:
-        return False
-
-
 def _required_mutation_command(context: AdapterContext, check: CheckDef, files: list[str]) -> tuple[str, ...]:
     spec = check.spec
     if isinstance(spec, command.CommandSpec):
         expand = partial(_mutation_command_argument, files=files)
         return tuple(itertools.chain.from_iterable(map(expand, spec.run)))
-    language = policy.suite_language(check)
-    if language == PYTHON and isinstance(spec, _PythonSuite):
-        return _python_mutation_argv(context.root, spec.run)
-    runner = f" with runner {language}" if language is not None else ""
-    raise GateError(f"check {check.id}: test adapter {check.adapter!r}{runner} has no mutation runner")
+    raise GateError(f"check {check.id}: test adapter {check.adapter!r} has no mutation runner")
 
 
-def _required_mutation_suite(context: AdapterContext, check: CheckDef) -> _Suite:
-    if policy.suite_language(check) == LISP:
-        assert isinstance(check.spec, elisp_tests.ElispTestsSpec)
-        return _ert_mutation_suite(check.spec)
+def _generic_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
     selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
-    tests = tuple(path for path in selected if languages.is_test_path(path))
-    return _Suite(_required_mutation_command(context, check, selected), tests or (check.id,))
+    tests = tuple(path for path in selected if is_test_path(path))
+    return MutationSuite(_required_mutation_command(context, check, selected), tests or (check.id,))
 
 
 def _mutation_drivers(registry: LanguageRegistry) -> _MutationDrivers:
-    return _MutationDrivers(
-        language_records(registry), _mutation_suite_paths, _required_mutation_suite,
-        python_lang.mutation_test_cohorts,
-    )
+    return _MutationDrivers(language_records(registry), _mutation_suite_paths)
 
 
 def _mutation_budget(spec: policy.AdapterSpec) -> int:
@@ -1575,3 +1398,9 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "mutants", required=False),
     layer=policy.DETAIL_LAYER,
 )
+
+
+def bind(registry: LanguageRegistry) -> AdapterDescriptor:
+    """Bind policy parsing to the discovery modes declared by the supplied runners."""
+    modes = mutation_modes(language_records(registry))
+    return replace(ADAPTER, parse=partial(_parse_spec, modes=modes))

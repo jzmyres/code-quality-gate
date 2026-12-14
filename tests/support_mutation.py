@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
+from pathlib import Path
 
 from support import (
     BASE_CONFIG, FixtureCase, _add_check_to_class, output, report_rows, report_text,
 )
+
+from quality_gate.languages import FunctionShape, MutationAttempt
 
 __all__ = ()
 
@@ -18,6 +22,18 @@ TEST_CHECK = (
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
 )
+
+
+def mutation_attempt(
+    function: FunctionShape, tests: tuple[str, ...], *, stage: str = "mutant run",
+    root: Path = Path("."), remaining: Callable[[], float] = lambda: 10.0,
+) -> MutationAttempt:
+    return MutationAttempt(
+        function=function, tests=tests, stage=stage, mode="unittest",
+        copy_root=root, source_root=root, seconds=10, budget_cut=False,
+        tools_dir=Path("/tools"), import_roots=(".",), environment={},
+        remaining=remaining,
+    )
 
 
 def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> str:

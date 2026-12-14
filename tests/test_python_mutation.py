@@ -29,14 +29,14 @@ from support import (
     report_value,
     syntax_node,
 )
-from support_mutation import MutationCase, mutation_config
+from support_mutation import MutationCase, mutation_attempt, mutation_config
 from support_python_tests import tests_config
 
-from quality_gate import adapters, module_graph, mutation, python_lang, shape
+from quality_gate import adapters, module_graph, mutation, python_lang, runner, shape
 from quality_gate import mutation as engine
 from quality_gate.coverage_tool import coverage_tool_name
 from quality_gate.files import DiffBase
-from quality_gate.languages import FunctionShape, Mutation
+from quality_gate.languages import CohortResult, FunctionShape, Mutation
 from quality_gate.policy import Config
 from quality_gate.runner import RunResult
 
@@ -932,7 +932,7 @@ class BudgetTests(MutationCase):
             return result
 
         with mock.patch.object(
-            engine, "run", side_effect=delayed
+            python_lang, "run", side_effect=delayed
         ):
             result, _document, check = self.run_mutation()
         self.assert_over_budget(result, check)
@@ -1890,7 +1890,7 @@ class ContractTests(unittest.TestCase):
     def test_copy_directory_makes_a_directory_inside_the_copy(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            path = engine._copy_directory(root, "home")
+            path = runner._copy_directory(root, "home")
             self.assertEqual(path, root / "home")
             self.assertTrue(path.is_dir())
 
@@ -1910,7 +1910,7 @@ class ContractTests(unittest.TestCase):
                 "MY_DIR": "/src/pkg",
                 "OTHER": "/tmp",
             }, clear=True):
-                environment = engine._environment(
+                environment = runner.copy_environment(
                     source_root, copy_root
                 )
             self.assertEqual(set(environment), {
@@ -1973,7 +1973,7 @@ class ContractTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            engine._selected_test_files(context),
+            python_lang._selected_test_files(context),
             ["tests/test_app.py"],
         )
 
@@ -1985,18 +1985,18 @@ class ContractTests(unittest.TestCase):
             config=replace(config, checks={"other": fixture_check("other"), **config.checks}),
         )
         self.assertEqual(
-            engine._test_discovery(context), [("tests", "check_*.py")]
+            python_lang._test_discovery(context), [("tests", "check_*.py")]
         )
 
     def test_discovery_matches_each_directory_with_its_own_pattern(self) -> None:
         discovery = [("tests", "test*.py"), ("checks", "check*.py")]
-        self.assertTrue(engine._matches_discovery(
+        self.assertTrue(python_lang._matches_discovery(
             "checks/nested/check_app.py", discovery
         ))
-        self.assertFalse(engine._matches_discovery(
+        self.assertFalse(python_lang._matches_discovery(
             "checks/test_app.py", discovery
         ))
-        self.assertFalse(engine._matches_discovery(
+        self.assertFalse(python_lang._matches_discovery(
             "tests/Test_app.py", discovery
         ))
 
@@ -2007,11 +2007,11 @@ class ContractTests(unittest.TestCase):
             ),
         )
         with mock.patch.object(
-            engine, "_selected_test_files",
+            python_lang, "_selected_test_files",
             return_value=["pkg/app.py", "tests/test_app.py"],
         ):
             self.assertEqual(
-                engine._fallback_test_paths(context),
+                python_lang._fallback_test_paths(context),
                 ["tests/test_app.py"],
             )
 
@@ -2027,10 +2027,10 @@ class ContractTests(unittest.TestCase):
             ),
         )
         with mock.patch.object(
-            engine, "_selected_test_files", return_value=[],
+            python_lang, "_selected_test_files", return_value=[],
         ):
             self.assertEqual(
-                engine._test_file_paths(context), ["tests/check_app.py"]
+                python_lang._test_file_paths(context), ["tests/check_app.py"]
             )
 
     def test_test_file_paths_keeps_python_files_sorted(self) -> None:
@@ -2042,7 +2042,7 @@ class ContractTests(unittest.TestCase):
             ]),
         )
         self.assertEqual(
-            engine._test_file_paths(context),
+            python_lang._test_file_paths(context),
             ["checks/check_a.py", "checks/check_b.py"],
         )
 
@@ -2061,46 +2061,53 @@ class ContractTests(unittest.TestCase):
 
     def test_discover_argv_runs_one_discovered_file(self) -> None:
         self.assertEqual(
-            engine._discover_argv("tests/test_app.py", Path("/tools")),
+            python_lang._discover_argv("tests/test_app.py", Path("/tools")),
             [
                 sys.executable, "-I", "-B", "-X", "qg-tools-dir=/tools",
-                "-c", engine._UNITTEST_DISCOVERY, "discover",
+                "-c", python_lang._unittest_bootstrap((".",)), "discover",
                 "-s", "tests", "-p", "test_app.py",
             ],
         )
 
     def test_budget_result_is_a_timed_out_run(self) -> None:
-        result = engine._budget_result(["python"])
+        result = python_lang._budget_result(["python"])
         self.assertEqual((result.execution, result.timed_out), ("budget", True))
         self.assertIsNone(result.returncode)
         self.assertEqual(result.argv, ("python",))
 
     def test_mutation_tools_dir_skips_the_runner_after_the_deadline(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-            engine, "run"
+            python_lang, "run"
         ) as run_test:
             root = Path(directory)
-            result = engine._run_one_test(
-                root, root, "tests/test_app.py", time.monotonic() - 1, Path("/tools")
+            attempt = mutation_attempt(
+                self.function("def work():\n    return 1\n"), ("tests/test_app.py",),
+                stage="original tests", root=root,
+            )
+            result = python_lang._run_one_test(
+                attempt, "tests/test_app.py", time.monotonic() - 1
             )
         run_test.assert_not_called()
         self.assertEqual(result.execution, "budget")
         self.assertEqual(result.argv, tuple(
-            engine._discover_argv("tests/test_app.py", Path("/tools"))
+            python_lang._discover_argv("tests/test_app.py", Path("/tools"))
         ))
 
     def test_mutation_tools_dir_rejects_an_empty_test_selection(self) -> None:
+        attempt = mutation_attempt(
+            self.function("def work():\n    return 1\n"), (), stage="original tests",
+        )
         with self.assertRaises(AssertionError):
-            engine._run_unittest(Path("."), Path("."), (), 10, Path("/tools"))
+            python_lang._run_unittest(attempt)
 
     def test_first_failure_keeps_the_earliest_failure(self) -> None:
         passed = RunResult((), execution="completed", returncode=0)
         failed = RunResult((), execution="completed", returncode=1)
-        self.assertIsNone(engine._first_failure(None, passed))
+        self.assertIsNone(python_lang._first_failure(None, passed))
         self.assertIs(
-            engine._first_failure(failed, passed), failed
+            python_lang._first_failure(failed, passed), failed
         )
-        self.assertIs(engine._first_failure(None, failed), failed)
+        self.assertIs(python_lang._first_failure(None, failed), failed)
 
     def test_mutation_tools_dir_baseline_skips_copy_after_budget_cut(self) -> None:
         source = "def work():\n    return 1\n"
@@ -2109,14 +2116,14 @@ class ContractTests(unittest.TestCase):
         root, work = self.source_tree(source)
         copies = engine._Copies(work, root)
         with mock.patch.object(
-            engine, "_run_unittest",
-            return_value=RunResult(
-                (), execution="completed", returncode=0
-            ),
+            python_lang, "_run_unittest",
+            return_value=CohortResult(completed=True),
         ) as run_unittest:
             start = time.monotonic()
-            session = engine._BaselineSession(root=root, spec=spec, start=start,
-                                                       tools_dir=Path("/tools"))
+            session = engine._BaselineSession(
+                root=root, spec=spec, start=start,
+                tools_dir=Path("/tools"), runner=python_lang.MUTATION_RUNNER,
+            )
             tests = ("tests/test_app.py",)
             self.assertTrue(engine._baseline(function, tests, copies, 0, session=session))
             self.assertTrue((work / "copy-0000/pkg/app.py").exists())
@@ -2148,9 +2155,9 @@ class ContractTests(unittest.TestCase):
         with (
             mock.patch.object(engine, "_fresh_copy", side_effect=slow_copy),
             mock.patch.object(
-                engine,
+                python_lang,
                 "_run_unittest",
-                return_value=RunResult((), execution="completed", returncode=0),
+                return_value=CohortResult(completed=True),
             ) as run_tests,
         ):
             self.assertFalse(
@@ -2160,21 +2167,12 @@ class ContractTests(unittest.TestCase):
                     copies,
                     0,
                     session=engine._BaselineSession(
-                        root=root, spec=spec, start=time.monotonic(), tools_dir=Path("/tools")
+                        root=root, spec=spec, start=time.monotonic(), tools_dir=Path("/tools"),
+                        runner=python_lang.MUTATION_RUNNER,
                     ),
                 )
             )
         run_tests.assert_not_called()
-
-    def test_result_or_failure_prefers_the_first_failure(self) -> None:
-        result = RunResult((), execution="completed", returncode=0)
-        failure = RunResult((), execution="budget", returncode=None)
-        self.assertIs(
-            engine._result_or_failure(result, None), result
-        )
-        self.assertIs(
-            engine._result_or_failure(result, failure), failure
-        )
 
     def test_passed_needs_a_completed_zero_exit(self) -> None:
         self.assertTrue(engine._passed(
@@ -2266,10 +2264,8 @@ class ContractTests(unittest.TestCase):
         root, work = self.source_tree(source)
         numbers = [0]
         with mock.patch.object(
-            engine, "_run_unittest",
-            return_value=RunResult(
-                (), execution="completed", returncode=1
-            ),
+            python_lang, "_run_unittest",
+            return_value=CohortResult(completed=True, failed=True),
         ):
             outcome, over_budget = engine._run_mutant(
                 function,
@@ -2282,6 +2278,7 @@ class ContractTests(unittest.TestCase):
                     copies=engine._Copies(work, root),
                     numbers=numbers,
                     tools_dir=Path("/tools"),
+                    runner=python_lang.MUTATION_RUNNER,
                 ),
             )
         self.assertEqual((outcome, over_budget), ("killed", False))
@@ -2454,6 +2451,8 @@ class ContractTests(unittest.TestCase):
                     selection=engine._MutationInputs(
                         functions=functions, tests=tests, preferred={}, selected={},
                         drivers={"pkg/parallel.py": python_lang.measure_mutants},
+                        runners={"python": python_lang.MUTATION_RUNNER},
+                        languages={"pkg/parallel.py": "python"},
                     ),
                 )
         self.assertEqual(baseline.call_count, 2)
@@ -2508,7 +2507,8 @@ class AdapterUnitTests(FixtureCase):
         self.write_config(mutation_config(base="HEAD"))
         parsed = adapters.load_config(self.repo).checks["mutation"]
         assert parsed.descriptor is not None
-        self.assertIs(parsed.descriptor.parse, engine._parse_spec)
+        parse = parsed.descriptor.parse
+        self.assertIs(parse.func if isinstance(parse, partial) else parse, engine._parse_spec)
         spec = parsed.spec
         assert isinstance(spec, engine._MutationSpec)
         self.assertEqual(spec.scope, "changed")
@@ -2535,26 +2535,26 @@ class AdapterUnitTests(FixtureCase):
 
     def test_the_policy_test_directory_comes_from_discover(self) -> None:
         self.assertEqual(
-            engine._discover_directory(
+            python_lang._discover_directory(
                 ("python", "-m", "unittest", "discover", "-s", "tests")
             ),
             "tests",
         )
         self.assertEqual(
-            engine._discover_directory(
+            python_lang._discover_directory(
                 ("python", "-m", "unittest", "discover", "-s", "./tests")
             ),
             "tests",
         )
         self.assertEqual(
-            engine._discover_directory(("python", "-m", "unittest")),
+            python_lang._discover_directory(("python", "-m", "unittest")),
             "",
         )
         self.assertTrue(
-            engine._in_test_directory("tests/test_app.py", "tests")
+            python_lang._in_test_directory("tests/test_app.py", "tests")
         )
         self.assertFalse(
-            engine._in_test_directory("pkg/app.py", "tests")
+            python_lang._in_test_directory("pkg/app.py", "tests")
         )
 
     def test_each_change_builder_produces_its_operator(self) -> None:

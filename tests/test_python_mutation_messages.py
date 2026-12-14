@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from quality_gate import mutation as engine, python_lang
+from quality_gate import python_lang, runner
 
 from quality_gate.languages import Mutation
 
@@ -153,7 +153,7 @@ class InheritedPathTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {
                 "PATH": f"{source_root / 'bin'}{os.pathsep}/usr/bin",
             }, clear=True):
-                path = engine._inherited_path(source_root, copy_root)
+                path = runner._inherited_path(source_root, copy_root)
         self.assertEqual(
             path, f"{copy_root / 'bin'}{os.pathsep}/usr/bin"
         )
@@ -175,7 +175,7 @@ class InheritedPathTests(unittest.TestCase):
                         ["../../../src/bin", "", "/usr/bin"]
                     ),
                 }, clear=True):
-                    path = engine._inherited_path(
+                    path = runner._inherited_path(
                         source_root, copy_root
                     )
             finally:

@@ -209,7 +209,7 @@ class ArchitectureTests(unittest.TestCase):
             dataclasses.replace(coverage, keys=crap.ADAPTER.keys, parse=None, with_language=None),
             crap.ADAPTER,
         )
-        bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER}
+        bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER, "mutation": mutation.ADAPTER}
         occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
@@ -889,10 +889,14 @@ class MutationAdapterTests(unittest.TestCase):
             Path("quality-gate.toml"), "checks.unit",
         )
         check = fixture_check("unit", "tests", unit)
-        with mock.patch.object(mutation, "tool_cache_dir", return_value=Path("/pinned/tools")):
-            arguments = mutation._required_mutation_command(context, check, [])
+        with mock.patch.object(python_lang, "tool_cache_dir", return_value=Path("/pinned/tools")):
+            suite = python_lang._required_mutation_suite(context, check)
         self.assertEqual(
-            arguments, (sys.executable, "-I", "-B", "-X", "qg-tools-dir=/pinned/tools", "-m", "unittest"),
+            suite.command,
+            (
+                sys.executable, "-I", "-B", "-X", "qg-tools-dir=/pinned/tools",
+                "-c", python_lang._unittest_bootstrap((".",)),
+            ),
         )
 
 

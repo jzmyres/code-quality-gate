@@ -28,6 +28,7 @@ from .policy import (
     RawTable,
     test_class_names,
 )
+from .runner import RunResult
 from .test_results import SuiteDriver, SuiteTranslation, suite_driver
 from .type_check import TypesSpec
 
@@ -126,6 +127,7 @@ class Language:
     table_scope: TableScope = TableScope.REPOSITORY
     shape_facts: ShapeDriver | None = None
     mutants: MutantDriver | None = None
+    mutation_runner: MutationRunner | None = None
     lint: DiagnosticDriver[LintSpec] | None = None
     suite: SuiteDriver | None = None
     names: _CommentDriver[names.Binding] | None = None
@@ -440,6 +442,77 @@ class Mutants:
 
 
 type MutantDriver = Callable[[FunctionShape, bytes, int], Mutants]
+
+
+@dataclass(frozen=True, kw_only=True)
+class MutationAttempt:
+    """Supply one original or mutant cohort run inside a mutation copy."""
+
+    function: FunctionShape
+    tests: tuple[str, ...]
+    stage: str
+    mode: str
+    copy_root: Path
+    source_root: Path
+    seconds: float
+    budget_cut: bool
+    tools_dir: Path
+    import_roots: tuple[str, ...]
+    environment: Mapping[str, str]
+    remaining: Callable[[], float]
+    baseline: bool | CohortEvidence | None = None
+
+
+class CohortEvidence(Protocol):
+    """Evidence a cohort driver attaches to a completed result."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class CohortResult:
+    """Report one cohort run's completion, failure, budget and refusal reason."""
+
+    completed: bool
+    failed: bool = False
+    over_budget: bool = False
+    reason: str | None = None
+    error: str | None = None
+    evidence: CohortEvidence | None = None
+
+
+@dataclass(frozen=True)
+class MutationSuite:
+    """A required test command built by a language driver, with its evidence check."""
+
+    command: tuple[str, ...]
+    files: tuple[str, ...]
+    failure_exit: int | None = None
+    verify: Callable[[RunResult, float], str | None] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class MutationRunner:
+    """Supply discovery modes and cohort execution for one language."""
+
+    modes: tuple[str, ...] = ()
+    freeze: Callable[[str], bool] | None = None
+    required_suite: Callable[[AdapterContext, CheckDef], MutationSuite] | None = None
+    run_cohort: Callable[[MutationAttempt], CohortResult] | None = None
+    test_files: Callable[[AdapterContext, str], list[str]] | None = None
+    cohorts: Callable[
+        [AdapterContext, list[FunctionShape], list[str], str, Callable[[Path, str], str]],
+        tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
+    ] | None = None
+    requires_suite: bool = False
+    required_message: str = ""
+
+
+def mutation_modes(registry: Mapping[str, Language]) -> tuple[str, ...]:
+    """List every discovery mode declared by the registered mutation runners."""
+    modes: list[str] = []
+    for record in registry.values():
+        if record.mutation_runner is not None:
+            modes.extend(mode for mode in record.mutation_runner.modes if mode not in modes)
+    return tuple(modes)
 
 
 def source_mutation(

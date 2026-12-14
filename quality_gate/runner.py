@@ -89,6 +89,43 @@ def temporary_directory(
     return tempfile.TemporaryDirectory(prefix=prefix, dir=dir)
 
 
+def _copy_directory(copy_root: Path, name: str) -> Path:
+    path = copy_root / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _inherited_path(source_root: Path, copy_root: Path) -> str:
+    """PATH, absolute, with each entry inside SOURCE_ROOT moved into COPY_ROOT."""
+    source = Path(os.path.realpath(source_root))
+    copy = Path(os.path.realpath(copy_root))
+    entries = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        resolved = Path(os.path.realpath(entry))
+        if resolved.is_relative_to(source):
+            entries.append(str(copy / resolved.relative_to(source)))
+        else:
+            entries.append(str(resolved))
+    return os.pathsep.join(entries)
+
+
+def copy_environment(source_root: Path, copy_root: Path) -> dict[str, str]:
+    """The allowlisted environment for a test running inside the copy."""
+    environment = {
+        name: value for name, value in (
+            ("LANG", os.getenv("LANG")), ("LC_ALL", os.getenv("LC_ALL")),
+        ) if value is not None
+    }
+    if "PATH" in os.environ:
+        environment["PATH"] = _inherited_path(source_root, copy_root)
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    environment["PWD"] = str(copy_root)
+    workspace = copy_root.with_name(f"{copy_root.name}-environment")
+    environment["HOME"] = str(_copy_directory(workspace, "home"))
+    environment["TMPDIR"] = str(_copy_directory(workspace, "tmp"))
+    return environment
+
+
 def new_test_directory() -> Path:
     """Create a directory whose lifetime is managed by the test check."""
     return Path(tempfile.mkdtemp(prefix="qg-t-"))

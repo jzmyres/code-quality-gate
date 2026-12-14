@@ -16,17 +16,22 @@ from .runner import COMPLETED, RunLimits, RunResult, mark_step, run, temporary_d
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
 
 
-class _SummaryPatterns(Protocol):
+class SummaryPatterns(Protocol):
+    """Configured test summary patterns."""
+
     @property
     def tests_pattern(self) -> str | None:
+        """Pattern capturing the ran count."""
         ...
 
     @property
     def skipped_pattern(self) -> str | None:
+        """Pattern capturing the skipped count."""
         ...
 
     @property
     def skipped_pattern_re(self) -> re.Pattern[str] | None:
+        """Compiled skipped pattern, when configured."""
         ...
 
 
@@ -83,7 +88,7 @@ def test_patterns(
     return tests_text, tests_re, skipped_text, skipped_re
 
 
-def command_patterns(spec: _SummaryPatterns, must_match: str | None = None) -> dict[str, str]:
+def command_patterns(spec: SummaryPatterns, must_match: str | None = None) -> dict[str, str]:
     """Collect the compiled output predicates used to judge a command result."""
     patterns: dict[str, str] = {}
     for name, value in (("tests", spec.tests_pattern), ("skipped", spec.skipped_pattern)):
@@ -167,7 +172,7 @@ def _capture_count(
 
 
 def _skipped_from_matches(
-    spec: _SummaryPatterns, matches: list[list[str | None]]
+    spec: SummaryPatterns, matches: list[list[str | None]]
 ) -> tuple[int | None, str | None]:
     if spec.skipped_pattern_re is None or not matches:
         return 0, None
@@ -184,7 +189,7 @@ def _skipped_from_matches(
 
 
 def summarize_matches(
-    spec: _SummaryPatterns,
+    spec: SummaryPatterns,
     tests_matches: list[list[str | None]],
     skipped_matches: list[list[str | None]],
 ) -> tuple[int | None, int | None, str | None]:

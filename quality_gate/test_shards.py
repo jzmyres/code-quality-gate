@@ -1251,12 +1251,14 @@ def _summary(reports: list[_WorkerReport], elapsed: float) -> int:
     _print_details(events)
     outcomes = [record[2] for record in records]
     ran = len(records) - outcomes.count("blocked") - outcomes.count("fixture skipped")
+    completed = ran - outcomes.count("skipped")
     counts = Counter(event[1] for event in events)
     failed, status = _summary_status(counts)
     if ran == 0 and not counts["skipped"]:
         _print_summary(ran, elapsed, status if failed else "NO TESTS RAN")
         return 5
     _print_summary(ran, elapsed, status)
+    print(f"CompletedUnskippedTests: {completed}")
     return int(failed)
 
 

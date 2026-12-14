@@ -7,18 +7,21 @@ import copy
 import importlib.util
 import io
 import itertools
+import json
 import keyword
 import os.path
 import re
 import runpy
 import symtable
 import sys
+import time
 import tokenize
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from functools import cache, singledispatch
+from fnmatch import fnmatchcase
+from functools import cache, partial, singledispatch
 from importlib import import_module
 from importlib.machinery import (
     BuiltinImporter,
@@ -30,27 +33,33 @@ from importlib.machinery import (
 )
 from inspect import Parameter, Signature, signature
 from itertools import filterfalse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol, TypeGuard, override, runtime_checkable
 
-from . import comments, compat_shims, module_graph, names
+from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
-from .files import PYTHON_SUFFIX, read_utf8
+from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8, select_files
 from .graph_evidence import ImportBinding, ReaderDiagnostic, SourceReadError, UnresolvedDiagnostic
-from .json_input import JsonObject, load_json
+from .json_input import JsonObject, JsonValue, load_json
 from .languages import (
     KIND_FUNCTION,
     KIND_TABLE,
+    PYTHON,
     CallSite,
+    CohortEvidence,
+    CohortResult,
     FileIndex,
     FunctionShape,
     LiteralUse,
     Mutants,
     Mutation,
+    MutationAttempt,
+    MutationRunner,
+    MutationSuite,
     Owner,
     ShapeIndexes,
     ShapeSources,
@@ -61,6 +70,7 @@ from .languages import (
     Trial,
     VariantShapes,
     Wrapper,
+    is_test_path,
     is_vocabulary_literal,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
@@ -74,7 +84,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import GateError
+from .policy import CheckDef, GateError, suite_language
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -86,9 +96,12 @@ from .python_crap import (
     start_line,
 )
 from .python_syntax import assignment_names, read_python
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .runner import (
+    COMPLETED, EXECUTION_OUTCOMES, RunLimits, RunResult, copy_environment, default_workers,
+    execution_outcome, mark_step, run,
+)
 from .static_findings import DIAGNOSTIC_CODE_FIELD
-from .tools import tool_binary
+from .tools import python_tool_args, tool_binary, tool_cache_dir
 
 
 NOQA = re.compile(r"#\s*noqa\b", re.IGNORECASE)
@@ -4738,7 +4751,7 @@ def _preferred_pytest_tests(
     return preferred
 
 
-def mutation_test_cohorts(
+def _mutation_test_cohorts(
     context: AdapterContext, functions: list[FunctionShape], test_files: list[str], test_runner: str,
     read_source: Callable[[Path, str], str],
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
@@ -4757,3 +4770,568 @@ def mutation_test_cohorts(
     references = {relative: _bound_test_references(relative, source) for relative, source in sources.items()}
     exact = {relative: _exact_test_functions(relative, source) for relative, source in sources.items()}
     return tests, _preferred_pytest_tests(functions, tests, module_names, references, exact)
+
+
+_DEFAULT_TEST_PATTERN = "test*.py"
+_BUDGET_EXECUTION = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.budget)
+_RAN_PATTERN = re.compile(r"^Ran ([0-9]+) tests? in", re.MULTILINE)
+_SKIPPED_PATTERN = re.compile(r"\bskipped=([0-9]+)")
+_COMPLETED_PATTERN = re.compile(r"^CompletedUnskippedTests: ([0-9]+)$", re.MULTILINE)
+
+
+def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
+    configured = tuple(context.config.checks[name] for name in context.check.required) or tuple(
+        context.config.checks.values()
+    )
+    return tuple(check for check in configured if suite_language(check) == PYTHON)
+
+
+def _selected_test_files(context: AdapterContext) -> list[str]:
+    selected: list[str] = []
+    for check in _python_checks(context):
+        files, _names = select_files(
+            context.config, check, context.inventory_files, context.classes
+        )
+        selected.extend(files)
+    return selected
+
+
+def _discover_directory(run: tuple[str, ...]) -> str:
+    for index, argument in enumerate(run[:-1]):
+        if argument == "-s":
+            return run[index + 1].removeprefix("./").strip("/")
+    return ""
+
+
+def _discover_pattern(run: tuple[str, ...]) -> str:
+    for index, argument in enumerate(run[:-1]):
+        if argument == "-p":
+            return run[index + 1]
+    return _DEFAULT_TEST_PATTERN
+
+
+@runtime_checkable
+class _SuiteCommand(Protocol):
+    @property
+    def run(self) -> tuple[str, ...]:
+        ...
+
+
+def _test_discovery(context: AdapterContext) -> list[tuple[str, str]]:
+    discovery = []
+    for check in _python_checks(context):
+        spec = check.spec
+        run = spec.run if isinstance(spec, _SuiteCommand) else ()
+        discovery.append((_discover_directory(run), _discover_pattern(run)))
+    return discovery
+
+
+def _in_test_directory(relative: str, directory: str) -> bool:
+    if directory in ("", "."):
+        return is_test_path(relative)
+    return relative == directory or relative.startswith(directory + "/")
+
+
+def _matches_discovery(relative: str, discovery: list[tuple[str, str]]) -> bool:
+    name = PurePosixPath(relative).name
+    return any(
+        fnmatchcase(name, pattern)
+        and (not directory or _in_test_directory(relative, directory))
+        for directory, pattern in discovery
+    )
+
+
+def _fallback_test_paths(context: AdapterContext) -> list[str]:
+    selected = _selected_test_files(context) or context.inventory_files
+    return [
+        relative for relative in selected
+        if is_test_path(relative)
+    ]
+
+
+def _matching_test_paths(
+    paths: Iterable[str], discovery: list[tuple[str, str]],
+) -> list[str]:
+    return sorted(
+        relative for relative in paths
+        if SOURCE_LANGUAGE_BY_SUFFIX.get(PurePosixPath(relative).suffix) == PYTHON
+        and _matches_discovery(relative, discovery)
+    )
+
+
+def _pytest_test_file_paths(context: AdapterContext) -> list[str]:
+    return _matching_test_paths(
+        _fallback_test_paths(context), [("", "test_*.py"), ("", "*_test.py")],
+    )
+
+
+def _test_file_paths(context: AdapterContext) -> list[str]:
+    discovery = _test_discovery(context)
+    directory_rules = [
+        (directory, pattern) for directory, pattern in discovery if directory
+    ]
+    if directory_rules:
+        return _matching_test_paths(context.inventory_files, directory_rules)
+    return _matching_test_paths(
+        _fallback_test_paths(context), discovery or [("", _DEFAULT_TEST_PATTERN)],
+    )
+
+
+def _mutation_test_files(context: AdapterContext, mode: str) -> list[str]:
+    """List the test files a Python discovery mode runs for one function cohort."""
+    return _pytest_test_file_paths(context) if mode == "pytest" else _test_file_paths(context)
+
+
+def _unittest_bootstrap(import_roots: tuple[str, ...]) -> str:
+    lines = ["import os", "import sys", "import unittest", ""]
+    lines.append(f"for root in {tuple(import_roots)!r}:")
+    lines.append("    sys.path.insert(0, root if os.path.isabs(root) else os.path.join(os.getcwd(), root))")
+    lines.append("sys.path.insert(0, os.getcwd())")
+    lines.append("class _CompletedResult(unittest.TextTestResult):")
+    lines.append("    def __init__(self, *args, **kwargs):")
+    lines.append("        super().__init__(*args, **kwargs)")
+    lines.append("        self.available = {}")
+    lines.append("    def startTest(self, test):")
+    lines.append("        self.available[test.id()] = self.available.get(test.id(), 0) + 1")
+    lines.append("        super().startTest(test)")
+    lines.append("    def addSkip(self, test, reason):")
+    lines.append("        if self.available.get(test.id(), 0) > 0:")
+    lines.append("            self.available[test.id()] -= 1")
+    lines.append("        super().addSkip(test, reason)")
+    lines.append("    def completed(self):")
+    lines.append("        return sum(self.available.values())")
+    lines.append("class _CompletedRunner(unittest.TextTestRunner):")
+    lines.append("    def __init__(self, *args, **kwargs):")
+    lines.append("        kwargs.setdefault('resultclass', _CompletedResult)")
+    lines.append("        super().__init__(*args, **kwargs)")
+    lines.append("program = unittest.main(module=None, exit=False, testRunner=_CompletedRunner)")
+    lines.append("print(f'CompletedUnskippedTests: {program.result.completed()}', file=sys.stderr)")
+    lines.append("sys.exit(0 if program.result.wasSuccessful() else 1)")
+    return "\n".join(lines) + "\n"
+
+
+def _runpy_bootstrap(import_roots: tuple[str, ...]) -> str:
+    lines = ["import os", "import runpy", "import sys", ""]
+    lines.append(f"for root in {tuple(import_roots)!r}:")
+    lines.append("    sys.path.insert(0, root if os.path.isabs(root) else os.path.join(os.getcwd(), root))")
+    lines.append("sys.path.insert(0, os.getcwd())")
+    lines.append("script = sys.argv[1]")
+    lines.append("sys.argv = [script, *sys.argv[2:]]")
+    lines.append("runpy.run_path(script, run_name='__main__')")
+    return "\n".join(lines) + "\n"
+
+
+def _script_argv(
+    argv: tuple[str, ...], import_roots: tuple[str, ...], script_index: int,
+) -> tuple[str, ...]:
+    return (*argv[:script_index], "-c", _runpy_bootstrap(import_roots), *argv[script_index:])
+
+
+def _maybe_script_argv(
+    argv: tuple[str, ...], bootstrapped: tuple[str, ...], run: tuple[str, ...],
+    import_roots: tuple[str, ...], script_index: int,
+) -> tuple[str, ...]:
+    if bootstrapped is not argv or run[:1] != ("{python}",) or len(argv) <= script_index:
+        return bootstrapped
+    script = argv[script_index]
+    return _script_argv(argv, import_roots, script_index) if script.endswith(".py") else bootstrapped
+
+
+def _discover_argv(
+    relative: str, tools_dir: Path, import_roots: tuple[str, ...] = (".",),
+) -> list[str]:
+    path = PurePosixPath(relative)
+    start = path.parent.as_posix() or "."
+    return [
+        sys.executable, "-I", "-B", *python_tool_args(tools_dir), "-c",
+        _unittest_bootstrap(import_roots), "discover", "-s", start, "-p", path.name,
+    ]
+
+
+def _budget_result(argv: list[str]) -> RunResult:
+    return RunResult(
+        argv=tuple(argv), execution=_BUDGET_EXECUTION, returncode=None, timed_out=True
+    )
+
+
+def _run_one_test(attempt: MutationAttempt, relative: str, deadline: float) -> RunResult:
+    argv = _discover_argv(relative, attempt.tools_dir, attempt.import_roots)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return _budget_result(argv)
+    return run(
+        argv, cwd=attempt.copy_root, env=dict(attempt.environment),
+        limits=RunLimits(budget_seconds=remaining),
+    )
+
+
+def _first_failure(
+    failure: RunResult | None, result: RunResult
+) -> RunResult | None:
+    if failure is not None:
+        return failure
+    return result if result.returncode != 0 else None
+
+
+def _signal_number(result: RunResult) -> int | str:
+    return -result.returncode if result.returncode is not None and result.returncode < 0 else result.execution
+
+
+def _signal_error(function: FunctionShape | None, stage: str, result: RunResult) -> GateError:
+    identity = function.identity if function is not None else "unknown function"
+    return GateError(
+        f"mutation: {stage} for {identity} terminated by signal {_signal_number(result)}"
+    )
+
+
+def _completed_unskipped(text: str) -> int | None:
+    completed = _COMPLETED_PATTERN.findall(text)
+    return int(completed[-1]) if completed else None
+
+
+def _unittest_counts(text: str) -> tuple[int, int] | None:
+    ran = _RAN_PATTERN.findall(text)
+    if not ran:
+        return None
+    completed = _completed_unskipped(text)
+    if completed is not None:
+        return int(ran[-1]), max(int(ran[-1]) - completed, 0)
+    skipped = _SKIPPED_PATTERN.findall(text)
+    return int(ran[-1]), int(skipped[-1]) if skipped else 0
+
+
+def _skipped_reason(ran: int, skipped: int) -> str | None:
+    if ran - skipped > 0:
+        return None
+    if ran == 0:
+        return "0 tests ran"
+    return f"{skipped} of {ran} tests skipped"
+
+
+def _unittest_file(
+    attempt: MutationAttempt, relative: str, deadline: float, failure: RunResult | None,
+) -> tuple[CohortResult | None, RunResult | None, tuple[int, int] | None]:
+    """Run one discovered test file, raising on signal and reporting budget refusal."""
+    result = _run_one_test(attempt, relative, deadline)
+    execution = execution_outcome(result.execution)
+    if execution.signal:
+        raise _signal_error(attempt.function, attempt.stage, result)
+    if not execution.completed:
+        return (
+            CohortResult(
+                completed=False, failed=failure is not None,
+                over_budget=execution.budget, error=result.error or result.execution,
+            ),
+            failure, None,
+        )
+    return None, _first_failure(failure, result), _unittest_counts(result.combined_text)
+
+
+def _unittest_result(
+    failure: RunResult | None, ran: int, skipped: int, unmatched: int,
+) -> CohortResult:
+    """Score the cohort's aggregated unittest summaries as mutation evidence."""
+    reason = _skipped_reason(ran, skipped)
+    if unmatched:
+        reason = "pattern did not match: no unittest summary in test output"
+    detail: str | None = None
+    if failure is not None:
+        detail = failure.stderr_text.strip() or failure.stdout_text.strip()
+    return CohortResult(
+        completed=reason is None, failed=failure is not None, reason=reason, error=detail,
+    )
+
+
+def _run_unittest(attempt: MutationAttempt) -> CohortResult:
+    assert attempt.tests
+    deadline = time.monotonic() + attempt.seconds
+    failure: RunResult | None = None
+    ran_total = 0
+    skipped_total = 0
+    unmatched = 0
+    for relative in attempt.tests:
+        if attempt.remaining() <= 0:
+            return CohortResult(completed=False, failed=failure is not None, over_budget=True)
+        outcome, failure, counts = _unittest_file(attempt, relative, deadline, failure)
+        if outcome is not None:
+            return outcome
+        if counts is None:
+            unmatched += 1
+        else:
+            ran_total += counts[0]
+            skipped_total += counts[1]
+    return _unittest_result(failure, ran_total, skipped_total, unmatched)
+
+
+@dataclass(frozen=True)
+class _PytestEvidence:
+    collected: tuple[str, ...]
+    executed: tuple[str, ...]
+    assertions: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PytestSession:
+    source_root: Path
+    copy_root: Path
+    seconds: float
+    tools_dir: Path
+    total_budget_cut: bool
+    import_roots: tuple[str, ...]
+    environment: Mapping[str, str] | None = None
+    subject_identity: str = ""
+    remaining: Callable[[], float] | None = None
+
+
+def _pytest_names(receipt: Mapping[str, JsonValue], key: str) -> tuple[str, ...]:
+    values = receipt.get(key)
+    if not isinstance(values, list):
+        raise ValueError(f"invalid {key} in pytest evidence")
+    names: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError(f"invalid {key} in pytest evidence")
+        names.append(value)
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate {key} in pytest evidence")
+    return tuple(sorted(names))
+
+
+def _read_pytest_evidence(report: Path, returncode: int | None) -> _PytestEvidence:
+    receipt = load_json(report.read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict):
+        raise ValueError("invalid pytest evidence")
+    errors = _pytest_names(receipt, "errors")
+    if errors:
+        raise ValueError("; ".join(errors[:3]))
+    cohorts = {key: _pytest_names(receipt, key) for key in _PytestEvidence.__annotations__}
+    evidence = _PytestEvidence(**cohorts)
+    _validate_pytest_evidence(evidence, returncode)
+    return evidence
+
+
+def _validate_pytest_evidence(evidence: _PytestEvidence, returncode: int | None) -> None:
+    if not evidence.executed:
+        raise ValueError("pytest executed zero selected tests")
+    if not set(evidence.assertions) <= set(evidence.executed) <= set(evidence.collected):
+        raise ValueError("inconsistent collection and execution in pytest evidence")
+    if returncode != int(bool(evidence.assertions)):
+        raise ValueError(f"pytest exited {returncode} without a verified test outcome")
+
+
+def _run_pytest(
+    tests: tuple[str, ...],
+    target: str,
+    *,
+    stage: str,
+    session: _PytestSession,
+) -> CohortResult:
+    copy_root = session.copy_root
+    script = Path(__file__).resolve().with_name("pytest_mutation_run.py")
+    report = copy_root.with_suffix(".pytest.json")
+    env = (
+        copy_environment(session.source_root, copy_root)
+        if session.environment is None else dict(session.environment)
+    )
+    result = run(
+        [
+            sys.executable, "-I", "-B", *python_tool_args(session.tools_dir),
+            str(script), str(session.source_root),
+            str(report), target, json.dumps(session.import_roots), *tests,
+        ],
+        cwd=copy_root, env=env,
+        limits=RunLimits(budget_seconds=session.seconds),
+    )
+    subject = f"mutation: pytest {stage} for {session.subject_identity or target}"
+    return _pytest_result(result, report, subject, session)
+
+
+def _pytest_execution_refusal(
+    result: RunResult, session: _PytestSession, subject: str,
+) -> CohortResult | None:
+    """Refuse a pytest child that was signalled, cut by its own budget, or incomplete."""
+    execution = execution_outcome(result.execution)
+    if execution.signal:
+        raise GateError(f"{subject} terminated by signal {_signal_number(result)}")
+    if execution.budget:
+        if session.total_budget_cut:
+            return CohortResult(completed=False, over_budget=True)
+        raise GateError(f"{subject} timed out after {session.seconds:g} s")
+    if not execution.completed:
+        raise GateError(f"{subject} could not complete: {result.error or result.execution}")
+    return None
+
+
+def _pytest_result(
+    result: RunResult, report: Path, subject: str, session: _PytestSession,
+) -> CohortResult:
+    refusal = _pytest_execution_refusal(result, session, subject)
+    if refusal is not None:
+        return refusal
+    if session.remaining is not None and session.remaining() <= 0:
+        return CohortResult(completed=False, over_budget=True)
+    evidence = _verify_pytest_report(result, report, subject)
+    return CohortResult(completed=True, evidence=evidence)
+
+
+def _verify_pytest_report(result: RunResult, report: Path, subject: str) -> _PytestEvidence:
+    try:
+        return _read_pytest_evidence(report, result.returncode)
+    except (OSError, ValueError) as error:
+        detail = result.stderr_text.strip() or result.stdout_text.strip()
+        raise GateError(f"{subject} could not be verified: {error}\n{detail[-2000:]}") from error
+
+
+def _pytest_outcome(
+    function: FunctionShape, *, baseline: bool | CohortEvidence,
+    evidence: _PytestEvidence | None,
+) -> str:
+    assert isinstance(baseline, _PytestEvidence)
+    if evidence is None:
+        return "timed out"
+    if (evidence.collected, evidence.executed) != (baseline.collected, baseline.executed):
+        raise GateError(
+            f"mutation: pytest mutant run for {function.identity} "
+            "collected or executed different tests from the original"
+        )
+    return "killed" if evidence.assertions else "survived"
+
+
+def _pytest_cohort(attempt: MutationAttempt) -> CohortResult:
+    result = _run_pytest(
+        attempt.tests,
+        attempt.function.path,
+        stage=attempt.stage,
+        session=_PytestSession(
+            source_root=attempt.source_root,
+            copy_root=attempt.copy_root,
+            seconds=attempt.seconds,
+            tools_dir=attempt.tools_dir,
+            total_budget_cut=attempt.budget_cut,
+            import_roots=attempt.import_roots,
+            environment=attempt.environment,
+            subject_identity=attempt.function.identity,
+            remaining=attempt.remaining,
+        ),
+    )
+    if not result.completed:
+        return result
+    evidence = result.evidence
+    assert isinstance(evidence, _PytestEvidence)
+    if attempt.stage == "original tests":
+        if evidence.assertions:
+            raise GateError(
+                f"mutation: pytest original tests for {attempt.function.identity} failed: "
+                + ", ".join(evidence.assertions[:3])
+            )
+        return result
+    assert attempt.baseline is not None
+    outcome = _pytest_outcome(attempt.function, baseline=attempt.baseline, evidence=evidence)
+    return CohortResult(completed=True, failed=outcome == "killed", evidence=evidence)
+
+
+def _run_mutation_cohort(attempt: MutationAttempt) -> CohortResult:
+    """Run one Python cohort in a mutation copy through its discovery mode."""
+    if attempt.mode == "pytest":
+        return _pytest_cohort(attempt)
+    return _run_unittest(attempt)
+
+
+def _required_command_argv(
+    root: Path, run: tuple[str, ...], import_roots: tuple[str, ...],
+) -> tuple[str, ...]:
+    prefix = (sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve()))
+    parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
+    argv = tuple(arg for token in run for arg in parts.get(token, (token,)))
+    script_index = len(prefix)
+    if _uses_unittest_shards(root, run):
+        worker_prefix = (*prefix, "-c", _runpy_bootstrap(import_roots))
+        return (
+            *_script_argv(argv, import_roots, script_index),
+            "--workers", str(default_workers()), "--python-prefix", json.dumps(worker_prefix),
+        )
+    return _maybe_script_argv(
+        argv, _unittest_bootstrap_argv(argv, import_roots), run, import_roots, script_index,
+    )
+
+
+def _uses_unittest_shards(root: Path, run: tuple[str, ...]) -> bool:
+    if len(run) < 2 or run[0] != "{python}":
+        return False
+    shard_runner = Path(__file__).with_name("test_shards.py")
+    try:
+        return (root / run[1]).samefile(shard_runner)
+    except OSError:
+        return False
+
+
+def _unittest_bootstrap_argv(
+    argv: tuple[str, ...], import_roots: tuple[str, ...],
+) -> tuple[str, ...]:
+    for index, argument in enumerate(argv[:-1]):
+        if argument == "-m" and argv[index + 1] == "unittest":
+            return (*argv[:index], "-c", _unittest_bootstrap(import_roots), *argv[index + 2:])
+    return argv
+
+
+@runtime_checkable
+class _RequiredPythonSpec(Protocol):
+    run: tuple[str, ...]
+    tests_pattern: str | None
+    skipped_pattern: str | None
+    skipped_pattern_re: re.Pattern[str] | None
+
+
+def _required_unittest_reason(
+    spec: output_patterns.SummaryPatterns, result: RunResult, remaining: float,
+) -> str | None:
+    if remaining <= 0:
+        return "budget exhausted before evidence verification"
+    patterns = output_patterns.command_patterns(spec)
+    matches, _evaluation = output_patterns.pattern_matches(patterns, result.combined_text, remaining)
+    if matches is None:
+        return "pattern did not match: test summary matching failed"
+    ran, skipped, error = output_patterns.summarize_matches(
+        spec, matches.get("tests", []), matches.get("skipped", []),
+    )
+    if error is not None:
+        return error
+    assert ran is not None and skipped is not None
+    if _completed_unskipped(result.combined_text):
+        return None
+    return _skipped_reason(ran, _native_skipped(spec, result, skipped))
+
+
+def _native_skipped(
+    spec: output_patterns.SummaryPatterns, result: RunResult, skipped: int,
+) -> int:
+    """Fall back to the native unittest skipped count when no pattern is configured."""
+    if spec.skipped_pattern is not None:
+        return skipped
+    counts = _unittest_counts(result.combined_text)
+    return counts[1] if counts is not None else skipped
+
+
+def _required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
+    """Build the isolated required-suite command for a Python test check."""
+    spec = check.spec
+    assert isinstance(spec, _RequiredPythonSpec)
+    selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
+    tests = tuple(path for path in selected if is_test_path(path))
+    command = _required_command_argv(
+        context.root, spec.run, context.config.python_import_roots,
+    )
+    return MutationSuite(
+        command, tests or (check.id,),
+        verify=partial(_required_unittest_reason, spec),
+    )
+
+
+MUTATION_RUNNER = MutationRunner(
+    modes=("unittest", "pytest"),
+    freeze=lambda mode: mode == "pytest",
+    required_suite=_required_mutation_suite,
+    run_cohort=_run_mutation_cohort,
+    test_files=_mutation_test_files,
+    cohorts=_mutation_test_cohorts,
+)
