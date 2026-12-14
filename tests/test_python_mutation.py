@@ -32,11 +32,11 @@ from support import (
 from support_mutation import MutationCase, mutation_attempt, mutation_config
 from support_python_tests import tests_config
 
-from quality_gate import adapters, module_graph, mutation, python_lang, runner, shape
+from quality_gate import adapters, languages, module_graph, mutation, python_lang, runner, shape
 from quality_gate import mutation as engine
 from quality_gate.coverage_tool import coverage_tool_name
 from quality_gate.files import DiffBase
-from quality_gate.languages import CohortResult, FunctionShape, Mutation
+from quality_gate.languages import FunctionShape, Mutation
 from quality_gate.policy import Config
 from quality_gate.runner import RunResult
 
@@ -2117,7 +2117,7 @@ class ContractTests(unittest.TestCase):
         copies = engine._Copies(work, root)
         with mock.patch.object(
             python_lang, "_run_unittest",
-            return_value=CohortResult(completed=True),
+            return_value=languages.CohortResult(completed=True),
         ) as run_unittest:
             start = time.monotonic()
             session = engine._BaselineSession(
@@ -2157,7 +2157,7 @@ class ContractTests(unittest.TestCase):
             mock.patch.object(
                 python_lang,
                 "_run_unittest",
-                return_value=CohortResult(completed=True),
+                return_value=languages.CohortResult(completed=True),
             ) as run_tests,
         ):
             self.assertFalse(
@@ -2265,7 +2265,7 @@ class ContractTests(unittest.TestCase):
         numbers = [0]
         with mock.patch.object(
             python_lang, "_run_unittest",
-            return_value=CohortResult(completed=True, failed=True),
+            return_value=languages.CohortResult(completed=True, failed=True),
         ):
             outcome, over_budget = engine._run_mutant(
                 function,
@@ -2502,13 +2502,19 @@ class ContractTests(unittest.TestCase):
 
 
 class AdapterUnitTests(FixtureCase):
-    def test_the_spec_defaults_match_the_documented_budgets(self) -> None:
-
-        self.write_config(mutation_config(base="HEAD"))
-        parsed = adapters.load_config(self.repo).checks["mutation"]
-        assert parsed.descriptor is not None
-        parse = parsed.descriptor.parse
-        self.assertIs(parse.func if isinstance(parse, partial) else parse, engine._parse_spec)
+    def test_a_driver_declared_mode_gets_the_documented_default_budgets(self) -> None:
+        registry = {
+            "fixture": replace(
+                adapters.language_drivers()["python"],
+                mutation_runner=languages.MutationRunner(modes=("fixture",)),
+            ),
+        }
+        parse = engine.bind(registry).parse
+        assert parse is not None
+        parsed = parse(
+            {"base": "HEAD", "test_runner": "fixture"}, self.repo, self.repo / "quality-gate.toml",
+            "checks.mutation",
+        )
         spec = parsed.spec
         assert isinstance(spec, engine._MutationSpec)
         self.assertEqual(spec.scope, "changed")

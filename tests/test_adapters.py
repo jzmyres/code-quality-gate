@@ -864,33 +864,24 @@ class MutationAdapterTests(unittest.TestCase):
         self.assertEqual(mutation._mutation_suite_paths(context, "bash", required), set())
 
     def test_command_mutation_arguments_expand_files_and_pinned_tools(self) -> None:
-        with mock.patch.object(mutation, "tool_binary", return_value=Path("/pinned/shfmt")) as binary:
-            arguments = tuple(mutation._mutation_command_argument("{tool:shfmt}", []))
-        self.assertEqual(arguments, ("/pinned/shfmt",))
+        spec = command.CommandSpec(("{tool:shfmt}", "--plain", "{workers}"), 5, None, None)
+        check = fixture_check("unit", "command", spec)
+        with mock.patch.object(command, "tool_binary", return_value=Path("/pinned/shfmt")) as binary:
+            suite = command.mutation_suite(fixture_context(), check)
+        self.assertEqual(suite.command[:2], ("/pinned/shfmt", "--plain"))
+        self.assertGreater(int(suite.command[2]), 0)
         binary.assert_called_once_with("shfmt")
-        self.assertEqual(
-            tuple(mutation._mutation_command_argument("{files}", ["test.sh", "-odd.sh"])),
-            ("test.sh", "./-odd.sh"),
-        )
-        self.assertEqual(tuple(mutation._mutation_command_argument("--plain", [])), ("--plain",))
-
-    def test_required_mutation_command_rejects_an_unsupported_runner(self) -> None:
-        check = fixture_check("unsupported", "tests")
-        with self.assertRaisesRegex(policy.GateError, "check unsupported:.*has no mutation runner"):
-            mutation._required_mutation_command(fixture_context(), check, [])
 
     def test_required_mutation_command_preserves_the_test_adapter_arguments(self) -> None:
         context = fixture_context()
-        shell = fixture_check("shell", "command", command.CommandSpec(("sh", "{files}"), 5, None, None))
-        arguments = mutation._required_mutation_command(context, shell, ["suite.sh"])
-        self.assertEqual(arguments, ("sh", "suite.sh"))
         unit = python_tests.parse_spec(
             {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
             Path("quality-gate.toml"), "checks.unit",
         )
         check = fixture_check("unit", "tests", unit)
         with mock.patch.object(python_lang, "tool_cache_dir", return_value=Path("/pinned/tools")):
-            suite = python_lang._required_mutation_suite(context, check)
+            suite = python_lang.required_mutation_suite(context, check)
+        assert suite is not None
         self.assertEqual(
             suite.command,
             (
@@ -898,6 +889,30 @@ class MutationAdapterTests(unittest.TestCase):
                 "-c", python_lang._unittest_bootstrap((".",)),
             ),
         )
+
+    def test_required_python_mutation_command_expands_the_worker_token(self) -> None:
+        with mock.patch.object(python_lang, "default_workers", return_value=3):
+            command_line = python_lang._required_command_argv(
+                Path("."), ("{python}", "suite.py", "{workers}"), (".",),
+            )
+        self.assertEqual(command_line[-2:], ("suite.py", "3"))
+
+    def test_required_python_mutation_bootstraps_a_literal_python_launcher(self) -> None:
+        command_line = python_lang._required_command_argv(
+            Path("."), ("python3", "-I", "-m", "unittest", "discover"), ("src",),
+        )
+        self.assertEqual(
+            command_line, ("python3", "-I", "-c", python_lang._unittest_bootstrap(("src",)), "discover"),
+        )
+
+    def test_required_python_mutation_does_not_rewrite_a_non_python_launcher(self) -> None:
+        argv = ("bash", "suite.sh", "-m", "unittest")
+        self.assertEqual(python_lang._required_command_argv(Path("."), argv, (".",)), argv)
+
+    def test_required_python_mutation_does_not_rewrite_an_inline_module(self) -> None:
+        argv = ("{python}", "-c", "import unittest")
+        command_line = python_lang._required_command_argv(Path("."), argv, (".",))
+        self.assertEqual(command_line[-2:], argv[-2:])
 
 
 class PythonTestsAdapterTests(FixtureCase):

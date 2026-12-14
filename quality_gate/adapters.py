@@ -225,6 +225,14 @@ def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, 
     return _environment_occurrences(shell_lang.measure_env_surface(root, [path]))
 
 
+def _bash_mutation_suite(
+    context: AdapterContext, check: policy.CheckDef,
+) -> languages.MutationSuite | None:
+    if isinstance(check.spec, command.CommandSpec):
+        return command.mutation_suite(context, check)
+    return python_lang.required_mutation_suite(context, check)
+
+
 def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndexes[python_lang.ShapeFunction]:
     return python_lang.measure_shape_facts(sources)
 
@@ -324,6 +332,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         table_scope=languages.TableScope.SOURCED,
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
+        mutation_runner=languages.MutationRunner(required_suite=_bash_mutation_suite),
         suppressions=None,
     ),
     languages.PYTHON: languages.Language(

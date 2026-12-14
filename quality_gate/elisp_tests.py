@@ -183,14 +183,12 @@ def _mutation_suite(spec: ElispTestsSpec) -> MutationSuite:
     )
 
 
-def _required_mutation_suite(_context: AdapterContext, check: CheckDef) -> MutationSuite:
-    assert isinstance(check.spec, ElispTestsSpec)
-    return _mutation_suite(check.spec)
+def _required_mutation_suite(_context: AdapterContext, check: CheckDef) -> MutationSuite | None:
+    return _mutation_suite(check.spec) if isinstance(check.spec, ElispTestsSpec) else None
 
 
 MUTATION_RUNNER = MutationRunner(
     required_suite=_required_mutation_suite,
-    requires_suite=True,
     required_message="Emacs Lisp mutation requires a tests check with a lisp runner",
 )
 

@@ -4,12 +4,13 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Final, TypedDict, Unpack
 
 from . import output_patterns, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
-from .files import format_class_names
+from .files import format_class_names, select_files
 from .gate_result import (
     FAIL,
     NAME_FIELD,
@@ -19,6 +20,7 @@ from .gate_result import (
     check_result,
     tests_result,
 )
+from .languages import MutationSuite, is_test_path
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
     CheckDef,
@@ -112,7 +114,7 @@ def _file_argument(name: str) -> str:
     return f"./{name}" if name.startswith("-") else name
 
 
-def is_files_argument(argument: str) -> bool:
+def _is_files_argument(argument: str) -> bool:
     """Identify the standalone token that expands into selected repository paths."""
     return argument == "{files}"
 
@@ -120,7 +122,7 @@ def is_files_argument(argument: str) -> bool:
 def _uses_file_selection(context: AdapterContext) -> bool:
     spec = context.check.spec
     assert isinstance(spec, CommandSpec)
-    return any(map(is_files_argument, spec.run))
+    return any(map(_is_files_argument, spec.run))
 
 
 _TOOL_ARGUMENT = re.compile(rf"\{{tool:(?P<{NAME_FIELD}>[^{{}}]+)\}}")
@@ -131,7 +133,7 @@ _TEST_COUNT = "tests"
 def _expand_argument(
     argument: str, file_arguments: list[str], workers: str | None,
 ) -> tuple[list[str], str | None]:
-    if is_files_argument(argument):
+    if _is_files_argument(argument):
         return file_arguments, None
     if argument == policy.WORKERS_TOKEN:
         assert workers is not None
@@ -157,6 +159,28 @@ def _expand_run(
             return [], unsupported
         expanded.extend(parts)
     return expanded, None
+
+
+def mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
+    """Use the command check's expansion and test summary in each mutation copy."""
+    spec = check.spec
+    assert isinstance(spec, CommandSpec)
+    selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
+    argv, unsupported = _expand_run(spec, selected)
+    if unsupported is not None:
+        raise UnsupportedError(unsupported)
+    tests = tuple(path for path in selected if is_test_path(path))
+    return MutationSuite(tuple(argv), tests or (check.id,), verify=partial(_mutation_reason, spec))
+
+
+def _mutation_reason(spec: CommandSpec, result: RunResult, remaining: float) -> str | None:
+    ran, skipped, error = output_patterns.match_summary(
+        spec, result.combined_text, remaining, must_match=spec.must_match,
+    )
+    if error is not None:
+        return error
+    assert ran is not None and skipped is not None
+    return output_patterns.completed_tests_reason(ran, skipped)
 
 
 _TestCounts = TypedDict("_TestCounts", {

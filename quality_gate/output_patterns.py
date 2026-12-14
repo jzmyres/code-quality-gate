@@ -10,7 +10,7 @@ from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
 from .policy import RawTable, config_error, string
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run, temporary_directory
+from .runner import BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, mark_step, run, temporary_directory
 
 
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
@@ -118,6 +118,28 @@ def capture_reason(result: RunResult, error: str | None) -> str | None:
     return error
 
 
+def match_summary(
+    spec: SummaryPatterns, text: str, remaining: float, *, must_match: str | None = None,
+) -> tuple[int | None, int | None, str | None]:
+    """Verify the configured test summary and return counts or a refusal reason."""
+    matches, evaluation = pattern_matches(command_patterns(spec, must_match), text, remaining)
+    if matches is None:
+        detail = "no matching result" if evaluation is None else evaluation.error or evaluation.execution
+        return None, None, f"could not match the configured test summary: {detail}"
+    if must_match is not None and not matches.get("must_match"):
+        return None, None, f"must_match {must_match!r} did not match the command output"
+    return summarize_matches(spec, matches.get("tests", []), matches.get("skipped", []))
+
+
+def completed_tests_reason(ran: int, skipped: int) -> str | None:
+    """Require at least one unskipped case in a cohort."""
+    if ran - skipped > 0:
+        return None
+    if ran == 0:
+        return "0 tests ran"
+    return f"{skipped} of {ran} tests skipped"
+
+
 def pattern_matches(
     patterns: dict[str, str], text: str, budget_seconds: float
 ) -> tuple[PatternMatches | None, RunResult | None]:
@@ -128,9 +150,12 @@ def pattern_matches(
         mark_step("output matching preparation")
         _write_pattern_job(job, patterns, text)
         mark_step("output matching")
+        argv = (sys.executable, "-I", str(REGEX_RUNNER), str(job))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, RunResult(argv, BUDGET_EXCEEDED, None, timed_out=True)
         result = run(
-            [sys.executable, "-I", str(REGEX_RUNNER), str(job)],
-            limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
+            list(argv), limits=RunLimits(budget_seconds=remaining),
         )
     if result.execution != COMPLETED or result.returncode != 0:
         return None, result

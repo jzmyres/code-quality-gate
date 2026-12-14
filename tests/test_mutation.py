@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_value
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_text, report_value
 
 sys.path.insert(0, str(GATE / "tests"))
 import mutate_gate as mutation
@@ -577,6 +577,11 @@ reasons.function_mutants = "exercise one mutant per function"
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_mutant(check, "<=", "(<= item 1))", "killed")
 
+    def test_elisp_skipped_original_cannot_supply_mutation_evidence(self) -> None:
+        result, check = self.check_elisp("(defun value (item)\n  (< item 1))\n", '(ert-skip "later")')
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("1 of 1 tests skipped", report_text(check, "reason"))
+
     def test_elisp_function_without_mutants_has_no_finding(self) -> None:
         result, check = self.check_elisp('(defun value () "result")\n', '(should (equal (value) "result"))')
         self.assertEqual(result.returncode, 0, output(result))
@@ -608,9 +613,11 @@ reasons.function_mutants = "exercise one mutant per function"
         result, check = self.check_native(
             "src/value.sh", 'value() { test "$1" -eq 1; }\n',
             "tests/test_value.py",
-            'adapter = "command"\nrun = ["python3", "tests/test_value.py"]\n'
+            'adapter = "command"\nrun = ["python3", "tests/test_value.py", "{workers}"]\n'
             "tests_pattern = '^Ran ([0-9]+) tests?'",
             "import subprocess\n"
+            "import sys\n"
+            "assert int(sys.argv[1]) > 0\n"
             "result = subprocess.run(['bash', '-c', 'source src/value.sh; value 1'])\n"
             "print('Ran 1 test')\n"
             "raise SystemExit(result.returncode)\n",
@@ -618,6 +625,29 @@ reasons.function_mutants = "exercise one mutant per function"
         self.assertEqual(result.returncode, 0, output(result))
         mutants = report_rows(check, "measurement", "mutants")
         self.assertEqual([report_value(row, "outcome") for row in mutants], ["killed"])
+
+    def test_shell_mutant_cannot_use_a_failed_command_without_test_evidence(self) -> None:
+        result, check = self.check_native(
+            "src/value.sh", 'value() { test "$1" -eq 1; }\n',
+            "tests/test_value.py",
+            'adapter = "command"\nrun = ["bash", "-c", "source src/value.sh; value 1 && echo Ran 1 test"]\n'
+            "tests_pattern = '^Ran ([0-9]+) tests?'",
+            "",
+        )
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("did not match", report_text(check, "reason"))
+
+    def test_shell_mutant_must_supply_the_configured_command_marker(self) -> None:
+        result, check = self.check_native(
+            "src/value.sh", 'value() { test "$1" -eq 1; }\n',
+            "tests/test_value.py",
+            'adapter = "command"\n'
+            'run = ["bash", "-c", "source src/value.sh; echo Ran 1 test; value 1 && echo checked"]\n'
+            "tests_pattern = '^Ran ([0-9]+) tests?'\nmust_match = '^checked$'",
+            "",
+        )
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("must_match '^checked$' did not match", report_text(check, "reason"))
 
     def test_shell_function_outside_the_required_suite_is_reported(self) -> None:
         result, check = self.check_shell(

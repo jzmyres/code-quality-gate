@@ -9,7 +9,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Unpack
+from typing import TYPE_CHECKING, Unpack
 from unittest import mock
 
 from support import report_value
@@ -21,7 +21,10 @@ from quality_gate import pytest_mutation_run, python_lang, mutation as engine
 from quality_gate.policy import GateError
 from quality_gate.runner import RunResult
 
-from quality_gate.languages import CohortEvidence, CohortResult, Mutation
+from quality_gate.languages import Mutation
+
+if TYPE_CHECKING:
+    from quality_gate.languages import CohortEvidence, CohortResult
 
 __all__ = ()
 
@@ -605,6 +608,32 @@ class OriginalReuseTests(PytestMutationCase):
 
 
 class ReceiptTests(PytestMutationCase):
+    def test_completed_original_without_a_report_is_over_budget(self) -> None:
+        self.assert_expired_child_is_over_budget("copy-0000")
+
+    def test_completed_mutant_without_a_report_is_over_budget(self) -> None:
+        self.assert_expired_child_is_over_budget("copy-0001")
+
+    def assert_expired_child_is_over_budget(self, stage: str) -> None:
+        self.prepare("def test_flag():\n    assert flag()\n")
+        remaining = 5.0
+
+        def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
+            nonlocal remaining
+            if cwd.name == stage:
+                remaining = 0.0
+                return RunResult(tuple(argv), "completed", 0)
+            return self.write_receipt(argv, ["tests/app_test.py::test_flag"], [])
+
+        with (
+            mock.patch.object(python_lang, "run", side_effect=complete),
+            mock.patch.object(engine, "run", side_effect=complete),
+            mock.patch.object(engine, "_remaining", side_effect=lambda *_args: remaining),
+        ):
+            result, _document, check = self.run_mutation()
+        self.assert_over_budget(result, check)
+        self.assertEqual(check["outcome"], "fail")
+
     def test_mutant_does_not_launch_after_copy_exhausts_budget(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

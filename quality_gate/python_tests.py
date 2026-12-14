@@ -55,7 +55,7 @@ from .runner import (
 )
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
-from .tools import installed_tool, python_tool_args, tool_cache_dir
+from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
 
 
 @dataclass(frozen=True)
@@ -899,16 +899,15 @@ _PROBE_KINDS = {
 
 
 def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
-    launcher, *arguments = argv
+    launcher = argv[0]
     if Path(launcher).name in {suite_probe.PYTEST, "py.test"}:
-        return _pytest_executable(root, launcher), suite_probe.PYTEST, tuple(arguments)
+        return _pytest_executable(root, launcher), suite_probe.PYTEST, argv[1:]
     executable = _python_executable(argv)
-    while arguments[:1] in (["-I"], ["-B"], ["-u"]):
-        arguments.pop(0)
-    if tuple(arguments[:2]) in _MODULE_PROBE_PREFIXES:
-        return executable, arguments[1], tuple(arguments[2:])
+    arguments = argv[python_argument_start(argv, 1):]
+    if arguments[:2] in _MODULE_PROBE_PREFIXES:
+        return executable, arguments[1], arguments[2:]
     if arguments and _known_sharder(root, arguments[0]):
-        return executable, "shards", tuple(arguments[1:])
+        return executable, "shards", arguments[1:]
     raise _unsupported_probe(argv)
 
 

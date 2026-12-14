@@ -1,20 +1,19 @@
 """Schedule changed-function mutation tests and report the results."""
 from __future__ import annotations
 
-import itertools
-import re
 import shutil
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TypedDict
 
-from . import command, policy, shape
+from . import policy, shape
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .files import (
     DiffBase,
+    MeasurementUnavailableError,
     diff_base,
     partition_languages,
     select_files,
@@ -25,6 +24,7 @@ from .gate_result import (
     RatchetEvidence,
     configuration_error,
     evaluate_ratchet,
+    not_measured,
     ratchet_result,
     measurement_payload,
 )
@@ -74,7 +74,7 @@ from .runner import (
 from .runner import (
     run as run,
 )
-from .tools import tool_binary, tool_cache_dir
+from .tools import tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
 DEFAULT_MUTANT_SECONDS = 10
@@ -91,7 +91,7 @@ class _MutationSpec:
     mutant_seconds: int
     function_mutants: int
     run_seconds: int
-    test_runner: str = "unittest"
+    test_runner: str = ""
     import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
 
@@ -100,25 +100,27 @@ def _budget(spec: _MutationSpec) -> int:
     return spec.run_seconds
 
 
-def _check_runner_combination(raw: RawTable, path: Path, full_key: str) -> None:
-    """Refuse a spec naming both a required suite and a discovery test runner."""
-    if "requires" in raw and "test_runner" in raw:
-        raise ConfigError(
-            f"{path}: {full_key}.requires and {full_key}.test_runner: "
-            f"requires and test_runner must not both be set; "
-            f"got requires={raw['requires']!r}, test_runner={raw['test_runner']!r}"
-        )
+def _runner_refusal(value: str, modes: tuple[str, ...]) -> str | None:
+    """Explain an unknown discovery mode using the registered choices."""
+    if value in modes:
+        return None
+    return f"test_runner: expected one of {', '.join(modes)}; got {value!r}"
 
 
-def _validate_test_runner(
-    test_runner: str, modes: tuple[str, ...], path: Path, full_key: str,
-) -> None:
-    """Refuse a discovery mode the bound mutation drivers do not declare."""
-    if modes and test_runner not in modes:
+def _parse_runner(
+    raw: RawTable, path: Path, key: str, modes: tuple[str, ...],
+) -> tuple[str, str | None]:
+    runner_key, suite_key = "test_runner", "requires"
+    if {runner_key, suite_key} <= raw.keys():
         raise ConfigError(
-            f"{path}: {full_key}.test_runner: expected one of {', '.join(modes)}; "
-            f"got {test_runner!r}"
+            f"{path}: {key}.{suite_key} and {key}.{runner_key} must not both be set; "
+            f"got {suite_key}={raw[suite_key]!r}, {runner_key}={raw[runner_key]!r}"
         )
+    runner = optional_string(raw, runner_key, modes[0] if modes else "", path, key)
+    if runner_key in raw and (reason := _runner_refusal(runner, modes)) is not None:
+        raise ConfigError(f"{path}: {key}.{reason}")
+    suite = string(raw, suite_key, path, f"{key}.{suite_key}") if suite_key in raw else None
+    return runner, suite
 
 
 def _parse_spec(
@@ -131,9 +133,7 @@ def _parse_spec(
         raise ConfigError(
             f"{path}: {full_key}.scope: expected changed; got {scope!r}"
         )
-    _check_runner_combination(raw, path, full_key)
-    test_runner = optional_string(raw, "test_runner", modes[0] if modes else "", path, full_key)
-    _validate_test_runner(test_runner, modes, path, full_key)
+    test_runner, requires = _parse_runner(raw, path, full_key, modes)
     spec = _MutationSpec(
         scope,
         string(raw, "base", path, f"{full_key}.base"),
@@ -160,7 +160,6 @@ def _parse_spec(
         ),
         test_runner,
     )
-    requires = string(raw, "requires", path, f"{full_key}.requires") if "requires" in raw else None
     return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0,
                       requires=requires, diff_reference=spec.base)
 
@@ -278,8 +277,8 @@ def _collect_changed(
     selection: tuple[_SelectedSources, _ChangedFunctions],
 ) -> None:
     selected, changed = selection
+    generate = driver(drivers.languages, "mutation sites", sources.language, lambda entry: entry.mutants)
     read = driver(drivers.languages, "shape_facts", sources.language, lambda entry: entry.shape_facts)
-    generate = driver(drivers.languages, "mutants", sources.language, lambda entry: entry.mutants)
     definitions = _read_changed(sources, paths, historical, read=read, selected=selected)
     changed.functions.extend(definitions)
     changed.drivers.update(dict.fromkeys(paths, generate))
@@ -457,14 +456,17 @@ def _suite_reason(suite: MutationSuite, result: RunResult, remaining: float) -> 
 
 
 def _required_outcome(
-    suite: MutationSuite, function: FunctionShape, result: RunResult, remaining: float,
+    suite: MutationSuite, function: FunctionShape, result: RunResult, time_left: Callable[[], float],
 ) -> str:
     outcome = _outcome(result, function)
     if outcome == "timed out":
         return outcome
+    remaining = time_left()
     if remaining <= 0:
         return "timed out"
     reason = _suite_reason(suite, result, remaining)
+    if time_left() <= 0:
+        return "timed out"
     if reason is not None:
         detail = result.stderr_text.strip() or result.stdout_text.strip()
         raise GateError(
@@ -563,8 +565,9 @@ def _baseline(
     assert session.runner is not None and session.runner.run_cohort is not None
     attempt = _attempt(function, tests, copy_root, stage="original tests", session=session)
     result = session.runner.run_cohort(attempt)
-    baseline = _baseline_cohort(function, result, allowance, spec.mutant_seconds)
-    return baseline if _remaining(session.start, spec) > 0 else False
+    if _remaining(session.start, spec) <= 0:
+        return False
+    return _baseline_cohort(function, result, allowance, spec.mutant_seconds)
 
 
 def _baseline_required(
@@ -576,12 +579,15 @@ def _baseline_required(
 ) -> bool:
     assert session.suite is not None
     result = _run_required(session.suite, copy_root, allowance, session=session)
-    if not _baseline_passed(function, result, allowance, session.spec.mutant_seconds):
-        return False
+    _baseline_refusal(function, result)
     remaining = _remaining(session.start, session.spec)
     if remaining <= 0:
         return False
+    if not _baseline_passed(function, result, allowance, session.spec.mutant_seconds):
+        return False
     reason = _suite_reason(session.suite, result, remaining)
+    if _remaining(session.start, session.spec) <= 0:
+        return False
     if reason is not None:
         raise GateError(
             f"mutation: no completed tests in the original suite for "
@@ -778,6 +784,11 @@ def _reached(
             return None
         allowance = min(session.spec.mutant_seconds, remaining)
         result = _run_required(session.suite, copy_root, allowance, session=session)
+        if execution_outcome(result.execution).signal:
+            raise GateError(
+                f"mutation: reference probe for {function.identity} "
+                f"terminated by signal {_signal_number(result)}"
+            )
         if _remaining(session.start, session.spec) <= 0:
             return None
         return _reach_evidence(function, result, marker)
@@ -828,14 +839,18 @@ def _mutant_outcome(
         allowance = min(
             session.spec.mutant_seconds, _remaining(session.start, session.spec),
         )
+        if allowance <= 0:
+            return "timed out"
         result = _run_required(session.suite, copy_root, allowance, session=session)
         return _required_outcome(
-            session.suite, function, result, _remaining(session.start, session.spec),
+            session.suite, function, result, lambda: _remaining(session.start, session.spec),
         )
     assert session.runner is not None and session.runner.run_cohort is not None
     attempt = _attempt(
         function, tests, copy_root, stage="mutant run", session=session,
     )
+    if attempt.seconds <= 0:
+        return "timed out"
     return _cohort_outcome(
         function, session.runner.run_cohort(replace(attempt, baseline=baseline)),
     )
@@ -1162,12 +1177,10 @@ def _validate_mode(
     *, drivers: _MutationDrivers,
 ) -> None:
     modes = mutation_modes(drivers.languages)
-    if required or spec.test_runner in modes:
+    if required or (not modes and not spec.test_runner):
         return
-    raise GateError(
-        f"check {context.check.id}: test_runner: expected one of {', '.join(modes)}; "
-        f"got {spec.test_runner!r}"
-    )
+    if (reason := _runner_refusal(spec.test_runner, modes)) is not None:
+        raise GateError(f"check {context.check.id}: {reason}")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1176,42 +1189,19 @@ class _SuiteDrivers:
     runners: Mapping[str, MutationRunner]
 
 
-def _matching_check(
-    required: tuple[CheckDef, ...], language: str,
-) -> CheckDef | None:
-    return next(
-        (check for check in required if policy.suite_language(check) == language), None,
-    )
-
-
-def _matching_suite(
-    context: AdapterContext, language: str, required: tuple[CheckDef, ...],
-    drivers: _SuiteDrivers,
-) -> MutationSuite | None:
-    runner = drivers.runners.get(language)
-    matching = _matching_check(required, language)
-    if runner is not None and runner.required_suite is not None and matching is not None:
-        return runner.required_suite(context, matching)
-    if runner is not None and runner.requires_suite:
-        raise GateError(f"check {context.check.id}: {runner.required_message}")
-    return None
-
-
 def _suite_for_language(
     context: AdapterContext, language: str, required: tuple[CheckDef, ...],
     drivers: _SuiteDrivers,
 ) -> MutationSuite | None:
-    suite = _matching_suite(context, language, required, drivers)
-    if suite is not None:
+    runner = drivers.runners.get(language, MutationRunner())
+    suite = None
+    if required and runner.required_suite is not None:
+        suite = runner.required_suite(context, required[0])
+    if suite is not None or runner.run_cohort is not None:
         return suite
-    if not required:
-        return None
-    check = required[0]
-    check_runner = drivers.runners.get(policy.suite_language(check) or "")
-    if check_runner is not None:
-        assert check_runner.required_suite is not None
-        return check_runner.required_suite(context, check)
-    return _generic_mutation_suite(context, check)
+    if runner.required_message:
+        raise GateError(f"check {context.check.id}: {runner.required_message}")
+    raise MeasurementUnavailableError(f"{language}: no supported test runner for mutation")
 
 
 def _discovery_runners(drivers: _SuiteDrivers) -> dict[str, MutationRunner]:
@@ -1245,6 +1235,11 @@ def _discovery_cohorts(
         functions = _language_functions(changed, language)
         if not functions:
             continue
+        if spec.test_runner not in runner.modes:
+            raise MeasurementUnavailableError(
+                f"{language}: test_runner {spec.test_runner!r} has no mutation discovery capability "
+                f"(expected one of {', '.join(runner.modes)})"
+            )
         assert runner.test_files is not None and runner.cohorts is not None
         files = runner.test_files(context, spec.test_runner)
         found, ranked = runner.cohorts(context, functions, files, spec.test_runner, selected.read)
@@ -1259,7 +1254,7 @@ def _fill_suites(
     drivers: _SuiteDrivers,
 ) -> None:
     """Select the required suite for every changed language that declares one."""
-    for language in dict.fromkeys(changed.languages.values()):
+    for language in dict.fromkeys(changed.languages[function.path] for function in changed.functions):
         suite = _suite_for_language(context, language, required, drivers)
         if suite is not None:
             drivers.suites[language] = suite
@@ -1326,6 +1321,10 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
             _over_budget_finding(function, original_spec)
             for function in unfinished
         )
+    except MeasurementUnavailableError as error:
+        result = not_measured(check, start, context.prefix, str(error))
+        result.budget_seconds = original_spec.run_seconds
+        return result
     except (GateError, OSError, ValueError, SyntaxError) as error:
         result = configuration_error(check, start, context.prefix, error)
         result.budget_seconds = original_spec.run_seconds
@@ -1349,28 +1348,6 @@ def _mutation_suite_paths(
     context: AdapterContext, language: str, required: tuple[CheckDef, ...],
 ) -> frozenset[str]:
     return shape_suites(context, language, required)
-
-
-def _mutation_command_argument(argument: str, files: list[str]) -> Iterable[str]:
-    if command.is_files_argument(argument):
-        return (f"./{name}" if name.startswith("-") else name for name in files)
-    if match := re.fullmatch(r"\{tool:([^{}]+)\}", argument):
-        return (str(tool_binary(match[1])),)
-    return (argument,)
-
-
-def _required_mutation_command(context: AdapterContext, check: CheckDef, files: list[str]) -> tuple[str, ...]:
-    spec = check.spec
-    if isinstance(spec, command.CommandSpec):
-        expand = partial(_mutation_command_argument, files=files)
-        return tuple(itertools.chain.from_iterable(map(expand, spec.run)))
-    raise GateError(f"check {check.id}: test adapter {check.adapter!r} has no mutation runner")
-
-
-def _generic_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
-    selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
-    tests = tuple(path for path in selected if is_test_path(path))
-    return MutationSuite(_required_mutation_command(context, check, selected), tests or (check.id,))
 
 
 def _mutation_drivers(registry: LanguageRegistry) -> _MutationDrivers:

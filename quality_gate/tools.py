@@ -117,6 +117,13 @@ def tool_cache_override(directory: str | Path | None) -> Iterator[None]:
         _CACHE_OVERRIDE.reset(token)
 
 
+def python_argument_start(argv: tuple[str, ...], index: int) -> int:
+    """Find the command after supported Python launcher flags."""
+    while index < len(argv) and argv[index] in ("-I", "-B", "-u"):
+        index += 1
+    return index
+
+
 def python_tool_args(directory: Path) -> tuple[str, str]:
     """Pass the cache directory to a Python child independently of its home."""
     return "-X", f"{_TOOLS_OPTION}={directory}"

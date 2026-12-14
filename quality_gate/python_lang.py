@@ -84,7 +84,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import CheckDef, GateError, suite_language
+from .policy import WORKERS_TOKEN, CheckDef, GateError, suite_language
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -101,7 +101,7 @@ from .runner import (
     execution_outcome, mark_step, run,
 )
 from .static_findings import DIAGNOSTIC_CODE_FIELD
-from .tools import python_tool_args, tool_binary, tool_cache_dir
+from .tools import python_argument_start, python_tool_args, tool_binary, tool_cache_dir
 
 
 NOQA = re.compile(r"#\s*noqa\b", re.IGNORECASE)
@@ -4777,6 +4777,7 @@ _BUDGET_EXECUTION = next(outcome.name for outcome in EXECUTION_OUTCOMES.values()
 _RAN_PATTERN = re.compile(r"^Ran ([0-9]+) tests? in", re.MULTILINE)
 _SKIPPED_PATTERN = re.compile(r"\bskipped=([0-9]+)")
 _COMPLETED_PATTERN = re.compile(r"^CompletedUnskippedTests: ([0-9]+)$", re.MULTILINE)
+_UNITTEST_STATUS = re.compile(r"^(?:OK|FAILED) \(([^\n]*)\)$", re.MULTILINE)
 
 
 def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
@@ -4882,59 +4883,60 @@ def _mutation_test_files(context: AdapterContext, mode: str) -> list[str]:
     return _pytest_test_file_paths(context) if mode == "pytest" else _test_file_paths(context)
 
 
-def _unittest_bootstrap(import_roots: tuple[str, ...]) -> str:
-    lines = ["import os", "import sys", "import unittest", ""]
-    lines.append(f"for root in {tuple(import_roots)!r}:")
-    lines.append("    sys.path.insert(0, root if os.path.isabs(root) else os.path.join(os.getcwd(), root))")
-    lines.append("sys.path.insert(0, os.getcwd())")
-    lines.append("class _CompletedResult(unittest.TextTestResult):")
-    lines.append("    def __init__(self, *args, **kwargs):")
-    lines.append("        super().__init__(*args, **kwargs)")
-    lines.append("        self.available = {}")
-    lines.append("    def startTest(self, test):")
-    lines.append("        self.available[test.id()] = self.available.get(test.id(), 0) + 1")
-    lines.append("        super().startTest(test)")
-    lines.append("    def addSkip(self, test, reason):")
-    lines.append("        if self.available.get(test.id(), 0) > 0:")
-    lines.append("            self.available[test.id()] -= 1")
-    lines.append("        super().addSkip(test, reason)")
-    lines.append("    def completed(self):")
-    lines.append("        return sum(self.available.values())")
-    lines.append("class _CompletedRunner(unittest.TextTestRunner):")
-    lines.append("    def __init__(self, *args, **kwargs):")
-    lines.append("        kwargs.setdefault('resultclass', _CompletedResult)")
-    lines.append("        super().__init__(*args, **kwargs)")
-    lines.append("program = unittest.main(module=None, exit=False, testRunner=_CompletedRunner)")
-    lines.append("print(f'CompletedUnskippedTests: {program.result.completed()}', file=sys.stderr)")
-    lines.append("sys.exit(0 if program.result.wasSuccessful() else 1)")
-    return "\n".join(lines) + "\n"
+def _unittest_bootstrap(import_roots: tuple[str, ...], *, script: bool = False) -> str:
+    """Give the copied repository access to imports and count completed unittest cases."""
+    setup = f"""\
+import os
+import sys
+import unittest
 
+for root in {import_roots!r}:
+    sys.path.insert(0, os.path.abspath(root))
+sys.path.insert(0, os.getcwd())
 
-def _runpy_bootstrap(import_roots: tuple[str, ...]) -> str:
-    lines = ["import os", "import runpy", "import sys", ""]
-    lines.append(f"for root in {tuple(import_roots)!r}:")
-    lines.append("    sys.path.insert(0, root if os.path.isabs(root) else os.path.join(os.getcwd(), root))")
-    lines.append("sys.path.insert(0, os.getcwd())")
-    lines.append("script = sys.argv[1]")
-    lines.append("sys.argv = [script, *sys.argv[2:]]")
-    lines.append("runpy.run_path(script, run_name='__main__')")
-    return "\n".join(lines) + "\n"
+class _CompletedResult(unittest.TextTestResult):
+    active = None
+    skipped_case = False
+    completed = 0
+
+    def startTest(self, test):
+        self.active = test
+        self.skipped_case = False
+        super().startTest(test)
+
+    def addSkip(self, test, reason):
+        if test is self.active:
+            self.skipped_case = True
+        super().addSkip(test, reason)
+
+    def stopTest(self, test):
+        self.completed += not self.skipped_case
+        self.active = None
+        super().stopTest(test)
+
+    def stopTestRun(self):
+        super().stopTestRun()
+        print(f'\\nCompletedUnskippedTests: {{self.completed}}', file=sys.stderr)
+
+unittest.TextTestRunner.resultclass = _CompletedResult
+"""
+    if script:
+        return setup + """\
+import runpy
+script = sys.argv[1]
+sys.argv = sys.argv[1:]
+runpy.run_path(script, run_name='__main__')
+"""
+    return setup + """\
+program = unittest.main(module=None, exit=False)
+sys.exit(0 if program.result.wasSuccessful() else 1)
+"""
 
 
 def _script_argv(
     argv: tuple[str, ...], import_roots: tuple[str, ...], script_index: int,
 ) -> tuple[str, ...]:
-    return (*argv[:script_index], "-c", _runpy_bootstrap(import_roots), *argv[script_index:])
-
-
-def _maybe_script_argv(
-    argv: tuple[str, ...], bootstrapped: tuple[str, ...], run: tuple[str, ...],
-    import_roots: tuple[str, ...], script_index: int,
-) -> tuple[str, ...]:
-    if bootstrapped is not argv or run[:1] != ("{python}",) or len(argv) <= script_index:
-        return bootstrapped
-    script = argv[script_index]
-    return _script_argv(argv, import_roots, script_index) if script.endswith(".py") else bootstrapped
+    return (*argv[:script_index], "-c", _unittest_bootstrap(import_roots, script=True), *argv[script_index:])
 
 
 def _discover_argv(
@@ -4996,16 +4998,9 @@ def _unittest_counts(text: str) -> tuple[int, int] | None:
     completed = _completed_unskipped(text)
     if completed is not None:
         return int(ran[-1]), max(int(ran[-1]) - completed, 0)
-    skipped = _SKIPPED_PATTERN.findall(text)
+    summaries = _UNITTEST_STATUS.findall(text)
+    skipped = _SKIPPED_PATTERN.findall(summaries[-1]) if summaries else []
     return int(ran[-1]), int(skipped[-1]) if skipped else 0
-
-
-def _skipped_reason(ran: int, skipped: int) -> str | None:
-    if ran - skipped > 0:
-        return None
-    if ran == 0:
-        return "0 tests ran"
-    return f"{skipped} of {ran} tests skipped"
 
 
 def _unittest_file(
@@ -5024,6 +5019,8 @@ def _unittest_file(
             ),
             failure, None,
         )
+    if attempt.remaining() <= 0:
+        return CohortResult(completed=False, over_budget=True), failure, None
     return None, _first_failure(failure, result), _unittest_counts(result.combined_text)
 
 
@@ -5031,7 +5028,7 @@ def _unittest_result(
     failure: RunResult | None, ran: int, skipped: int, unmatched: int,
 ) -> CohortResult:
     """Score the cohort's aggregated unittest summaries as mutation evidence."""
-    reason = _skipped_reason(ran, skipped)
+    reason = output_patterns.completed_tests_reason(ran, skipped)
     if unmatched:
         reason = "pattern did not match: no unittest summary in test output"
     detail: str | None = None
@@ -5060,6 +5057,8 @@ def _run_unittest(attempt: MutationAttempt) -> CohortResult:
         else:
             ran_total += counts[0]
             skipped_total += counts[1]
+    if attempt.remaining() <= 0:
+        return CohortResult(completed=False, over_budget=True)
     return _unittest_result(failure, ran_total, skipped_total, unmatched)
 
 
@@ -5081,6 +5080,9 @@ class _PytestSession:
     environment: Mapping[str, str] | None = None
     subject_identity: str = ""
     remaining: Callable[[], float] | None = None
+
+    def over_budget(self) -> bool:
+        return self.remaining is not None and self.remaining() <= 0
 
 
 def _pytest_names(receipt: Mapping[str, JsonValue], key: str) -> tuple[str, ...]:
@@ -5133,6 +5135,8 @@ def _run_pytest(
         copy_environment(session.source_root, copy_root)
         if session.environment is None else dict(session.environment)
     )
+    if session.over_budget():
+        return CohortResult(completed=False, over_budget=True)
     result = run(
         [
             sys.executable, "-I", "-B", *python_tool_args(session.tools_dir),
@@ -5168,9 +5172,16 @@ def _pytest_result(
     refusal = _pytest_execution_refusal(result, session, subject)
     if refusal is not None:
         return refusal
-    if session.remaining is not None and session.remaining() <= 0:
+    if session.over_budget():
         return CohortResult(completed=False, over_budget=True)
-    evidence = _verify_pytest_report(result, report, subject)
+    try:
+        evidence = _verify_pytest_report(result, report, subject)
+    except GateError:
+        if session.over_budget():
+            return CohortResult(completed=False, over_budget=True)
+        raise
+    if session.over_budget():
+        return CohortResult(completed=False, over_budget=True)
     return CohortResult(completed=True, evidence=evidence)
 
 
@@ -5242,17 +5253,18 @@ def _required_command_argv(
 ) -> tuple[str, ...]:
     prefix = (sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve()))
     parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
+    if WORKERS_TOKEN in run:
+        parts[WORKERS_TOKEN] = (str(default_workers()),)
     argv = tuple(arg for token in run for arg in parts.get(token, (token,)))
     script_index = len(prefix)
     if _uses_unittest_shards(root, run):
-        worker_prefix = (*prefix, "-c", _runpy_bootstrap(import_roots))
+        worker_prefix = (*prefix, "-c", _unittest_bootstrap(import_roots, script=True))
         return (
             *_script_argv(argv, import_roots, script_index),
             "--workers", str(default_workers()), "--python-prefix", json.dumps(worker_prefix),
         )
-    return _maybe_script_argv(
-        argv, _unittest_bootstrap_argv(argv, import_roots), run, import_roots, script_index,
-    )
+    index = script_index if run[0] == "{python}" else 1
+    return _unittest_bootstrap_argv(argv, import_roots, index)
 
 
 def _uses_unittest_shards(root: Path, run: tuple[str, ...]) -> bool:
@@ -5266,11 +5278,15 @@ def _uses_unittest_shards(root: Path, run: tuple[str, ...]) -> bool:
 
 
 def _unittest_bootstrap_argv(
-    argv: tuple[str, ...], import_roots: tuple[str, ...],
+    argv: tuple[str, ...], import_roots: tuple[str, ...], index: int,
 ) -> tuple[str, ...]:
-    for index, argument in enumerate(argv[:-1]):
-        if argument == "-m" and argv[index + 1] == "unittest":
-            return (*argv[:index], "-c", _unittest_bootstrap(import_roots), *argv[index + 2:])
+    if argv[0] != sys.executable and not re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(argv[0]).name):
+        return argv
+    index = python_argument_start(argv, index)
+    if argv[index:index + 2] == ("-m", "unittest"):
+        return (*argv[:index], "-c", _unittest_bootstrap(import_roots), *argv[index + 2:])
+    if index < len(argv) and argv[index].endswith(".py"):
+        return _script_argv(argv, import_roots, index)
     return argv
 
 
@@ -5287,35 +5303,20 @@ def _required_unittest_reason(
 ) -> str | None:
     if remaining <= 0:
         return "budget exhausted before evidence verification"
-    patterns = output_patterns.command_patterns(spec)
-    matches, _evaluation = output_patterns.pattern_matches(patterns, result.combined_text, remaining)
-    if matches is None:
-        return "pattern did not match: test summary matching failed"
-    ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get("tests", []), matches.get("skipped", []),
-    )
+    _ran, _skipped, error = output_patterns.match_summary(spec, result.combined_text, remaining)
     if error is not None:
         return error
-    assert ran is not None and skipped is not None
-    if _completed_unskipped(result.combined_text):
-        return None
-    return _skipped_reason(ran, _native_skipped(spec, result, skipped))
-
-
-def _native_skipped(
-    spec: output_patterns.SummaryPatterns, result: RunResult, skipped: int,
-) -> int:
-    """Fall back to the native unittest skipped count when no pattern is configured."""
-    if spec.skipped_pattern is not None:
-        return skipped
     counts = _unittest_counts(result.combined_text)
-    return counts[1] if counts is not None else skipped
+    if counts is None:
+        return "pattern did not match: no native unittest summary in test output"
+    return output_patterns.completed_tests_reason(*counts)
 
 
-def _required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
+def required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite | None:
     """Build the isolated required-suite command for a Python test check."""
     spec = check.spec
-    assert isinstance(spec, _RequiredPythonSpec)
+    if suite_language(check) != PYTHON or not isinstance(spec, _RequiredPythonSpec):
+        return None
     selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
     tests = tuple(path for path in selected if is_test_path(path))
     command = _required_command_argv(
@@ -5330,7 +5331,7 @@ def _required_mutation_suite(context: AdapterContext, check: CheckDef) -> Mutati
 MUTATION_RUNNER = MutationRunner(
     modes=("unittest", "pytest"),
     freeze=lambda mode: mode == "pytest",
-    required_suite=_required_mutation_suite,
+    required_suite=required_mutation_suite,
     run_cohort=_run_mutation_cohort,
     test_files=_mutation_test_files,
     cohorts=_mutation_test_cohorts,

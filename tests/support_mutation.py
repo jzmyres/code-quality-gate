@@ -4,12 +4,14 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from support import (
     BASE_CONFIG, FixtureCase, _add_check_to_class, output, report_rows, report_text,
 )
 
-from quality_gate.languages import FunctionShape, MutationAttempt
+if TYPE_CHECKING:
+    from quality_gate.languages import FunctionShape, MutationAttempt
 
 __all__ = ()
 
@@ -28,6 +30,8 @@ def mutation_attempt(
     function: FunctionShape, tests: tuple[str, ...], *, stage: str = "mutant run",
     root: Path = Path("."), remaining: Callable[[], float] = lambda: 10.0,
 ) -> MutationAttempt:
+    from quality_gate.languages import MutationAttempt
+
     return MutationAttempt(
         function=function, tests=tests, stage=stage, mode="unittest",
         copy_root=root, source_root=root, seconds=10, budget_cut=False,

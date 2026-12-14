@@ -495,14 +495,13 @@ class MutationRunner:
 
     modes: tuple[str, ...] = ()
     freeze: Callable[[str], bool] | None = None
-    required_suite: Callable[[AdapterContext, CheckDef], MutationSuite] | None = None
+    required_suite: Callable[[AdapterContext, CheckDef], MutationSuite | None] | None = None
     run_cohort: Callable[[MutationAttempt], CohortResult] | None = None
     test_files: Callable[[AdapterContext, str], list[str]] | None = None
     cohorts: Callable[
         [AdapterContext, list[FunctionShape], list[str], str, Callable[[Path, str], str]],
         tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
     ] | None = None
-    requires_suite: bool = False
     required_message: str = ""
 
 

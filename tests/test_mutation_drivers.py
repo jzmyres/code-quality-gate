@@ -9,9 +9,8 @@ from unittest import mock
 from support import BASE_CONFIG, fixture_check, output, report_text, shape_function
 from support_mutation import MutationCase, mutation_attempt, mutation_config
 
-from quality_gate import adapters, mutation as engine, output_patterns, python_lang, python_tests
+from quality_gate import adapters, languages, mutation as engine, output_patterns, python_lang, python_tests
 from quality_gate.files import DiffBase
-from quality_gate.languages import CohortResult, MutationRunner, MutationSuite
 from quality_gate.policy import ConfigError, GateError
 from quality_gate.runner import RunResult
 
@@ -59,7 +58,8 @@ KILL_ON_FALSY = (
 class RequiredSuiteDriverTests(MutationCase):
     """A required Python suite measures mutants in its isolated copy (decisions 1-3)."""
 
-    def assert_mutation_kills(self, test_files: dict[str, str], source: str) -> None:
+    def assert_required_kill(self, test_files: dict[str, str]) -> None:
+        source = "src/pkg/app.py"
         self.base_commit({
             source: "def flag():\n    return False\n",
             **test_files,
@@ -70,9 +70,6 @@ class RequiredSuiteDriverTests(MutationCase):
         outcomes = {row["outcome"] for row in self.mutants(check)}
         self.assertIn("killed", outcomes)
         self.assertNotIn("survived", outcomes)
-
-    def assert_required_kill(self, test_files: dict[str, str]) -> None:
-        self.assert_mutation_kills(test_files, "src/pkg/app.py")
 
     def test_required_suite_kills_a_mutant_with_src_imports(self) -> None:
         self.write_config('python_import_roots = ["src"]\n' + mutation_config(requires="tests"))
@@ -125,36 +122,29 @@ class RequiredSuiteDriverTests(MutationCase):
         check = self.assert_check_error()
         self.assertIn("1 of 1 tests skipped", report_text(check, "reason"))
         self.assertIn("no completed tests in the original suite", report_text(check, "reason"))
-        self.assert_elisp_without_lisp_suite_is_refused()
 
-    def assert_elisp_without_lisp_suite_is_refused(self) -> None:
+    def test_language_without_a_mutation_site_driver_is_not_measured(self) -> None:
         self.write_config(BASE_CONFIG + """
-[classes.native]
+[classes.build]
 code = true
-description = "Native mutation fixture"
+description = "Make mutation fixture"
 checks = ["mutation"]
 
 [[rule]]
-pattern = "src/value.el"
-class = "native"
-reason = "Native production source"
+pattern = "Makefile"
+class = "build"
+reason = "Detect Make as production code"
 
 [checks.mutation]
 adapter = "mutation"
 enforcement = "enforced"
 base = "HEAD"
-function_mutants = 1
-reasons.function_mutants = "exercise one mutant"
 """)
-        self.add_file("src/value.el", "(defun value (item)\n  (< item 1))\n")
-        result, document = self.run_json("--only", "mutation", env=self.default_tool_env())
-        check = self.check_by_id(document, "mutation")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn(
-            "Emacs Lisp mutation requires a tests check with a lisp runner",
-            report_text(check, "reason"),
-        )
+        self.base_commit()
+        self.add_file("Makefile", "all:\n\t@echo changed\n")
+        result, _document, check = self.run_mutation()
+        self.assertEqual(check["outcome"], "unsupported", output(result))
+        self.assertIn("make: mutation sites not measured", report_text(check, "reason"))
 
     def test_killing_test_records_a_kill_beside_a_skipped_class(self) -> None:
         self.write_config('python_import_roots = ["src"]\n' + mutation_config(requires="tests"))
@@ -162,13 +152,6 @@ reasons.function_mutants = "exercise one mutant"
             "tests/test_strong.py": STRONG,
             "tests/test_skipped.py": SKIPPED_CLASS,
         })
-
-    def test_discovery_killing_test_records_a_kill_beside_a_skipped_class(self) -> None:
-        self.write_config(mutation_config())
-        self.assert_mutation_kills({
-            "tests/test_strong.py": STRONG,
-            "tests/test_skipped.py": SKIPPED_CLASS,
-        }, "pkg/app.py")
 
     def test_only_a_skipped_class_is_not_measured(self) -> None:
         self.write_config(mutation_config())
@@ -318,6 +301,28 @@ class DriverEvidenceUnitTests(unittest.TestCase):
                 self.pytest_session(5.0),
             )
 
+    def test_pytest_verification_that_expires_reports_budget(self) -> None:
+        times = iter((1.0, 0.0))
+        session = self.pytest_session(1.0)
+        with mock.patch.object(
+            python_lang._PytestSession, "over_budget", side_effect=lambda: next(times) <= 0,
+        ):
+            result = python_lang._pytest_result(
+                RunResult((), "completed", 0), Path("missing-report.json"), "pytest", session,
+            )
+        self.assertTrue(result.over_budget)
+
+    def test_verified_pytest_evidence_cannot_outlive_the_deadline(self) -> None:
+        times = iter((False, True))
+        with (
+            mock.patch.object(python_lang._PytestSession, "over_budget", side_effect=times),
+            mock.patch.object(python_lang, "_verify_pytest_report"),
+        ):
+            result = python_lang._pytest_result(
+                RunResult((), "completed", 0), Path("receipt.json"), "pytest", self.pytest_session(1.0),
+            )
+        self.assertTrue(result.over_budget)
+
     def test_required_unittest_evidence_refuses_before_the_deadline(self) -> None:
         spec = python_tests.parse_spec(
             {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
@@ -373,31 +378,28 @@ class DriverEvidenceUnitTests(unittest.TestCase):
         ):
             self.assertEqual(
                 python_lang._required_unittest_reason(spec, result, 5.0),
-                "pattern did not match: test summary matching failed",
+                "could not match the configured test summary: no matching result",
             )
         reason = python_lang._required_unittest_reason(spec, result, 5.0)
         assert reason is not None
         self.assertIn("ambiguous test summary", reason)
         self.assertIn("matched 2 times", reason)
 
-    def test_native_skipped_falls_back_only_without_a_configured_pattern(self) -> None:
-        native = python_tests.parse_spec(
-            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
-            Path("quality-gate.toml"), "checks.unit",
-        )
+    def test_configured_summary_cannot_substitute_for_native_completed_cases(self) -> None:
         configured = python_tests.parse_spec(
             {
                 "run": ["{python}", "-m", "unittest"],
                 "tests_pattern": r"^Ran (\d+) tests?",
-                "skipped_pattern": r"skipped=(\d+)",
+                "skipped_pattern": r"custom-skipped=(\d+)",
             },
             Path("quality-gate.toml"), "checks.unit",
         )
-        counted = RunResult((), "completed", 0, stderr=b"Ran 3 tests in 0.1s\nOK (skipped=2)\n")
-        self.assertEqual(python_lang._native_skipped(native, counted, 7), 2)
-        self.assertEqual(python_lang._native_skipped(configured, counted, 7), 7)
+        counted = RunResult(
+            (), "completed", 0, stderr=b"Ran 1 test in 0.1s\nOK (skipped=1)\ncustom-skipped=0\n",
+        )
         self.assertEqual(
-            python_lang._native_skipped(native, RunResult((), "completed", 0), 7), 7,
+            python_lang._required_unittest_reason(configured, counted, 5.0),
+            "1 of 1 tests skipped",
         )
 
 
@@ -408,62 +410,62 @@ class DriverHelperTests(unittest.TestCase):
         function = shape_function("def work():\n    return 1\n")
         with self.assertRaisesRegex(GateError, "could not run in the allowlisted"):
             engine._baseline_failure(
-                function, CohortResult(completed=False, error="boom"), 5,
+                function, languages.CohortResult(completed=False, error="boom"), 5,
             )
         engine._baseline_failure(
-            function, CohortResult(completed=True, error="boom"), 5,
+            function, languages.CohortResult(completed=True, error="boom"), 5,
         )
         with self.assertRaisesRegex(GateError, "do not pass.*boom"):
             engine._baseline_failure(
-                function, CohortResult(completed=True, failed=True, error="boom"), 5,
+                function, languages.CohortResult(completed=True, failed=True, error="boom"), 5,
             )
         with self.assertRaisesRegex(GateError, "do not pass"):
             engine._baseline_failure(
-                function, CohortResult(completed=True, failed=True), 5,
+                function, languages.CohortResult(completed=True, failed=True), 5,
             )
-        engine._baseline_failure(function, CohortResult(completed=True), 5)
+        engine._baseline_failure(function, languages.CohortResult(completed=True), 5)
 
     def test_over_budget_and_cohort_baseline_outcomes(self) -> None:
         function = shape_function("def work():\n    return 1\n")
         self.assertFalse(engine._over_budget_baseline(
-            function, CohortResult(completed=False, over_budget=True), 5, 10,
+            function, languages.CohortResult(completed=False, over_budget=True), 5, 10,
         ))
         with self.assertRaisesRegex(GateError, "over budget"):
             engine._over_budget_baseline(
-                function, CohortResult(completed=False, over_budget=True), 10, 10,
+                function, languages.CohortResult(completed=False, over_budget=True), 10, 10,
             )
         with self.assertRaisesRegex(GateError, "no completed tests in the original suite"):
             engine._baseline_cohort(
-                function, CohortResult(completed=False, reason="0 tests ran"), 10, 10,
+                function, languages.CohortResult(completed=False, reason="0 tests ran"), 10, 10,
             )
         self.assertTrue(engine._baseline_cohort(
-            function, CohortResult(completed=True), 10, 10,
+            function, languages.CohortResult(completed=True), 10, 10,
         ))
         evidence = python_lang._PytestEvidence((), (), ())
         self.assertIs(engine._baseline_cohort(
-            function, CohortResult(completed=True, evidence=evidence), 10, 10,
+            function, languages.CohortResult(completed=True, evidence=evidence), 10, 10,
         ), evidence)
 
     def test_unrun_error_refusal_branches(self) -> None:
         function = shape_function("def work():\n    return 1\n")
         with self.assertRaisesRegex(GateError, "the mutant run for .* failed: boom"):
             engine._unrun_error(
-                function, CohortResult(completed=False, error="boom"),
+                function, languages.CohortResult(completed=False, error="boom"),
                 "the mutant run", "failed",
             )
         engine._unrun_error(
-            function, CohortResult(completed=True, error="boom"),
+            function, languages.CohortResult(completed=True, error="boom"),
             "the mutant run", "failed",
         )
         engine._unrun_error(
-            function, CohortResult(completed=False, failed=True, error="boom"),
+            function, languages.CohortResult(completed=False, failed=True, error="boom"),
             "the mutant run", "failed",
         )
         engine._unrun_error(
-            function, CohortResult(completed=False), "the mutant run", "failed",
+            function, languages.CohortResult(completed=False), "the mutant run", "failed",
         )
         self.assertEqual(
-            engine._cohort_outcome(function, CohortResult(completed=False, over_budget=True)),
+            engine._cohort_outcome(function, languages.CohortResult(completed=False, over_budget=True)),
             "timed out",
         )
 
@@ -476,40 +478,51 @@ class DriverHelperTests(unittest.TestCase):
         def refused(_result: RunResult, _remaining: float) -> str | None:
             return "pattern did not match"
 
-        suite = MutationSuite((), (), verify=no_reason)
+        suite = languages.MutationSuite((), (), verify=no_reason)
         self.assertEqual(
-            engine._required_outcome(suite, function, RunResult((), "completed", 1), 5.0),
+            engine._required_outcome(suite, function, RunResult((), "completed", 1), lambda: 5.0),
             "killed",
         )
         self.assertEqual(
-            engine._required_outcome(suite, function, RunResult((), "completed", 0), 5.0),
+            engine._required_outcome(suite, function, RunResult((), "completed", 0), lambda: 5.0),
             "survived",
         )
         self.assertEqual(
-            engine._required_outcome(suite, function, RunResult((), "completed", 0), 0.0),
+            engine._required_outcome(suite, function, RunResult((), "completed", 0), lambda: 0.0),
             "timed out",
         )
         self.assertEqual(
             engine._required_outcome(
-                suite, function, RunResult((), "budget", None, timed_out=True), 5.0,
+                suite, function, RunResult((), "budget", None, timed_out=True), lambda: 5.0,
             ),
             "timed out",
         )
-        refusing = MutationSuite((), (), verify=refused)
+        refusing = languages.MutationSuite((), (), verify=refused)
         with self.assertRaisesRegex(GateError, "pattern did not match: ERR text"):
             engine._required_outcome(
                 refusing, function,
-                RunResult((), "completed", 0, stderr=b"ERR text"), 5.0,
+                RunResult((), "completed", 0, stderr=b"ERR text"), lambda: 5.0,
             )
         with self.assertRaisesRegex(GateError, "pattern did not match: OUT text"):
             engine._required_outcome(
                 refusing, function,
-                RunResult((), "completed", 0, stdout=b"OUT text"), 5.0,
+                RunResult((), "completed", 0, stdout=b"OUT text"), lambda: 5.0,
             )
         with self.assertRaisesRegex(GateError, "could not run for"):
             engine._required_outcome(
-                refusing, function, RunResult((), "completed", 0), 5.0,
+                refusing, function, RunResult((), "completed", 0), lambda: 5.0,
             )
+
+    def test_required_suite_verification_that_expires_reports_budget(self) -> None:
+        function = shape_function("def work():\n    return 1\n")
+        verifier = mock.Mock(return_value="pattern did not match")
+        suite = languages.MutationSuite((), (), verify=verifier)
+        times = iter((1.0, 0.0))
+        result = RunResult((), "completed", 0)
+        self.assertEqual(
+            engine._required_outcome(suite, function, result, lambda: next(times)), "timed out",
+        )
+        verifier.assert_called_once_with(result, 1.0)
 
     def test_baseline_refusal_execution_kinds(self) -> None:
         function = shape_function("def work():\n    return 1\n")
@@ -521,32 +534,28 @@ class DriverHelperTests(unittest.TestCase):
 
     def test_parse_runner_helpers(self) -> None:
         path = Path("quality-gate.toml")
-        engine._check_runner_combination({}, path, "checks.mutation")
-        engine._check_runner_combination({"requires": "tests"}, path, "checks.mutation")
-        engine._check_runner_combination({"test_runner": "pytest"}, path, "checks.mutation")
-        with self.assertRaisesRegex(ConfigError, r"\.requires and .*\.test_runner"):
-            engine._check_runner_combination(
-                {"requires": "tests", "test_runner": "pytest"}, path, "checks.mutation",
-            )
-        engine._validate_test_runner("pytest", ("unittest", "pytest"), path, "checks.mutation")
-        engine._validate_test_runner("anything", (), path, "checks.mutation")
-        with self.assertRaisesRegex(ConfigError, "expected one of unittest, pytest; got 'bogus'"):
-            engine._validate_test_runner(
-                "bogus", ("unittest", "pytest"), path, "checks.mutation",
-            )
+        self.assertEqual(engine._parse_runner({}, path, "checks.mutation", ()), ("", None))
+        self.assertEqual(
+            engine._parse_runner({"requires": "tests"}, path, "checks.mutation", ("unittest",)),
+            ("unittest", "tests"),
+        )
+        self.assertEqual(
+            engine._parse_runner({"test_runner": "pytest"}, path, "checks.mutation", ("unittest", "pytest")),
+            ("pytest", None),
+        )
 
     def test_discovery_runner_filter_and_language_functions(self) -> None:
-        discovery = MutationRunner(
+        discovery = languages.MutationRunner(
             test_files=lambda _context, _mode: [],
             cohorts=lambda _context, _functions, _files, _mode, _read: ({}, {}),
         )
         drivers = engine._SuiteDrivers(
-            suites={"python": MutationSuite((), ())},
+            suites={"python": languages.MutationSuite((), ())},
             runners={
                 "python": discovery,
                 "other": discovery,
-                "files-only": MutationRunner(test_files=lambda _context, _mode: []),
-                "bare": MutationRunner(),
+                "files-only": languages.MutationRunner(test_files=lambda _context, _mode: []),
+                "bare": languages.MutationRunner(),
             },
         )
         self.assertEqual(set(engine._discovery_runners(drivers)), {"other"})
@@ -561,15 +570,33 @@ class DriverHelperTests(unittest.TestCase):
         self.assertEqual(engine._language_functions(changed, "lisp"), [second])
         self.assertEqual(engine._language_functions(changed, "bash"), [])
 
-    def test_matching_check_selects_by_suite_language(self) -> None:
+    def test_elisp_driver_refuses_a_required_suite_for_another_language(self) -> None:
+        from support import fixture_context
+
         spec = python_tests.parse_spec(
             {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
             Path("quality-gate.toml"), "checks.unit",
         )
         check = fixture_check("unit", "tests", spec)
-        self.assertIs(engine._matching_check((check,), "python"), check)
-        self.assertIsNone(engine._matching_check((check,), "lisp"))
-        self.assertIsNone(engine._matching_check((), "python"))
+        runner = adapters.language_drivers()["lisp"].mutation_runner
+        assert runner is not None
+        drivers = engine._SuiteDrivers(suites={}, runners={"lisp": runner})
+        with self.assertRaisesRegex(
+            GateError, "Emacs Lisp mutation requires a tests check with a lisp runner",
+        ):
+            engine._suite_for_language(fixture_context(), "lisp", (check,), drivers)
+
+    def test_bash_reports_a_required_suite_from_an_unsupported_producer(self) -> None:
+        from support import fixture_context
+        from quality_gate import elisp_tests
+        from quality_gate.files import MeasurementUnavailableError
+
+        check = fixture_check("unit", "tests", elisp_tests.ElispTestsSpec("tests/suite.el", (), 10))
+        runner = adapters.language_drivers()["bash"].mutation_runner
+        assert runner is not None
+        drivers = engine._SuiteDrivers(suites={}, runners={"bash": runner})
+        with self.assertRaisesRegex(MeasurementUnavailableError, "bash: no supported test runner"):
+            engine._suite_for_language(fixture_context(), "bash", (check,), drivers)
 
     def test_unittest_file_outcomes(self) -> None:
         function = shape_function("def flag():\n    return True\n")
@@ -620,7 +647,7 @@ class DriverHelperTests(unittest.TestCase):
 
     def test_run_unittest_remaining_and_unmatched_branches(self) -> None:
         function = shape_function("def flag():\n    return True\n")
-        remaining_values = iter([5.0, 0.0])
+        remaining_values = iter([5.0, 5.0, 0.0])
         attempt = mutation_attempt(
             function, ("tests/test_a.py", "tests/test_b.py"), stage="original tests",
             remaining=lambda: next(remaining_values),
@@ -640,3 +667,13 @@ class DriverHelperTests(unittest.TestCase):
         self.assertEqual(
             result.reason, "pattern did not match: no unittest summary in test output",
         )
+
+    def test_completed_unittest_cohort_is_over_budget_after_its_final_file(self) -> None:
+        times = iter((1.0, 1.0, 0.0))
+        attempt = mutation_attempt(
+            shape_function("def flag():\n    return True\n"), ("tests/test_app.py",),
+            remaining=lambda: next(times),
+        )
+        completed = RunResult((), "completed", 0, stderr=b"Ran 1 test in 0.1s\n\nOK\n")
+        with mock.patch.object(python_lang, "run", return_value=completed):
+            self.assertTrue(python_lang._run_unittest(attempt).over_budget)
