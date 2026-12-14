@@ -673,14 +673,11 @@ def _children(pid: int, *, strict: bool = True) -> set[int]:
 
 
 def _proc_group_running(pid: int) -> bool:
-    try:
-        with os.scandir("/proc") as entries:
-            return any(
-                _proc_group_member(f"{entry.path}/stat", pid)
-                for entry in entries if entry.name.isdigit()
-            )
-    except OSError:
-        return True
+    with os.scandir("/proc") as entries:
+        return any(
+            _proc_group_member(f"{entry.path}/stat", pid)
+            for entry in entries if entry.name.isdigit()
+        )
 
 
 def _group_alive(pid: int) -> bool:
@@ -691,12 +688,9 @@ def _group_alive(pid: int) -> bool:
         return False
     except OSError:
         return True
-    if not sys.platform.startswith("linux"):
-        return True
-    try:
-        return _proc_group_running(pid)
-    except OSError:
-        return True
+    with contextlib.suppress(OSError):
+        return not sys.platform.startswith("linux") or _proc_group_running(pid)
+    return True
 
 
 def _subreaper_failure() -> str | None:
