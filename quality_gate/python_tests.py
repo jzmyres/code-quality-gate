@@ -767,8 +767,7 @@ def _run_suite(
             root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, selection=selection,
         )
         argv = _expand_workers(argv)
-        coverage = _needs_coverage(context)
-    except (OSError, GateError) as error:
+    except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         return tests_result(
             reason,
@@ -781,6 +780,7 @@ def _run_suite(
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
+    coverage = _needs_coverage(context)
     trace_shell = _consumes_coverage(context, languages.BASH)
     setup = _tests_setup(
                 root,

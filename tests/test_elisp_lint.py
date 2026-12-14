@@ -90,6 +90,10 @@ reason = "Dependency fixture"
         ))
         self.assertEqual(list(self.repo.rglob("*.elc")), [])
 
+    def test_missing_emacs_is_a_lisp_gap(self) -> None:
+        result, document = self.run_json(env={"PATH": self.restricted_path("git", "python3")})
+        self.assert_missing_tool(result, self.check_by_id(document, "lint"), language="lisp", tool="emacs")
+
     def test_missing_emacs_and_invalid_child_reports_fail(self) -> None:
         bin_dir = self.base / "bin"
         bin_dir.mkdir()
@@ -97,9 +101,7 @@ reason = "Dependency fixture"
             executable = shutil.which(program)
             assert executable is not None
             (bin_dir / program).symlink_to(executable)
-        result, document = self.run_json(env={"PATH": str(bin_dir)})
-        check = self.check_by_id(document, "lint")
-        self.assert_missing_tool(result, check, language="lisp", tool="emacs")
+        check = self.check_lint(1, env={"PATH": str(bin_dir)})
         self.assertIn("No such file or directory: 'emacs'", report_text(check, "reason"))
         self.assertIn("src/lint-sample.el", report_text(check, "reason"))
 

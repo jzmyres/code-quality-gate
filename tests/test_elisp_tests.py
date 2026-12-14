@@ -324,14 +324,7 @@ class ElispTests(FixtureCase):
         assert_unreadable_cgroup(self, result, document, "legacy-tests", cpu_max)
 
     def test_pass_definitions_and_version(self) -> None:
-        self.write_config(config().replace(
-            '["python3", "-c", "print(1)"]', '["emacs", "-Q", "--batch", "--eval", "(princ 1)"]',
-        ))
-        empty_tools = self.base / "empty-tools"
-        empty_tools.mkdir()
-        self.use_tool_cache(empty_tools)
-        with mock.patch.dict(os.environ, PATH=self.restricted_path("git", "emacs")):
-            result, check = self.assert_outcome("pass")
+        result, check = self.assert_outcome("pass")
         self.assertEqual(check["measurement"], {"tests": 2})
         self.assertEqual(report_rows(check, "findings"), [])
         definitions = report_rows(check, "definitions")

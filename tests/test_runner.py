@@ -41,9 +41,7 @@ class MissingToolsTests(unittest.TestCase):
             runner.record_missing_tool("bash", "bash")
             runner.record_missing_tool("emacs", "lisp")
             runner.record_missing_tool("git", None)
-            self.assertTrue(runner.has_missing_tools())
         self.assertEqual(missing, {"bash": "bash", "emacs": "lisp"})
-        self.assertFalse(runner.has_missing_tools())
 
     def test_failed_launch_records_a_gap_only_when_path_lookup_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

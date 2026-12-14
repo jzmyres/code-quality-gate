@@ -167,10 +167,7 @@ class PythonTestsTests(FixtureCase):
             "    def test_one(self):\n        self.assertTrue(True)\n\n"
             "    def test_two(self):\n        self.assertTrue(True)\n",
         )
-        result, document = self.run_json(
-            "--full", env={"PATH": self.restricted_path("git", "python3")},
-            tools_dir=self.restricted_tools(coverage_tool.coverage_tool_name()),
-        )
+        result, document = self.run_tests()
         check = assert_tests_pass(self, result, document, 2)
         self.assertEqual(check["execution"], "completed")
         self.assertEqual(check["metric_version"], "test-count/1")
@@ -1675,7 +1672,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertIn(f"expected one executed pytest row for {name!r}", error or "")
         self.assertIn("pytest result 0: expected str", error or "")
 
-    def test_pytest_row_of_a_worker_without_a_saved_dataset_is_refused(self) -> None:
+    def write_xdist_worker_report(self) -> Path:
         path = self.result_report_path()
         path.write_text(json.dumps([{
             "id": "tests/test_sample.py::test_good", "outcome": "passed", "condition": None,
@@ -1683,18 +1680,25 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             "worker_pid": 1234, "xdist_worker": "gw3", "started_at": 10.0, "ended_at": 10.5,
             "assertions": 1,
         }]), encoding="utf-8")
+        return path
+
+    def test_pytest_row_of_a_worker_without_a_saved_dataset_is_refused(self) -> None:
+        path = self.write_xdist_worker_report()
         records, error = python_tests._pytest_result_report(path)
         self.assertIsNone(records)
         self.assertIn(f"pytest-xdist worker gw3 saved no coverage dataset in {path.parent}", error or "")
+        (path.parent / ".coverage.gw3").write_bytes(b"")
+        records, error = python_tests._pytest_result_report(path)
+        self.assertIsNone(error)
+        self.assertEqual([record.name for record in records or []], ["tests/test_sample.py::test_good"])
+
+    def test_pytest_worker_without_a_dataset_is_accepted_without_coverage(self) -> None:
+        path = self.write_xdist_worker_report()
         records, error = python_tests._pytest_result_report(path, coverage=False)
         self.assertEqual(
             (error, [record.name for record in records or []]),
             (None, ["tests/test_sample.py::test_good"]),
         )
-        (path.parent / ".coverage.gw3").write_bytes(b"")
-        records, error = python_tests._pytest_result_report(path)
-        self.assertIsNone(error)
-        self.assertEqual([record.name for record in records or []], ["tests/test_sample.py::test_good"])
 
     def test_pytest_controller_refuses_remote_and_proxied_workers(self) -> None:
         class UsageError(Exception):

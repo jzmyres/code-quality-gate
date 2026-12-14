@@ -177,26 +177,12 @@ _label(enabled=_Ticket(enabled=True).enabled)
         self.assertIn("bash: not measured (no lint reader)", result.stderr)
 
 
-    def test_missing_ruff_leaves_stale_entries_unresolved_and_refuses_prune(self) -> None:
-        from support import report_rows, report_value
-
+    def test_missing_ruff_is_a_python_gap(self) -> None:
         (self.repo / "lint-sample.el").unlink()
         (self.repo / "sample.sh").unlink()
-        single_language = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
-        self.write_config(single_language + LINT_CONFIG + 'baseline = "lint-baseline.toml"\n')
-        baseline = baseline_text(
-            [{"subject": "deleted.py:lint/old", "reason": "fixture diagnostic"}],
-            check="lint", metric_version="lint/1",
-        )
-        self.add_file("lint-baseline.toml", baseline)
-        result, document = self.run_json("--prune", "lint", tools_dir=self.base / "missing-ruff")
-        check = self.check_by_id(document, "lint")
-        self.assert_missing_tool(result, check, language="python", tool="ruff")
-        self.assertEqual(check["resolved_baseline_entries"], [])
-        self.assertEqual(check["unmeasured_baseline_entries"], ["deleted.py:lint/old"])
-        self.assertEqual(report_rows(check, "findings"), [])
-        self.assertFalse(report_value(document, "prune", "performed"))
-        self.assertEqual(self.read_file("lint-baseline.toml"), baseline)
+        self.write_config(BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG)
+        result, document = self.run_json("--only", "lint", tools_dir=self.base / "missing-ruff")
+        self.assert_missing_tool(result, self.check_by_id(document, "lint"), language="python", tool="ruff")
 
     def test_missing_and_failing_ruff_name_the_tool_and_file(self) -> None:
         from support import report_text

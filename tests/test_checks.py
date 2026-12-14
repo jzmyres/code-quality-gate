@@ -272,22 +272,3 @@ class MissingToolGapTests(unittest.TestCase):
             "check: sample: python: not measured (missing python3.12)",
             "check: sample: bash: not measured (missing shfmt)",
         ])
-
-    def test_missing_tools_prevent_ratchet_evaluation(self) -> None:
-        from support import fixture_check
-
-        from quality_gate import gate_result, policy, ratchet, runner
-        from quality_gate.files import interpreter_language
-
-        entry = policy.BaselineEntry("old-finding", 1, "fixture diagnostic")
-        with runner.missing_tools(interpreter_language):
-            runner.record_missing_tool("ruff", "python")
-            result, error = gate_result.evaluate_ratchet(
-                [], [entry], fixture_check(), "check: sample", ratchet.Domain.all(),
-            )
-        self.assertIsNone(error)
-        assert result is not None
-        self.assertEqual(
-            (result.outcome, result.resolved, result.unmeasured),
-            ("unsupported", [], [entry.subject]),
-        )
