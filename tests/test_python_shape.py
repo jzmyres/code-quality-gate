@@ -81,7 +81,6 @@ from quality_gate.python_lang import (
     ShapeFunction,
     _arguments,
     _body_value,
-    _collect_definitions,
     _forwarded,
     _inside_test,
     _normalised_tokens,
@@ -2128,18 +2127,9 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(function.signature_line, 1)
 
     def test_clone_pairs_follow_source_order(self) -> None:
-        functions: list[ShapeFunction] = []
-        _collect_definitions(
-            ast.parse(
-                "\n" * 99 + "def late():\n    return 1\n"
-            ).body,
-            "", "pkg/a.py", functions,
-        )
-        _collect_definitions(
-            ast.parse(
-                "def early():\n    return 2\n"
-            ).body,
-            "", "pkg/z.py", functions,
+        functions = (
+            shape_function("\n" * 99 + "def late():\n    return 1\n", path="pkg/a.py"),
+            shape_function("def early():\n    return 2\n", path="pkg/z.py"),
         )
         tokens: dict[str, tuple[str, ...]] = {function.identity: ("ID", "ID") for function in functions}
         self.assertEqual(

@@ -410,7 +410,8 @@ class ModuleGraphTests(_GraphFixture):
         ).report()
         self.assertEqual(graph["edges"], [edge(source, target, line) for line in (2, 3, 4)])
         self.assertEqual(
-            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
+            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "unresolved")
+             if row.get("extraction_finding")],
             [
                 (source, 6, "dynamic import not measured: module name must be a string literal"),
                 (source, 7, "dynamic import not measured: module name must be a string literal"),
@@ -418,6 +419,37 @@ class ModuleGraphTests(_GraphFixture):
                             "__package__ or a literal package name"),
             ],
         )
+
+    def test_module_graph_dynamic_import_suffix_narrows_a_computed_anchor(self) -> None:
+        caller, target, decoy = "pkg/caller.py", "pkg/plugin/sub.py", "other/plugin.py"
+        self.add_file(caller, "import importlib\nimportlib.import_module('.plugin.sub', pkg)\n")
+        self.add_file(target, "")
+        self.add_file(decoy, "")
+        graph = module_graph._dependencies(
+            self.repo,
+            dict.fromkeys((caller, target, decoy), "python"),
+            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+        ).report()
+        row, = [item for item in report_rows(graph, "unresolved") if item.get("extraction_finding")]
+        self.assertEqual(row["possible_targets"], [target])
+
+    def test_unresolved_dynamic_import_keeps_the_contract_extraction_finding(self) -> None:
+        self.configure_graph("""
+[modules.app]
+files = ["a.py", "client.py"]
+entry_points = []
+allowed_dependencies = []
+""")
+        self.add_file("client.py", "import importlib\nimportlib.import_module(name)\n")
+        check = self.tree(1)
+        unresolved_row, = report_rows(check, "measurement", "unresolved")
+        self.assertEqual(unresolved_row["possible_targets"], ["a.py", "client.py"])
+        self.assertEqual(report_rows(check, "measurement", "reader_refusals"), [])
+        self.assertEqual(report_rows(check, "findings"), [{
+            "rule": "module-extraction", "file": "client.py", "line": 2, "kind": "import",
+            "operand": "importlib.import_module", "reason": "module name must be a string literal",
+            "message": "dynamic import not measured: module name must be a string literal",
+        }])
 
     def test_a_python_file_with_a_syntax_error_is_a_reader_refusal(self) -> None:
         bad, good, other = "pkg/bad.py", "pkg/good.py", "pkg/other.py"
@@ -482,7 +514,8 @@ class ModuleGraphTests(_GraphFixture):
         self.assertCountEqual(report_rows(graph, "edges"),
                               [edge(source, target, line) for line in (3, 4, 7, 16)])
         self.assertCountEqual(
-            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
+            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "unresolved")
+             if row.get("extraction_finding")],
             [
                 (source, line, "dynamic import not measured: callable binding is unresolved")
                 for line in (9, 10)
@@ -509,7 +542,8 @@ class ModuleGraphTests(_GraphFixture):
         self.assertCountEqual(report_rows(graph, "edges"),
                               [edge(caller, helper, 1), edge(caller, reexport, 2)])
         self.assertEqual(
-            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
+            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "unresolved")
+             if row.get("extraction_finding")],
             [(caller, 4, "dynamic import not measured: callable binding is unresolved")],
         )
 
@@ -526,7 +560,8 @@ class ModuleGraphTests(_GraphFixture):
 
         self.assertEqual(graph["edges"], [])
         self.assertEqual(
-            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
+            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "unresolved")
+             if row.get("extraction_finding")],
             [(source, 5, "dynamic import not measured: callable binding is unresolved")],
         )
 
@@ -546,7 +581,7 @@ class ModuleGraphTests(_GraphFixture):
                 graph = self.dependency_report([source])
                 count = 3 + mutation.count("\n")
                 refusals = [(row["file"], row["line"], row["message"])
-                            for row in report_rows(graph, "reader_refusals")]
+                            for row in report_rows(graph, "unresolved") if row.get("extraction_finding")]
                 self.assertEqual(refusals, [(source, count, diagnostic)])
 
     def test_graph_binding_proof_respects_a_lexical_assignment(self) -> None:
@@ -1204,6 +1239,7 @@ sh
         declarations: Sequence[_ShellDeclaration],
         *,
         nested_heads: Sequence[int] | set[int] = (),
+        targets: Sequence[str] = (),
     ) -> None:
         from quality_gate.graph_evidence import UnresolvedDiagnostic
 
@@ -1218,6 +1254,9 @@ sh
                         UnresolvedDiagnostic(
                             file="main.sh", line=line, kind=kind, operand=operand, reason=reason,
                             message=f"shell {kind}: target is outside the parser",
+                            possible_targets=(
+                                [] if reason == "path operand is an option" else sorted({"main.sh", *targets})
+                            ),
                         )
                         for kind, operand in references
                     ]
@@ -1280,12 +1319,13 @@ sh
         positive = self.shell_fixture_report(commands, [target])
         self.assert_shell_fixture(positive, [
             (field, kind, operand, target, None) for _, kind, operand, field, _ in fixtures
-        ])
+        ], targets=[target])
         contradicted = self.shell_fixture_report(commands, [target], edit_tree)
         self.assert_shell_fixture(contradicted, [
             (field, kind, operand, None, "path word is computed or cannot be verified")
             for _, kind, operand, field, _ in fixtures
-        ], nested_heads={line for line, fixture in enumerate(fixtures, 1) if fixture[3] == dirname_head})
+        ], nested_heads={line for line, fixture in enumerate(fixtures, 1) if fixture[3] == dirname_head},
+            targets=[target])
 
     def test_shell_execute_uses_proved_command_role(self) -> None:
         hyphen, plus, target = "-tools/run.sh", "+tools/run.sh", "sibling.sh"
@@ -1293,8 +1333,8 @@ sh
         declarations = (
             (hyphen, "execute", hyphen, hyphen, None, None),
             (plus, "execute", plus, plus, None, None),
-            (f"bash {hyphen}", "execute", hyphen, None, computed, None),
-            (f"sh {plus}", "execute", plus, None, computed, None),
+            (f"bash {hyphen}", "execute", hyphen, None, None, None),
+            (f"sh {plus}", "execute", plus, None, None, None),
             (f'source "{hyphen}"', "source", f'"{hyphen}"', None, "path operand is an option", None),
             (f'"bash" ./{target}', "execute", '"bash"', None, computed, None),
             (f's"h" ./{target}', "execute", 's"h"', None, computed, None),
@@ -1313,12 +1353,12 @@ sh
         self.assert_shell_fixture(self.shell_fixture_report(commands, targets), [
             (None, kind, operand, dependency, reason)
             for _, kind, operand, dependency, reason, _ in declarations
-        ])
+        ], targets=targets)
         self.assert_shell_fixture(self.shell_fixture_report(commands, targets, edit_tree), [
             ("head.Value", kind, command.split()[0], None, computed) if head is not None
             else (None, kind, operand, dependency, reason)
             for command, kind, operand, dependency, reason, head in declarations
-        ])
+        ], targets=targets)
 
     def test_module_graph_shell_uses_shared_parser_for_inventory_shell_files(self) -> None:
         self.configure_graph(shell=True)
@@ -1387,11 +1427,14 @@ source "$(dirname "$0")/sibling.sh"
             "scripts/foo{a,{b}}.sh": shell_tree(),
         })["measurement"]
         self.assertEqual(
-            report_value(measurement, "edges"), [edge("scripts/main.sh", "scripts/sibling.sh", 10, "source")]
+            report_value(measurement, "edges"), [
+                edge("scripts/main.sh", "scripts/sibling.sh", 9, "execute"),
+                edge("scripts/main.sh", "scripts/sibling.sh", 10, "source"),
+            ]
         )
         diagnostics = report_value(measurement, "outside_extractor")
         self.assertEqual([(row["file"], row["line"]) for row in report_rows(diagnostics)], [
-            ("scripts/main.sh", line) for line in range(1, 13) if line != 10
+            ("scripts/main.sh", line) for line in range(1, 13) if line not in (9, 10)
         ])
         for row in (*report_rows(diagnostics)[:4], *report_rows(diagnostics)[6:]):
             self.assertIn("outside the parser", report_text(row, "message"))
@@ -1466,7 +1509,7 @@ reason = "Shell option lookalike measured by the graph"
         self.assertEqual((refusal["file"], refusal["line"]), (bad, 2))
         self.assertIn("shfmt parse failed", report_text(refusal, "message"))
 
-    def test_module_graph_shell_rejects_plus_options(self) -> None:
+    def test_module_graph_shell_plus_option_words(self) -> None:
         self.configure_graph("""
 [[rule]]
 pattern = "+e"
@@ -1485,10 +1528,33 @@ reason = "Shell option lookalike measured by the graph"
                     "+e": shell_tree(),
                     "sibling.sh": shell_tree(),
                 })["measurement"]
-                self.assertEqual(report_value(measurement, "edges"), [])
-                self.assertEqual(report_value(measurement, "outside_extractor"), [{
-                    "file": "main.sh", "line": 1, "message": f"shell {kind}: target is outside the parser",
-                }])
+                if kind == "execute":
+                    self.assertEqual(
+                        report_value(measurement, "edges"), [edge("main.sh", "sibling.sh", 1, "execute")],
+                    )
+                    self.assertNotIn("outside_extractor", fixture_mapping(measurement, "measurement"))
+                else:
+                    self.assertEqual(report_value(measurement, "edges"), [])
+                    outside = [{
+                        "file": "main.sh", "line": 1,
+                        "message": f"shell {kind}: target is outside the parser",
+                    }]
+                    self.assertEqual(report_value(measurement, "outside_extractor"), outside)
+
+    def test_interpreter_clusters_and_options_with_arguments(self) -> None:
+        self.configure_graph(shell=True)
+        self.add_file("file.sh", "")
+        commands = (
+            "bash -oc errexit ':'", "bash +c ':'", "sh -es ignored",
+            "bash --rcfile ignored -O nullglob +o noglob ./file.sh",
+            "sh -o errexit -- ./file.sh",
+        )
+        self.add_file("main.sh", "\n".join(commands) + "\n")
+        check = self.tree(0, env=self.default_tool_env())
+        self.assertEqual(report_rows(check, "measurement", "unresolved"), [])
+        self.assertEqual(report_rows(check, "measurement", "edges"), [
+            edge("main.sh", "file.sh", line, "execute") for line in (4, 5)
+        ])
 
     def test_module_graph_shell_schema_errors_name_file_and_field(self) -> None:
         self.configure_graph(shell=True)
@@ -1873,7 +1939,7 @@ reason = "Shell option lookalike measured by the graph"
         self.assert_elisp_outcomes(report_object(report), [edge("a.el", "b.el", 5, "deferred-require")], [
             {"file": "a.el", "line": line,
              "message": f"{kind} in an unsupported evaluation context is outside the extractor"}
-            for line, kind in enumerate(("provide", "load", "load-file"), 2)
+            for line, kind in enumerate(("load", "load-file"), 3)
         ])
         self.assertEqual(report_value(report, "providers"), [{"file": "b.el", "line": 1, "feature": "b"}])
 
@@ -2384,11 +2450,6 @@ reason = "Python script measured by the graph"
                     "line": 1,
                     "message": "require in an unsupported evaluation context is outside the extractor",
                 },
-                {
-                    "file": "c.el",
-                    "line": 2,
-                    "message": "provide in an unsupported evaluation context is outside the extractor",
-                },
             ],
         )
 
@@ -2401,15 +2462,11 @@ reason = "Python script measured by the graph"
         self.add_file("fixture.el", "(provide 'fixture)\n")
         context = self.graph_context(["a.el", "fixture.el", "decoy.el"], ("fixture.el",))
         expected_edge = edge("a.el", "fixture.el", 2, "require")
-        for source, line in (("\n(\n provide '#:fixture)\n", 3),
-                             ("(progn\n  (\n   provide '#:fixture))\n", 3)):
+        for source in ("\n(\n provide '#:fixture)\n", "(progn\n  (\n   provide '#:fixture))\n"):
             with self.subTest(source=source):
                 self.add_file("decoy.el", source)
                 result = module_graph._run_module_graph(context)
-                self.assert_elisp_outcomes(_measurement(result), [expected_edge], [
-                    {"file": "decoy.el", "line": line,
-                     "message": "uninterned provide feature is outside the extractor"},
-                ])
+                self.assert_elisp_outcomes(_measurement(result), [expected_edge], [])
                 self.assertEqual(result.outcome, "fail")
                 finding, = _ratchet_rows(result)
                 self.assertIn("a.el -> fixture.el", finding.subject)
@@ -2425,6 +2482,20 @@ reason = "Python script measured by the graph"
             {"file": "a.el", "line": 1, "message": "computed require feature is outside the extractor"},
             {"file": "a.el", "line": 2, "message": "computed require filename is outside the extractor"},
         ])
+
+    def test_module_graph_elisp_computed_operands_list_possible_providers(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("a.el", "(load my-file)\n(require my-feature)\n(require 'defs my-file)\n")
+        self.add_file("defs.el", "(provide 'defs)\n")
+        measurement = self.graph(0)["measurement"]
+        rows = report_rows(measurement, "unresolved")
+        self.assertEqual(
+            [(row["line"], row["kind"]) for row in rows],
+            [(1, "load"), (2, "require"), (3, "require")],
+        )
+        self.assertEqual(rows[0]["possible_targets"], ["a.el", "a.py", "defs.el"])
+        for row in rows[1:]:
+            self.assertEqual(row["possible_targets"], ["defs.el"])
 
     def test_module_graph_elisp_uninterned_require(self) -> None:
         self.configure_graph(elisp=True)
@@ -2986,9 +3057,12 @@ enforcement = "enforced"
         expected = []
         for line, (_, calls) in enumerate(declarations, 1):
             for kind, operand in calls:
+                if kind == "provide":
+                    continue
                 reason = f"{kind} in an unsupported evaluation context"
                 expected.append({"file": "caller.el", "line": line, "kind": kind, "operand": operand,
-                                 "reason": reason, "message": f"{reason} is outside the extractor"})
+                                 "reason": reason, "message": f"{reason} is outside the extractor",
+                                 "possible_targets": []})
         self.assert_edge_rows(report_rows(report, "unresolved"), expected, "Emacs unresolved occurrences")
 
     def test_module_graph_same_line_kind_collisions_preserve_legacy_findings(self) -> None:
@@ -3040,8 +3114,11 @@ enforcement = "enforced"
             for line, (_, targets) in enumerate(imports, 1)
             for line_target in targets
         ]
-        expected_unresolved = [
-            (caller, 7, "path-load", "runpy.run_path", "requires a direct, unaliased top-level import runpy"),
+        expected_unresolved: list[tuple[str, int, str, str, str, list[str] | None]] = [
+            (
+                caller, 7, "path-load", "runpy.run_path",
+                "requires a direct, unaliased top-level import runpy", [],
+            ),
         ] * 2
 
         destination = "scripts/tool space.sh"
@@ -3055,17 +3132,17 @@ enforcement = "enforced"
                 ("source", destination), None,
             ),
             (("sh", "-e", "--", (escaped_path, [shell_literal(escaped_path)])), None,
-             ("execute", "-e", computed)),
+             ("execute", escaped_path, computed)),
             (("source", ('"$target"', [shell_quote(variable)])), None,
              ("source", '"$target"', computed)),
-            (("sh", "-s", "./tool"), None, ("execute", "-s", computed)),
+            (("sh", "-s", "./tool"), None, None),
             (("sh",), None, None),
-            (("sh", "--"), None, ("execute", "--", computed)),
-            (("sh", "-c", "inline"), None, ("execute", "-c", computed)),
-            (("sh", "-c"), None, ("execute", "-c", computed)),
+            (("sh", "--"), None, None),
+            (("sh", "-c", "inline"), None, None),
+            (("sh", "-c"), None, None),
             (("source",), None, ("source", None, "path operand is missing")),
-            (("sh", "--", ('"$target"', [shell_quote(variable)])), None, ("execute", "--", computed)),
-            (("sh", "--unknown", "script.sh"), None, ("execute", "--unknown", computed)),
+            (("sh", "--", ('"$target"', [shell_quote(variable)])), None, ("execute", '"$target"', computed)),
+            (("sh", "--unknown", "script.sh"), None, ("execute", "script.sh", "path has no measured target")),
             ((('"$target"', [shell_quote(variable)]),), None, ("execute", '"$target"', computed)),
             (("sh", "./utility.sh"), ("execute", "scripts/utility.sh"), None),
         ]
@@ -3083,26 +3160,29 @@ enforcement = "enforced"
                 kind, target = resolved
                 expected_edges.append(edge(shell, target, lineno, kind))
             if unresolved:
-                expected_unresolved.append((shell, lineno, *unresolved))
+                targets: list[str] | None = None if unresolved[2] == computed else []
+                expected_unresolved.append((shell, lineno, *unresolved, targets))
 
         lisp_declarations = [
             ('(load "editor/lib")', "editor/lib.el", None),
             ('(load-file "lib.el")', "editor/lib.el", None),
             ('(eval-when-compile (load-file "../scripts/tool space.sh"))', destination, None),
             ('(load "editor/lib" nil nil t)', None,
-             ("load", "editor/lib", "load filename 'editor/lib' has no measured target")),
+             ("load", "editor/lib", "load filename 'editor/lib' has no measured target", [])),
             ('(load "editor/lib.el" nil nil t t)', "editor/lib.el", None),
             ('(load "editor/lib" nil nil flag)', None,
-             ("load", "editor/lib", "load with unsupported arguments")),
+             ("load", "editor/lib", "load with unsupported arguments", ["editor/lib.el"])),
             ('(defun later () (load-file "lib.el"))', None,
-             ("load-file", "lib.el", "load-file in an unsupported evaluation context")),
+             ("load-file", "lib.el", "load-file in an unsupported evaluation context", ["editor/lib.el"])),
             ('\'(load "editor/lib")', None, None),
             ('(load "editor/both.el")', None,
-             ("load", "editor/both.el", "load filename 'editor/both.el' matches multiple measured files")),
-            ('(load-file . "lib.el")', None, ("load-file", "nil", "load-file with unsupported arguments")),
+             ("load", "editor/both.el", "load filename 'editor/both.el' matches multiple measured files",
+              ["editor/both.el", "editor/both.el.el"])),
+            ('(load-file . "lib.el")', None,
+             ("load-file", "nil", "load-file with unsupported arguments", None)),
             ('(load "editor/spaced name")', "editor/spaced name.el", None),
             ('(load-file "$HOME/lib.el")', None,
-             ("load-file", "$HOME/lib.el", "load-file with an unusable filename")),
+             ("load-file", "$HOME/lib.el", "load-file with an unusable filename", [])),
         ]
         self.add_file(lisp, "\n".join(line for line, _, _ in lisp_declarations) + "\n")
         for name in ("editor/lib.el", "editor/both.el", "editor/both.el.el", "editor/spaced name.el"):
@@ -3118,16 +3198,21 @@ enforcement = "enforced"
             measurement = self.graph(1)["measurement"]
         self.assert_edge_rows(report_rows(measurement, "edges"), expected_edges)
         rows = []
-        for file, line, kind, operand, reason in expected_unresolved:
+        for file, line, kind, operand, reason, targets in expected_unresolved:
             if kind == "path-load":
                 message = f"unresolved path load {operand}: {reason}"
+            elif kind in {"source", "execute"} and reason == "path has no measured target":
+                message = f"shell {kind}: unresolved path {operand!r}"
             elif kind in {"source", "execute"}:
                 message = f"shell {kind}: target is outside the parser"
             else:
                 conjunction = " and" if " filename '" in reason else ""
                 message = f"{reason}{conjunction} is outside the extractor"
             rows.append({"file": file, "line": line, "kind": kind, "operand": operand,
-                         "reason": reason, "message": message})
+                         "reason": reason, "message": message,
+                         "possible_targets": (
+                             report_array(measurement, "modules") if targets is None else targets
+                         )})
         self.assert_edge_rows(report_rows(measurement, "unresolved"), rows, "unresolved occurrences")
         self.assertEqual(report_value(measurement, "python_import_roots"), [])
         self.assert_edge_rows(report_rows(measurement, "outside_extractor"), [
@@ -3413,6 +3498,7 @@ reason = "Extensionless executable link"
                 unresolved.append({
                     "file": caller, "line": line, "kind": kind, "operand": operand,
                     "reason": computed, "message": f"shell {kind}: target is outside the parser",
+                    "possible_targets": sorted({"a.py", caller, target}),
                 })
             else:
                 occurrences.append(edge(caller, target, line, kind))
@@ -3441,7 +3527,8 @@ sh ./caller.sh
         unresolved = [
             {"file": caller, "line": line, "kind": "execute", "operand": operand,
              "reason": "path word is computed or cannot be verified",
-             "message": "shell execute: target is outside the parser"}
+             "message": "shell execute: target is outside the parser",
+             "possible_targets": ["a.py", caller]}
             for line, operand in enumerate(('"${BASH_SOURCE%/*}"', '"$(dirname "$0")"', variable_call), 5)
         ]
         self.assert_unbaselined_tree_cycles(
@@ -3473,6 +3560,9 @@ sh ./caller.sh
                 "file": "caller_test.sh", "line": 2 * number - 1, "kind": "source", "operand": word,
                 "reason": "path word is computed or cannot be verified",
                 "message": "shell source: target is outside the parser",
+                "possible_targets": sorted({
+                    *(target for _, target in declarations), "caller_test.sh", "a.py",
+                }),
             })
         self.add_file("caller_test.sh", "".join(lines))
         check = self.tree(0, env=self.default_tool_env())
@@ -3491,7 +3581,7 @@ sh ./caller.sh
             (f"NAME=prefix:~+{os.sep}{leaf}", f"NAME=prefix:'~+'{os.sep}{leaf}"),
             (f"NAME+=prefix:~{os.sep}{leaf}", f"NAME+=prefix:'~'{os.sep}{leaf}"),
         )
-        for computed, literal in declarations:
+        for index, (computed, literal) in enumerate(declarations):
             with self.subTest(computed=computed):
                 self.add_file(computed, "")
                 self.add_file("caller_test.sh", f'"source" {literal}\n')
@@ -3517,6 +3607,9 @@ sh ./caller.sh
                     "file": "caller_test.sh", "line": 1, "kind": "source", "operand": computed,
                     "reason": "path word is computed or cannot be verified",
                     "message": "shell source: target is outside the parser",
+                    "possible_targets": sorted(
+                        [*(name for name, _ in declarations[: index + 1]), "caller_test.sh", "a.py"],
+                    ),
                 })
 
 
@@ -3581,7 +3674,7 @@ sh ./caller.sh
         occurrences = [
             edge(caller, path, line, "path-load") for line, path in enumerate(declarations, 1)
         ]
-        unresolved = []
+        unresolved: list[_Row] = []
         for line, (name, target) in enumerate(required.items(), len(loads) + 1):
             if target:
                 occurrences.append(edge(caller, target, line, "require"))
@@ -3590,23 +3683,25 @@ sh ./caller.sh
                     "has multiple measured providers" if name == "disputed" else "has no measured provider"
                 )
                 reason = f"require feature '{name}' {failure}"
-                unresolved.append((caller, line, "require", name, reason, f"{reason} and"))
-        unsupported = "provide with unsupported arguments"
+                unresolved.append({
+                    "file": caller, "line": line, "kind": "require", "operand": name,
+                    "reason": reason, "message": f"{reason} and is outside the extractor",
+                    "possible_targets": ["lib/disputed.el", "open.el"] if name == "disputed" else [],
+                })
         nested = "load-file in an unsupported evaluation context"
         provider_evidence = [
-            ("lib/arity.el", 1, "provide", "arity", unsupported),
-            ("lib/number.el", 1, "provide", "number", unsupported),
-            ("lib/quoted-atom.el", 1, "provide", "quoted-atom", unsupported),
-            ("lib/computed.el", 1, "provide", "computed", unsupported),
-            ("lib/computed.el", 1, "load-file", "../open.el", nested),
-            ("lib/feature.el", 1, "provide", '(load-file "../open.el")',
-             "computed provide feature"),
-            ("lib/feature.el", 1, "load-file", "../open.el", nested),
-            ("lib/extra.el", 1, "provide", "extra", unsupported),
-            ("lib/extra.el", 1, "load-file", "../open.el", nested),
-            ("lib/extra.el", 2, "load", "open.el", "load in an unsupported evaluation context"),
+            ("lib/computed.el", 1, "load-file", "../open.el", ["open.el"]),
+            ("lib/feature.el", 1, "load-file", "../open.el", ["open.el"]),
+            ("lib/extra.el", 1, "load-file", "../open.el", ["open.el"]),
+            ("lib/extra.el", 2, "load", "open.el", ["open.el"]),
         ]
-        unresolved.extend((*row, row[-1]) for row in provider_evidence)
+        for file, line, kind, operand, targets in provider_evidence:
+            reason = nested if kind == "load-file" else "load in an unsupported evaluation context"
+            unresolved.append({
+                "file": file, "line": line, "kind": kind, "operand": operand,
+                "reason": reason, "message": f"{reason} is outside the extractor",
+                "possible_targets": targets,
+            })
         report = check["measurement"]
         self.assert_edge_rows(report_rows(report, "edges"), occurrences)
         self.assertEqual(report_value(report, "providers"), [
@@ -3614,11 +3709,7 @@ sh ./caller.sh
             {"file": "lib/plain.el", "line": 1, "feature": "plain"},
             {"file": "lib/plain.el", "line": 1, "feature": "plain"},
         ])
-        self.assert_edge_rows(report_rows(report, "unresolved"), [
-            {"file": file, "line": line, "kind": kind, "operand": operand,
-             "reason": reason, "message": f"{message} is outside the extractor"}
-            for file, line, kind, operand, reason, message in unresolved
-        ], "provider and require evidence")
+        self.assert_edge_rows(report_rows(report, "unresolved"), unresolved, "provider and require evidence")
 
     def test_module_graph_require_noerror_preserves_cycles(self) -> None:
         self.configure_graph(elisp=True)
@@ -3637,14 +3728,15 @@ sh ./caller.sh
             edge(target, caller, 2, "require"),
         ]
         unresolved = [
-            (5, "load-file", target, "load-file in an unsupported evaluation context"),
-            (6, "require", "target", "require with unsupported arguments"),
-            (6, "load", target, "load in an unsupported evaluation context"),
+            (5, "load-file", target, "load-file in an unsupported evaluation context", [target]),
+            (6, "require", "target", "require with unsupported arguments", [caller, target]),
+            (6, "load", target, "load in an unsupported evaluation context", [target]),
         ]
         self.assert_unbaselined_tree_cycles(occurrences, [
             {"file": caller, "line": line, "kind": kind, "operand": operand,
-             "reason": reason, "message": f"{reason} is outside the extractor"}
-            for line, kind, operand, reason in unresolved
+             "reason": reason, "message": f"{reason} is outside the extractor",
+             "possible_targets": targets}
+            for line, kind, operand, reason, targets in unresolved
         ], "NOERROR argument evidence")
 
     def test_module_graph_inventory_failure_blocks_extraction(self) -> None:
@@ -3661,7 +3753,6 @@ sh ./caller.sh
         self.assertEqual(check["reason"], "skipped because inventory failed")
         self.assertNotIn("measurement", check)
         extract.assert_not_called()
-
 
     def test_tree_cycle_grouping_includes_edges_outside_legacy_witness(self) -> None:
         self.configure_graph()
@@ -3827,9 +3918,11 @@ sh ./caller.sh
             edge(caller, filename, line, "source")
             for line, (filename, _, _) in enumerate(cases[2:], len(cases) + 1)
         ])
+        every_source = sorted({"a.py", caller, *(filename for filename, _, _ in cases)})
         self.assert_edge_rows(report_rows(report, "unresolved"), [
             {"file": caller, "line": line, "kind": "source", "operand": operand, "reason": why,
-             "message": "shell source: target is outside the parser"}
+             "message": "shell source: target is outside the parser",
+             "possible_targets": every_source if why == computed else []}
             for line, (_, operand, why) in enumerate(cases, 1)
         ])
 
@@ -3847,7 +3940,8 @@ sh ./caller.sh
         self.assertEqual(report_value(actual, "edges"), [edge(caller, decoy, 2, "source")])
         self.assertEqual(report_value(actual, "unresolved"), [
             {"file": caller, "line": 1, "kind": "source", "operand": '"./real".sh', "reason": computed,
-             "message": "shell source: target is outside the parser"},
+             "message": "shell source: target is outside the parser",
+             "possible_targets": sorted({"a.py", caller, decoy, *(filename for filename, _, _ in cases)})},
         ])
 
     def test_same_line_shell_kinds_preserve_legacy_occurrence_order(self) -> None:
@@ -3881,13 +3975,16 @@ class ModuleGraphOccurrenceTests(_GraphFixture):
         expected = [
             {"file": "client.el", "line": 1, "kind": "load-file", "operand": "absent.el",
              "reason": "load-file filename 'absent.el' has no measured target",
-             "message": "load-file filename 'absent.el' has no measured target and is outside the extractor"},
+             "message": "load-file filename 'absent.el' has no measured target and is outside the extractor",
+             "possible_targets": []},
             {"file": "client.py", "line": 1, "kind": "path-load", "operand": "runpy.run_path",
-             "reason": loader_reason, "message": f"unresolved path load runpy.run_path: {loader_reason}"},
+             "reason": loader_reason, "message": f"unresolved path load runpy.run_path: {loader_reason}",
+             "possible_targets": []},
         ] * 2 + [
             {"file": "client.sh", "line": 1, "kind": "source", "operand": '"$target"',
              "reason": "path word is computed or cannot be verified",
              "message": "shell source: target is outside the parser",
+             "possible_targets": ["a.py", "client.el", "client.py", "client.sh"],
             }
         ]
         self.assertEqual(check["outcome"], "pass")

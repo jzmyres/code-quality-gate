@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -24,11 +24,12 @@ from .comments import (
     shebang_words,
 )
 from .elisp_rules import DEFAULT_RULES
-from .graph_evidence import FunctionEvidence, FunctionSite, Provider, ReaderRefusal
+from .graph_evidence import DependencyEvidence, FunctionEvidence, FunctionSite, Provider, ReaderRefusal
 from .json_input import array, load_json, optional_field
 from .json_input import field as json_field
 from .languages import (
     LISP,
+    NAMESPACE_FUNCTION,
     CallSite,
     FileIndex,
     FunctionShape,
@@ -46,6 +47,7 @@ from .languages import (
     Wrapper,
     is_vocabulary_literal,
     source_mutation,
+    namespace_reaches,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
@@ -532,40 +534,54 @@ def _elisp_binding(
     reason = f'{row["description"]} {ambiguous if candidates else missing}'
     return {
         GraphField.KIND: "outside", gate_result.LINE_FIELD: row[gate_result.LINE_FIELD],
-        "form": head, "operand": row["operand"],
+        "form": head, "operand": row["operand"], "possible": sorted(candidates),
         GraphField.REASON: reason, "message": f"{reason} and is outside the extractor",
     }
 
 
-def _elisp_lookup(
-    row: dict[str, object], modules: set[str], providers: dict[tuple[int, ...], set[str]]
-) -> dict[str, object]:
-    if row[GraphField.KIND] == "feature-lookup":
-        return _elisp_binding(
-            row, "require", providers.get(feature_key(row), set()),
-            "has no measured provider", "has multiple measured providers",
-        )
-    if row[GraphField.KIND] == "filename-lookup":
-        return _elisp_binding(
-            row, _text(row, "form"), _elisp_filename_candidates(row, modules),
-            "has no measured target", "matches multiple measured files",
-        )
-    return _elisp_display_row(row)
+@dataclass(frozen=True)
+class _ElispResolver:
+    modules: set[str]
+    providers: Mapping[tuple[int, ...], set[str]]
 
+    def possible(self, row: Mapping[str, object]) -> set[str]:
+        """Resolve the established part of an outside reference's operand."""
+        form = _text(row, "form")
+        names = row.get("names")
+        files = (self.modules & set(json_field(name, str, "filename evidence")
+                                   for name in array(names, "filename evidence"))
+                 if names is not None else self.modules)
+        if form != "require":
+            return files
+        if "feature-key" in row:
+            return files & self.providers.get(feature_key(row), set())
+        return files & set().union(*self.providers.values())
 
-def _elisp_providers(sources: ElispGraphRows) -> dict[tuple[int, ...], set[str]]:
-    providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
-    for path, rows in sources.items():
-        for row in rows:
-            if row[GraphField.KIND] in {"provider", "binding"}:
-                providers[feature_key(row)].add(path)
-    return providers
+    def lookup(self, row: dict[str, object]) -> dict[str, object]:
+        match row[GraphField.KIND]:
+            case "feature-lookup":
+                return _elisp_binding(
+                    row, "require", self.providers.get(feature_key(row), set()),
+                    "has no measured provider", "has multiple measured providers",
+                )
+            case "filename-lookup":
+                return _elisp_binding(
+                    row, _text(row, "form"), _elisp_filename_candidates(row, self.modules),
+                    "has no measured target", "matches multiple measured files",
+                )
+            case "outside":
+                return {**_elisp_display_row(row), "possible": sorted(self.possible(row))}
+            case _:
+                return _elisp_display_row(row)
 
 
 def _bind_elisp(sources: ElispGraphRows, modules: set[str]) -> ElispGraphRows:
-    providers = _elisp_providers(sources)
+    providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
+    for path, row in _elisp_records(sources, "provider", "binding"):
+        providers[feature_key(row)].add(path)
+    resolver = _ElispResolver(modules, providers)
     return {
-        path: [_elisp_lookup(row, modules, providers) for row in rows if row[GraphField.KIND] != "binding"]
+        path: [resolver.lookup(row) for row in rows if row[GraphField.KIND] != "binding"]
         for path, rows in sources.items()
     }
 
@@ -591,6 +607,23 @@ def _elisp_function_sites(elisp: ElispGraphRows, kind: str) -> list[FunctionSite
     ]
 
 
+def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -> None:
+    for source, row in _elisp_records(elisp, "outside"):
+        if _text(row, "form") == "provide":
+            continue
+        evidence.unresolved.append(
+            unresolved(
+                source,
+                _line(row),
+                _text(row, GraphField.REASON),
+                _text(row, "message"),
+                reference=UnresolvedReference(
+                    kind=_text(row, "form"), operand=_text(row, "operand"),
+                    possible_targets=tuple(_elisp_text_list(array(row["possible"], "targets"), "target")),
+                )),
+        )
+
+
 def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRows | None) -> Iterator[Edge]:
     """Resolve feature and filename dependencies, recording unresolved reader evidence."""
     if not sources:
@@ -598,19 +631,12 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
     elisp = _read_graph_elisp(graph, sources) if prepared is None else prepared
     evidence = graph.evidence
     evidence.reader_refusals.extend(_elisp_reader_errors(elisp))
-    for source, row in _elisp_records(elisp, "outside"):
-        evidence.unresolved.append(
-            unresolved(
-                source,
-                _line(row),
-                _text(row, GraphField.REASON),
-                _text(row, "message"),
-                reference=UnresolvedReference(kind=_text(row, "form"), operand=_text(row, "operand"))),
-        )
-    evidence.providers.extend(
+    providers = [
         Provider(file=source, line=_line(row), feature=_text(row, "feature"))
         for source, row in _elisp_records(elisp, "provider")
-    )
+    ]
+    evidence.providers.extend(providers)
+    _record_elisp_outside(elisp, evidence)
     evidence.functions[LISP] = FunctionEvidence(
         calls=_elisp_function_sites(elisp, "call"), definitions=_elisp_function_sites(elisp, "definition"),
     )
@@ -1036,8 +1062,18 @@ def _elisp_shape_call(path: str, row: object) -> CallSite:
         case [str(name), int(line), list(owners), bool(direct_callee)]:
             enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "call owner"))
             return CallSite(name, name, path, line, next(iter(enclosing), None),
-                            enclosing=enclosing, direct_callee=direct_callee)
+                            enclosing=enclosing, direct_callee=direct_callee,
+                            namespace=NAMESPACE_FUNCTION)
     raise ValueError(f"{path}: invalid Emacs call site")
+
+
+def _elisp_shape_reference(path: str, row: object) -> CallSite:
+    match row:
+        case [str(name), int(line), list(owners), str(namespace), bool(direct_callee)]:
+            enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "reference owner"))
+            return CallSite(name, name, path, line, next(iter(enclosing), None),
+                            enclosing=enclosing, namespace=namespace, direct_callee=direct_callee)
+    raise ValueError(f"{path}: invalid Emacs reference site")
 
 
 def _elisp_shape_rows[Item](
@@ -1046,22 +1082,33 @@ def _elisp_shape_rows[Item](
     return tuple(read(path, row) for row in rows)
 
 
+def _elisp_suite_tests(sites: Iterable[CallSite], *, is_test: bool) -> frozenset[str]:
+    if not is_test:
+        return frozenset()
+    return frozenset(
+        site.name for site in sites
+        if not site.enclosing and namespace_reaches(site.namespace, NAMESPACE_FUNCTION)
+    )
+
+
 def _elisp_shape_index(
     report: object, suites: frozenset[str],
 ) -> tuple[str, FileIndex[FunctionShape], tuple[CallSite, ...]]:
     match report:
-        case [str(path), list(rows), list(calls), list(tests), None | "", list(references), list(strings)]:
+        case [str(path), list(rows), list(calls), list(values), None | "", list(references), list(strings)]:
             is_test = path in suites
-            names = _elisp_text_list(tests, "test reference")
+            parsed_calls = _elisp_shape_rows(path, calls, _elisp_shape_call)
+            parsed_references = _elisp_shape_rows(path, references, _elisp_shape_reference)
             index = FileIndex(
                 _elisp_shape_rows(path, rows, _elisp_shape_function),
-                _elisp_shape_rows(path, calls, _elisp_shape_call),
-                frozenset(names if is_test else ()),
+                parsed_calls,
+                _elisp_suite_tests((*parsed_calls, *parsed_references), is_test=is_test),
                 is_test,
                 strings=_elisp_shape_rows(path, strings, _elisp_shape_string),
-                values=None,
+                values=tuple(("", name) for name, _ in _elisp_shape_rows(path, values, _elisp_shape_string)),
+                references=parsed_references,
             )
-            return path, index, _elisp_shape_rows(path, references, _elisp_shape_call)
+            return path, index, parsed_references
         case [str(path), _, _, _, str(error), _, _]:
             raise ValueError(f"{path}: {error}")
     raise ValueError("invalid Emacs function shape file report")

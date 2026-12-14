@@ -49,6 +49,8 @@ class UnresolvedDiagnostic(LocatedDiagnostic):
     kind: str
     operand: str | None
     reason: str
+    possible_targets: list[str]
+    extraction_finding: NotRequired[bool]
 
 
 READER_STAGE_FIELD: Final = "stage"
@@ -98,7 +100,7 @@ class _DependencyReport(TypedDict):
     """Serialize graph extraction evidence, including partial reader results."""
 
     unresolved: list[UnresolvedDiagnostic]
-    reader_refusals: list[ReaderDiagnostic]
+    reader_refusals: list[ReaderRefusal]
     providers: list[Provider]
     python_import_roots: list[str]
     outside_extractor: NotRequired[list[LocatedDiagnostic]]
@@ -141,7 +143,7 @@ class ImportBinding(NamedTuple):
 class DependencyEvidence:
     """Accumulate providers and unresolved references while dependency extraction is in progress."""
     unresolved: list[UnresolvedDiagnostic] = field(default_factory=list)
-    reader_refusals: list[ReaderDiagnostic] = field(default_factory=list)
+    reader_refusals: list[ReaderRefusal] = field(default_factory=list)
     providers: list[Provider] = field(default_factory=list)
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)

@@ -7,7 +7,7 @@ import shlex
 import shutil
 from .module_graph import UnresolvedReference
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from types import NoneType
@@ -16,10 +16,13 @@ from . import comments, compat_shims, crap, speculative_generality
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
-from .graph_evidence import FunctionEvidence, FunctionSite, ReaderDiagnostic, SourceReadError
+from .graph_evidence import (
+    FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
+)
 from .json_input import JsonObject
 from .languages import (
-    BASH, KIND_FUNCTION, KIND_TABLE, CallSite, EnvironmentFinding, FileIndex, FunctionShape,
+    BASH, KIND_FUNCTION, KIND_TABLE, NAMESPACE_FUNCTION, NAMESPACE_VARIABLE, CallSite,
+    EnvironmentFinding, FileIndex, FunctionShape,
     LiteralUse, Mutation, Mutants, NativeFunction, Owner,
     ShapeSources, TableReader, VariantShapes, Wrapper, has_letter,
     is_vocabulary_literal, source_mutation,
@@ -271,7 +274,6 @@ _SHELL_DIRECTORY_PATH = re.compile(
 )
 _SHELL_LITERAL_LOCATIONS = {"Pos", "End", "ValuePos", "ValueEnd"}
 _SHELL_SUBTREE_LOCATIONS = _SHELL_LITERAL_LOCATIONS | {"Position", "Left", "Right", "Rbrace"}
-_SHELL_INTERPRETERS = {b"bash", b"sh"}
 _ShellWord = tuple[list[JsonObject], bytes]
 
 
@@ -285,7 +287,7 @@ def _read_shell_file(root: Path, source: str, parse_shell: ShellParser) -> tuple
 
 def read_shell(
     root: Path, sources: Sequence[str], parse_shell: ShellParser | None,
-    *, refusals: list[ReaderDiagnostic] | None = None,
+    *, refusals: list[ReaderRefusal] | None = None,
 ) -> dict[str, tuple[_ShellFields, JsonObject]]:
     """Parse the selected shell sources and retain byte positions for later dependency diagnostics."""
     scripts = {}
@@ -362,12 +364,6 @@ def _shell_target(word: _ShellWord, fields: _ShellFields) -> str | None:
         prefix, tail = directory.groups()
         return _shell_directory_target(parts, prefix, tail, fields)
     return None
-
-
-def _shell_argument_target(word: _ShellWord, fields: _ShellFields) -> str | None:
-    if word[1].startswith((b"-", b"+")):
-        return None
-    return _shell_target(word, fields)
 
 
 _SHELL_ASSIGNMENT_PREFIX = re.compile(rb"[A-Za-z_][A-Za-z_0-9]*\+?=")
@@ -491,54 +487,121 @@ def _source_word(word: _ShellWord, fields: _ShellFields, *, head: bool = False) 
 _UNVERIFIED_SOURCE_WORD = "path word is computed or cannot be verified"
 
 
-def _decoded_source_operand(decoded: bytes | None) -> tuple[str | None, str | None]:
-    if decoded is None:
-        return None, _UNVERIFIED_SOURCE_WORD
-    if decoded.startswith((b"-", b"+")):
-        return None, "path operand is an option"
-    if not decoded or b"\0" in decoded:
-        return None, _UNVERIFIED_SOURCE_WORD
-    return decoded.decode("utf-8"), None
-
-
-def _source_operand(word: _ShellWord, fields: _ShellFields) -> tuple[str | None, str | None]:
-    if _SHELL_DIRECTORY_PATH.fullmatch(word[1]):
-        target = _shell_target(word, fields)
-        return target, None if target is not None else _UNVERIFIED_SOURCE_WORD
-    return _decoded_source_operand(_source_word(word, fields))
-
-
 @dataclass(frozen=True)
 class _ShellDependency:
     kind: str
     path: str | None
     operand: str | None
     reason: str | None = None
+    computed: bool = False
+
+
+    def outside(self, source: str, line: int, all_targets: tuple[str, ...]) -> UnresolvedDiagnostic:
+        """Record the failed resolution and the paths its operand still permits."""
+        if self.path is None:
+            detail = "target is outside the parser"
+            reason = self.reason or _UNVERIFIED_SOURCE_WORD
+        else:
+            detail = f"unresolved path {self.path!r}"
+            reason = "path has no measured target"
+        return unresolved(
+            source, line, reason, f"shell {self.kind}: {detail}",
+            reference=UnresolvedReference(
+                kind=self.kind, operand=self.operand, possible_targets=all_targets if self.computed else (),
+            ),
+        )
 
 
 _SHELL_SOURCE = "source"
 _SHELL_SOURCE_FORMS = frozenset({_SHELL_SOURCE.encode(), b"."})
 
 
+def _shell_path_operand(kind: str, word: _ShellWord, fields: _ShellFields) -> _ShellDependency:
+    spelling = word[1].decode(errors="replace")
+    if _SHELL_DIRECTORY_PATH.fullmatch(word[1]):
+        target = _shell_target(word, fields)
+        return _ShellDependency(kind, target, spelling, computed=target is None)
+    literal = _source_word(word, fields)
+    if literal is None:
+        return _ShellDependency(kind, None, spelling, computed=True)
+    target = literal.decode("utf-8") if literal and b"\0" not in literal else None
+    return _ShellDependency(kind, target, spelling)
+
+
 def _shell_source_call(words: list[_ShellWord], fields: _ShellFields) -> _ShellDependency:
     if len(words) == 1:
         return _ShellDependency(_SHELL_SOURCE, None, None, "path operand is missing")
-    target, reason = _source_operand(words[1], fields)
-    return _ShellDependency(_SHELL_SOURCE, target, words[1][1].decode(errors="replace"), reason)
+    dependency = _shell_path_operand(_SHELL_SOURCE, words[1], fields)
+    if dependency.path is not None and dependency.path.startswith(("-", "+")):
+        return replace(dependency, path=None, reason="path operand is an option")
+    return dependency
+
+
+_INTERPRETER_OPTION_WORD = re.compile(rb"[+-].+", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class _InterpreterGrammar:
+    long_options: Mapping[bytes, int]
+    short_arguments: frozenset[int]
+    command_flags: Mapping[bytes, frozenset[int]]
+
+    def advance(self, literal: bytes | None) -> int | None:
+        """Return the option width, 0 for the script, -1 after --, or None for code or stdin."""
+        if literal is None or not _INTERPRETER_OPTION_WORD.fullmatch(literal):
+            return 0
+        if literal.startswith(b"--"):
+            return self.long_options[literal] if literal in self.long_options else 1
+        flags = set(literal[1:])
+        if not flags.isdisjoint(self.command_flags[literal[:1]]):
+            return None
+        return 1 + int(not flags.isdisjoint(self.short_arguments))
+
+
+_INTERPRETER_END_OPTIONS = {b"--": -1}
+_SHELL_INTERPRETERS = {
+    b"bash": _InterpreterGrammar(
+        {**_INTERPRETER_END_OPTIONS, b"--rcfile": 2, b"--init-file": 2},
+        frozenset(b"oO"), dict.fromkeys((b"-", b"+"), frozenset(b"cs")),
+    ),
+    b"sh": _InterpreterGrammar(
+        _INTERPRETER_END_OPTIONS, frozenset(b"o"), {b"-": frozenset(b"cs"), b"+": frozenset(b"c")},
+    ),
+}
+
+
+def _interpreter_script(
+    words: list[_ShellWord], fields: _ShellFields, grammar: _InterpreterGrammar,
+) -> _ShellWord | None:
+    index = 0
+    while index < len(words):
+        advance = grammar.advance(_source_word(words[index], fields))
+        if advance is None:
+            return None
+        if advance <= 0:
+            return next(iter(words[index - advance:]), None)
+        index += advance
+    return None
+
+
+def _direct_execute(command: _ShellWord, fields: _ShellFields) -> _ShellDependency | None:
+    _, head = command
+    if b"/" in head:
+        target = _shell_target(command, fields)
+        return _ShellDependency("execute", target, head.decode(errors="replace"), computed=target is None)
+    if not _shell_plain_word(command, fields) or _SHELL_POSSIBLE_RUN.search(head):
+        return _ShellDependency("execute", None, head.decode(errors="replace"), computed=True)
+    return None
 
 
 def _shell_execute_call(words: list[_ShellWord], fields: _ShellFields) -> _ShellDependency | None:
     command = words[0]
-    _, head = command
-    if b"/" in head:
-        return _ShellDependency("execute", _shell_target(command, fields), head.decode(errors="replace"))
-    if not _shell_plain_word(command, fields) or _SHELL_POSSIBLE_RUN.search(head):
-        return _ShellDependency("execute", None, head.decode(errors="replace"))
-    if head in _SHELL_INTERPRETERS and len(words) > 1:
-        return _ShellDependency(
-            "execute", _shell_argument_target(words[1], fields), words[1][1].decode(errors="replace"),
-        )
-    return None
+    if command[1] not in _SHELL_INTERPRETERS or not _shell_plain_word(command, fields):
+        return _direct_execute(command, fields)
+    script = _interpreter_script(words[1:], fields, _SHELL_INTERPRETERS[command[1]])
+    if script is None:
+        return None
+    return _shell_path_operand("execute", script, fields)
 
 
 def _shell_children(
@@ -692,6 +755,23 @@ def _assignment_name(node: JsonObject, fields: _ShellFields) -> tuple[str, bool]
     return name, bool(equals)
 
 
+def _shell_value_names(node: JsonObject, kind: str, fields: _ShellFields) -> Iterator[tuple[str, int]]:
+    if kind == "WordIter":
+        yield fields.read(node, "Name.Value", str), fields.read(node, "Pos.Line", int)
+    for assign in _assignment_nodes(node, kind, fields):
+        name, has_value = _assignment_name(assign, fields)
+        if has_value:
+            yield name, fields.read(assign, "Pos.Line", int)
+
+
+def _assignment_nodes(node: JsonObject, kind: str, fields: _ShellFields) -> Sequence[JsonObject]:
+    if kind == _SHELL_CALL and not fields.nodes(node, "Args", kind):
+        return fields.nodes(node, "Assigns", kind)
+    if kind == _SHELL_DECLARATION:
+        return fields.nodes(node, "Args", kind)
+    return ()
+
+
 def _declaration_option(arg: JsonObject, fields: _ShellFields) -> bytes | None:
     if "Name" in arg or "Value" not in arg:
         return None
@@ -822,25 +902,14 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphR
         graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER, refusals=graph.evidence.reader_refusals,
     )
     functions = graph.evidence.functions.setdefault(BASH, FunctionEvidence())
+    all_targets = tuple(sorted(graph.paths.values()))
     for source, line, call in shell_dependencies(scripts, functions=functions):
         path = call.path
         target = measured_path(graph.root, source, graph.paths, path) if path else None
         if target is not None:
             yield Edge(source, target, line, call.kind)
             continue
-        if path is None:
-            detail = "target is outside the parser"
-            reason = call.reason or _UNVERIFIED_SOURCE_WORD
-        else:
-            detail = f"unresolved path {path!r}"
-            reason = "path has no measured target"
-        graph.evidence.unresolved.append(unresolved(
-            source,
-            line,
-            reason,
-            f"shell {call.kind}: {detail}",
-            reference=UnresolvedReference(kind=call.kind, operand=call.operand),
-        ))
+        graph.evidence.unresolved.append(call.outside(source, line, all_targets))
 
 
 def _shell_fallback(node: JsonObject, fields: _ShellFields) -> bytes | None:
@@ -1354,6 +1423,15 @@ class _ShellShapeSyntax:
     suffix: tuple[str, ...]
     decisions: int
     invocation: _ShellInvocation | None
+    operator: str
+    background: bool
+
+    @property
+    def child_shell(self) -> bool:
+        return (
+            self.kind in {"Subshell", "CmdSubst", "ProcSubst", "CoprocClause"}
+            or self.background or (self.kind == _SHELL_BINARY_COMMAND and self.operator in ("|", "|&"))
+        )
 
 
 def _shell_shape_syntax(node: JsonObject, kind: str, fields: _ShellFields) -> _ShellShapeSyntax:
@@ -1366,6 +1444,7 @@ def _shell_shape_syntax(node: JsonObject, kind: str, fields: _ShellFields) -> _S
         kind, tuple(_shell_children(node, kind, schema, fields)), prefix, suffix,
         _shell_decisions(node, kind, operator, fields),
         _shell_shape_invocation(node, fields) if kind == _SHELL_CALL else None,
+        operator, bool(node.get("Background") or node.get("Coprocess")),
     )
 
 
@@ -1417,6 +1496,16 @@ class _ShellInvocation:
         return None
 
 
+def _shell_call_sites(
+    invocation: _ShellInvocation, source: str, enclosing: tuple[str, ...], callbacks: Mapping[bytes, int],
+) -> Iterator[CallSite]:
+    """Bind function calls and proved callbacks to their declaring shell scope."""
+    caller = next(iter(enclosing), None)
+    for target in invocation.targets(callbacks):
+        yield CallSite(target, target, source, invocation.line, caller,
+                       enclosing=enclosing, namespace=NAMESPACE_FUNCTION)
+
+
 def _shell_shape_argument(node: JsonObject, fields: _ShellFields) -> _ShellArgument:
     word = _shell_word(node, fields)
     return _ShellArgument(_source_word(word, fields), _shell_forwarded_position(word[1]))
@@ -1446,24 +1535,42 @@ class _ShellShape:
     calls: list[CallSite] = field(default_factory=list)
     strings: list[tuple[str, int]] = field(default_factory=list)
     invocations: dict[int, _ShellInvocation] = field(default_factory=dict)
+    values: list[tuple[str, str]] = field(default_factory=list)
+    references: list[CallSite] = field(default_factory=list)
 
-    def walk(self, node: JsonObject, kind: str, enclosing: tuple[str, ...] = ()) -> _ShellBody:
+    def record_values(self, node: JsonObject, kind: str, *, top: bool) -> None:
+        if top:
+            self.values.extend(("", name) for name, _ in _shell_value_names(node, kind, self.fields))
+
+    def record_expansion(self, node: JsonObject, kind: str, enclosing: tuple[str, ...]) -> None:
+        if kind != "ParamExp":
+            return
+        name = self.fields.read(node, "Param.Value", str)
+        if _SHELL_NAME.fullmatch(name):
+            self.references.append(CallSite(
+                name, name, self.fields.source, self.fields.read(node, "Pos.Line", int),
+                next(iter(enclosing), None), enclosing=enclosing, namespace=NAMESPACE_VARIABLE,
+            ))
+
+    def walk(
+        self, node: JsonObject, kind: str, enclosing: tuple[str, ...] = (), *,
+        top: bool = True,
+    ) -> _ShellBody:
         syntax = _shell_shape_syntax(node, kind, self.fields)
         self.strings.extend(self.literals(node, syntax))
+        self.record_values(node, syntax.kind, top=top)
+        self.record_expansion(node, syntax.kind, enclosing)
         if syntax.kind == "FuncDecl":
-            function = self.function(node, enclosing)
+            function = self.function(node, enclosing, top=top)
             return _ShellBody(0, (*syntax.prefix, *function.tokens))
         if (invocation := syntax.invocation) is not None:
             self.invocations[id(node)] = invocation
-            caller = next(iter(enclosing), None)
-            self.calls.extend(
-                CallSite(target, target, self.fields.source, invocation.line, caller, enclosing=enclosing)
-                for target in invocation.targets(self.callbacks)
-            )
+            self.calls.extend(_shell_call_sites(invocation, self.fields.source, enclosing, self.callbacks))
         decisions = syntax.decisions
         tokens = list(syntax.prefix)
+        child_top = top and not syntax.child_shell
         for child, role in syntax.children:
-            part = self.walk(child, role, enclosing)
+            part = self.walk(child, role, enclosing, top=child_top)
             decisions += part.decisions
             tokens.extend(part.tokens)
         tokens.extend(syntax.suffix)
@@ -1482,10 +1589,14 @@ class _ShellShape:
                 for part, _ in syntax.children if self.fields.read(part, "Type", str) == _SHELL_LITERAL
             )
 
-    def function(self, node: JsonObject, enclosing: tuple[str, ...]) -> NativeFunction:
+    def function(
+        self, node: JsonObject, enclosing: tuple[str, ...], *, top: bool,
+    ) -> NativeFunction:
         name = self.fields.read(node, "Name.Value", str)
         body_node = self.fields.node(node, "Body")
-        body = self.walk(body_node, "Stmt", (f"{self.fields.source}:{name}", *enclosing))
+        body = self.walk(
+            body_node, "Stmt", (f"{self.fields.source}:{name}", *enclosing), top=False,
+        )
         forwarding = _shell_forward_call(body_node, self.fields)
         invocation = self.invocations.get(id(forwarding))
         function = NativeFunction(
@@ -1493,6 +1604,7 @@ class _ShellShape:
             self.fields.read(node, "End.Line", int), 1 + body.decisions,
             json.dumps(_shell_structure(node), sort_keys=True), body.tokens,
             invocation.wrapper() if invocation is not None else None,
+            binding_scope="" if top else None,
         )
         self.functions.append(function)
         return function
@@ -1513,8 +1625,7 @@ def measure_shape_facts(
         tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
         indexes[path] = FileIndex(
             tuple(shell.functions), tuple(shell.calls), tests, is_suite,
-            strings=tuple(shell.strings),
-            values=None,
+            references=tuple(shell.references), strings=tuple(shell.strings), values=tuple(shell.values),
         )
     return indexes
 

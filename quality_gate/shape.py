@@ -49,12 +49,16 @@ from .gate_result import (
     not_measured,
 )
 from .languages import (
+    NAMESPACE_BOTH,
+    NAMESPACE_FUNCTION,
+    NAMESPACE_MODULE,
     CallSite,
     FileIndex,
     FunctionShape,
     ShapeDriver,
     ShapeIndexes,
     ShapeSources,
+    namespace_reaches,
     shape_test_paths,
 )
 from .languages import driver_lookup, registered_languages
@@ -453,6 +457,13 @@ def _sites_by_name(
     return {name: tuple(matches) for name, matches in grouped.items()}
 
 
+def _is_test_reference(site: CallSite, test_paths: set[str]) -> bool:
+    return site.path in test_paths and (
+        namespace_reaches(site.namespace, NAMESPACE_FUNCTION)
+        or namespace_reaches(site.namespace, NAMESPACE_MODULE)
+    )
+
+
 def _uses[Function: FunctionShape](indexes: ShapeIndexes[Function], names: set[str] | None) -> _ShapeUses:
     """Group production calls, direct-test names and function value references by name."""
     files = indexes.values()
@@ -692,7 +703,8 @@ def _string_references(
         for value, line in index.strings:
             matches = _literal_targets(value, names, punctuated)
             for identity, name in sorted(matches.items()):
-                yield CallSite(name, name, path, line, None, definition=identity)
+                yield CallSite(name, name, path, line, None, definition=identity,
+                               namespace=NAMESPACE_BOTH)
 
 
 def _with_string_references(
@@ -847,6 +859,8 @@ def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite |
 
 
 def _outside(site: CallSite, function: FunctionShape) -> bool:
+    if not namespace_reaches(site.namespace, function.namespace):
+        return False
     if site.use_key not in (function.identity, function.final_name):
         return False
     if site.enclosing is not None:
@@ -881,7 +895,7 @@ def _test_consumers[Function: FunctionShape](
         for key in _test_call_keys(indexes[path]):
             consumers[key].add(path)
     for site in indexes.references:
-        if site.path in paths:
+        if _is_test_reference(site, paths):
             consumers[site.definition or site.name].add(site.path)
     return consumers
 

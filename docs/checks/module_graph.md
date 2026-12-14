@@ -45,6 +45,9 @@ writes are outside the static analysis.
 The graph parses files classified as shell by the inventory using the shared shfmt reader.
 A literal path argument to `source` or `.` gives a `source` edge. A literal command name containing `/`
 or a literal script argument to `bash` or `sh` gives an `execute` edge.
+Interpreter options and their arguments are consumed before looking for a script. With `--`,
+the next word is the script operand. Invocations that read commands from a string or from
+standard input carry no script edge.
 Relative paths resolve from the calling script's directory and can identify a measured
 module in any language.
 
@@ -310,9 +313,11 @@ outside the measured inventory are outside static resolution.
 
 A valid Emacs preparation or reader refusal replaces a file's outgoing evidence and
 providers with one located refusal. Incoming literal path edges may still resolve.
-A computed Python dynamic import produces a refusal at the call site. Other imports
-in that file remain measurable. Refusals produce a contract finding when `[modules]` is
-declared. Inventory or policy failure can prevent extraction.
+A computed Python dynamic import produces an unresolved reference at the call site.
+Its possible targets reflect the portion of the name the resolver could establish. Other
+imports in the file remain measurable. Reader refusals and unresolved Python dynamic imports
+produce a contract finding when `[modules]` is declared. Inventory or policy failure can
+prevent extraction.
 
 A preflight selects the tests of a covered suite check from the first `module_graph` check's
 measured `modules` and `edges` in the same run, so that check must come before the suite check in

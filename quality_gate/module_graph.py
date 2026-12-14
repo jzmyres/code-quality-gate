@@ -64,6 +64,7 @@ from .graph_evidence import (
     EdgeRow,
     FunctionEvidence,
     LocatedDiagnostic,
+    ReaderDiagnostic,
     SourceReadError,
     UnresolvedDiagnostic,
 )
@@ -361,6 +362,8 @@ class UnresolvedReference:
     """Keep the lookup kind and original operand for a dependency the reader could not resolve."""
     kind: str
     operand: str | None
+    possible_targets: tuple[str, ...]
+    extraction_finding: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -385,9 +388,21 @@ def unresolved(
     file: str, line: int, reason: str, message: str, *, reference: UnresolvedReference,
 ) -> UnresolvedDiagnostic:
     """Build one diagnostic row for a source reference with a failed resolution."""
-    return UnresolvedDiagnostic(
+    row = UnresolvedDiagnostic(
         file=file, line=line, kind=reference.kind, operand=reference.operand, reason=reason, message=message,
+        possible_targets=list(reference.possible_targets),
     )
+    if reference.extraction_finding:
+        row["extraction_finding"] = True
+    return row
+
+
+def _extraction_rows(evidence: DependencyEvidence) -> list[ReaderDiagnostic]:
+    """Give the rows that carry extraction findings, whatever list holds them."""
+    return [
+        *evidence.reader_refusals,
+        *(row for row in evidence.unresolved if row.get("extraction_finding")),
+    ]
 
 
 Outgoing = dict[str, dict[str, Edge]]
@@ -557,6 +572,7 @@ def _dependencies(
     evidence = DependencyEvidence(python_import_roots=selection.python_import_roots)
     if execution.partial is not None:
         evidence.reader_refusals = execution.partial.reader_refusals
+        evidence.unresolved = execution.partial.unresolved
     resolved_root = root.resolve()
     paths = {str(resolved_root / module): module for module in modules}
     graph = GraphSource(root, modules, paths, evidence, execution.evidence_dir, execution.budget)
@@ -1105,7 +1121,7 @@ def _extract_graph(
         partial=partial, evidence_dir=context.evidence_dir,
         budget=RATCHET_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
     ))
-    if cache is not None and not extraction.evidence.reader_refusals:
+    if cache is not None and not _extraction_rows(extraction.evidence):
         cache.completed[key] = extraction
     return extraction
 
@@ -1122,7 +1138,7 @@ def _report_graph_diagnostics(
     cache = context.graph_cache
     if cache is None or id(graph) not in cache.diagnosed:
         _print_graph_diagnostics(context, rows)
-        if cache is not None and not graph.evidence.reader_refusals:
+        if cache is not None and not _extraction_rows(graph.evidence):
             cache.diagnosed.add(id(graph))
 
 
@@ -1131,9 +1147,9 @@ def _graph_error(
 ) -> CheckResult:
     """Include the dependency evidence collected before a graph error."""
     result = ratchet_error(context.check, start, context.prefix, error)
-    if partial.reader_refusals:
+    if _extraction_rows(partial):
         result.measurement = measurement_payload(partial.report())
-        _print_graph_diagnostics(context, partial.reader_refusals)
+        _print_graph_diagnostics(context, _extraction_rows(partial))
     return result
 
 
@@ -1277,7 +1293,16 @@ def _evaluate_contract_edges(
 
 
 def _reader_findings(evidence: DependencyEvidence) -> list[_ContractRow]:
-    return [_ExtractionFinding(rule=ratchet.MODULE_EXTRACTION, **row) for row in evidence.reader_refusals]
+    return [
+        *(_ExtractionFinding(
+            rule=ratchet.MODULE_EXTRACTION, file=row["file"], line=row["line"], message=row["message"],
+            kind=row["kind"], stage=row["stage"],
+        ) for row in evidence.reader_refusals),
+        *(_ExtractionFinding(
+            rule=ratchet.MODULE_EXTRACTION, file=row["file"], line=row["line"], message=row["message"],
+            kind=row["kind"], operand=row["operand"], reason=row["reason"],
+        ) for row in evidence.unresolved if row.get("extraction_finding")),
+    ]
 
 
 def _contract_graph_error(
@@ -1290,7 +1315,7 @@ def _contract_graph_error(
         message = budget_detail(f"{stage}: {error}", start, RATCHET_BUDGET_SECONDS)
     result = check_result(
         context.check, start, EXECUTION_ERROR, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
-        measurement=measurement_payload(partial.report()) if partial.reader_refusals else None,
+        measurement=measurement_payload(partial.report()) if _extraction_rows(partial) else None,
     )
     _record_contracts(result, context.check.id, [
         *_reader_findings(partial),

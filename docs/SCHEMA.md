@@ -978,17 +978,14 @@ descending interface width and then module name. Unmeasured modules appear last.
 | `module` | Declared module name. |
 | `files` | Number of owned production source files. |
 | `lines` | Total physical lines across those files. |
-| `definitions` | Number of callable definitions plus value definitions where measured. |
-| `interface` | Number of those definitions with at least one call or value reference from production source in another declared module that has a resolved dependency edge to the defining file. Matches names within each language. |
-| `values` | Number of value definitions, or null when any production file lacks value-use evidence. |
+| `definitions` | Number of distinct bindings by file, scope, namespace and name. |
+| `interface` | Number of those definitions with at least one call or value reference from production source in another declared module that has a resolved dependency edge to the defining file. Uses must match the language, name and namespace. |
+| `values` | Number of bindings defined by a value form at least once. |
 | `depth` | `lines / interface`, or null for an interface of zero. |
 | `parts` | Number of connected groups of those files, joined by resolved dependency edges between two files of the module in either direction. |
 
-The Python reader supplies classes and names bound by assignment or annotated assignment in
-module scope. Emacs Lisp and Bash supply callable evidence only. When any production file lacks
-value-use evidence, `definitions` and `interface` count only functions across the module, and
-the check prints `module <name>: values not measured: <language> reads no value uses` once for
-the module.
+Python supplies values for classes and assigned names in module and class scope. Emacs Lisp
+and Bash supply value bindings in a namespace distinct from functions.
 
 The runner records languages without a `shape_facts` reader in `measurement.missing_readers`.
 A module with source in an unmeasured language has null values for all seven measurements.
@@ -999,6 +996,18 @@ A file in the graph reader refusals contributes no
 dependency edge in either direction to any module's interface or parts. The check prints
 `module <name> not measured: <file>: <reason>` for each such file, with `<file>:<line>` for a graph
 refusal.
+
+Unresolved references are listed in `measurement.gaps`, omitted when empty: one row per
+unresolved reference with `file`, `line`, `module`, `kind`, `operand`, `reason`, `message` and
+`possible_targets`. Each row's `withheld` lists the sorted qualified measurements
+(`<module>.interface`, `<module>.depth`, `<module>.parts`, `<module>.split`) that the gap alone
+could still change. The listed measurements are reported as null, and listed split findings
+are withheld. A gap withholds another
+module's interface and depth only when a production use in the gap's own file names a
+definition there that no resolved use has reached; a gap in a test file withholds nothing.
+A gap withholds `parts` when it can join two parts of its own module, and `split` only when
+it can join parts or reach an unused part and some resolution gives the module at least two
+used parts.
 
 #### Verification measurement
 
@@ -1042,8 +1051,8 @@ The module graph reports these fields in `measurement` when extraction is availa
 |---|---|
 | `modules` | Sorted repository-relative measured paths. |
 | `edges` | One row per resolved occurrence with `source`, `target`, one-based `line`, and `kind`. A `sourcer-call` also has one-based `target_line`. A re-routed Python import also has `via`, the re-exporting files in traversal order. Sorted by source, target, line and kind, with identical rows retained. |
-| `unresolved` | Rows with `file`, one-based `line`, `kind`, `operand`, `reason`, and `message`; a missing shell operand is null. Sorted by file and line, in occurrence order within a line. |
-| `reader_refusals` | Located Emacs refusals with `file`, `line`, `message`, `kind = "reader-error"`, and `stage` (`preparation` or `reader`). |
+| `unresolved` | Rows with `file`, one-based `line`, `kind`, `operand`, `reason`, `message`, and `possible_targets`. A missing shell operand is null. `extraction_finding` is true for unresolved Python dynamic imports and is omitted for ordinary diagnostics. Rows are sorted by file and line, in occurrence order within a line. |
+| `reader_refusals` | Located reader refusals with `file`, `line`, `message`, `kind = "reader-error"`, and the reader's `stage`. |
 | `providers` | Accepted one-argument `provide` occurrences with `file`, `line`, and `feature`, in file and reader order. Accepted declarations with subfeatures still participate in lookup. |
 | `python_import_roots` | Non-default effective roots in policy order, or an empty array for the implicit root. |
 | `outside_extractor` | The located `file`, `line`, and `message` projection of unresolved rows and refusals. Omitted when empty. |

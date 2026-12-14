@@ -19,7 +19,8 @@ from support import (
     shape_function,
 )
 
-from quality_gate import adapters, elisp_lang, languages, runner, shape
+from quality_gate import adapters, elisp_lang, languages, runner, shape, shell_lang
+from quality_gate.json_input import JsonObject
 from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes
 from quality_gate.policy import ClassDef
 from quality_gate.ratchet import FindingResult
@@ -463,8 +464,13 @@ description = "Native suite flagged as tests, naming no tests check"
     def test_elisp_cpf_counts_quoted_symbols(self) -> None:
         self.assert_elisp_cpf_reference("'my-tabs-update-tab-line")
 
-    def test_elisp_cpf_counts_bare_symbols(self) -> None:
-        self.assert_elisp_cpf_reference("my-tabs-update-tab-line")
+    def test_elisp_cpf_ignores_bare_symbols(self) -> None:
+        before, after = ELISP_CASES["CPF"]
+        self.add_file("tests/shape-suite.el", "")
+        hook = "(add-hook 'after-change-major-mode-hook my-tabs-update-tab-line)"
+        source = after.replace("(step value)", f"(my-tabs-update-tab-line value) {hook}")
+        source = source.replace("(defun step ", "(defun my-tabs-update-tab-line ")
+        self.assert_rules({"CPF": (before, source)})
 
     def assert_elisp_cpf_reference(self, reference: str) -> None:
         before, after = ELISP_CASES["CPF"]
@@ -547,6 +553,7 @@ description = "Native suite flagged as tests, naming no tests check"
     def test_shell_rules(self) -> None:
         self.add_file("tests/shape-suite.sh", "#!/bin/bash\nsuite_setup\n")
         self.configure_shape("sh")
+        self.add_file("src/other.sh", 'echo "$forgotten"\n')
         for rule, (before, _) in SHELL_CASES.items():
             self.add_file(f"src/{rule.lower()}.sh", before)
         self.commit_all("fixture base")
@@ -560,6 +567,36 @@ description = "Native suite flagged as tests, naming no tests check"
             "src/ltc.sh": "LTC",
             "src/uncalled.sh": "UNCALLED",
         }, 11)
+
+    def test_elisp_bare_symbol_does_not_use_a_function(self) -> None:
+        self.add_file("tests/shape-suite.el", "")
+        self.configure_shape("el")
+        self.add_file("src/uncalled.el", "")
+        self.add_file("src/other.el", "")
+        self.commit_all("fixture base")
+        self.add_file("src/uncalled.el", "(defun forgotten () nil)\n")
+        self.add_file("src/other.el", "forgotten\n")
+        self.assert_single_shape_run({"src/uncalled.el": "UNCALLED"}, 1)
+
+    def test_shell_shape_records_top_level_values_and_expansions(self) -> None:
+        fields = shell_lang._ShellFields("src/sample.sh", b"")
+        reader = shell_lang._ShellShape(fields, {})
+        call: JsonObject = {
+            "Assigns": [{"Naked": False, "Name": {"Value": "sample"}, "Pos": {"Line": 2}}],
+            "Args": [],
+        }
+        reader.record_values(call, shell_lang._SHELL_CALL, top=True)
+        reader.record_values(call, shell_lang._SHELL_CALL, top=False)
+        word_iter: JsonObject = {"Name": {"Value": "looped"}, "Pos": {"Line": 4}}
+        reader.record_values(word_iter, "WordIter", top=True)
+        expansion: JsonObject = {"Param": {"Value": "sample"}, "Pos": {"Line": 3}}
+        reader.record_expansion(expansion, "ParamExp", ("src/sample.sh:run",))
+        reader.record_expansion(expansion, "Literal", ())
+        self.assertEqual(reader.values, [("", "sample"), ("", "looped")])
+        self.assertEqual(
+            [(site.name, site.namespace, site.enclosing) for site in reader.references],
+            [("sample", "variable", ("src/sample.sh:run",))],
+        )
 
     def test_shell_reader_uses_only_declared_suite_references(self) -> None:
         path = "suite.sh"

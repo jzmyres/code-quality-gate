@@ -45,6 +45,27 @@ LISP = "lisp"
 BASH = "bash"
 _TEST_DIRECTORY = "tests"
 
+NAMESPACE_FUNCTION = "function"
+NAMESPACE_VALUE = "value"
+NAMESPACE_VARIABLE = "variable"
+NAMESPACE_MODULE = "module"
+NAMESPACE_BOTH = "both"
+LANGUAGE_NAMESPACES: dict[str, tuple[str, str]] = {
+    PYTHON: (NAMESPACE_MODULE, NAMESPACE_MODULE),
+    LISP: (NAMESPACE_FUNCTION, NAMESPACE_VALUE),
+    BASH: (NAMESPACE_FUNCTION, NAMESPACE_VARIABLE),
+}
+
+
+def language_namespaces(language: str) -> tuple[str, str]:
+    """Give the call and value namespaces a language binds names in."""
+    return LANGUAGE_NAMESPACES[language]
+
+
+def namespace_reaches(use: str, definition: str) -> bool:
+    """Recognize a use in one namespace reaching a definition in another."""
+    return use == NAMESPACE_BOTH or use == definition
+
 
 @dataclass(frozen=True)
 class CrapSpec:
@@ -285,6 +306,16 @@ class FunctionShape(Protocol):
         """Indicate whether the language calls this method through a protocol rather than by name."""
         ...
 
+    @property
+    def binding_scope(self) -> str | None:
+        """Give the scope that owns the name, if the definition binds in the file."""
+        ...
+
+    @property
+    def namespace(self) -> str:
+        """Name the namespace a use of this definition's name must reach."""
+        ...
+
 
     @property
     def signature_line(self) -> int:
@@ -319,6 +350,8 @@ class NativeFunction:
     tokens: tuple[str, ...]
     wrapper: Wrapper | None = None
     is_method: bool = False
+    namespace: str = NAMESPACE_FUNCTION
+    binding_scope: str | None = ""
 
     @property
     def identity(self) -> str:
@@ -355,6 +388,7 @@ class CallSite:
     exact: bool = False
     unresolved: bool = False
     dispatch_name: str | None = None
+    namespace: str = NAMESPACE_MODULE
 
     @property
     def use_key(self) -> str | None:
@@ -371,7 +405,7 @@ _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)
 class FileIndex(Generic[_ShapeFunction]):
     """Group a file's definitions, caller evidence and references made by its tests.
 
-    Value definitions carry names and lines. Readers without value-use evidence supply None.
+    Value definitions carry scopes and names.
     """
     functions: tuple[_ShapeFunction, ...]
     calls: tuple[CallSite, ...]
@@ -380,7 +414,7 @@ class FileIndex(Generic[_ShapeFunction]):
     references: tuple[CallSite, ...] = ()
     strings: tuple[tuple[str, int], ...] = ()
     module_names: frozenset[str] = frozenset()
-    values: tuple[tuple[str, int], ...] | None = None
+    values: tuple[tuple[str, str], ...] = ()
 
 
 class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):

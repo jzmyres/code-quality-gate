@@ -246,11 +246,11 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
          (eq (car form) 'quote)
          (symbolp (cadr form))))
 
-  (defun qg-graph-outside (line head operand reason &optional conjunction)
-    (list (cons 'kind "outside") (cons 'line line)
-          (cons 'form (symbol-name head)) (cons 'operand operand) (cons 'reason reason)
-          (cons 'message (format "%s%s is outside the extractor" reason
-                                 (if conjunction " and" "")))))
+  (defun qg-graph-outside (line head operand reason &optional lookup)
+    (append (list (cons 'kind "outside") (cons 'line line)
+                  (cons 'form (symbol-name head)) (cons 'operand operand) (cons 'reason reason)
+                  (cons 'message (format "%s is outside the extractor" reason)))
+            lookup))
 
   (defun qg-graph-canonical-filename-p (filename)
     (let ((case-fold-search nil))
@@ -281,6 +281,14 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
     (cond ((not (qg-graph-quoted-symbol-p operand)) "computed")
           ((not (eq feature (intern-soft feature))) "uninterned")))
 
+  (defun qg-graph-feature-evidence (feature problem)
+    (when (not problem)
+      (list (cons 'feature-key (qg-graph-feature-key feature)))))
+
+  (defun qg-graph-file-evidence (name append-suffix exact)
+    (list (cons 'names (vconcat (when (and name exact) (list name))
+                                (when (and name append-suffix) (list (concat name ".el")))))))
+
   (defun qg-graph-filename-lookup (line head operand filename name append-suffix must-suffix)
     (list (cons 'kind "filename-lookup") (cons 'line line)
           (cons 'form (symbol-name head)) (cons 'operand operand)
@@ -308,7 +316,12 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                                       (if (and filename-problem (not feature-problem))
                                           (qg-graph-operand filename)
                                         operand)
-                                      problem))
+                                      problem
+                                      (append
+                                       (qg-graph-feature-evidence feature feature-problem)
+                                       (when (stringp filename)
+                                         (qg-graph-file-evidence
+                                          (and (not filename-problem) filename) t t)))))
             (t
              (let ((lookup
                     (if filename
@@ -354,6 +367,16 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
            (or (eq source 'load-file-name)
                (member source '((or load-file-name buffer-file-name)
                                 (or load-file-name byte-compile-current-file)))))))
+
+  (defun qg-graph-load-name (head filename directory)
+    (when (qg-graph-relative-path-p filename)
+      (let ((parts (qg-graph-path-parts filename (and (eq head 'load-file) directory))))
+        (when (consp parts) (string-join parts "/")))))
+
+  (defun qg-graph-load-evidence (head filename directory)
+    (when (stringp filename)
+      (qg-graph-file-evidence (qg-graph-load-name head filename directory)
+                              (eq head 'load) t)))
 
   (defun qg-graph-load-base (form directory)
     (cond
@@ -449,34 +472,56 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
            (parts (cond
                    ((eq (car-safe filename) 'expand-file-name)
                     (qg-graph-expanded-load filename bases))
-                   ((qg-graph-relative-path-p filename)
-                    (qg-graph-path-parts filename (and file-call directory)))))
-           (name (and (consp parts) (string-join parts "/"))))
+                   (t nil)))
+           (name (if (consp parts) (string-join parts "/")
+                   (qg-graph-load-name head filename directory)))
+           (lookup (if name
+                       (qg-graph-file-evidence name (and (not file-call) (not (eq no-suffix t)))
+                                               (or (not (eq must-suffix t))
+                                                   (string-suffix-p ".el" name)))
+                     (qg-graph-load-evidence head filename directory))))
       (cond ((not (and (memq no-suffix '(nil t)) (memq must-suffix '(nil t))))
-             (qg-graph-outside line head operand "load with unsupported arguments"))
+             (qg-graph-outside line head operand "load with unsupported arguments" lookup))
             ((not name)
              (qg-graph-outside line head operand
-                               (if (stringp parts) parts (format "%s with an unusable filename" head))))
+                               (if (stringp parts) parts (format "%s with an unusable filename" head))
+                               lookup))
             (t
              (let ((lookup (qg-graph-filename-lookup
                             line head operand (if (stringp filename) filename name) name
                             (not (or file-call no-suffix)) must-suffix)))
                (if (eq role 'deferred) (cons '(deferred . t) lookup) lookup))))))
 
+  (defun qg-graph-unresolved-evidence (form head directory)
+    (let ((operand (car-safe (cdr-safe form))))
+      (pcase head
+        ('require
+         (let ((feature (qg-graph-feature operand))
+               (filename (car-safe (cdr-safe (cdr-safe form)))))
+           (append (qg-graph-feature-evidence feature (qg-graph-feature-problem operand feature))
+                   (when (stringp filename)
+                     (qg-graph-file-evidence
+                      (and (qg-graph-canonical-filename-p filename) filename) t t)))))
+        ((or 'load 'load-file) (qg-graph-load-evidence head operand directory)))))
+
   (defun qg-graph-declaration (form head role directory bases)
     (let* ((line (qg-graph-head-line form))
            (operand (qg-graph-operand (car-safe (cdr form))))
            (arity (proper-list-p form))
            (expanded-load (and (memq head '(load load-file))
-                               (eq (car-safe (car-safe (cdr form))) 'expand-file-name))))
+                               (eq (car-safe (car-safe (cdr form))) 'expand-file-name)))
+           (problem
+            (cond
+             ((not (or (eq role 'top)
+                       (and (eq role 'deferred) (or (eq head 'require) expanded-load))
+                       (if (eq head 'provide) (eq role 'provider) (eq role 'dependency))))
+              "in an unsupported evaluation context")
+             ((not (and arity (<= 2 arity (pcase head
+                                           ('load-file 2) ('provide 3) ('require 4) ('load 6)))))
+              "with unsupported arguments"))))
       (cond
-       ((not (or (eq role 'top)
-                 (and (eq role 'deferred) (or (eq head 'require) expanded-load))
-                 (if (eq head 'provide) (eq role 'provider) (eq role 'dependency))))
-        (qg-graph-outside line head operand (format "%s in an unsupported evaluation context" head)))
-       ((not (and arity (<= 2 arity (pcase head
-                                     ('load-file 2) ('provide 3) ('require 4) ('load 6)))))
-        (qg-graph-outside line head operand (format "%s with unsupported arguments" head)))
+       (problem (qg-graph-outside line head operand (format "%s %s" head problem)
+                                  (qg-graph-unresolved-evidence form head directory)))
        ((eq head 'provide) (qg-graph-provide form line operand arity))
        ((eq head 'require) (qg-graph-require form line operand role))
        (t (qg-graph-load form line head operand role directory bases)))))
@@ -772,10 +817,8 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 
   (defvar qg-shape-functions nil)
   (defvar qg-shape-calls nil)
-  (defvar qg-shape-callees nil
-    "Source positions of symbols already counted as callees.")
-  (defvar qg-shape-tests nil)
-  (defvar qg-shape-definitions nil)
+  (defvar qg-shape-values nil)
+  (defvar qg-shape-references nil)
 
   (defun qg-shape-constant-p (form)
     (or (numberp form) (stringp form) (vectorp form) (keywordp form)
@@ -829,20 +872,12 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
              (body (cdddr form))
              (print-symbols-bare t)
              (statements (if (stringp (car body)) (cdr body) body)))
-        (puthash form name qg-shape-definitions)
         (push (vector name (alist-get 'line report) (alist-get 'end_line report) (alist-get 'cc report)
                       (prin1-to-string form) (vconcat (mapcan #'qg-shape-tokens statements))
                       (when (= (length statements) 1)
                         (qg-shape-forwarding (car statements) (qg-shape-parameters (nth 2 form)))))
               qg-shape-functions)
         (mapc (lambda (item) (qg-shape-walk item (cons name enclosing))) body))))
-
-  (defun qg-shape-reference (form)
-    (cond ((consp form)
-           (qg-shape-reference (car form))
-           (qg-shape-reference (cdr form)))
-          ((vectorp form) (mapc #'qg-shape-reference form))
-          ((symbol-with-pos-p form) (puthash (symbol-name form) t qg-shape-tests))))
 
   (defun qg-shape-call (form head enclosing)
     (let* ((operand (cadr form))
@@ -852,8 +887,8 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                        (cadr operand)
                      head)))
       (when (symbol-with-pos-p head)
-        (when (symbol-with-pos-p target)
-          (puthash (symbol-with-pos-pos target) t qg-shape-callees))
+        (unless (eq target head)
+          (qg-shape-record-reference head enclosing "function" t))
         (push (vector (symbol-name target) (line-number-at-pos (symbol-with-pos-pos head))
                       (vconcat enclosing) t)
               qg-shape-calls))))
@@ -861,32 +896,123 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
   (defun qg-shape-children (form head)
     (pcase head
       ('cond (apply #'append (cdr form)))
-      ((or 'pcase 'pcase-exhaustive 'cl-case 'cl-ecase 'cl-typecase)
-       (cons (cadr form) (apply #'append (mapcar #'cdr-safe (cddr form)))))
-      (_ (qg-elisp-swallowed-children form head))))
+      (_ (if (qg-elisp-swallowed-body-reader head)
+             (qg-elisp-swallowed-children form head)
+           (if (consp head) form (cdr form))))))
+
+  (defun qg-shape-record-reference (symbol enclosing namespace &optional direct)
+    (when (symbol-with-pos-p symbol)
+      (push (vector (symbol-name symbol)
+                    (line-number-at-pos (symbol-with-pos-pos symbol))
+                    (vconcat enclosing) namespace (if direct t :json-false))
+            qg-shape-references)))
+
+  (defun qg-shape-quoted (form enclosing &optional direct)
+    (cond ((symbol-with-pos-p form) (qg-shape-record-reference form enclosing "both" direct))
+          ((consp form) (qg-shape-quoted (car form) enclosing)
+           (qg-shape-quoted (cdr form) enclosing))
+          ((vectorp form) (mapc (lambda (item) (qg-shape-quoted item enclosing))
+                                 (append form nil)))))
+
+  (defun qg-shape-template (form enclosing depth)
+    (cond ((symbol-with-pos-p form) (qg-shape-record-reference form enclosing "both"))
+          ((consp form)
+           (cond ((eq (car-safe form) '\`)
+                  (qg-shape-template (cadr form) enclosing (1+ depth)))
+                 ((and (symbolp (car-safe form))
+                       (member (symbol-name (car-safe form)) '("," ",@")))
+                  (if (= depth 1) (qg-shape-walk (cadr form) enclosing)
+                    (qg-shape-template (cadr form) enclosing (1- depth))))
+                 (t (qg-shape-template (car form) enclosing depth)
+                    (qg-shape-template (cdr form) enclosing depth))))
+          ((vectorp form) (mapc (lambda (item) (qg-shape-template item enclosing depth))
+                                 (append form nil)))))
+
+  (defun qg-shape-function-operand (form enclosing &optional direct)
+    (if (symbol-with-pos-p (cadr form))
+        (qg-shape-record-reference (cadr form) enclosing "function" direct)
+      (qg-shape-walk (cadr form) enclosing)))
+
+  (defun qg-shape-record-value (name)
+    (when (symbol-with-pos-p name)
+      (push (vector (symbol-name name) (line-number-at-pos (symbol-with-pos-pos name)))
+            qg-shape-values)))
+
+  (defun qg-shape-value-definition (form enclosing)
+    (when (cddr form)
+      (qg-shape-record-value (cadr form))
+      (qg-shape-walk (caddr form) enclosing)))
+
+  (defun qg-shape-type-definition (form enclosing)
+    (let* ((declaration (cadr form))
+           (name (if (consp declaration) (car declaration) declaration)))
+      (qg-shape-record-value name)
+      (if (eq (car form) 'defclass)
+          (mapc (lambda (type) (qg-shape-walk type enclosing)) (caddr form))
+        (let ((parent (cadr (assq :include (seq-filter #'consp (cdr-safe declaration))))))
+          (qg-shape-walk parent enclosing)))))
+
+  (defun qg-shape-invocation-children (form head enclosing)
+    (let ((operand (cadr form)))
+      (if (and (memq head '(funcall apply))
+               (memq (car-safe operand) '(quote function))
+               (symbol-with-pos-p (cadr operand)))
+          (progn
+            (if (eq (car operand) 'quote)
+                (qg-shape-quoted (cadr operand) enclosing t)
+              (qg-shape-function-operand operand enclosing t))
+            (mapc (lambda (item) (qg-shape-walk item enclosing)) (cddr form)))
+        (mapc (lambda (item) (qg-shape-walk item enclosing)) (qg-shape-children form head)))))
+
+  (defun qg-shape-pattern (form enclosing)
+    (cond ((consp form)
+           (cond ((eq (car form) 'quote) (qg-shape-quoted (cadr form) enclosing))
+                 ((eq (car form) 'pred) (qg-shape-function-operand form enclosing))
+                 ((eq (car form) 'guard) (qg-shape-walk (cadr form) enclosing))
+                 ((and (symbolp (car-safe form))
+                       (member (symbol-name (car form)) '("," ",@")))
+                  (qg-shape-pattern (cadr form) enclosing))
+                 ((eq (car-safe form) (intern "`")) (qg-shape-pattern (cadr form) enclosing))
+                 (t (qg-shape-pattern (car form) enclosing)
+                    (qg-shape-pattern (cdr form) enclosing))))
+          ((vectorp form) (mapc (lambda (item) (qg-shape-pattern item enclosing))
+                                (append form nil)))))
 
   (defun qg-shape-walk (form enclosing)
-    (when (and (consp form) (proper-list-p form))
+    (cond
+     ((symbol-with-pos-p form) (qg-shape-record-reference form enclosing "value"))
+     ((and (consp form) (proper-list-p form))
       (let ((head (car form)))
         (cond
          ((memq head '(defun cl-defun defmacro)) (qg-shape-definition form head enclosing))
-         ((eq head 'ert-deftest) (mapc #'qg-shape-reference (cdddr form)))
+         ((memq head '(defvar defconst defcustom)) (qg-shape-value-definition form enclosing))
+         ((memq head '(cl-defstruct defclass)) (qg-shape-type-definition form enclosing))
+         ((eq head 'ert-deftest)
+          (mapc (lambda (item) (qg-shape-walk item enclosing)) (cdddr form)))
+         ((eq head 'quote) (qg-shape-quoted (cadr form) enclosing))
+         ((eq head '\`) (qg-shape-template (cadr form) enclosing 1))
+         ((eq head 'function) (qg-shape-function-operand form enclosing))
+         ((eq head 'lambda)
+          (qg-shape-call form head enclosing)
+          (mapc (lambda (item) (qg-shape-walk item enclosing)) (cddr form)))
+         ((memq head '(setq setq-default setopt))
+          (qg-shape-call form head enclosing)
+          (let ((pairs (cddr form)))
+            (while pairs
+              (qg-shape-walk (car pairs) enclosing)
+              (setq pairs (cddr pairs)))))
+         ((memq head '(pcase pcase-exhaustive cl-case cl-ecase cl-typecase))
+          (qg-shape-call form head enclosing)
+          (qg-shape-walk (cadr form) enclosing)
+          (dolist (clause (cddr form))
+            (pcase head
+              ('cl-typecase (qg-shape-walk (car-safe clause) enclosing))
+              ((or 'cl-case 'cl-ecase) (qg-shape-quoted (car-safe clause) enclosing))
+              (_ (qg-shape-pattern (car-safe clause) enclosing)))
+            (mapc (lambda (item) (qg-shape-walk item enclosing)) (cdr-safe clause))))
          (t (qg-shape-call form head enclosing)
-            (mapc (lambda (item) (qg-shape-walk item enclosing)) (qg-shape-children form head)))))))
-
-  (defun qg-shape-symbol-sites (forms)
-    (let (sites)
-      (dolist (form forms)
-        (qg-elisp-list-map-symbols
-         form qg-shape-definitions
-         (lambda (symbol enclosing)
-           (let ((position (when (symbol-with-pos-p symbol) (symbol-with-pos-pos symbol))))
-             (push (vector (symbol-name symbol)
-                           (if position (line-number-at-pos position) 1)
-                           (vconcat enclosing)
-                           (if (gethash position qg-shape-callees) t :json-false))
-                   sites)))))
-      (vconcat (nreverse sites))))
+            (qg-shape-invocation-children form head enclosing)))))
+     ((vectorp form) (qg-shape-quoted form enclosing))))
 
   (defun qg-shape-strings ()
     (save-excursion
@@ -912,14 +1038,13 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                  (delay-mode-hooks (emacs-lisp-mode))
                  (let ((qg-shape-functions nil)
                        (qg-shape-calls nil)
-                       (qg-shape-callees (make-hash-table :test 'eql))
-                       (qg-shape-tests (make-hash-table :test 'equal))
-                       (qg-shape-definitions (make-hash-table :test 'eq)))
+                       (qg-shape-values nil)
+                       (qg-shape-references nil))
                    (mapc (lambda (item) (qg-shape-walk item nil)) (cadr input))
                    (vector path (vconcat (nreverse qg-shape-functions))
                            (vconcat (nreverse qg-shape-calls))
-                           (vconcat (hash-table-keys qg-shape-tests)) nil
-                           (qg-shape-symbol-sites (cadr input))
+                           (vconcat (nreverse qg-shape-values)) nil
+                           (vconcat (nreverse qg-shape-references))
                            (qg-shape-strings)))))
             (vector path nil nil nil (nth 3 (car input)) [] [])))
       (error (vector (car entry) nil nil nil (error-message-string failure) [] []))))

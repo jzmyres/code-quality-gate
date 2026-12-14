@@ -41,6 +41,11 @@ class LanguageRegistryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.drivers = dict(adapters.language_drivers())
 
+    def test_language_namespaces_pair_call_and_value_names(self) -> None:
+        self.assertEqual(languages.language_namespaces(languages.PYTHON), ("module", "module"))
+        self.assertEqual(languages.language_namespaces(languages.LISP), ("function", "value"))
+        self.assertEqual(languages.language_namespaces(languages.BASH), ("function", "variable"))
+
     def test_missing_measurements_are_explicit(self) -> None:
         shell = self.drivers["bash"]
         self.assertIsNotNone(shell.crap)

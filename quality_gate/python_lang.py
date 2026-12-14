@@ -43,11 +43,12 @@ from .adapter_core import AdapterContext
 from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8, select_files
-from .graph_evidence import ImportBinding, ReaderDiagnostic, SourceReadError, UnresolvedDiagnostic
+from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, load_json
 from .languages import (
     KIND_FUNCTION,
     KIND_TABLE,
+    NAMESPACE_MODULE,
     PYTHON,
     CallSite,
     CohortEvidence,
@@ -647,21 +648,6 @@ def _loader_shadow(
     return os.path.relpath(next(iter(spec.submodule_search_locations)), imports.root)
 
 
-def _resolve_path_load(
-    root: Path, source: str, paths: dict[str, str], call: ast.Call, target: str,
-) -> tuple[str | None, str | None]:
-    try:
-        value = string_literal(path_operand(call, target))
-    except TypeError as error:
-        return None, f"invalid loader arguments ({error})"
-    if value is None:
-        return None, "the path argument must be an unambiguous string literal"
-    module = measured_path(root, source, paths, value)
-    if module is None:
-        return None, f"path {value!r} does not resolve to a measured module"
-    return module, None
-
-
 def _loader_import_refusals(
     discovery: _PythonDiscovery, source: str, binding_refusals: dict[str, str],
     shadow_modules: dict[str, str], positions: dict[str, int],
@@ -741,6 +727,39 @@ class _PythonGraphInputs:
     bindings: list[ImportBinding]
 
 
+def _path_load_operand(reference: LoaderReference) -> tuple[str | None, str | None]:
+    if reference.call is None or reference.target not in PATH_LOADERS:
+        return None, "the loader is not called directly"
+    try:
+        value = string_literal(path_operand(reference.call, reference.target))
+    except TypeError as error:
+        return None, f"invalid loader arguments ({error})"
+    return value, None if value is not None else "the path argument must be an unambiguous string literal"
+
+
+def _path_load_targets(
+    root: Path, source: str, paths: dict[str, str], literal: str | None,
+) -> tuple[str, ...]:
+    if literal is None:
+        return tuple(sorted(paths.values()))
+    target = measured_path(root, source, paths, literal)
+    return (target,) if target is not None else ()
+
+
+def _path_load_unresolved(
+    source: str, line: int, target: str, reason: str, possible: tuple[str, ...],
+) -> UnresolvedDiagnostic:
+    return unresolved(
+        source,
+        line,
+        reason,
+        f"unresolved path load {target}: {reason}",
+        reference=UnresolvedReference(
+            kind=module_graph.PATH_LOAD, operand=target, possible_targets=possible,
+        ),
+    )
+
+
 def _path_loads(
     discovery: _PythonDiscovery,
     source: str,
@@ -756,33 +775,34 @@ def _path_loads(
     for reference in facts.references:
         target = reference.target
         reason = _loader_reference_refusal(reference, positions, import_refusals)
+        established, operand_error = _path_load_operand(reference)
+        reason = reason or operand_error
+        possible = _path_load_targets(discovery.imports.root, source, paths, established)
         if reason is None:
-            assert reference.call is not None
-            module, reason = _resolve_path_load(discovery.imports.root, source, paths, reference.call, target)
-            if module is not None:
-                yield Edge(source, module, reference.node.lineno, module_graph.PATH_LOAD)
+            if possible:
+                yield Edge(source, possible[0], reference.node.lineno, module_graph.PATH_LOAD)
                 continue
+            reason = f"path {established!r} does not resolve to a measured module"
         assert reason is not None and reference.node.end_lineno is not None
-        imports.outside.append(unresolved(
-            source,
-            reference.node.end_lineno,
-            reason,
-            f"unresolved path load {target}: {reason}",
-            reference=UnresolvedReference(kind=module_graph.PATH_LOAD, operand=target),
+        imports.outside.append(_path_load_unresolved(
+            source, reference.node.end_lineno, target, reason, possible,
         ))
 
 
 def _from_loader_diagnostics(
-    source: str, imports: list[ast.Import | ast.ImportFrom],
+    source: str, imports: list[ast.Import | ast.ImportFrom], paths: Mapping[str, str],
 ) -> Iterator[UnresolvedDiagnostic]:
     reason = "a from import does not bind the loader module"
+    possible = tuple(sorted(set(paths.values())))
     return (
         unresolved(
             source,
             node.lineno,
             reason,
             f"unresolved path load {alias.name}: {reason}",
-            reference=UnresolvedReference(kind=module_graph.PATH_LOAD, operand=alias.name))
+            reference=UnresolvedReference(
+                kind=module_graph.PATH_LOAD, operand=alias.name, possible_targets=possible,
+            ))
         for node in imports if isinstance(node, ast.ImportFrom)
         for alias in node.names if alias.name in _LOADER_NAMES
     )
@@ -1239,17 +1259,40 @@ class _DynamicBindings:
                 yield reference
 
 
-def _relative_dynamic_import(
-    imports: PythonImports, source: Path, name: str, package: ast.expr | None,
-) -> tuple[str, list[str]] | None:
-    match package:
-        case ast.Name(id="__package__"):
-            module = name.lstrip(".")
-            return _relative_base(imports, source, module, len(name) - len(module))
-        case ast.Constant(value=str() as package_name):
-            return importlib.util.resolve_name(name, package_name), imports.directories(source)
-        case _:
-            raise ValueError("relative import requires __package__ or a literal package name")
+@dataclass(frozen=True)
+class _DynamicOperand:
+    name: str
+    package: ast.expr | None
+
+    @classmethod
+    def read(cls, call: ast.Call) -> _DynamicOperand:
+        arguments = _call_arguments(call, _MODULE_IMPORT_SIGNATURE)
+        name = string_literal(arguments["name"])
+        if name is None:
+            raise ValueError("module name must be a string literal")
+        return cls(name, arguments.get("package"))
+
+    @property
+    def suffix(self) -> str | None:
+        if not self.name.startswith("."):
+            return None
+        match self.package:
+            case None | ast.Constant() | ast.Name(id="__package__"):
+                return None
+            case _:
+                return self.name.lstrip(".")
+
+    def base(self, imports: PythonImports, source: Path) -> tuple[str, list[str]] | None:
+        if not self.name.startswith("."):
+            return self.name, imports.directories(source)
+        match self.package:
+            case ast.Name(id="__package__"):
+                module = self.name.lstrip(".")
+                return _relative_base(imports, source, module, len(self.name) - len(module))
+            case ast.Constant(value=str() as package):
+                return importlib.util.resolve_name(self.name, package), imports.directories(source)
+            case _:
+                raise ValueError("relative import requires __package__ or a literal package name")
 
 
 def dynamic_import_base(
@@ -1258,33 +1301,79 @@ def dynamic_import_base(
     """Resolve the static import spelling and lookup directories for a dynamic import call."""
     if reference.refusal is not None:
         raise ValueError(reference.refusal)
-    arguments = _call_arguments(reference.call, _MODULE_IMPORT_SIGNATURE)
-    name = string_literal(arguments["name"])
-    if name is None:
-        raise ValueError("module name must be a string literal")
-    if name.startswith("."):
-        return _relative_dynamic_import(imports, source, name, arguments.get("package"))
-    return name, imports.directories(source)
+    return _DynamicOperand.read(reference.call).base(imports, source)
 
-def _dynamic_import_edges(
-    discovery: _PythonDiscovery, source: str, calls: list[DynamicImport], paths: dict[str, str],
-    refusals: list[ReaderDiagnostic],
-) -> Iterator[Edge]:
-    for reference in calls:
-        call = reference.call
+
+@dataclass(frozen=True)
+class _DynamicResolver:
+    discovery: _PythonDiscovery
+    paths: Mapping[str, str]
+    identities: Mapping[str, frozenset[str]]
+    outside: list[UnresolvedDiagnostic]
+
+    def target(self, name: str, directories: Sequence[str]) -> str | None:
+        """Return a measured file only if discovery selects its origin."""
+        origin = self.discovery.origin(name, directories)
+        return self.paths.get(origin) if origin is not None else None
+
+    def possible(
+        self, source: Path, operand: _DynamicOperand | None, target: str | None,
+    ) -> tuple[str, ...]:
+        """Use a fixed target, a discovered suffix, or every name the reader accepts."""
+        suffix = operand.suffix if operand is not None else None
+        if operand is not None and suffix is None:
+            return (target,) if target is not None else ()
+        return _computed_import_targets(self, source, suffix)
+
+    def resolve(
+        self, source: Path, reference: DynamicImport,
+    ) -> tuple[_DynamicOperand | None, str | None, str | None]:
+        """Read the call once and retain both its resolved target and any extraction refusal."""
+        operand = None
         try:
-            base = dynamic_import_base(discovery.imports, Path(source), reference)
+            operand = _DynamicOperand.read(reference.call)
+            base = operand.base(self.discovery.imports, source)
         except (TypeError, ValueError, ImportError) as error:
-            refusals.append(unresolved(
-                source,
-                call.lineno,
-                str(error),
-                f"dynamic import not measured: {error}",
-                reference=UnresolvedReference(kind="import", operand=".".join(callee_parts(call.func))),
-            ))
-            continue
-        if base is not None and (origin := discovery.origin(*base)) in paths:
-            yield Edge(source, paths[origin], call.lineno)
+            return operand, None, reference.refusal or str(error)
+        target = self.target(*base) if base is not None else None
+        return operand, target, reference.refusal
+
+    def edges(self, source: str, references: Iterable[DynamicImport]) -> Iterator[Edge]:
+        """Resolve dynamic imports, preserving extraction findings for the graph check."""
+        path = Path(source)
+        for reference in references:
+            operand, target, failure = self.resolve(path, reference)
+            call = reference.call
+            if failure is not None:
+                self.outside.append(unresolved(
+                    source, call.lineno, failure, f"dynamic import not measured: {failure}",
+                    reference=UnresolvedReference(
+                        kind="import", operand=".".join(callee_parts(call.func)),
+                        possible_targets=self.possible(path, operand, target), extraction_finding=True,
+                    ),
+                ))
+            elif target is not None:
+                yield Edge(source, target, call.lineno)
+
+
+def _computed_import_targets(
+    resolver: _DynamicResolver, source: Path, suffix: str | None,
+) -> tuple[str, ...]:
+    """Resolve the dotted and file-local names compatible with a computed import."""
+    known_names = _dynamic_names(resolver, source)
+    directories = resolver.discovery.imports.directories(source)
+    return tuple(sorted({
+        target for name in known_names if (not suffix or name.endswith(f".{suffix}"))
+        if (target := resolver.target(name, directories)) is not None
+    }))
+
+
+def _dynamic_names(resolver: _DynamicResolver, source: Path) -> set[str]:
+    local = {
+        path.stem for value in resolver.paths.values()
+        if (path := Path(value)).parent == source.parent and path.suffix == ".py"
+    }
+    return local.union(*resolver.identities.values())
 
 
 @dataclass(frozen=True)
@@ -1315,15 +1404,16 @@ def extract_python(
 
 def _python_edges(
     imports: PythonImports,
-    refusals: list[ReaderDiagnostic],
+    refusals: list[ReaderRefusal],
     *,
     inputs: _PythonGraphInputs,
 ) -> Iterator[Edge]:
     python_modules = inputs.python_modules
-    imports.identities(python_modules)
+    identities = imports.identities(python_modules)
     discovery = _PythonDiscovery(imports, _repository_finder())
     paths = {str(imports.root / module): module for module in python_modules}
     reexports = _PythonReexports(discovery, paths)
+    dynamic = _DynamicResolver(discovery, paths, identities, inputs.outside)
     for source in sorted(python_modules):
         try:
             facts = extract_python(imports.root, source, discovery=discovery, providers=paths)
@@ -1332,8 +1422,8 @@ def _python_edges(
             continue
         for node in facts.imports:
             yield from reexports.edges(source, node, inputs.bindings)
-        yield from _dynamic_import_edges(discovery, source, facts.dynamic_imports, paths, refusals)
-        inputs.outside.extend(_from_loader_diagnostics(source, facts.imports))
+        yield from dynamic.edges(source, facts.dynamic_imports)
+        inputs.outside.extend(_from_loader_diagnostics(source, facts.imports, inputs.literal_paths))
         yield from _path_loads(
             discovery,
             source,
@@ -3131,6 +3221,8 @@ class ShapeFunction:
     final_name: str
     is_method: bool = False
     has_external_base: bool = False
+    namespace: str = NAMESPACE_MODULE
+    binding_scope: str | None = ""
 
     @property
     def signature_line(self) -> int:
@@ -3161,13 +3253,19 @@ class ShapeFunction:
         return _normalised_tokens(self.node)
 
 
+@dataclass(frozen=True)
+class _DefinitionScope:
+    prefix: str = ""
+    in_class: bool = False
+    file_scope: bool = True
+
+
 def _collect_definitions(
-    nodes: Sequence[ast.AST], prefix: str, path: str,
-    found: list[ShapeFunction], *, in_class: bool = False,
+    nodes: Sequence[ast.AST], path: str, found: list[ShapeFunction], scope: _DefinitionScope,
 ) -> None:
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            name = function_identity(node, prefix)
+            name = function_identity(node, scope.prefix)
             function = ShapeFunction(
                 identity=f"{path}:{name}",
                 path=path,
@@ -3179,19 +3277,19 @@ def _collect_definitions(
                     ast.Module(body=node.body, type_ignores=[])
                 ),
                 final_name=node.name,
-                is_method=in_class,
+                is_method=scope.in_class, binding_scope=scope.prefix if scope.file_scope else None,
             )
             found.append(function)
-            _collect_definitions(node.body, f"{function.name}.", path, found)
+            body = _DefinitionScope(f"{function.name}.", file_scope=False)
+            _collect_definitions(node.body, path, found, body)
             continue
         if isinstance(node, ast.ClassDef):
-            _collect_definitions(
-                node.body, f"{prefix}{node.name}.", path, found, in_class=True
+            body = _DefinitionScope(
+                f"{scope.prefix}{node.name}.", in_class=True, file_scope=scope.file_scope,
             )
+            _collect_definitions(node.body, path, found, body)
             continue
-        _collect_definitions(
-            list(ast.iter_child_nodes(node)), prefix, path, found, in_class=in_class
-        )
+        _collect_definitions(list(ast.iter_child_nodes(node)), path, found, scope)
 
 
 def _dotted(node: ast.AST) -> str | None:
@@ -3258,7 +3356,8 @@ class _PythonShapeSites:
                 self.calls.append(_shape_site(self.links.get(child), target, self.path, child.lineno, owner))
             if (value := _shape_value_location(child, node)) is not None:
                 name, line = value
-                self.references.append(CallSite(name, name, self.path, line, owner, body_owners))
+                self.references.append(CallSite(name, name, self.path, line, owner, body_owners,
+                                                namespace=NAMESPACE_MODULE))
             self.record_literal_or_registration(child, owner, body_owners)
             self.walk(child, owner, body_owners)
 
@@ -3331,27 +3430,28 @@ def _inside_test(node: ast.AST, *, in_test: bool) -> bool:
     )
 
 
-def _value_bindings(targets: Sequence[ast.expr], line: int) -> Iterator[tuple[str, int]]:
-    """Pair each bound name in the assignment targets with the statement line."""
-    for target in targets:
-        for name in assignment_names(target):
-            yield name, line
-
-
-def _module_values(node: ast.AST) -> Iterator[tuple[str, int]]:
-    """Read classes and assignment bindings in module scope."""
+def _assignment_targets(node: ast.AST) -> Sequence[ast.expr]:
     match node:
-        case ast.ClassDef(name=name):
-            yield name, node.lineno
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            return
         case ast.Assign(targets=targets):
-            yield from _value_bindings(targets, node.lineno)
-        case ast.AnnAssign(target=target):
-            yield from _value_bindings((target,), node.lineno)
+            return targets
+        case ast.AnnAssign(target=target, value=value) if value is not None:
+            return (target,)
         case _:
-            for child in ast.iter_child_nodes(node):
-                yield from _module_values(child)
+            return ()
+
+
+def _module_values(node: ast.AST, scope: str = "") -> Iterator[tuple[str, str]]:
+    """Read classes and assignment bindings in module and class scopes."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return
+    if isinstance(node, ast.ClassDef):
+        yield scope, node.name
+        scope += f"{node.name}."
+    for target in _assignment_targets(node):
+        for name in assignment_names(target):
+            yield scope, name
+    for child in ast.iter_child_nodes(node):
+        yield from _module_values(child, scope)
 
 
 @contextmanager
@@ -3370,7 +3470,7 @@ def _file_index(
     tree = read_python(relative, source).tree if isinstance(source, str) else source
     functions: list[ShapeFunction] = []
     with _indexing_shape(relative):
-        _collect_definitions(tree.body, "", relative, functions)
+        _collect_definitions(tree.body, relative, functions, _DefinitionScope())
         sites = _PythonShapeSites(
             relative, {id(item.node): item.identity for item in functions}, links or {},
         )

@@ -19,13 +19,13 @@ Limitations:
   B's own `_run`, A's `_run` in that file still counts toward A's interface.
 
 The report gives the interface width, total definitions, value definitions, physical lines, source
-files and parts for each module. Python value definitions include classes and names bound by
-assignment or annotated assignment in module scope. The report counts them in `definitions` and
-applies the same cross-module use rule to count them in `interface`.
-Emacs Lisp and Bash supply callable evidence only. If any production file lacks value-use evidence,
-`values` is `null`, and `definitions` and `interface` count only functions across the whole
-module. The check prints `module <name>: values not measured: <language> reads no value uses`
-once per such module.
+files and parts for each module. Each file contributes one definition per bound name, namespace
+and scope. Python shares a namespace for functions and values. Emacs Lisp and Bash have separate
+namespaces, so a function and a variable with the same name count separately. Rebinding a name,
+including in separate branches, counts once for that scope. The `values` column counts bindings
+established by a value definition at least once. A bare Python annotation, an Emacs Lisp
+`defvar` without an initializer, and a Bash declaration without an assignment leave this count
+unchanged.
 
 Depth divides production lines by interface width. This measures how
 much implementation a module keeps behind each definition other modules use. A module with
@@ -42,11 +42,21 @@ showing at most five files per part followed by `and <n> more`. It lists the par
 uses as `unused`. The fix is to declare each part as its own module, or to connect the parts
 through a real dependency.
 
+Unresolved references are reported as gaps, one row per reference, naming the measurements
+that gap alone could still change: its `withheld` list holds sorted `<module>.interface`,
+`<module>.depth`, `<module>.parts` and `<module>.split` labels, and those measurements are
+reported as not measured. A gap withholds another module's interface and depth only when a
+production use in the gap's own file names a definition there that no resolved use has
+reached; a gap in a test file withholds nothing. A gap withholds `parts` when it can join two
+parts of its own module, and `split` only when it can join parts or reach an unused part
+when some resolution would leave at least two used parts. A gap can change a split finding's
+wording even when every resolution still gives a split.
+
 When the graph reader or the shape reader refuses a file, or loading it for the shape reader
 raises a filesystem error, that file's evidence is unknown. The module's files, lines,
 definitions, interface, values, depth and parts are then all reported
 as not measured, and it yields no split finding. The refused file is not read further; every other
-module is still measured. A file the graph reader refuses contributes no dependency edge in either
+module is still measured. A refused file contributes no dependency edge in either
 direction, so it neither makes another module's file used, nor joins two parts, nor counts toward an
 interface. The check prints `module <name> not measured: <file>: <reason>` for each
 refused file, with the reader's reason and, for a graph refusal, the line after the file. When the
