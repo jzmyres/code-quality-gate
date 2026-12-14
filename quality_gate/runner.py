@@ -192,8 +192,11 @@ def _collect_root(directory: Path, cutoff: float) -> int | None:
 
 def _collect_root_or_report(directory: Path, cutoff: float) -> int | None:
     try:
-        with contextlib.suppress(FileNotFoundError):
-            return _collect_root(directory, cutoff)
+        return _collect_root(directory, cutoff)
+    except FileNotFoundError as error:
+        if directory.exists():
+            print(f"check: cannot collect stale scratch root {directory}: {error}", file=sys.stderr)
+        return None
     except OSError as error:
         print(f"check: cannot collect stale scratch root {directory}: {error}", file=sys.stderr)
     return None
@@ -679,11 +682,15 @@ def _empty(
     )
 
 
-def _signal_group(pid: int, number: int) -> None:
+def _signal_group(pid: int, number: int) -> str | None:
+    """Signal PID's group, or say why not; an absent group needs no signal."""
     try:
         os.killpg(pid, number)
-    except OSError:
-        pass
+    except ProcessLookupError:
+        return None
+    except OSError as error:
+        return f"cannot signal process group {pid} with signal {int(number)}: {type(error).__name__}: {error}"
+    return None
 
 
 def _proc_fields(path: str) -> list[str] | None:
@@ -790,20 +797,44 @@ def _subreaper_failure() -> str | None:
     return None
 
 
-def _kill_adopted(adopted: set[int]) -> None:
-    """Stop and non-blockingly reap the children this process adopted."""
-    for pid in adopted:
-        _signal_group(pid, signal.SIGKILL)
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
-    _wait_adopted(adopted)
+def _first_failure(current: str | None, candidate: str | None) -> str | None:
+    """The first cleanup failure recorded, keeping CANDIDATE when there is none."""
+    return current if current is not None else candidate
 
 
-def _wait_adopted(adopted: set[int]) -> None:
-    """Reap exited adopted children without blocking on live ones."""
+def _signal_adopted(pid: int) -> str | None:
+    """Signal an adopted child's group and the child itself, or say why not."""
+    group_failure = _signal_group(pid, signal.SIGKILL)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return group_failure
+    except OSError as error:
+        detail = f"cannot signal adopted child {pid}: {type(error).__name__}: {error}"
+        return _first_failure(group_failure, detail)
+    return group_failure
+
+
+def _kill_adopted(adopted: set[int]) -> str | None:
+    """Stop and non-blockingly reap the children this process adopted, or say why not."""
+    failure: str | None = None
     for pid in adopted:
-        with contextlib.suppress(ChildProcessError):
+        failure = _first_failure(failure, _signal_adopted(pid))
+    return _first_failure(failure, _wait_adopted(adopted))
+
+
+def _wait_adopted(adopted: set[int]) -> str | None:
+    """Reap exited adopted children without blocking on live ones, or say why not."""
+    failure: str | None = None
+    for pid in adopted:
+        try:
             os.waitpid(pid, os.WNOHANG)
+        except OSError as error:
+            if isinstance(error, ChildProcessError):
+                continue
+            if failure is None:
+                failure = f"cannot reap adopted child {pid}: {type(error).__name__}: {error}"
+    return failure
 
 
 def _reap_during_run(excluded: set[int]) -> None:
@@ -826,21 +857,31 @@ def _stop_remaining(known: set[int]) -> str | None:
     return None
 
 
+def _stop_remaining_after(kill_failure: str | None, known: set[int]) -> str | None:
+    """Report remaining adopted children alongside any earlier kill failure."""
+    remaining = _stop_remaining(known)
+    if kill_failure is None:
+        return remaining
+    return kill_failure if remaining is None else f"{kill_failure}; {remaining}"
+
+
 def _stop_adopted(known: set[int]) -> str | None:
     """Kill and reap every adopted child, or return why absence is unconfirmed."""
     deadline = time.monotonic() + CLEANUP_SECONDS
+    kill_failure: str | None = None
     while True:
         try:
             adopted = _children(os.getpid()) - known
         except OSError as error:
-            return _enumeration_error(error)
+            enumeration = _enumeration_error(error)
+            return f"{kill_failure}; {enumeration}" if kill_failure is not None else enumeration
         if not adopted:
-            return None
-        _kill_adopted(adopted)
+            return kill_failure
+        kill_failure = _first_failure(kill_failure, _kill_adopted(adopted))
         if time.monotonic() < deadline:
             time.sleep(_ADOPTED_CHILD_POLL_INTERVAL_SECONDS)
             continue
-        return _stop_remaining(known)
+        return _stop_remaining_after(kill_failure, known)
 
 
 _Work = TypeVar("_Work")
@@ -1130,24 +1171,35 @@ def _drain(
     return state.execution
 
 
-def _close(selector: selectors.BaseSelector, streams: dict[str, IO[bytes]]) -> None:
-    selector.close()
-    for stream in streams.values():
-        with contextlib.suppress(OSError):
+def _close(selector: selectors.BaseSelector, streams: dict[str, IO[bytes]]) -> str | None:
+    """Close the selector and streams, retaining the first failure."""
+    failure: str | None = None
+    try:
+        selector.close()
+    except OSError as error:
+        failure = f"cannot close the capture selector: {type(error).__name__}: {error}"
+    for name, stream in streams.items():
+        try:
             stream.close()
+        except OSError as error:
+            if failure is None:
+                failure = f"cannot close the {name} stream: {type(error).__name__}: {error}"
+    return failure
 
 
-def _kill_and_wait(process: subprocess.Popen[bytes]) -> bool:
-    """Kill the group, and tell whether its absence was confirmed by the deadline.
+def _kill_and_wait(process: subprocess.Popen[bytes]) -> str | None:
+    """Kill the group, reporting why its absence is unconfirmed, if it is.
 
     The leader is polled every turn: an unreaped zombie of the leader is what
     keeps the group looking alive where 'killpg' cannot tell, so reaping it is
-    part of showing the group gone.
+    part of showing the group gone. None means the group was confirmed gone
+    and the leader was waited for within the deadline.
     """
     deadline = time.monotonic() + CLEANUP_SECONDS
     gone = False
+    signal_failure: str | None = None
     while not gone:
-        _signal_group(process.pid, signal.SIGKILL)
+        signal_failure = _first_failure(signal_failure, _signal_group(process.pid, signal.SIGKILL))
         process.poll()
         gone = not _group_alive(process.pid)
         if gone or time.monotonic() >= deadline:
@@ -1155,19 +1207,33 @@ def _kill_and_wait(process: subprocess.Popen[bytes]) -> bool:
         time.sleep(_PROCESS_GROUP_POLL_INTERVAL_SECONDS)
     try:
         process.wait(timeout=max(0.0, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        pass
-    return gone
+    except subprocess.TimeoutExpired as error:
+        return _wait_failure(process.pid, error, gone=gone, signal_failure=signal_failure)
+    if not gone:
+        return _wait_failure(process.pid, None, gone=gone, signal_failure=signal_failure)
+    return signal_failure
 
 
-def _reap(process: subprocess.Popen[bytes]) -> bool:
-    """Wait for the leader, and tell whether the group was confirmed gone."""
+def _wait_failure(
+    pid: int, error: subprocess.TimeoutExpired | None, *, gone: bool, signal_failure: str | None,
+) -> str:
+    """Assemble why cleanup is unconfirmed after a wait or a surviving group."""
+    detail = CLEANUP_ERROR
+    if signal_failure is not None:
+        detail = f"{detail}; {signal_failure}"
+    if error is not None:
+        detail = f"{detail}; cannot wait for process {pid}: {type(error).__name__}: {error}"
+    return detail if not gone else detail.removeprefix(f"{CLEANUP_ERROR}; ")
+
+
+def _reap(process: subprocess.Popen[bytes]) -> str | None:
+    """Wait for the leader, and report why the group was not confirmed gone."""
     try:
         process.wait(timeout=CLEANUP_SECONDS)
     except subprocess.TimeoutExpired:
         return _kill_and_wait(process)
     if not _group_alive(process.pid):
-        return True
+        return None
     return _kill_and_wait(process)
 
 
@@ -1179,24 +1245,26 @@ def _was_signalled(execution: str, returncode: int | None) -> bool:
     )
 
 
-def _cleanup_error(*, group_gone: bool, adopted_error: str | None) -> str | None:
-    """The cleanup failure that wins over the drained execution, if any.
+def _cleanup_error(
+    *, group_error: str | None, adopted_error: str | None, close_error: str | None = None,
+) -> str | None:
+    """Every cleanup failure, group first, over the drained execution.
 
     Unconfirmed cleanup takes precedence over the drained execution so the
     run cannot silently succeed with a process group or adopted descendants
     whose absence could not be verified.
     """
-    if group_gone and adopted_error is None:
-        return None
-    return CLEANUP_ERROR if not group_gone else adopted_error
+    failures = [detail for detail in (group_error, adopted_error, close_error) if detail is not None]
+    return "; ".join(failures) if failures else None
 
 
 def _finish_interrupted(
     error: BaseException, process: subprocess.Popen[bytes], known: set[int],
 ) -> None:
     """Kill what an interrupted run left, and note any unconfirmed cleanup."""
-    if not _kill_and_wait(process):
-        note = f"process group {process.pid}: {CLEANUP_ERROR}"
+    group_error = _kill_and_wait(process)
+    if isinstance(group_error, str):
+        note = f"process group {process.pid}: {group_error}"
         error.add_note(note)
         print(note, file=sys.stderr, flush=True)
     adopted_error = _stop_adopted(known)
@@ -1278,7 +1346,7 @@ def _spawn(
 
 def _capture_process(
     process: subprocess.Popen[bytes], state: _DrainState, capture_limit: int | None, excluded: set[int],
-) -> tuple[str, _Capture]:
+) -> tuple[str, _Capture, str | None]:
     assert process.stdout is not None and process.stderr is not None
     limit = 2**63 if capture_limit is None else max(0, capture_limit)
     capture = _Capture(limit=limit)
@@ -1289,9 +1357,12 @@ def _capture_process(
         selector.register(stream.fileno(), selectors.EVENT_READ, name)
     try:
         execution = _drain(process, _Pipes(selector, streams), capture, state, excluded)
-    finally:
-        _close(selector, streams)
-    return execution, capture
+    except BaseException as error:
+        close_failure = _close(selector, streams)
+        if close_failure is not None:
+            error.add_note(close_failure)
+        raise
+    return execution, capture, _close(selector, streams)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1339,14 +1410,15 @@ def run(
         return failure
     assert process is not None
     try:
-        execution, capture = _capture_process(
+        execution, capture, close_error = _capture_process(
             process, _DrainState(deadline, grace_seconds), limits.capture_limit, known | {process.pid}
         )
-        group_gone = _reap(process)
+        group_error = _reap(process)
         adopted_error = _stop_adopted(known)
         returncode = process.poll()
         execution, cleanup_detail, timed_out = _execution_fields(
-            execution, returncode, _cleanup_error(group_gone=group_gone, adopted_error=adopted_error)
+            execution, returncode,
+            _cleanup_error(group_error=group_error, adopted_error=adopted_error, close_error=close_error),
         )
         return RunResult(
             argv=argv_tuple,

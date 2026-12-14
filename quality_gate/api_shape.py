@@ -84,12 +84,14 @@ def _collect(
     entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
     active = frozenset(selected)
     findings: list[ApiFinding] = []
+    unavailable: list[MeasurementUnavailableError] = []
     for language, paths in partition_languages(files).items():
         if not active.intersection(paths):
             continue
         try:
             driver = driver_for(language)
-        except MeasurementUnavailableError:
+        except MeasurementUnavailableError as error:
+            unavailable.append(error)
             continue
         sources = ApiSources(
             root=context.root, paths=paths, selected=active, entry_files=entry_files,

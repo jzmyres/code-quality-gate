@@ -18,7 +18,6 @@ from array import array
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from itertools import chain
@@ -706,10 +705,23 @@ def _literal_assignments(
         if assignment is None:
             continue
         target, dictionary = assignment
-        with suppress(_ProofRefusalError):
-            if _exact_identifier(record, target, names, writes):
-                dictionaries[target.id] = _literal_dictionary(record, dictionary)
+        entry = _literal_entry(record, target, dictionary, names, writes)
+        if entry is not None:
+            dictionaries[entry[0]] = entry[1]
     return dictionaries
+
+
+def _literal_entry(
+    record: _Record, target: ast.Name, dictionary: ast.Dict, names: set[str],
+    writes: Counter[str | None],
+) -> tuple[str, dict[str, _DigestSpan]] | None:
+    """One proven literal assignment, or None when the proof is refused."""
+    try:
+        if _exact_identifier(record, target, names, writes):
+            return target.id, _literal_dictionary(record, dictionary)
+    except _ProofRefusalError:
+        return None
+    return None
 
 
 def _named_dictionaries(record: _Record, names: set[str]) -> dict[str, dict[str, _DigestSpan]]:

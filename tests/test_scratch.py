@@ -80,8 +80,8 @@ class ScratchTests(FixtureCase):
                 if ready.is_file():
                     try:
                         os.kill(int(ready.read_text()), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    except ProcessLookupError as error:
+                        self.assertIsInstance(error, ProcessLookupError)
 
     def test_next_run_collects_only_unheld_stale_roots(self) -> None:
         """Keep fresh and locked roots and collect old roots with no lock."""

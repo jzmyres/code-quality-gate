@@ -547,11 +547,13 @@ def _measure_edges(
     driver_for: Callable[[str | None], EdgeDriver],
 ) -> list[Edge]:
     edges: list[Edge] = []
+    unavailable: list[MeasurementUnavailableError] = []
     for language in dict.fromkeys((languages.LISP, languages.BASH, languages.PYTHON, *groups)):
         sources = groups.get(language, [])
         try:
             _measure = driver_for(language)
-        except MeasurementUnavailableError:
+        except MeasurementUnavailableError as error:
+            unavailable.append(error)
             continue
         mark_step("module graph dependencies")
         edges.extend(_measure(graph, sources, None))

@@ -156,10 +156,8 @@ def _sarif_path(uri: str, root: Path) -> str:
     parsed = urllib.parse.urlparse(uri)
     if parsed.scheme == "file":
         file_path = Path(urllib.parse.unquote(parsed.path))
-        try:
+        if file_path.is_relative_to(root):
             file_path = file_path.relative_to(root)
-        except ValueError:
-            pass
         return str(file_path)
     path = urllib.parse.unquote(uri)
     while path.startswith("./"):

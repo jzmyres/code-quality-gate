@@ -695,7 +695,7 @@ enforcement = "enforced"
         def limited_capture(
             process: subprocess.Popen[bytes], state: gate_runner._DrainState,
             limit: int | None, excluded: set[int], *, desired: int | None,
-        ) -> tuple[str, gate_runner._Capture]:
+        ) -> tuple[str, gate_runner._Capture, str | None]:
             return capture(process, state, limit if desired is None else desired, excluded)
 
         for capture_limit in (None, 128):

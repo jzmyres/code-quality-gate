@@ -646,6 +646,13 @@ class ConcurrentCheckTests(TrustCase):
         self.assert_check_runs("first", "second")
         return result.stdout
 
+    def run_pooled_batch(
+        self, entries: dict[str, str], run: Callable[[AdapterContext], CheckResult], pool: int,
+    ) -> subprocess.CompletedProcess[str]:
+        self.configure_checks(entries, run)
+        with mock.patch.object(runner, "CHECK_POOL", pool):
+            return self.run_qg("check")
+
     def test_independent_checks_wait_for_each_others_start(self) -> None:
         def run(context: AdapterContext) -> CheckResult:
             identifier = context.check.id
@@ -937,12 +944,134 @@ class ConcurrentCheckTests(TrustCase):
         )
         with mock.patch.object(runner, "CHECK_POOL", 3):
             result = self.run_qg("check")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assert_check_runs("first", "second", "second", "third", "third", "fourth", "fourth")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("only the worker raises", result.stderr)
+        self.assert_check_runs("first", "second", "second", "third", "fourth")
         self.assertEqual(
             [line for line in result.stdout.splitlines() if line.endswith(" delivered")],
             ["first delivered", "second delivered", "third delivered", "fourth delivered"],
         )
+
+    def test_worker_failures_are_kept_when_replays_succeed(self) -> None:
+        parent = os.getpid()
+
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            if os.getpid() != parent and identifier != "first":
+                raise policy.GateError(f"{identifier} worker failed")
+            print(f"{identifier} delivered")
+            return stub_check_result(context.check, 60)
+
+        self.configure_checks(
+            dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run,
+        )
+        with mock.patch.object(runner, "CHECK_POOL", 3):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("second worker failed", result.stderr)
+        self.assertIn(
+            "concurrent worker for check third also failed: GateError: third worker failed",
+            result.stderr,
+        )
+        self.assert_check_runs("first", "second", "third", "second", "third")
+        self.assertEqual(
+            [line for line in result.stdout.splitlines() if line.endswith(" delivered")],
+            ["first delivered", "second delivered", "third delivered"],
+        )
+
+    def test_matching_replay_exposes_another_completed_worker_failure(self) -> None:
+        parent = os.getpid()
+
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            print(f"{identifier} output")
+            if identifier == "second":
+                raise policy.GateError("second failed")
+            if identifier == "third" and os.getpid() != parent:
+                raise policy.GateError("third worker failed")
+            return stub_check_result(context.check, 60)
+
+        result = self.run_pooled_batch(
+            dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run, 3,
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertNotIn("third output", result.stdout)
+        self.assertIn("second failed", result.stderr)
+        self.assertIn(
+            "concurrent worker for check third also failed: GateError: third worker failed",
+            result.stderr,
+        )
+        self.assert_check_runs("first", "second", "third", "second")
+
+    def test_different_replay_failure_reports_both_causes(self) -> None:
+        parent = os.getpid()
+
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "second":
+                cause = "worker cause" if os.getpid() != parent else "replay cause"
+                raise policy.GateError("outer") from ValueError(cause)
+            return stub_check_result(context.check, 60)
+
+        result = self.run_pooled_batch(
+            dict.fromkeys(("first", "second"), 'adapter = "pooled-stub"'), run, 2,
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("replay cause", result.stderr)
+        self.assertIn("worker cause", result.stderr)
+        self.assertIn("concurrent worker for check second also failed", result.stderr)
+        self.assert_check_runs("first", "second", "second")
+
+    def test_replay_failure_keeps_worker_failures_in_policy_order(self) -> None:
+        parent = os.getpid()
+
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            if os.getpid() == parent:
+                if identifier == "first":
+                    return stub_check_result(context.check, 60)
+                if identifier == "second":
+                    raise policy.GateError("second replay failed differently")
+            raise policy.GateError(f"{identifier} worker failed")
+
+        result = self.run_pooled_batch(
+            dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run, 3,
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("second replay failed differently", result.stderr)
+        self.assertIn("second worker failed", result.stderr)
+        notes = [
+            result.stderr.index(f"concurrent worker for check {identifier} also failed")
+            for identifier in ("first", "second", "third")
+        ]
+        self.assertEqual(notes, sorted(notes))
+        self.assert_check_runs("first", "second", "third", "first", "second")
+
+    def test_exception_matching_uses_the_visible_chain(self) -> None:
+        worker_note = ValueError("worker note")
+        replay_note = ValueError("worker note")
+        worker_note.add_note("worker detail")
+        replay_note.add_note("worker detail")
+        self.assertTrue(checks._exceptions_match(worker_note, replay_note))
+        chained_worker = policy.GateError("outer")
+        worker_error: BaseException = chained_worker
+        try:
+            raise chained_worker from ValueError("worker cause")
+        except policy.GateError as raised_worker:
+            worker_error = raised_worker
+        chained_replay = policy.GateError("outer")
+        replay_error: BaseException = chained_replay
+        try:
+            raise chained_replay from ValueError("replay cause")
+        except policy.GateError as raised_replay:
+            replay_error = raised_replay
+        self.assertFalse(checks._exceptions_match(worker_error, replay_error))
+        self.assertIn("ValueError: worker cause", checks._failure_note("second", worker_error))
+        fallback = checks._reconstructed_failure(
+            (checks._FailureLink("no_such_module.Missing", "lost", ("a note",)),)
+        )
+        self.assertIsInstance(fallback, RuntimeError)
+        self.assertEqual(str(fallback), "lost")
+        self.assertEqual(fallback.__notes__, ["a note"])
 
     def test_missing_delivery_names_the_check_and_worker_status(self) -> None:
         parent = os.getpid()
@@ -1199,8 +1328,13 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
         self.assertEqual([result.id for result in delivery.results], ["unit"])
         self.assertIn(("stdout", False, "unit measured"), delivery.output)
 
-    def test_a_measure_that_raises_delivers_nothing(self) -> None:
-        self.assertEqual(self.measure_unit("stderr", failing=True), _UnitDelivery(None, [], None))
+    def test_a_measure_that_raises_delivers_its_failure(self) -> None:
+        delivery = self.measure_unit("stderr", failing=True)
+        self.assertIsNone(delivery.results)
+        self.assertEqual(delivery.output, [])
+        self.assertIsNone(delivery.resolutions)
+        self.assertIsInstance(delivery.failure, RuntimeError)
+        self.assertEqual(delivery.check_id, "unit")
 
 
 if __name__ == "__main__":

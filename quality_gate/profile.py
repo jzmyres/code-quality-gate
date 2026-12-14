@@ -83,6 +83,27 @@ ALARMS = (
             test_id="test_shape.SharedShapeTests.test_python_protocol_method_is_not_uncalled",
         ),),
     ),
+    _AlarmReview(
+        adapter="swallowed_errors", repository="code-quality-gate", date="2026-12-12",
+        findings=3, false_alarms=3,
+        fixes=(
+            _AlarmFix(
+                commit="9a60b82",
+                test_id="test_swallowed_errors.SwallowedErrorsTests."
+                "test_python_logging_exception_and_exc_info_preserve_errors",
+            ),
+            _AlarmFix(
+                commit="9a60b82",
+                test_id="test_swallowed_errors.SwallowedErrorsTests."
+                "test_python_suppress_requires_a_genuine_import",
+            ),
+            _AlarmFix(
+                commit="9a60b82",
+                test_id="test_swallowed_errors.SwallowedErrorsTests."
+                "test_elisp_success_clause_and_named_handlers",
+            ),
+        ),
+    ),
 )
 
 

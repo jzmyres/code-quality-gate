@@ -912,16 +912,50 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphR
         graph.evidence.unresolved.append(call.outside(source, line, all_targets))
 
 
+def _is_status_expansion(node: JsonObject) -> bool:
+    parameter = node.get("Param")
+    value = parameter.get("Value") if isinstance(parameter, dict) else None
+    return (node.get("Type"), value) == ("ParamExp", "?")
+
+
+def _json_reports_status(node: JsonValue | list[JsonObject]) -> bool:
+    if isinstance(node, dict):
+        return _is_status_expansion(node) or any(_json_reports_status(value) for value in node.values())
+    if isinstance(node, list):
+        return any(_json_reports_status(value) for value in node)
+    return False
+
+
+def _unmeasurable_fallback(node: JsonObject, fields: _ShellFields, detail: str) -> ValueError:
+    line = fields.read(node, "OpPos.Line", int)
+    return ValueError(f"{fields.source}:{line}: shell fallback cannot be measured: {detail}")
+
+
+def _fallback_args(node: JsonObject, right: JsonObject, fields: _ShellFields) -> list[JsonObject]:
+    """The fallback command's arguments; an assignment-only fallback has none."""
+    command = fields.optional_node(right, "Cmd", "Stmt")
+    if command is None or fields.read(command, "Type", str) != _SHELL_CALL:
+        raise _unmeasurable_fallback(node, fields, "fallback is not a simple command")
+    args = fields.nodes(command, "Args", _SHELL_CALL)
+    if args:
+        return args
+    if fields.nodes(command, "Assigns", _SHELL_CALL):
+        return args
+    raise _unmeasurable_fallback(node, fields, "fallback has no command")
+
+
 def _shell_fallback(node: JsonObject, fields: _ShellFields) -> bytes | None:
     right = fields.node(node, "Y")
     if fields.read(right, "Negated", bool, "Stmt"):
         return None
-    command = fields.optional_node(right, "Cmd", "Stmt")
-    if command is None or fields.read(command, "Type", str) != _SHELL_CALL:
+    args = _fallback_args(node, right, fields)
+    if not args:
         return None
-    args = fields.nodes(command, "Args", _SHELL_CALL)
-    if len(args) == 1:
-        return _source_word(_shell_word(args[0], fields), fields, head=True)
+    head = _source_word(_shell_word(args[0], fields), fields, head=True)
+    if head is None:
+        raise _unmeasurable_fallback(node, fields, "fallback command is not a literal word")
+    if head in {b"true", b":"} and not _json_reports_status(args[1:]):
+        return head
     return None
 
 

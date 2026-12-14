@@ -625,8 +625,8 @@ class ChildProcessTests(unittest.TestCase):
         runner._kill_adopted({process.pid})
         try:
             process.wait(timeout=5.0)
-        except ChildProcessError:
-            pass
+        except ChildProcessError as error:
+            self.assertIsInstance(error, ChildProcessError)
         deadline = time.monotonic() + 5.0
         while (
             Path(f"/proc/{process.pid}").exists()
@@ -636,15 +636,13 @@ class ChildProcessTests(unittest.TestCase):
         self.assertFalse(Path(f"/proc/{process.pid}").exists())
 
     def test_stop_adopted_checks_remaining_at_the_deadline(self) -> None:
-        clock = mock.Mock()
-        clock.monotonic.side_effect = [0.0, 2.0]
         with mock.patch.object(
+            runner.time, "monotonic", side_effect=[0.0, 2.0]
+        ), mock.patch.object(
             runner, "_children", return_value={99}
         ), mock.patch.object(
-            runner, "_kill_adopted"
+            runner, "_kill_adopted", return_value=None
         ) as kill, mock.patch.object(
-            runner, "time", clock
-        ), mock.patch.object(
             runner, "_stop_remaining", return_value=None
         ) as remaining:
             self.assertIsNone(runner._stop_adopted(set()))
@@ -666,11 +664,20 @@ class ChildProcessTests(unittest.TestCase):
         self.assertIn("PermissionError", reason or "")
 
     def test_cleanup_error_names_the_failed_cleanup(self) -> None:
-        self.assertIsNone(runner._cleanup_error(group_gone=True, adopted_error=None))
-        self.assertEqual(runner._cleanup_error(group_gone=False, adopted_error=None), runner.CLEANUP_ERROR)
+        self.assertIsNone(runner._cleanup_error(group_error=None, adopted_error=None))
         self.assertEqual(
-            runner._cleanup_error(group_gone=True, adopted_error=runner.DESCENDANT_ERROR),
+            runner._cleanup_error(group_error=runner.CLEANUP_ERROR, adopted_error=None),
+            runner.CLEANUP_ERROR,
+        )
+        self.assertEqual(
+            runner._cleanup_error(group_error=None, adopted_error=runner.DESCENDANT_ERROR),
             runner.DESCENDANT_ERROR,
+        )
+        self.assertEqual(
+            runner._cleanup_error(
+                group_error=runner.CLEANUP_ERROR, adopted_error=runner.DESCENDANT_ERROR
+            ),
+            f"{runner.CLEANUP_ERROR}; {runner.DESCENDANT_ERROR}",
         )
 
     def test_execution_fields_maps_each_outcome(self) -> None:
@@ -696,7 +703,7 @@ class ChildProcessTests(unittest.TestCase):
         error = KeyboardInterrupt("test timer")
         captured = io.StringIO()
         with mock.patch.object(
-            runner, "_kill_and_wait", return_value=False
+            runner, "_kill_and_wait", return_value=runner.CLEANUP_ERROR
         ), mock.patch.object(
             runner, "_stop_adopted", return_value=runner.DESCENDANT_ERROR
         ), contextlib.redirect_stderr(captured):
@@ -882,11 +889,11 @@ class UnconfirmedCleanupTests(unittest.TestCase):
         real_reap = runner._reap
         signals_before_reap: list[signal.Signals] = []
 
-        def reap(process: subprocess.Popen[bytes]) -> bool:
+        def reap(process: subprocess.Popen[bytes]) -> str | None:
             signals_before_reap[:] = [
                 call.args[1] for call in signal_group.call_args_list if call.args[0] == process.pid
             ]
-            reaped: bool = real_reap(process)
+            reaped: str | None = real_reap(process)
             return reaped
 
         with (
@@ -904,13 +911,178 @@ class UnconfirmedCleanupTests(unittest.TestCase):
         self.assertLess(elapsed, runner.CLEANUP_SECONDS + 8.0)
         self.assertEqual(result.execution, "error")
         self.assertTrue(result.timed_out)
-        self.assertEqual(result.error, runner.CLEANUP_ERROR)
+        self.assertIn(runner.CLEANUP_ERROR, result.error or "")
         self.assertIn(signal.SIGTERM, signals_before_reap)
         after_sigterm = signals_before_reap.index(signal.SIGTERM) + 1
         self.assertIn(
             signal.SIGKILL, signals_before_reap[after_sigterm:],
             "Expected the drain to request SIGKILL after SIGTERM before _reap",
         )
+
+
+class CleanupDiagnosticTests(unittest.TestCase):
+    """Cleanup failures are reported, never silently discarded."""
+
+    def test_wait_timeout_is_reported_even_when_the_group_is_gone(self) -> None:
+        with mock.patch.object(runner, "_signal_group", return_value=None), mock.patch.object(
+            runner, "_group_alive", return_value=False
+        ):
+            self.assertIsNone(runner._kill_and_wait(_FakeProcess([0])))
+            failure = runner._kill_and_wait(_FakeProcess([_timeout()]))
+        assert failure is not None
+        self.assertIn("cannot wait for process 4242", failure)
+        self.assertIn("TimeoutExpired", failure)
+
+    def test_a_surviving_group_reports_signalling_and_wait_failures(self) -> None:
+        signal_failure = "cannot signal process group 4242 with signal 9: PermissionError: denied"
+        with mock.patch.object(runner, "_signal_group", return_value=signal_failure), mock.patch.object(
+            runner, "_group_alive", return_value=True
+        ):
+            failure = runner._kill_and_wait(_FakeProcess([_timeout()]))
+        assert failure is not None
+        self.assertIn(runner.CLEANUP_ERROR, failure)
+        self.assertIn(signal_failure, failure)
+        self.assertIn("cannot wait for process 4242", failure)
+
+    def test_signal_group_resolves_absence_and_reports_other_errors(self) -> None:
+        with mock.patch.object(runner.os, "killpg", side_effect=ProcessLookupError("gone")):
+            self.assertIsNone(runner._signal_group(4242, signal.SIGKILL))
+        with mock.patch.object(runner.os, "killpg", return_value=None):
+            self.assertIsNone(runner._signal_group(4242, signal.SIGKILL))
+        with mock.patch.object(runner.os, "killpg", side_effect=PermissionError("denied")):
+            failure = runner._signal_group(4242, signal.SIGKILL)
+        assert failure is not None
+        self.assertIn("cannot signal process group 4242", failure)
+        self.assertIn("PermissionError", failure)
+
+    def test_close_reports_the_first_stream_failure(self) -> None:
+        stream = mock.Mock()
+        stream.close.side_effect = OSError("stream close failed")
+        selector = mock.Mock()
+        selector.close.side_effect = OSError("selector close failed")
+        failure = runner._close(selector, {"stdout": stream})
+        assert failure is not None
+        self.assertIn("cannot close the capture selector", failure)
+        healthy_selector = mock.Mock()
+        healthy_stream = mock.Mock()
+        self.assertIsNone(runner._close(healthy_selector, {"stdout": healthy_stream}))
+        failing_stream = mock.Mock()
+        failing_stream.close.side_effect = OSError("broken pipe")
+        named_failure = runner._close(healthy_selector, {"stderr": failing_stream})
+        assert named_failure is not None
+        self.assertIn("cannot close the stderr stream", named_failure)
+        self.assertIn("OSError", named_failure)
+
+    def test_kill_adopted_reports_signalling_reaping_and_vanished_children(self) -> None:
+        with mock.patch.object(
+            runner, "_signal_group", return_value="cannot signal process group 99"
+        ), mock.patch.object(runner.os, "kill", return_value=None), mock.patch.object(
+            runner, "_wait_adopted", return_value=None
+        ):
+            self.assertEqual(runner._kill_adopted({99}), "cannot signal process group 99")
+        with mock.patch.object(runner, "_signal_group", return_value=None), mock.patch.object(
+            runner.os, "kill", side_effect=PermissionError("denied")
+        ), mock.patch.object(runner, "_wait_adopted", return_value=None):
+            failure = runner._kill_adopted({99})
+        assert failure is not None
+        self.assertIn("cannot signal adopted child 99", failure)
+        with mock.patch.object(runner, "_signal_group", return_value=None), mock.patch.object(
+            runner.os, "kill", return_value=None
+        ), mock.patch.object(runner, "_wait_adopted", return_value="cannot reap adopted child 99"):
+            self.assertEqual(runner._kill_adopted({99}), "cannot reap adopted child 99")
+        with mock.patch.object(runner, "_signal_group", return_value=None), mock.patch.object(
+            runner.os, "kill", side_effect=ProcessLookupError("gone")
+        ), mock.patch.object(runner.os, "waitpid", side_effect=ChildProcessError):
+            self.assertIsNone(runner._kill_adopted({99}))
+
+    def test_wait_adopted_resolves_unwaitable_children_and_reports_other_errors(self) -> None:
+        with mock.patch.object(runner.os, "waitpid", side_effect=ChildProcessError):
+            self.assertIsNone(runner._wait_adopted({99}))
+        with mock.patch.object(runner.os, "waitpid", return_value=(99, 0)):
+            self.assertIsNone(runner._wait_adopted({99}))
+        with mock.patch.object(runner.os, "waitpid", side_effect=OSError("wait failed")):
+            failure = runner._wait_adopted({99})
+        assert failure is not None
+        self.assertIn("cannot reap adopted child 99", failure)
+        self.assertIn("OSError", failure)
+        with mock.patch.object(runner.os, "waitpid", side_effect=OSError("wait failed")):
+            failure = runner._wait_adopted({99, 100})
+        assert failure is not None
+        self.assertIn("cannot reap adopted child", failure)
+
+    def test_capture_process_notes_a_close_failure_beside_a_drain_failure(self) -> None:
+        process = subprocess.Popen(
+            [sys.executable, "-c", "pass"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(_kill_and_reap, process)
+        state = mock.Mock()
+        with mock.patch.object(
+            runner, "_drain", side_effect=RuntimeError("drain failed")
+        ), mock.patch.object(runner, "_close", return_value="selector close failed"):
+            with self.assertRaises(RuntimeError) as raised:
+                runner._capture_process(process, state, 1024, set())
+        self.assertIn("selector close failed", raised.exception.__notes__)
+        with mock.patch.object(
+            runner, "_drain", side_effect=RuntimeError("drain failed")
+        ), mock.patch.object(runner, "_close", return_value=None):
+            with self.assertRaises(RuntimeError) as raised:
+                runner._capture_process(process, state, 1024, set())
+        self.assertNotIn("__notes__", vars(raised.exception))
+
+    def test_stop_adopted_reports_kill_and_remaining_failures_together(self) -> None:
+        clock = mock.Mock()
+        clock.monotonic.side_effect = [0.0, 2.0]
+        with mock.patch.object(runner, "_children", return_value={99}), mock.patch.object(
+            runner, "_kill_adopted", return_value="cannot signal adopted child 99"
+        ), mock.patch.object(runner, "time", clock), mock.patch.object(
+            runner, "_stop_remaining", return_value=runner.DESCENDANT_ERROR
+        ):
+            failure = runner._stop_adopted(set())
+        self.assertEqual(failure, f"cannot signal adopted child 99; {runner.DESCENDANT_ERROR}")
+        with mock.patch.object(
+            runner, "_children", side_effect=[{99}, set()]
+        ), mock.patch.object(
+            runner, "_kill_adopted", return_value="cannot signal adopted child 99"
+        ), mock.patch.object(runner.time, "sleep", return_value=None):
+            self.assertEqual(runner._stop_adopted(set()), "cannot signal adopted child 99")
+        enumeration_clock = mock.Mock()
+        enumeration_clock.monotonic.side_effect = [0.0, 0.5]
+        with mock.patch.object(
+            runner, "_children", side_effect=[{99}, PermissionError("denied")]
+        ), mock.patch.object(
+            runner, "_kill_adopted", return_value="cannot signal adopted child 99"
+        ), mock.patch.object(runner, "time", enumeration_clock), mock.patch.object(
+            runner.time, "sleep", return_value=None
+        ):
+            combined = runner._stop_adopted(set())
+        assert combined is not None
+        self.assertIn("cannot signal adopted child 99", combined)
+        self.assertIn("cannot enumerate the process table", combined)
+
+    def test_simultaneous_group_and_adopted_failures_keep_the_group_first(self) -> None:
+        combined = runner._cleanup_error(
+            group_error=runner.CLEANUP_ERROR, adopted_error=runner.DESCENDANT_ERROR
+        )
+        self.assertEqual(combined, f"{runner.CLEANUP_ERROR}; {runner.DESCENDANT_ERROR}")
+        self.assertEqual(
+            runner._execution_fields("completed", 0, combined),
+            ("error", combined, True),
+        )
+
+    def test_collect_root_vanished_is_silent_only_when_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing"
+            present = Path(directory) / "present"
+            present.mkdir()
+            captured = io.StringIO()
+            with mock.patch.object(
+                runner, "_collect_root", side_effect=FileNotFoundError("vanished")
+            ), contextlib.redirect_stderr(captured):
+                self.assertIsNone(runner._collect_root_or_report(missing, 0.0))
+                self.assertEqual(captured.getvalue(), "")
+                self.assertIsNone(runner._collect_root_or_report(present, 0.0))
+            self.assertIn("cannot collect stale scratch root", captured.getvalue())
+            self.assertIn("vanished", captured.getvalue())
 
 
 class _WorkerExitError(Exception):

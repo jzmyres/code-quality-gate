@@ -618,10 +618,8 @@ def _run_suite(
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                try:
+                if Path(f"/proc/{process.pid}").exists():
                     os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
                 process.wait()
                 return "timed out", {}, f"suite exceeded {timeout:g} seconds"
             output.seek(0, os.SEEK_END)
@@ -682,10 +680,12 @@ def _marker_events(marker: Path, token: str) -> list[_MarkerEvent]:
     except (OSError, UnicodeError):
         return []
     events: list[_MarkerEvent] = []
+    invalid: list[ValueError] = []
     for line in lines:
         try:
             event: object = json.loads(line)
-        except ValueError:
+        except ValueError as error:
+            invalid.append(error)
             continue
         if (
             isinstance(event, dict)

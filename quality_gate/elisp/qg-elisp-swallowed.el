@@ -14,13 +14,16 @@
             construct (prin1-to-string form))))
 
 (defun qg-elisp-swallowed--handler-kind (head)
-  "Return the broad condition caught by the handler HEAD."
+  "Return the condition caught by the handler HEAD.
+Return nil for a `:success' clause, which handles no error."
   (let ((conditions (if (listp head) head (list head))))
-    (cond ((memq 'error conditions) "error")
-          ((memq t conditions) "t"))))
+    (cond ((memq :success conditions) nil)
+          ((memq 'error conditions) "error")
+          ((memq t conditions) "t")
+          (conditions (symbol-name (car conditions))))))
 
 (defun qg-elisp-swallowed--handlers (form)
-  "Find empty broad handlers in the `condition-case' FORM."
+  "Find empty handlers in the `condition-case' FORM."
   (let (rows)
     (dolist (handler (nthcdr 3 form))
       (let* ((head (car-safe handler))
@@ -195,6 +198,7 @@ Each row holds the result of READER or a reader error."
                       "  (let ((word (ignore-error 'file-error (work))))\n"
                       "    (condition-case failure (work)\n"
                       "      ((error quit)) (t nil) (quit (message failure)))\n"
+                      "    (condition-case failed (work) (file-error) (:success nil))\n"
                       "    (lambda (ignore-errors) '(ignore-errors (work)))\n"
                       "    `[,(ignore-errors (work)) ,@(list 'word) `(,,word)]))\n"))
             (with-temp-file manifest
@@ -203,8 +207,8 @@ Each row holds the result of READER or a reader error."
                    (report (json-parse-string (with-output-to-string (qg-elisp-swallowed--main))))
                    (rows (aref (aref report 0) 1)))
               (should (equal (sort (mapcar (lambda (row) (aref row 1)) rows) #'string<)
-                             '("condition-case error" "condition-case t"
-                               "ignore-error" "ignore-errors")))
+                             '("condition-case error" "condition-case file-error"
+                               "condition-case t" "ignore-error" "ignore-errors")))
               (should (stringp (aref (aref report 1) 2)))))
         (delete-file source)
         (delete-file manifest)))))

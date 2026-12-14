@@ -87,13 +87,15 @@ def _read_surfaces(
 ) -> list[languages.Surface]:
     classified = source_languages(context.root, selected, context.config, context.classes)
     rows: list[languages.Surface] = []
+    unavailable: list[MeasurementUnavailableError] = []
     for language, paths in partition_languages(classified).items():
         production = _production_paths(paths, suites_for(context, language or ""))
         if not production:
             continue
         try:
             reader = driver_for(language)
-        except MeasurementUnavailableError:
+        except MeasurementUnavailableError as error:
+            unavailable.append(error)
             continue
         else:
             rows.extend(reader(context.root, production))

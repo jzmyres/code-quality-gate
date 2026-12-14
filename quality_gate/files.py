@@ -185,8 +185,10 @@ def resolve_repo(value: str | None) -> Path:
     top = Path(_git_toplevel(root))
     try:
         top = top.resolve(strict=True)
-    except OSError:
-        pass
+    except OSError as error:
+        raise UsageError(
+            f"{root}: expected the top level of a git work tree, got {top}"
+        ) from error
     if top != root:
         raise UsageError(
             f"{root}: expected the top level of a git work tree, got {top}"

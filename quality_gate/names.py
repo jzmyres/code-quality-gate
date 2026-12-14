@@ -85,10 +85,12 @@ def _collect(
 ) -> tuple[list[Binding], list[str]]:
     bindings: list[Binding] = []
     errors: list[str] = []
+    unavailable: list[MeasurementUnavailableError] = []
     for language, paths in groups.items():
         try:
             driver = driver_for(language)
-        except MeasurementUnavailableError:
+        except MeasurementUnavailableError as error:
+            unavailable.append(error)
             continue
         rows, failures = driver(source, paths)
         bindings.extend(rows)

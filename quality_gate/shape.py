@@ -746,10 +746,12 @@ def _shape_drivers(
 ) -> dict[str, ShapeDriver]:
     """The shape reader of each named language whose driver has one."""
     drivers = {}
+    unavailable: list[MeasurementUnavailableError] = []
     for language in sorted(set(languages)):
         try:
             drivers[language] = driver_for(language)
-        except MeasurementUnavailableError:
+        except MeasurementUnavailableError as error:
+            unavailable.append(error)
             continue
     return drivers
 

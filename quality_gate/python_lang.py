@@ -402,24 +402,229 @@ def _discard_statement(statement: ast.stmt) -> str | None:
     return None
 
 
-def _swallowed_handler(path: str, handler: ast.ExceptHandler) -> swallowed_errors.Finding | None:
-    exception = handler.type
-    if not _broad_exception(exception):
+def _handler_nodes(handler: ast.ExceptHandler) -> Iterator[ast.AST]:
+    stack: list[ast.AST] = list(reversed(handler.body))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.ExceptHandler) and node.name is not None and node.name == handler.name:
+            continue
+        yield node
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _bare_value_ids(nodes: list[ast.AST]) -> set[int]:
+    return {id(node.value) for node in nodes if isinstance(node, ast.Expr)}
+
+
+def _name_used(name: str | None, nodes: list[ast.AST], bare_ids: set[int]) -> bool:
+    if name is None:
+        return False
+    return any(
+        isinstance(node, ast.Name) and node.id == name
+        and isinstance(node.ctx, ast.Load) and id(node) not in bare_ids
+        for node in nodes
+    )
+
+
+def _truthy_value(node: ast.expr) -> bool:
+    return not (isinstance(node, ast.Constant) and not node.value)
+
+
+def _called_attribute(node: ast.Call) -> str:
+    return node.func.attr if isinstance(node.func, ast.Attribute) else ""
+
+
+def _owner_name(node: ast.Call) -> str | None:
+    func = node.func
+    if not isinstance(func, ast.Attribute):
         return None
+    return func.value.id if isinstance(func.value, ast.Name) else None
+
+
+def _is_sys_exception_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and _called_attribute(node) == "exception"
+        and _owner_name(node) == "sys"
+    )
+
+
+def _call_preserves(node: ast.Call) -> bool:
+    attribute = _called_attribute(node)
+    if attribute == "print_exc":
+        return True
+    if attribute == "exception":
+        return not _is_sys_exception_call(node)
+    return any(
+        (keyword.arg, _truthy_value(keyword.value)) == ("exc_info", True)
+        for keyword in node.keywords
+    )
+
+
+def _calls_preserve(nodes: list[ast.AST]) -> bool:
+    return any(isinstance(node, ast.Call) and _call_preserves(node) for node in nodes)
+
+
+def _exception_result_used(
+    node: ast.AST, parents: dict[int, ast.AST], nodes: list[ast.AST], bare_ids: set[int],
+) -> bool:
+    """Whether one sys.exception() call's result reaches anything."""
+    if not _is_sys_exception_call(node):
+        return False
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Assign):
+        return any(
+            _name_used(target.id, nodes, bare_ids)
+            for target in parent.targets if isinstance(target, ast.Name)
+        )
+    return not isinstance(parent, (ast.AnnAssign, ast.Expr))
+
+
+def _sys_exception_used(nodes: list[ast.AST], bare_ids: set[int]) -> bool:
+    parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
+    return any(_exception_result_used(node, parents, nodes, bare_ids) for node in nodes)
+
+
+def _handler_preserves(handler: ast.ExceptHandler, nodes: list[ast.AST]) -> bool:
+    bare_ids = _bare_value_ids(nodes)
+    raised = any(isinstance(node, ast.Raise) for node in nodes)
+    named = _name_used(handler.name, nodes, bare_ids)
+    return raised or named or _calls_preserve(nodes) or _sys_exception_used(nodes, bare_ids)
+
+
+_LOGGING_LEVELS = {"debug", "info", "warning", "warn", "error", "critical", "log"}
+
+
+def _is_logging_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and _called_attribute(node) in _LOGGING_LEVELS
+
+
+def _nonnoop_swallowed(handler: ast.ExceptHandler) -> bool:
+    nodes = list(_handler_nodes(handler))
+    if _broad_exception(handler.type):
+        return not _handler_preserves(handler, nodes)
+    return any(_is_logging_call(node) for node in nodes) and not _handler_preserves(handler, nodes)
+
+
+def _swallowed_finding(
+    path: str, handler: ast.ExceptHandler, rendered: list[str],
+) -> swallowed_errors.Finding:
+    exception = handler.type
+    clause = "bare except" if exception is None else f"except {ast.unparse(exception)}"
+    construct = f"{clause}: {'; '.join(rendered)}"
+    return swallowed_errors.Finding(path, handler.lineno, "python", construct, ast.dump(handler))
+
+
+def _swallowed_handler(path: str, handler: ast.ExceptHandler) -> swallowed_errors.Finding | None:
     body = [_discard_statement(statement) for statement in handler.body]
     if None in body:
+        if _nonnoop_swallowed(handler):
+            return _swallowed_finding(path, handler, [ast.unparse(statement) for statement in handler.body])
         return None
-    clause = "bare except" if exception is None else f"except {ast.unparse(exception)}"
-    construct = f"{clause}: {'; '.join(map(str, body))}"
-    return swallowed_errors.Finding(path, handler.lineno, "python", construct, ast.dump(handler))
+    return _swallowed_finding(path, handler, list(map(str, body)))
+
+
+def _from_import_suppress_names(node: ast.AST) -> set[str]:
+    if not isinstance(node, ast.ImportFrom) or node.module != "contextlib":
+        return set()
+    return {alias.asname or alias.name for alias in node.names if alias.name == "suppress"}
+
+
+def _import_suppress_modules(node: ast.AST) -> set[str]:
+    if not isinstance(node, ast.Import):
+        return set()
+    return {
+        alias.asname or alias.name.split(".")[0] for alias in node.names
+        if alias.name.split(".")[0] == "contextlib"
+    }
+
+
+def _scope_suppress_imports(statements: list[ast.stmt]) -> tuple[set[str], set[str]]:
+    names: set[str] = set()
+    modules: set[str] = set()
+    stack: list[ast.AST] = list(statements)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        names.update(_from_import_suppress_names(node))
+        modules.update(_import_suppress_modules(node))
+        stack.extend(ast.iter_child_nodes(node))
+    return names, modules
+
+
+def _parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    arguments = node.args
+    positional = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+    names = {argument.arg for argument in positional}
+    if arguments.vararg is not None:
+        names.add(arguments.vararg.arg)
+    if arguments.kwarg is not None:
+        names.add(arguments.kwarg.arg)
+    return names
+
+
+@dataclass(frozen=True)
+class _SuppressScope:
+    """The suppress bindings visible in a scope, with parameter names that shadow them."""
+
+    names: frozenset[str]
+    modules: frozenset[str]
+    shadowed: frozenset[str]
+
+
+def _is_suppress_call(node: ast.AST, scope: _SuppressScope) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in scope.names - scope.shadowed
+    owner = (_owner_name(node) or "") in scope.modules - scope.shadowed
+    return _called_attribute(node) == "suppress" and owner
+
+
+def _suppress_walk(
+    node: ast.AST, scope: _SuppressScope,
+    path: str, rows: list[swallowed_errors.Finding],
+) -> None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        parameters = _parameter_names(node)
+        local_names, local_modules = _scope_suppress_imports(node.body)
+        child = _SuppressScope(
+            frozenset((scope.names | local_names) - parameters),
+            frozenset((scope.modules | local_modules) - parameters),
+            frozenset(scope.shadowed | parameters),
+        )
+        for descendant in ast.iter_child_nodes(node):
+            _suppress_walk(descendant, child, path, rows)
+        return
+    if _is_suppress_call(node, scope):
+        assert isinstance(node, ast.Call)
+        arguments = ", ".join(ast.unparse(argument) for argument in node.args)
+        rows.append(swallowed_errors.Finding(
+            path, node.lineno, "python", f"suppress({arguments})", ast.dump(node),
+        ))
+    for descendant in ast.iter_child_nodes(node):
+        _suppress_walk(descendant, scope, path, rows)
+
+
+def _suppress_findings(tree: ast.Module, path: str) -> list[swallowed_errors.Finding]:
+    names, modules = _scope_suppress_imports(tree.body)
+    rows: list[swallowed_errors.Finding] = []
+    _suppress_walk(tree, _SuppressScope(frozenset(names), frozenset(modules), frozenset()), path, rows)
+    return rows
 
 
 def _python_swallowed(source: Path, path: str) -> list[swallowed_errors.Finding]:
     tree = read_python(path, source).tree
-    return [
+    rows = [
         row for node in ast.walk(tree)
         if isinstance(node, ast.ExceptHandler) and (row := _swallowed_handler(path, node)) is not None
     ]
+    rows.extend(_suppress_findings(tree, path))
+    return sorted(rows, key=lambda row: (row.line, row.construct))
 
 
 def measure_swallowed_errors(
@@ -4516,6 +4721,7 @@ def _checked_mutation(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> Mutation:
     original = origin.source.encode("utf-8")
+    uncompilable: list[Exception] = []
     for candidate in (mutation, replace(mutation, replacement=f"({mutation.replacement})")):
         changed = candidate.apply(original)
         try:
@@ -4525,7 +4731,8 @@ def _checked_mutation(
                 if candidate.operator == "delete":
                     return _deletion_mutation(candidate, changed, origin, function)
                 return candidate
-        except (SyntaxError, SourceReadError):
+        except (SyntaxError, SourceReadError) as error:
+            uncompilable.append(error)
             continue
     return replace(mutation, rule="does not compile")
 
