@@ -315,7 +315,7 @@
         (seq-remove (lambda (row) (member (aref row 1) keys)) rows)
       rows)))
 
-(defun qg-elisp-variant-rows (owner-reader forms)
+(defun qg-elisp-variant--rows (owner-reader forms)
   "Append positioned literal occurrences in FORMS to the rows from OWNER-READER."
   (let ((owners (funcall owner-reader forms))
         uses)
@@ -325,7 +325,7 @@
         (setq uses (nconc uses (qg-elisp-variant--top (qg-elisp-list-positioned-form form))))))
     (vconcat owners uses)))
 
-(advice-add 'qg-variant-rows :around #'qg-elisp-variant-rows)
+(advice-add 'qg-variant-rows :around #'qg-elisp-variant--rows)
 
 (provide 'qg-elisp-variant)
 ;;; qg-elisp-variant.el ends here

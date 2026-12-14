@@ -157,6 +157,7 @@ class Language:
     module_initializer: str | None = None
     surfaces: SurfaceDriver | None = None
     suppressions: SuppressionsReader | None = None
+    private_name: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True)

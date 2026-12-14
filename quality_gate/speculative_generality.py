@@ -171,6 +171,10 @@ class Calls:
 _OMITTED = object()
 
 
+def _constant_argument[Value](value: Value, calls: list[dict[str, str | None]]) -> bool:
+    return isinstance(value, str) and len(calls) >= 2
+
+
 def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | None]]) -> str:
     values = {call.get(name, _OMITTED) for call in calls}
     if optional and values == {_OMITTED}:
@@ -178,7 +182,7 @@ def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | No
     if len(values) != 1:
         return ""
     value, = values
-    return "constant_argument" if isinstance(value, str) else ""
+    return "constant_argument" if _constant_argument(value, calls) else ""
 
 
 def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:

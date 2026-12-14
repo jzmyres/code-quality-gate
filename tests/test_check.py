@@ -274,7 +274,7 @@ if form == "(princ emacs-version)":
     print(version)
     raise SystemExit(0)
 
-mode = "compile" if form.startswith("(qg-elisp-lint-compile ") else "checkdoc"
+mode = "compile" if form.startswith("(qg-elisp-lint--compile ") else "checkdoc"
 files = ["sample.el"]
 failed = files if mode == "compile" else []
 report = Path(form.rsplit('"', 2)[1])

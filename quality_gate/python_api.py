@@ -13,7 +13,7 @@ from .files import read_regular
 from .graph_evidence import SourceReadError
 from .module_graph import PythonImports
 from .policy import GateError
-from .python_syntax import is_private_name, read_python
+from .python_syntax import declared_exports, is_private_name, read_python
 
 type _Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 type _Target = tuple[str, tuple[str, ...]]
@@ -257,8 +257,13 @@ def _public_definitions(tree: ast.Module) -> Iterator[_Definition]:
 
 def _unused_public(module: _Module, used: set[_Target]) -> Iterator[ApiFinding]:
     entry_names = _entry_names(module.tree)
+    exported = declared_exports(module.tree)
     for node in _public_definitions(module.tree):
-        if (module.path, (node.name,)) not in used and node.name not in entry_names:
+        if (
+            (module.path, (node.name,)) not in used
+            and node.name not in entry_names
+            and node.name not in exported
+        ):
             yield ApiFinding(module.path, node.lineno, node.name, "unused-public",
                              "no other production module imports it; use a private name")
 

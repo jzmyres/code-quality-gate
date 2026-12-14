@@ -253,7 +253,7 @@ def inline_inheritance(argv):
 
         scanner = env_surface._ChildEnvironments(tree)
         reader = env_surface._PythonReader(ast.parse(""), "a.py")
-        scanner.function(reader, local, imports.copy())
+        scanner.function(reader, local, imports.copy(), [])
         self.assertEqual(reader.consumed, {argument, value.values[1]})
         self.assertEqual([row.name for row in reader.findings], ["EARLY", "LATE"])
 
@@ -305,7 +305,6 @@ def inline_inheritance(argv):
             (f'{assignment}\n{invocation}', (1, 2), {"module": "from extra import *\n"}),
             (f'vars()\n{assignment}\n{invocation}', (2, 3), {}),
             (f'getattr(subprocess, "__dict__")\n{assignment}\n{invocation}', (2, 3), {}),
-            (f'{assignment}\n{invocation}', (1, 2), {"module": "from builtins import setattr as reflect\n"}),
         )
         for body, expected_lines, options in unresolved:
             with self.subTest(body=body, options=options):
@@ -322,6 +321,46 @@ def local(argv):
     child = {**os.environ, "MODE": "demo"}
     return subprocess.run(argv, env=child)
 ''', [(6, None, "computed"), (7, None, "computed"), (9, "MODE", "write")])
+
+    def test_env_surface_unrelated_dynamic_names_do_not_block_child_environment(self) -> None:
+        assignment = 'child = {**os.environ, "MODE": "demo"}'
+        invocation = 'subprocess.run(argv, env=child)'
+
+        def allowed(
+            body: str, *, line: int = 1, module: str = "", parameters: str = "argv",
+        ) -> None:
+            header = f"import os\nimport subprocess\n{module}def launch({parameters}):\n"
+            source = header + indent(body + "\n", "    ")
+            self.assert_rows("a.py", source, [(header.count("\n") + line, "MODE", "write")])
+
+        allowed(f"{assignment}\n{invocation}", module="from builtins import setattr as reflect\n")
+        allowed(
+            f'mock.patch.object(other, "run")\n{assignment}\n{invocation}',
+            line=2, module="import mock\n",
+        )
+        allowed(f"{assignment}\n{invocation}", parameters="argv, patch")
+        allowed(
+            f'patch.object(other, "run")\n{assignment}\n{invocation}',
+            line=2, parameters="argv, patch",
+        )
+        allowed(
+            f"{assignment}\n{invocation}",
+            module="def probe():\n    return vars()\n",
+        )
+        self.assert_computed_child_environment(
+            f'mock.patch.object(subprocess, "run")\n{assignment}\n{invocation}',
+            (2, 3), module="import mock\n",
+        )
+        self.assert_computed_child_environment(
+            f'setattr(subprocess, "run", other)\n{assignment}\n{invocation}', (2, 3),
+        )
+        self.assert_computed_child_environment(
+            f'reflect(subprocess, "run", other)\n{assignment}\n{invocation}',
+            (2, 3), module="from builtins import setattr as reflect\n",
+        )
+        self.assert_computed_child_environment(
+            f'probe = os.__dict__\n{assignment}\n{invocation}', (2, 3),
+        )
 
     def test_env_surface_elisp_constructs(self) -> None:
         self.assert_rows("example.el", fixture_source("elisp"), [

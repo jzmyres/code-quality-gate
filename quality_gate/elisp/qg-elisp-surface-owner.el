@@ -137,7 +137,7 @@
                           (qg-elisp-surface-owner--walk (qg-elisp-list-positioned-form form)))
                         forms))))
 
-(defun qg-elisp-surface-owner-main ()
+(defun qg-elisp-surface-owner--main ()
   "Report surfaces for the files in the batch reader manifest."
   (require 'qg-elisp-swallowed)
   (qg-elisp-swallowed-read-manifest #'qg-elisp-surface-owner--rows))

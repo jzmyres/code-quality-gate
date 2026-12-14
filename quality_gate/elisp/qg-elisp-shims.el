@@ -95,7 +95,7 @@
                      rows))
             error)))
 
-(defun qg-elisp-shims-main ()
+(defun qg-elisp-shims--main ()
   "Write one alias report for each path in the batch manifest."
   (require 'qg-elisp-swallowed)
   (let* ((manifest (pop command-line-args-left))
@@ -137,7 +137,7 @@
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
-                   (report (json-parse-string (with-output-to-string (qg-elisp-shims-main))))
+                   (report (json-parse-string (with-output-to-string (qg-elisp-shims--main))))
                    (rows (aref (aref report 0) 1)))
               (should (equal (mapcar (lambda (row) (aref row 3)) (append rows nil))
                              '("internal" "external" "external" "unresolved"

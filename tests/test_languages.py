@@ -24,6 +24,7 @@ from quality_gate import (
     module_graph,
     python_crap,
     python_lang,
+    python_syntax,
     runner,
     shape,
     shell_lang,
@@ -45,6 +46,15 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertEqual(languages.language_namespaces(languages.PYTHON), ("module", "module"))
         self.assertEqual(languages.language_namespaces(languages.LISP), ("function", "value"))
         self.assertEqual(languages.language_namespaces(languages.BASH), ("function", "variable"))
+
+    def test_language_private_name_is_a_driver_fact(self) -> None:
+        self.assertIs(self.drivers[languages.PYTHON].private_name, python_syntax.is_private_name)
+        lisp_private = self.drivers[languages.LISP].private_name
+        assert lisp_private is not None
+        self.assertTrue(lisp_private("sample--secret"))
+        self.assertFalse(lisp_private("sample-fetch"))
+        self.assertIsNone(self.drivers[languages.BASH].private_name)
+        self.assertIsNone(self.drivers[languages.MAKE].private_name)
 
     def test_missing_measurements_are_explicit(self) -> None:
         shell = self.drivers["bash"]

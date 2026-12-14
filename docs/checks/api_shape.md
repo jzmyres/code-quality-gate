@@ -20,6 +20,14 @@ standard profile requires it for Python and Emacs Lisp.
 * A Python function or class with no production import or entry-point use belongs behind a
   private name. A test-only import does not count. The shape check measures whether a function is
   called or directly tested, and API shape measures whether other production files need it exposed.
+  A name declared in the module's `__all__` is an intentional export and is exempt from
+  `unused-public`, however `__all__` is built from literal sequences, concatenation, `+=`,
+  `append`, or `extend`.
+* An Emacs Lisp public definition with no reference from another production file is
+  `unused-public`. Interactive commands, `defvar-keymap` keymaps, variables named with a
+  `-hook` or `-map` suffix, and names registered as entries through `add-hook`, `advice-add`,
+  `autoload`, `define-key`, `global-set-key`, or `local-set-key` are exempt. Bash has no
+  `api_shape` reader, so `unused-public` is not measured for shell files.
 * A docstring must add information beyond the name. The check compares lowercase words after
   removing punctuation and the words `return`, `returns`, `the`, `a`, `an`, `of`, `for`,
   `to` and `and`. It splits the definition name at underscores and case changes, and flags

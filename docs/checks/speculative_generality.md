@@ -11,7 +11,7 @@ A parameter finding also names the parameter.
 
 | Kind | Finding |
 | --- | --- |
-| `constant_argument` | Every resolved Python or Emacs Lisp call explicitly passes the same literal for a parameter |
+| `constant_argument` | At least two resolved Python or Emacs Lisp calls explicitly pass the same literal for a parameter; a single call is not a finding |
 | `unused_default` | Every resolved call omits an optional or keyword parameter with a default |
 | `unchanged_defcustom` | No measured Emacs Lisp source or listed settings file gives a `defcustom` a value different from its default |
 | `single_entry_dispatch` | A Python dict or Emacs Lisp alist or plist literal used for lookup has one entry |

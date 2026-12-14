@@ -277,6 +277,16 @@ class SurveyTests(FixtureCase):
             {"a": {"status": "measured", "names": ["one", "two"], "count": 2}},
         )
 
+    def test_public_definition_name_filter_skips_private_and_non_string_identities(self) -> None:
+        """Keep string identities whose dotted parts are all public."""
+        def private(name: str) -> bool:
+            return name.startswith("_")
+        identities: list[str | int] = ["a.py:run", 3, "a.py:_hidden", "a.py:Store._method", "a.py:Store"]
+        self.assertEqual(
+            adapters._public_definition_names(identities, "a.py:", private),
+            ["run", "Store"],
+        )
+
     def test_public_definition_names_are_unknown_without_a_rule_or_a_parsable_source(self) -> None:
         """Report no names for a language without a public-name rule or an unparsable Python source."""
         self.add_file("a/broken.py", "def f(:\n")

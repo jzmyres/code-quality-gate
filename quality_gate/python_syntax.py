@@ -102,3 +102,41 @@ def definition_names(root: Path, path: str) -> Iterator[tuple[str, str]]:
     """Read definitions and assignment targets in module and class scopes."""
     tree = read_python(path, root / path).tree
     yield from _scope_definitions(tree, "")
+
+
+def _declared_string_items(value: ast.expr | None) -> set[str]:
+    match value:
+        case ast.List(elts=items) | ast.Tuple(elts=items) | ast.Set(elts=items):
+            return {
+                item.value for item in items
+                if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            }
+        case ast.BinOp(left=left, op=ast.Add(), right=right):
+            return _declared_string_items(left) | _declared_string_items(right)
+    return set()
+
+
+def declared_exports(tree: ast.Module) -> set[str]:
+    """Read the names a module declares in its __all__ sequence."""
+    names: set[str] = set()
+    for statement in tree.body:
+        match statement:
+            case (
+                ast.Assign(targets=[ast.Name(id="__all__")], value=value)
+                | ast.AnnAssign(target=ast.Name(id="__all__"), value=value)
+            ):
+                names = _declared_string_items(value)
+            case (
+                ast.AugAssign(target=ast.Name(id="__all__"), op=ast.Add(), value=value)
+                | ast.Expr(value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="__all__"), attr="extend"),
+                    args=[value], keywords=[],
+                ))
+            ):
+                names.update(_declared_string_items(value))
+            case ast.Expr(value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id="__all__"), attr="append"),
+                args=[ast.Constant(value=str() as name)], keywords=[],
+            )):
+                names.add(name)
+    return names

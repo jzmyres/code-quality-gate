@@ -189,7 +189,7 @@
           (qg-elisp-mutation--list entry items returned))
       (qg-elisp-mutation--atom entry returned))))
 
-(defun qg-elisp-mutation-definition (head)
+(defun qg-elisp-mutation--definition (head)
   "Read a selected definition at HEAD and generate edits for its body."
   (require 'qg-elisp-swallowed)
   (save-excursion

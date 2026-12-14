@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import fields, replace
 from functools import partial
 from pathlib import Path
@@ -307,6 +307,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         api_shape=elisp_lang.measure_api_shape,
         surfaces=elisp_lang.measure_surfaces,
         suppressions=None,
+        private_name=lambda name: "--" in name,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments,
@@ -381,6 +382,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
         suppressions=python_lang.measure_suppressions,
+        private_name=python_syntax.is_private_name,
     ),
 })
 
@@ -408,27 +410,28 @@ def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:
     return descriptor
 
 
-_PUBLIC_DEFINITION_READERS: dict[str, tuple[Callable[[Path, str], list[str]], Callable[[str], bool]]] = {
-    languages.PYTHON: (_python_definitions, python_syntax.is_private_name),
-    languages.LISP: (_elisp_definitions, lambda name: "--" in name),
-}
+def _public_definition_names(
+    identities: Iterable[Hashable], prefix: str, private: Callable[[str], bool],
+) -> list[str]:
+    public: list[str] = []
+    for identity in identities:
+        if isinstance(identity, str):
+            name = identity.removeprefix(prefix)
+            if not any(map(private, name.split("."))):
+                public.append(name)
+    return public
 
 
 def public_definition_names(root: Path, path: str, language: str) -> list[str] | None:
     """Name callable definitions within their file by the public-name rules of the coverage reports."""
-    reader = _PUBLIC_DEFINITION_READERS.get(language)
-    if reader is None:
+    record = LANGUAGE_DRIVERS.get(language)
+    if record is None or record.definitions is None or record.private_name is None:
         return None
-    definitions, private = reader
     try:
-        identities = definitions(root, path)
+        identities = record.definitions(root, path)
     except GateError:
         return None
-    prefix = f"{path}:"
-    return [
-        identity.removeprefix(prefix) for identity in identities
-        if not any(map(private, identity.removeprefix(prefix).split(".")))
-    ]
+    return _public_definition_names(identities, f"{path}:", record.private_name)
 
 
 def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.CheckDef:

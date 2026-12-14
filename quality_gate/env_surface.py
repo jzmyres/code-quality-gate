@@ -115,9 +115,9 @@ PYTHON_NAMESPACE_FIELDS = frozenset({
     "__builtins__", "__dict__", "__getattribute__", "__globals__", "f_globals", "modules",
 })
 _NAMESPACE_FIELDS = PYTHON_NAMESPACE_FIELDS | {"__setattr__", "__delattr__", "f_builtins", "f_locals"}
-_DYNAMIC_NAMES = _NAMESPACE_FIELDS | {
-    "*", "eval", "exec", "globals", "locals", "vars", "setattr", "delattr", "patch",
-}
+NAMESPACE_CALLS = frozenset({("globals",), ("locals",)})
+_DYNAMIC_LOADS = {name for (name,) in NAMESPACE_CALLS} | {"eval", "exec", "vars"}
+_CAPABILITIES = {"setattr", "delattr"}
 _PROCESS_ATTRIBUTES = {target.removeprefix("subprocess.") for target in SUBPROCESS_LAUNCHES} | {
     "environ", "copy", "dict", "__code__",
 }
@@ -144,16 +144,84 @@ def _binding_counts(nodes: Iterable[ast.AST]) -> Counter[str]:
     )
 
 
-def _dynamic_binding(node: ast.AST) -> bool:
-    match node:
-        case ast.Attribute(attr=attr, ctx=ctx):
-            names = _DYNAMIC_NAMES if isinstance(ctx, ast.Load) else _DYNAMIC_NAMES | _PROCESS_ATTRIBUTES
-            return attr in names
-        case ast.Constant(value=value):
-            return value in _NAMESPACE_FIELDS
-        case ast.alias(name=name):
-            return name in _DYNAMIC_NAMES or _identifier(node) in _DYNAMIC_NAMES
-    return _identifier(node) in _DYNAMIC_NAMES
+def _relevant_names(names: dict[str, str]) -> set[str]:
+    return {"os", "subprocess", "dict"} | {
+        name for name, target in names.items() if target.split(".")[0] in {"os", "subprocess"}
+    }
+
+
+def _capability_aliases(names: dict[str, str]) -> set[str]:
+    return _CAPABILITIES | {
+        name for name, target in names.items() if target.rsplit(".", 1)[-1] in _CAPABILITIES
+    }
+
+
+def _root_name(node: ast.AST) -> str | None:
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _star_import(node: ast.AST) -> bool:
+    return isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+
+
+def _dynamic_load(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in _DYNAMIC_LOADS
+    )
+
+
+def _namespace_attribute(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr in _NAMESPACE_FIELDS
+
+
+def _process_store(node: ast.AST, relevant: set[str]) -> bool:
+    return (
+        isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
+        and node.attr in _PROCESS_ATTRIBUTES and _root_name(node) in relevant
+    )
+
+
+def _call_has_relevant(call: ast.Call, relevant: set[str]) -> bool:
+    return any(
+        isinstance(node, ast.Name) and node.id in relevant for node in ast.walk(call)
+    )
+
+
+def _patch_or_namespace(call: ast.Call) -> bool:
+    return any(
+        isinstance(node, ast.Attribute) and node.attr == "patch" for node in ast.walk(call)
+    ) or any(
+        isinstance(node, ast.Constant) and node.value in _NAMESPACE_FIELDS for node in ast.walk(call)
+    )
+
+
+def _call_blocks(call: ast.Call, relevant: set[str], aliases: set[str]) -> bool:
+    if not _call_has_relevant(call, relevant):
+        return False
+    if isinstance(call.func, ast.Name) and call.func.id in aliases:
+        return True
+    return _patch_or_namespace(call)
+
+
+def _node_blocks(
+    node: ast.AST, relevant: set[str], aliases: set[str],
+) -> bool:
+    return (
+        _star_import(node) or _dynamic_load(node) or _namespace_attribute(node)
+        or _process_store(node, relevant)
+        or (isinstance(node, ast.Call) and _call_blocks(node, relevant, aliases))
+    )
+
+
+def _scoped_blocked(statements: Iterable[ast.stmt], names: dict[str, str]) -> bool:
+    relevant = _relevant_names(names)
+    aliases = _capability_aliases(names)
+    return any(
+        _node_blocks(node, relevant, aliases)
+        for statement in statements for node in ast.walk(statement)
+    )
 
 
 def _direct_imports(statement: ast.stmt, bindings: Counter[str], names: dict[str, str]) -> None:
@@ -222,28 +290,34 @@ def _forwarded_argument(statement: ast.stmt, names: dict[str, str]) -> ast.Name 
 
 class _ChildEnvironments:
     def __init__(self, tree: ast.Module) -> None:
-        self.nodes = list(ast.walk(tree))
-        self.bindings = _binding_counts(self.nodes)
+        self.bindings = _binding_counts(list(ast.walk(tree)))
 
     def record(self, reader: _PythonReader, tree: ast.Module) -> None:
-        if any(_dynamic_binding(node) for node in self.nodes):
-            return
+        scope = [
+            statement for statement in tree.body
+            if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        ]
         names: dict[str, str] = {}
         for statement in tree.body:
             _direct_imports(statement, self.bindings, names)
             for node in ast.walk(statement):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    self.function(reader, node, names.copy())
+                    self.function(reader, node, names.copy(), scope)
 
     def function(
-        self, reader: _PythonReader, function: ast.FunctionDef | ast.AsyncFunctionDef, names: dict[str, str],
+        self, reader: _PythonReader, function: ast.FunctionDef | ast.AsyncFunctionDef,
+        names: dict[str, str], scope: list[ast.stmt],
     ) -> None:
         nodes = list(ast.walk(function))
         if any(isinstance(node, (ast.Global, ast.Nonlocal)) for node in nodes):
             return
         uses = Counter(map(_identifier, nodes))
-        for source, destination in zip(function.body, function.body[1:], strict=False):
+        for index, (source, destination) in enumerate(
+            zip(function.body, function.body[1:], strict=False)
+        ):
             _direct_imports(source, self.bindings, names)
+            if _scoped_blocked([*scope, *function.body[:index + 2]], names):
+                continue
             self.assignment(reader, source, destination, names, uses)
 
     def assignment(
@@ -461,7 +535,7 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Env
     try:
         with temporary_directory(prefix="qg-env-surface-") as temporary:
             report = RunState(Path(temporary)).result
-            form = f"(qg-env-surface-run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
+            form = f"(qg-env-surface--run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
             command = batch_command(helper, form)
             read_child(command, cwd=root, budget=budget)
             document = read_result(report, json.loads)

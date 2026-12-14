@@ -368,7 +368,7 @@
       (qg-elisp-generality--value-sites form references))
     (vconcat (nreverse rows) (hash-table-values references))))
 
-(defun qg-elisp-generality-main ()
+(defun qg-elisp-generality--main ()
   "Write one reader report for every file in the batch manifest."
   (require 'qg-elisp-swallowed)
   (qg-elisp-swallowed-read-manifest #'qg-elisp-generality--report-forms))
@@ -447,7 +447,7 @@
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
-                   (report (json-parse-string (with-output-to-string (qg-elisp-generality-main))))
+                   (report (json-parse-string (with-output-to-string (qg-elisp-generality--main))))
                    (rows (aref (aref report 0) 1))
                    (events (mapcar (lambda (row) (aref row 1)) (append rows nil))))
               (dolist (kind '("function" "call" "reference" "unpacked" "computed" "custom" "write"

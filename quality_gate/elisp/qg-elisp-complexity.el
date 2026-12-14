@@ -72,7 +72,7 @@
     (loop . ,#'qg-elisp-complexity--loop))
   "Map decision families to their complexity counters.")
 
-(defun qg-elisp-complexity-rule (head)
+(defun qg-elisp-complexity--rule (head)
   "Return the counter for HEAD from the effective decision families."
   (cl-loop for (family . forms) in qg-elisp-complexity--rules
            for counter = (alist-get family qg-elisp-complexity--counters)
@@ -84,11 +84,11 @@
   (let ((head (car-safe form)))
     (cond
      ((or (not (consp form)) (eq head 'quote)) 0)
-     ((qg-elisp-complexity-rule head)
-      (funcall (qg-elisp-complexity-rule head) (cdr form)))
+     ((qg-elisp-complexity--rule head)
+      (funcall (qg-elisp-complexity--rule head) (cdr form)))
      (t (qg-elisp-complexity--in form)))))
 
-(defun qg-elisp-complexity-definition (file form end)
+(defun qg-elisp-complexity--definition (file form end)
   "Describe FORM in FILE with its source span and complexity, ending at END."
   (backward-sexp)
   (let ((start (point))
@@ -184,7 +184,7 @@ enclosing body, so only the definitions inside EXP are returned."
             (let* ((form (read-positioning-symbols (current-buffer)))
                    (end (point)))
               (when (qg-elisp-complexity--named-p (car-safe form))
-                (let* ((record (qg-elisp-complexity-definition file form end))
+                (let* ((record (qg-elisp-complexity--definition file form end))
                        (name (alist-get 'name record))
                        (definition (list name (alist-get 'start record) end (cdddr form))))
                   (push (qg-elisp-complexity--entries file definition (list name))
@@ -193,7 +193,7 @@ enclosing body, so only the definitions inside EXP are returned."
           (apply #'append (nreverse definitions))))
     (error (error "Cannot read %s: %s" file (error-message-string failure)))))
 
-(defun qg-elisp-complexity-run (root files result-file)
+(defun qg-elisp-complexity--run (root files result-file)
   "Read FILES under ROOT and write complexity JSON to RESULT-FILE.
 Count decisions in top-level definitions using the default or policy
 rules that the caller supplies in `qg-elisp-complexity--rules'.

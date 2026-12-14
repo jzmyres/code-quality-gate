@@ -16,7 +16,7 @@
 (require 'qg-elisp-variant)
 (require 'qg-env-surface)
 
-(declare-function qg-elisp-surface-owner-main "qg-elisp-surface-owner" ())
+(declare-function qg-elisp-surface-owner--main "qg-elisp-surface-owner" ())
 
 (defconst qg-elisp-tests--rules
   '((branch if when unless while dolist dotimes cl-dolist cl-dotimes cl-do cl-do*
@@ -104,17 +104,17 @@
     (should (= (qg-elisp-complexity--decisions (car case)) (cdr case))))
   (let ((qg-elisp-complexity--rules '((catch_all nil))))
     (should (= (qg-elisp-complexity--clauses nil) 0)))
-  (should-not (qg-elisp-complexity-rule 'no-such-rule))
-  (should (eq (qg-elisp-complexity-rule 'if)
+  (should-not (qg-elisp-complexity--rule 'no-such-rule))
+  (should (eq (qg-elisp-complexity--rule 'if)
               'qg-elisp-complexity--branch))
-  (should (eq (qg-elisp-complexity-rule 'and)
+  (should (eq (qg-elisp-complexity--rule 'and)
               'qg-elisp-complexity--operands))
   (dolist (entry '((if-let . qg-elisp-complexity--bindings)
                    (cond . qg-elisp-complexity--cond)
                    (condition-case . qg-elisp-complexity--handlers)
                    (pcase . qg-elisp-complexity--case)
                    (cl-loop . qg-elisp-complexity--loop)))
-    (should (eq (qg-elisp-complexity-rule (car entry)) (cdr entry)))))
+    (should (eq (qg-elisp-complexity--rule (car entry)) (cdr entry)))))
 
 (ert-deftest qg-elisp-tests-complexity-file ()
   "Read definitions from a file and write their complexities."
@@ -127,7 +127,7 @@
                    "(defvar qg-elisp-tests-ignored nil)\n"
                    "(defun qg-elisp-tests-first (x) (if x 1 2))\n"
                    "(defun qg-elisp-tests-second (x) (cond (x 1) (t 0)))\n"))
-          (qg-elisp-complexity-run
+          (qg-elisp-complexity--run
            (file-name-as-directory directory) '("module.el")
            (expand-file-name "result.json" directory))
           (let* ((report (qg-elisp-tests--read
@@ -163,7 +163,7 @@
             "(defun with-dotted () `(a . ,(lambda (v) v)))\n"
             "(defun \\[bracket () 1)\n"
             "(defun colon:name () 1)\n"))
-          (qg-elisp-complexity-run
+          (qg-elisp-complexity--run
            (file-name-as-directory directory) '("nested.el")
            (expand-file-name "result.json" directory))
           (let* ((report (qg-elisp-tests--read (expand-file-name "result.json" directory)))
@@ -201,7 +201,7 @@ requested, with the report left in the result file."
                    (lambda (directory result)
                      (qg-elisp-tests--write directory "broken.el"
                                             "(defun unfinished (\n")
-                     (qg-elisp-complexity-run
+                     (qg-elisp-complexity--run
                       (file-name-as-directory directory) '("broken.el") result))))
          (killed (car outcome))
          (report (cdr outcome)))
@@ -363,7 +363,7 @@ gate's instrumentation."
                                 " (should (= (qg-elisp-tests-fixture t) 1)))\n"
                                 "(ert-run-tests-batch-and-exit"
                                 " \"qg-elisp-tests-nested-result\")\n"))))
-            (qg-elisp-child-run
+            (qg-elisp-child--run
              (file-name-as-directory directory) '("module.el")
              (file-relative-name suite directory)
              (expand-file-name "result.json" directory)))
@@ -399,7 +399,7 @@ gate's instrumentation."
                       directory "broken.el"
                       (concat ";;; broken.el -*- lexical-binding: t -*-\n"
                               "(error \"fixture module failed\")\n"))
-                     (qg-elisp-child-run
+                     (qg-elisp-child--run
                       (file-name-as-directory directory) '("broken.el") "suite.el"
                       result))))
          (killed (car outcome))
@@ -521,7 +521,7 @@ gate's instrumentation."
                    "(provide 'warning)\n"
                    ";;; warning.el ends here\n"))
           (let ((default-directory (file-name-as-directory directory)))
-            (qg-elisp-lint-compile
+            (qg-elisp-lint--compile
              (directory-files directory nil "\\.el\\'") output
              (expand-file-name "compile.json" directory)))
           (let ((report (qg-elisp-tests--read
@@ -561,7 +561,7 @@ gate's instrumentation."
                    "(provide 'undocumented)\n"
                    ";;; undocumented.el ends here\n"))
           (let ((default-directory (file-name-as-directory directory)))
-            (qg-elisp-lint-checkdoc
+            (qg-elisp-lint--checkdoc
              '("documented.el")
              (expand-file-name "clean.json" directory)))
           (should (= (length (alist-get 'issues
@@ -569,7 +569,7 @@ gate's instrumentation."
                                          (expand-file-name "clean.json" directory))))
                      0))
           (let ((default-directory (file-name-as-directory directory)))
-            (qg-elisp-lint-checkdoc
+            (qg-elisp-lint--checkdoc
              '("undocumented.el")
              (expand-file-name "issues.json" directory)))
           (let* ((report (qg-elisp-tests--read
@@ -600,7 +600,7 @@ gate's instrumentation."
                     "  #'(lambda () (getenv \"LAMBDA\"))\n"
                     "  process-environment\n  '(setenv \"QUOTED\" nil))\n"))
           (with-temp-file "broken.el" (insert "(getenv"))
-          (qg-env-surface-run (directory-files directory nil "\\.el\\'") report)
+          (qg-env-surface--run (directory-files directory nil "\\.el\\'") report)
           (let* ((result (qg-elisp-tests--read report))
                  (rows (alist-get 'findings result))
                  (errors (alist-get 'errors result)))
@@ -658,7 +658,7 @@ gate's instrumentation."
          (push enclosing sites))))
     (should (equal (nreverse sites) '(("owner") nil nil nil)))))
 
-(declare-function qg-elisp-variant-rows "qg-elisp-variant" (owner-reader forms))
+(declare-function qg-elisp-variant--rows "qg-elisp-variant" (owner-reader forms))
 
 (ert-deftest qg-elisp-variant-locates-vocabulary-literals ()
   "Locate operands in positioned forms and exclude the declaring expression and docstring."
@@ -691,7 +691,7 @@ gate's instrumentation."
                  (lambda (form) (and (stringp form) form)))
                 ((symbol-function 'qg-variant-table)
                  (lambda (form) (when (consp form) ["alpha" "beta"]))))
-        (should (equal (qg-elisp-variant-rows #'ignore (nreverse forms))
+        (should (equal (qg-elisp-variant--rows #'ignore (nreverse forms))
                        [[4 "alpha" nil] [5 "alpha" nil] [9 "alpha" "equal"] [9 "alpha" "send"]
                         [10 "alpha" nil] [10 "beta" nil] [10 "tail" "send"] [11 "alpha" nil]
                         [11 "beta" nil] [11 "alpha" nil] [12 "payload" "send"] [12 "recovery" "send"]
@@ -733,7 +733,7 @@ gate's instrumentation."
                  (argv make-process)
                  (columns tabulated-list-format)
                  (sort-key tabulated-list-sort-key))))
-          (should (equal (qg-elisp-variant-rows #'ignore (nreverse forms))
+          (should (equal (qg-elisp-variant--rows #'ignore (nreverse forms))
                          [[3 "delta" "send"] [4 "alpha" "list"]
                           [9 "alpha" nil] [9 "beta" nil]])))))))
 
@@ -753,7 +753,7 @@ gate's instrumentation."
 
 (ert-deftest qg-elisp-mutation-spells-operators-with-original-spans ()
   (let ((edits (qg-elisp-tests--mutation-edits
-                #'qg-elisp-mutation-definition
+                #'qg-elisp-mutation--definition
                 "(defun example (item)\n"
                 "  \"Café.\"\n"
                 "  (let ((value -2))\n"
@@ -770,7 +770,7 @@ gate's instrumentation."
 
 (ert-deftest qg-elisp-mutation-walks-executable-forms-and-returned-values ()
   (let ((edits (qg-elisp-tests--mutation-edits
-                #'qg-elisp-mutation-definition
+                #'qg-elisp-mutation--definition
                 "(defun example (name)\n"
                 "  (identity 4)\n"
                 "  (setq other t temp 8)\n"
@@ -786,7 +786,7 @@ gate's instrumentation."
 
 (ert-deftest qg-elisp-mutation-does-not-treat-atoms-and-improper-lists-as-calls ()
   (let ((edits (qg-elisp-tests--mutation-edits
-                #'qg-elisp-mutation-definition
+                #'qg-elisp-mutation--definition
                 "(defun example ()\n"
                 "  (let ((plain) spread) (a . b))\n"
                 "  (not (eq 2 3))\n"
@@ -835,7 +835,7 @@ gate's instrumentation."
           (with-temp-file manifest
             (insert (json-encode (vector source))))
           (let* ((command-line-args-left (list manifest))
-                 (report (json-parse-string (with-output-to-string (qg-elisp-surface-owner-main))
+                 (report (json-parse-string (with-output-to-string (qg-elisp-surface-owner--main))
                                             :null-object nil))
                  (rows [[1 "command" "cat" ["cat" "argument"]]
                         [2 "command" "tar" ["tar"]]

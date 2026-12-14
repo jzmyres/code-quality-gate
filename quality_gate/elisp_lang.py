@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -308,7 +308,7 @@ def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
     """Read literal process programs, file paths and alist format values with batch Emacs."""
     mark_step("Emacs Lisp external surfaces")
     helper = _ELISP_HELPERS / "qg-elisp-surface-owner.el"
-    command = elisp_batch.batch_command(helper, "(qg-elisp-surface-owner-main)")
+    command = elisp_batch.batch_command(helper, "(qg-elisp-surface-owner--main)")
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     return [row for path in reports for row in _surface_rows(reports, path)]
 
@@ -353,7 +353,7 @@ def measure_swallowed_errors(
     """Use the batch reader to locate handlers that discard broad errors."""
     try:
         report_bytes = _form_batch(
-            context, files, _ELISP_HELPERS / "qg-elisp-swallowed.el", "(qg-elisp-swallowed-main)",
+            context, files, _ELISP_HELPERS / "qg-elisp-swallowed.el", "(qg-elisp-swallowed--main)",
         )
         reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
@@ -380,7 +380,7 @@ def measure_compat_shims(
     """Extract alias definitions and report target resolution failures with their locations."""
     try:
         report_bytes = _form_batch(
-            context, files, _ELISP_HELPERS / "qg-elisp-shims.el", "(qg-elisp-shims-main)",
+            context, files, _ELISP_HELPERS / "qg-elisp-shims.el", "(qg-elisp-shims--main)",
         )
         reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
@@ -663,7 +663,7 @@ def _generality_elisp_file(reports: _FormReports, _source: Path, path: str) -> l
 def _generality_elisp_reports(context: CommentSource, files: list[str]) -> _FormReports:
     try:
         report_bytes = _form_batch(
-            context, files, _ELISP_HELPERS / "qg-elisp-generality.el", "(qg-elisp-generality-main)",
+            context, files, _ELISP_HELPERS / "qg-elisp-generality.el", "(qg-elisp-generality--main)",
         )
         return _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
@@ -1149,31 +1149,42 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
     return ShapeIndexes(indexes, tuple(references))
 
 
-type _ApiRow = tuple[str, str, int, str, str | None]
+type _ApiRow = tuple[str, str, int, str, str | None, bool]
+
+
+def _api_row(path: str, row: object) -> _ApiRow:
+    match row:
+        case [str() as kind, int() as line, str() as name, doc, exempt] if (
+            doc is None or isinstance(doc, str)
+        ) and (exempt is True or exempt is None):
+            return path, kind, line, name, doc, exempt is True
+    raise ValueError(f"{path}: invalid Emacs interface report row")
 
 
 def _api_rows(reports: _FormReports, paths: list[str]) -> Iterator[_ApiRow]:
     for path in paths:
         for row in _form_rows(reports, path):
-            match row:
-                case [str() as kind, int() as line, str() as name, doc] if doc is None or isinstance(
-                    doc, str
-                ):
-                    yield path, kind, line, name, doc
-                case _:
-                    raise ValueError(f"{path}: invalid Emacs interface report row")
+            yield _api_row(path, row)
 
 
-def _elisp_private_owners(rows: list[_ApiRow]) -> dict[str, set[str]]:
+def _elisp_api_indexes(
+    rows: list[_ApiRow],
+) -> tuple[dict[str, set[str]], dict[str, set[str]], frozenset[str]]:
     owners: dict[str, set[str]] = defaultdict(set)
-    for path, kind, _, name, _ in rows:
-        if kind == "definition" and name.startswith(PurePosixPath(path).stem + "--"):
+    referenced: dict[str, set[str]] = defaultdict(set)
+    entries: set[str] = set()
+    for path, kind, _, name, _, _ in rows:
+        if kind == "reference":
+            referenced[name].add(path)
+        elif kind == "entry":
+            entries.add(name)
+        elif name.startswith(PurePosixPath(path).stem + "--"):
             owners[name].add(path)
-    return owners
+    return owners, referenced, frozenset(entries)
 
 
 def _elisp_interface_finding(row: _ApiRow, owners: dict[str, set[str]]) -> ApiFinding | None:
-    path, kind, line, name, doc = row
+    path, kind, line, name, doc, _ = row
     if kind == "definition" and placeholder_docstring(name, doc):
         return ApiFinding(
             path, line, name, "placeholder-docstring", "docstring only repeats the definition name",
@@ -1185,12 +1196,33 @@ def _elisp_interface_finding(row: _ApiRow, owners: dict[str, set[str]]) -> ApiFi
     return None
 
 
+def _elisp_unused_public(
+    row: _ApiRow, referenced: Mapping[str, Set[str]], entries: frozenset[str],
+) -> ApiFinding | None:
+    path, kind, line, name, _, exempt = row
+    if kind != "definition" or exempt or name in entries:
+        return None
+    if name.startswith(PurePosixPath(path).stem + "--"):
+        return None
+    if not (referenced.get(name, frozenset()) - {path}):
+        return ApiFinding(
+            path, line, name, "unused-public",
+            "no other production module uses it; use a private name",
+        )
+    return None
+
+
 def _api_findings(rows: list[_ApiRow], selected: frozenset[str]) -> list[ApiFinding]:
-    owners = _elisp_private_owners(rows)
-    return [
-        finding for row in rows
-        if row[0] in selected and (finding := _elisp_interface_finding(row, owners))
-    ]
+    owners, referenced, entries = _elisp_api_indexes(rows)
+    findings: list[ApiFinding] = []
+    for row in rows:
+        if row[0] not in selected:
+            continue
+        if (finding := _elisp_interface_finding(row, owners)):
+            findings.append(finding)
+        if (finding := _elisp_unused_public(row, referenced, entries)):
+            findings.append(finding)
+    return findings
 
 
 def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:

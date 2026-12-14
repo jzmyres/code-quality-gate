@@ -221,7 +221,7 @@ Use VALUES and SUPPRESS to avoid recounting operands."
         (forward-comment (point-max)))
       rows)))
 
-(defun qg-env-surface-run (paths report)
+(defun qg-env-surface--run (paths report)
   "Read PATHS and write environment rows and reader errors to REPORT."
   (let (findings errors)
     (dolist (path paths)

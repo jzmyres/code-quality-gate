@@ -164,7 +164,7 @@ Each row holds the result of READER or a reader error."
                    (error (vector path nil (error-message-string failure)))))
                paths))))))
 
-(defun qg-elisp-swallowed-main ()
+(defun qg-elisp-swallowed--main ()
   "Write swallowed error findings for each path in the batch manifest."
   (qg-elisp-swallowed-read-manifest
    (lambda (forms)
@@ -200,7 +200,7 @@ Each row holds the result of READER or a reader error."
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
-                   (report (json-parse-string (with-output-to-string (qg-elisp-swallowed-main))))
+                   (report (json-parse-string (with-output-to-string (qg-elisp-swallowed--main))))
                    (rows (aref (aref report 0) 1)))
               (should (equal (sort (mapcar (lambda (row) (aref row 1)) rows) #'string<)
                              '("condition-case error" "condition-case t"

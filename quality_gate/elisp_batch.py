@@ -836,7 +836,7 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
      ((numberp form) (list "N"))
      ((vectorp form)
       (append '("[") (mapcan #'qg-shape-tokens (append form nil)) (list "]")))
-     ((and (symbolp form) (or (special-form-p form) (qg-elisp-complexity-rule form)))
+     ((and (symbolp form) (or (special-form-p form) (qg-elisp-complexity--rule form)))
       (list (symbol-name form)))
      (t (list "ID"))))
 
@@ -867,7 +867,7 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
       (let* ((end (scan-sexps (point) 1))
              (report (progn
                        (goto-char end)
-                       (qg-elisp-complexity-definition nil form end)))
+                       (qg-elisp-complexity--definition nil form end)))
              (name (alist-get 'name report))
              (body (cdddr form))
              (print-symbols-bare t)
@@ -1059,6 +1059,39 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 
 API_READER = _POSITIONED_READER + READ_MANIFEST + r"""
   (defvar qg-api-rows nil)
+  (defun qg-api-entry-name (form)
+    (cond ((symbol-with-pos-p form) (symbol-name form))
+          ((and (consp form) (memq (car form) '(quote function)))
+           (qg-api-entry-name (cadr form)))))
+
+  (defun qg-api-entry (form)
+    (let* ((head (car form))
+           (positions (pcase head
+                        ('add-hook '(2))
+                        ('advice-add '(3))
+                        ('autoload '(1))
+                        ('define-key '(1 3))
+                        ((or 'global-set-key 'local-set-key) '(2))))
+           (line (and (symbol-with-pos-p head)
+                      (line-number-at-pos (symbol-with-pos-pos head)))))
+      (dolist (position positions)
+        (let ((name (and (<= position (length form))
+                         (qg-api-entry-name (nth position form)))))
+          (when (and line name)
+            (push (vector "entry" line name nil nil) qg-api-rows))))))
+
+  (defun qg-api-exempt (head name form)
+    (or (eq head 'defvar-keymap)
+        (and (memq head '(defun defmacro defsubst cl-defun cl-defmacro
+                           cl-defgeneric cl-defmethod))
+             (let ((body (nthcdr 3 form)))
+               (when (stringp (car body)) (setq body (cdr body)))
+               (eq (car-safe (car body)) 'interactive)))
+        (and (memq head '(defvar defconst defcustom defgroup defface
+                           define-minor-mode define-global-minor-mode
+                           define-derived-mode defvar-keymap))
+             (or (string-suffix-p "-hook" name) (string-suffix-p "-map" name)))))
+
   (defun qg-api-definition (form)
     (let* ((head (car form))
            (name (cadr form))
@@ -1066,24 +1099,29 @@ API_READER = _POSITIONED_READER + READ_MANIFEST + r"""
             (cond ((memq head '(defun defmacro defsubst cl-defun cl-defmacro
                                  cl-defgeneric cl-defmethod defvar defconst defcustom defgroup)) 3)
                   ((memq head '(defface define-minor-mode define-global-minor-mode
-                                 define-derived-mode)) 2)))
+                                 define-derived-mode defvar-keymap)) 2)))
            (doc (and position (nth position form))))
       (when (and position (symbol-with-pos-p name))
         (push (vector "definition" (line-number-at-pos (symbol-with-pos-pos name))
-                      (symbol-name name) (and (stringp doc) doc))
+                      (symbol-name name) (and (stringp doc) doc)
+                      (and (qg-api-exempt head (symbol-name name) form) t))
               qg-api-rows))))
 
-  (defun qg-api-walk (form)
+  (defun qg-api-walk (form &optional quoted)
     (cond
      ((consp form)
-      (when (proper-list-p form)
-        (qg-api-definition form))
-      (qg-api-walk (car form))
-      (qg-api-walk (cdr form)))
+      (when (and (proper-list-p form) (not quoted))
+        (qg-api-definition form)
+        (qg-api-entry form))
+      (let ((nested (or quoted (memq (car form) '(quote function)))))
+        (qg-api-walk (car form) nested)
+        (qg-api-walk (cdr form) nested)))
      ((vectorp form) (mapc #'qg-api-walk form))
-     ((and (symbol-with-pos-p form) (string-match-p "--" (symbol-name form)))
+     ((and (symbol-with-pos-p form)
+           (not (string-match-p "\\`[:&]" (symbol-name form)))
+           (not (memq form '(nil t))))
       (push (vector "reference" (line-number-at-pos (symbol-with-pos-pos form))
-                    (symbol-name form) nil)
+                    (symbol-name form) nil nil)
             qg-api-rows))))
 
   (defun qg-api-file (path)
@@ -1115,7 +1153,7 @@ MUTATION_READER = r"""
         (backward-up-list)
         (when (and (equal (symbol-name (cadr form)) qg-mutation-name)
                    (= (line-number-at-pos) qg-mutation-line))
-          (setq qg-mutation-report (vconcat (qg-elisp-mutation-definition head)))))))
+          (setq qg-mutation-report (vconcat (qg-elisp-mutation--definition head)))))))
 
   (let ((standard-output #'ignore))
 """ + SHAPE_READER + r"""

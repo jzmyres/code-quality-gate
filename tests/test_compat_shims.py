@@ -8,7 +8,9 @@ from unittest import mock
 
 from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value
 
-from quality_gate import adapters, compat_shims, elisp_lang, python_lang, shell_lang, shell_syntax
+from quality_gate import (
+    adapters, compat_shims, elisp_lang, python_lang, python_syntax, shell_lang, shell_syntax,
+)
 
 __all__ = ()
 
@@ -239,7 +241,7 @@ class CompatShimReadersTests(unittest.TestCase):
             'unavailable = two\n'
         )
         bindings, rows = python_lang._shim_python_bindings("sample.py", tree)
-        self.assertEqual(python_lang._exported_shim_names(tree), {"unused", "renamed", "also_unused"})
+        self.assertEqual(python_syntax.declared_exports(tree), {"unused", "renamed", "also_unused"})
         self.assertEqual([row.alias for row, _ in rows], ["renamed", "one", "two", "unavailable"])
         self.assertEqual([binding for _, binding in rows[1:]], [True, True, None])
         self.assertNotIn("two", bindings)
@@ -250,7 +252,7 @@ class CompatShimReadersTests(unittest.TestCase):
             '__all__ = ("first",) + (computed_name, "second")\n'
             '__all__ += plugin_exports()\n'
         )
-        self.assertEqual(python_lang._exported_shim_names(tree), {"first", "second"})
+        self.assertEqual(python_syntax.declared_exports(tree), {"first", "second"})
 
     def test_shell_reader_preserves_the_deadline(self) -> None:
         from quality_gate import compat_shims

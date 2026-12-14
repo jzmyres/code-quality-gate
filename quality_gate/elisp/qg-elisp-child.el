@@ -270,7 +270,7 @@ When IDS is nil, derive it from TESTS."
                                         (lambda (selector) (funcall run (or selector t))))
               (append report nil))))))
 
-(defun qg-elisp-child-run (root files suite result-file)
+(defun qg-elisp-child--run (root files suite result-file)
   "Instrument FILES under ROOT, run SUITE and write JSON to RESULT-FILE.
 ROOT is a staged copy.  Run one batch suite and report its results and
 Edebug stop-point counts."

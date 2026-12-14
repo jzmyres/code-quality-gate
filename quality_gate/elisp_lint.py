@@ -35,7 +35,7 @@ class _Report(TypedDict):
 
 def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, report: Path) -> list[str]:
     names = " ".join(lisp_string(name) for name in files)
-    entry = {"compile": "qg-elisp-lint-compile", "checkdoc": "qg-elisp-lint-checkdoc"}[mode]
+    entry = {"compile": "qg-elisp-lint--compile", "checkdoc": "qg-elisp-lint--checkdoc"}[mode]
     extra = lisp_string(str(output)) + " " if mode == "compile" else ""
     form = f"({entry} '({names}) {extra}{lisp_string(str(report))})"
     helper = Path(__file__).with_name("elisp") / "qg-elisp-lint.el"

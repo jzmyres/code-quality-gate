@@ -197,7 +197,7 @@ MUTATION_RUNNER = MutationRunner(
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
     directories = [item for directory in spec.load_path for item in ("-L", directory)]
     paths = " ".join(lisp_string(name) for name in files)
-    form = (f"(qg-elisp-child-run {lisp_string(str(root) + os.sep)} '({paths}) "
+    form = (f"(qg-elisp-child--run {lisp_string(str(root) + os.sep)} '({paths}) "
             f"{lisp_string(spec.suite)} {lisp_string(str(result))})")
     return [*BATCH_PREFIX, *directories, "-l", str(stage), "--eval", form]
 

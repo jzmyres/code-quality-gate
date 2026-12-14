@@ -44,7 +44,7 @@ def _command(
         for family, values in rules.items()
     )
     form = (f"(let ((qg-elisp-complexity--rules `({rule_forms}))) "
-            f"(qg-elisp-complexity-run {lisp_string(str(root) + os.sep)} '({names}) "
+            f"(qg-elisp-complexity--run {lisp_string(str(root) + os.sep)} '({names}) "
             f"{lisp_string(str(result))}))")
     return [
         *BATCH_PREFIX, "-L", str(helper.parent), "-l", str(helper.with_name("qg-elisp-swallowed.el")),

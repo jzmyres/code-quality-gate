@@ -1,7 +1,11 @@
 """Verify source interface findings through the check command."""
 from __future__ import annotations
 
+import unittest
+
 from support import BASE_CONFIG, FixtureCase, output, report_rows, report_value
+
+from quality_gate import elisp_lang
 
 __all__ = ()
 
@@ -63,12 +67,62 @@ class _ApiShapeTests(FixtureCase):
         self.add_file("caller.el", "(require 'sample)\n(mapcar #'sample--secret nil)\n")
         self.assertEqual(self._findings(1), {("caller.el", "sample--secret", "cross-file-private")})
 
+    def test_lisp_unused_public_exempts_commands_hooks_and_entries(self) -> None:
+        self.add_file("sample.el", '''
+(defun sample-fetch () 4)
+(defun sample-used () 4)
+(defun sample-command () (interactive) 4)
+(defun sample-hooked () 4)
+(defun sample-keyed () 4)
+(defun sample--secret () 4)
+(defvar sample-mode-hook nil)
+(defvar-keymap sample-mode-map)
+(provide 'sample)
+''')
+        self.add_file("caller.el", '''
+(require 'sample)
+(sample-used)
+(add-hook 'sample-mode-hook #'sample-hooked)
+(global-set-key (kbd "C-c x") #'sample-keyed)
+''')
+        self.assertEqual(self._findings(1), {("sample.el", "sample-fetch", "unused-public")})
+
     def test_unused_python_exports_include_test_only_imports(self) -> None:
         self.add_file("helpers.py", "def fetch():\n    return 4\n\nclass Store:\n    pass\nfetch()\n")
         self.add_file("test_helpers.py", "from helpers import Store, fetch\n")
         self.assertEqual(self._findings(1), {
             ("helpers.py", "fetch", "unused-public"), ("helpers.py", "Store", "unused-public"),
         })
+
+    def test_python_declared_exports_are_not_unused_public(self) -> None:
+        self.add_file("annotated.py", '''
+__all__: list[str] = ["annotated"]
+
+def annotated():
+    return 1
+''')
+        self.add_file("helpers.py", '''
+__all__ = ["assigned"]
+__all__ += ["augmented"]
+__all__.append("appended")
+__all__.extend(["extended"])
+
+def assigned():
+    return 2
+
+def augmented():
+    return 3
+
+def appended():
+    return 4
+
+def extended():
+    return 5
+
+def orphan():
+    return 6
+''')
+        self.assertEqual(self._findings(1), {("helpers.py", "orphan", "unused-public")})
 
     def test_placeholder_docstrings_use_split_symbol_words(self) -> None:
         self.add_file("helpers.py", '''
@@ -134,3 +188,38 @@ if __name__ == "__main__":
         self.assertEqual(report_value(check, "measurement", "missing_readers"), [
             {"language": "bash", "driver": "api_shape", "paths": ["fixture.sh"]},
         ])
+
+
+class _ElispApiRowTests(unittest.TestCase):
+    def test_api_row_accepts_documented_and_exempt_rows(self) -> None:
+        self.assertEqual(
+            elisp_lang._api_row("sample.el", ["definition", 3, "sample-fetch", "Fetch it.", True]),
+            ("sample.el", "definition", 3, "sample-fetch", "Fetch it.", True),
+        )
+        self.assertEqual(
+            elisp_lang._api_row("sample.el", ["reference", 4, "sample-fetch", None, None]),
+            ("sample.el", "reference", 4, "sample-fetch", None, False),
+        )
+
+    def test_api_row_rejects_malformed_rows(self) -> None:
+        for row in (
+            ["definition", 3, "sample-fetch", 4, True],
+            ["definition", 3, "sample-fetch", None, 1],
+            ["definition", 3, "sample-fetch"],
+        ):
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(ValueError, "invalid Emacs interface report row"):
+                    elisp_lang._api_row("sample.el", row)
+
+    def test_api_indexes_group_owners_references_and_entries(self) -> None:
+        rows: list[elisp_lang._ApiRow] = [
+            ("sample.el", "definition", 1, "sample--secret", None, False),
+            ("sample.el", "definition", 2, "sample-fetch", None, False),
+            ("caller.el", "definition", 3, "other--thing", None, False),
+            ("caller.el", "reference", 4, "sample--secret", None, False),
+            ("caller.el", "entry", 5, "sample-fetch", None, False),
+        ]
+        owners, referenced, entries = elisp_lang._elisp_api_indexes(rows)
+        self.assertEqual(owners, {"sample--secret": {"sample.el"}})
+        self.assertEqual(referenced, {"sample--secret": {"caller.el"}})
+        self.assertEqual(entries, frozenset({"sample-fetch"}))

@@ -40,7 +40,7 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
+from .env_surface import DICT_GET, NAMESPACE_CALLS, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8, select_files
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
@@ -96,7 +96,7 @@ from .python_crap import (
     literal_flags,
     start_line,
 )
-from .python_syntax import assignment_names, read_python
+from .python_syntax import assignment_names, declared_exports, read_python
 from .runner import (
     BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, copy_environment, default_workers,
     execution_outcome, mark_step, run,
@@ -813,7 +813,6 @@ _IMPORT_MODULE = import_module.__name__
 _MODULE_IMPORTS = {(_IMPORT_MODULE,), (_IMPORTLIB, _IMPORT_MODULE)}
 _UNRESOLVED_BINDING = "callable binding is unresolved"
 _MODULE_IMPORT_SIGNATURE = signature(import_module)
-_NAMESPACE_CALLS = frozenset({("globals",), ("locals",)})
 
 
 @dataclass(frozen=True)
@@ -877,7 +876,7 @@ def _computed_namespace(nodes: list[ast.AST], table: symtable.SymbolTable) -> bo
     if any(_mutates_loader_reference(node) for node in nodes):
         return True
     calls = _namespace_calls(nodes)
-    return any(parts in _NAMESPACE_CALLS for _, parts in calls) or _exec_changes_namespace(
+    return any(parts in NAMESPACE_CALLS for _, parts in calls) or _exec_changes_namespace(
         calls, nodes, table,
     )
 
@@ -1466,40 +1465,6 @@ def _shim_python_tree(source: Path, path: str) -> list[tuple[str, ast.Module]]:
     return [(path, read_python(path, source).tree)]
 
 
-def _exported_shim_names(tree: ast.Module) -> set[str]:
-    names: set[str] = set()
-    for statement in tree.body:
-        match statement:
-            case (
-                ast.Assign(targets=[ast.Name(id="__all__")], value=value)
-                | ast.AnnAssign(target=ast.Name(id="__all__"), value=value)
-            ):
-                names = _shim_string_items(value)
-            case (
-                ast.AugAssign(target=ast.Name(id="__all__"), op=ast.Add(), value=value)
-                | ast.Expr(value=ast.Call(
-                    func=ast.Attribute(value=ast.Name(id="__all__"), attr="extend"),
-                    args=[value], keywords=[],
-                ))
-            ):
-                names.update(_shim_string_items(value))
-            case ast.Expr(value=ast.Call(
-                func=ast.Attribute(value=ast.Name(id="__all__"), attr="append"),
-                args=[ast.Constant(value=str() as name)], keywords=[],
-            )):
-                names.add(name)
-    return names
-
-
-def _shim_string_items(value: ast.expr | None) -> set[str]:
-    match value:
-        case ast.List(elts=items) | ast.Tuple(elts=items):
-            return {name for item in items if (name := string_literal(item)) is not None}
-        case ast.BinOp(left=left, op=ast.Add(), right=right):
-            return _shim_string_items(left) | _shim_string_items(right)
-    return set()
-
-
 def _shim_assignment(
     statement: ast.stmt,
 ) -> tuple[list[ast.expr], ast.expr | None]:
@@ -1564,7 +1529,7 @@ def _shim_python_bindings(
 ) -> tuple[dict[str, _ShimBinding], list[tuple[compat_shims.Finding, _ShimBinding]]]:
     names: dict[str, _ShimBinding] = {}
     candidates: list[tuple[compat_shims.Finding, _ShimBinding]] = []
-    exported = _exported_shim_names(tree)
+    exported = declared_exports(tree)
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom):
             candidates.extend(_shim_import_bindings(path, statement, exported, names))

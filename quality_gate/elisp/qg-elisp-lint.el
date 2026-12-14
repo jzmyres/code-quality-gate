@@ -24,7 +24,7 @@
       (eq (byte-compile-file file) t)
     (error (message "%s: %s" file (error-message-string failure)) nil)))
 
-(defun qg-elisp-lint-compile (files output result)
+(defun qg-elisp-lint--compile (files output result)
   "Compile FILES into OUTPUT and write RESULT.
 The gate normally calls this once per file in a fresh batch Emacs.
 It owns the OUTPUT directory and reads RESULT as JSON."
@@ -45,7 +45,7 @@ It owns the OUTPUT directory and reads RESULT as JSON."
     (line . ,(line-number-at-pos (or position (point-min))))
     (message . ,text)))
 
-(defun qg-elisp-lint-checkdoc (files result)
+(defun qg-elisp-lint--checkdoc (files result)
   "Run checkdoc on FILES and write RESULT with every issue.
 The gate calls this in batch Emacs and reads RESULT as JSON."
   (let ((create-lockfiles nil)

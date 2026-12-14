@@ -499,7 +499,7 @@ checks = ["crap"]
     def test_complexity_child_failure_and_invalid_result(self) -> None:
         bad_helper = self.base / "bad-helper.el"
         bad_helper.write_text('''\
-(defun qg-elisp-complexity-run (_root _files result)
+(defun qg-elisp-complexity--run (_root _files result)
   (with-temp-file result (insert "{\\"definitions\\":[{}]}")))
 ''', encoding="utf-8")
         wrapper = self.base / "emacs"
@@ -531,7 +531,7 @@ checks = ["crap"]
         report = ('{"definitions":[{"file":"src/core.el","name":"sample-used",'
                   '"line":2,"end_line":3,"start":1,"end":200,"cc":100}],"definitions":[]}')
         helper = self.base / "duplicate-helper.el"
-        helper.write_text('(defun qg-elisp-complexity-run (_root _files result) '
+        helper.write_text('(defun qg-elisp-complexity--run (_root _files result) '
                           f'(with-temp-file result (insert {json.dumps(report)})))\n', encoding="utf-8")
         wrapper = self.base / "emacs"
         env = write_complexity_wrapper(

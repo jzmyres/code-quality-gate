@@ -55,6 +55,10 @@ class SpeculativeGeneralityTests(FixtureCase):
         self.assert_finding("sample.py", "\ndef render(width): pass\nrender(3)\n",
                             "constant_argument", "render", "width")
 
+    def test_python_single_call_constant_argument_is_not_a_finding(self) -> None:
+        self.add_file("sample.py", "\ndef render(width): pass\nrender(3)\n")
+        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+
     def test_python_unused_keyword_default(self) -> None:
         self.assert_finding("sample.py", "\ndef render(*, width=3): pass\nrender()\n",
                             "unused_default", "render", "width")
@@ -121,6 +125,7 @@ another: Renderer = Two()
 class Config({base}):
     def get(self, name: str) -> str: ...
 def use(config: Config) -> str:
+    config.get("depth")
     return config.get("depth")
 """)
         return report_rows(report_value(self.measure(code), "measurement"), "findings")
@@ -247,6 +252,10 @@ outer()
         self.assert_finding("sample.el", "\n(defun sample-render (width) width)\n(sample-render 3)\n",
                             "constant_argument", "sample-render", "width")
 
+    def test_elisp_single_call_constant_argument_is_not_a_finding(self) -> None:
+        self.add_file("sample.el", "\n(defun sample-render (width) width)\n(sample-render 3)\n")
+        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+
     def test_elisp_call_head_positions_are_per_file(self) -> None:
         self.add_file("first.el", "(render 3)\n")
         self.add_file("second.el", " width\n")
@@ -260,6 +269,7 @@ outer()
 (defun sample-render (width) width)
 ;; sample-render is called directly.
 (message "sample-render")
+(sample-render 3)
 (sample-render 3)
 """
         self.assert_finding("sample.el", source, "constant_argument", "sample-render", "width")
@@ -563,6 +573,11 @@ def outer():
         for definition in (self.render, self.paint):
             self.assertEqual(self.index.calls[definition].unresolved, "computed call target")
         self.assertEqual(result.unmeasured, [])
+
+    def test_repeated_constant_argument_requires_two_string_calls(self) -> None:
+        self.assertTrue(generality._constant_argument("3", [{}, {}]))
+        self.assertFalse(generality._constant_argument("3", [{}]))
+        self.assertFalse(generality._constant_argument(None, [{}, {}]))
 
     def test_counts_typed_implementations(self) -> None:
         self.assertTrue(self.index._protocol(self.renderer))
