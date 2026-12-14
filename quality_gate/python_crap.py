@@ -1354,7 +1354,6 @@ DRIVER = CrapDriver(
     requires_suite_coverage=PYTHON,
     metric_version=_metric_version,
     measure=_run_python_crap,
-    coverage_scored_functions=True,
     provides_suite_coverage=True,
     declaration_evidence="excluded_lines",
 )

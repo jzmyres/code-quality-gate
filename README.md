@@ -994,7 +994,7 @@ and the allowed keys. The complete shape is:
     enforcement = "enforced"
     scope = "changed"                     # optional; changed or tree
     base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a CRAP check whose language scores functions
+    crap_check = "crap"                   # required; the id of a CRAP check
     max_chain = 6                         # optional; this is the default
     reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
     clone_min_tokens = 30                 # optional; 20-49; this is the default

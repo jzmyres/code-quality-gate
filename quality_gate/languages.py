@@ -123,7 +123,6 @@ class CrapDriver:
     measure: Callable[[AdapterContext], CheckResult]
     keys: tuple[str, ...] = ()
     parse: Callable[[RawTable, Path, str, str], CrapSpec] | None = None
-    coverage_scored_functions: bool = False
     provides_suite_coverage: bool = False
     declaration_evidence: str | None = None
     can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None

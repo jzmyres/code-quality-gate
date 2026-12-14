@@ -1987,24 +1987,27 @@ class HelperTests(unittest.TestCase):
         ))
 
     def test_crap_limit_returns_the_named_threshold(self) -> None:
-        from dataclasses import replace
-
         from support_crap import crap_descriptor
 
-        check = replace(fixture_check("crap", "crap", threshold=4.5), descriptor=crap_descriptor("python"))
-        config = fixture_config(checks={"crap": check})
-        self.assertEqual(_crap_limit(config, SHAPE_SPEC), 4.5)
-        bash = replace(check, descriptor=crap_descriptor("bash"))
-        self.assertEqual(_crap_limit(fixture_config(checks={"crap": bash}), SHAPE_SPEC), 4.5)
-        expected = "expected the id of a crap check whose language scores functions"
+        check = fixture_check("crap", "crap", threshold=4.5)
+        crap_languages = sorted(
+            name for name, record in languages.language_records(language_drivers()).items()
+            if record.crap is not None
+        )
+        self.assertIn(languages.BASH, crap_languages)
+        for language in crap_languages:
+            with self.subTest(language=language):
+                scored = replace(check, descriptor=crap_descriptor(language))
+                self.assertEqual(_crap_limit(fixture_config(checks={"crap": scored}), SHAPE_SPEC), 4.5)
+        expected = "expected the id of a crap check"
         with self.assertRaises(policy.GateError) as unknown:
             _crap_limit(fixture_config(), SHAPE_SPEC)
         self.assertIn(f"{expected}, got an unknown check", str(unknown.exception))
 
-        unsupported_check = fixture_check("crap", "crap", threshold=4.5)
+        other = fixture_check("crap", "command", threshold=4.5)
         with self.assertRaises(policy.GateError) as unsupported:
-            _crap_limit(fixture_config(checks={"crap": unsupported_check}), SHAPE_SPEC)
-        self.assertIn(f"{expected}, got crap check 'crap'", str(unsupported.exception))
+            _crap_limit(fixture_config(checks={"crap": other}), SHAPE_SPEC)
+        self.assertIn(f"{expected}, got command check 'crap'", str(unsupported.exception))
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(

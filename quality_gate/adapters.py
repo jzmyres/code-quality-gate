@@ -318,7 +318,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
                 shell_crap.run_shell_crap,
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
             ),
-            coverage_scored_functions=True,
         ),
         None,
         shell_lang.measure_swallowed_errors,

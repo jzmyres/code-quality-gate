@@ -9,7 +9,7 @@ Standard profile: required, detector; threshold 0; `max_chain` at most 6; `clone
     enforcement = "enforced"
     scope = "changed"                     # changed or tree
     base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a CRAP check whose language scores functions
+    crap_check = "crap"                   # required; the id of a CRAP check
     max_chain = 6                         # optional; this is the default
     reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
     clone_min_tokens = 30                 # optional; 20-49; this is the default
@@ -103,7 +103,7 @@ a configuration error, never a skipped rule: unknown keys,
 a `scope` other than `changed` or `tree`, a missing or non-existent `base`, `max_chain` below 1,
 `clone_min_tokens` outside 20-49,
 `clone_similarity` outside 0.5-1.0, and a `crap_check` naming no check or a check other than
-a `crap` check whose language scores functions, are all rejected. A required source that cannot
+a `crap` check are all rejected. A required source that cannot
 be read, decoded or parsed raises an error naming the path. A path Git still quotes in the patch also raises an error.
 
 The shapes the rules accept are deliberate. A single-use helper with a direct test passes CPF and
@@ -145,8 +145,8 @@ tree or blob is a configuration error that names the flag and its value.
 ## Policy
 
 * `shape` replaces the `python_shape` adapter identifier. It requires `base` and `crap_check`
-  fields. `scope` is `changed` or `tree`. `crap_check` names a `crap` check whose language
-  scores functions; its `threshold` is CPF's limit; `max_chain` is an integer of at least 1; `clone_min_tokens` is 20-49;
+  fields. `scope` is `changed` or `tree`. `crap_check` names a `crap` check of any language;
+  its `threshold` is CPF's limit; `max_chain` is an integer of at least 1; `clone_min_tokens` is 20-49;
   `clone_similarity` is a finite number in [0.5, 1.0]. An unknown or invalid value is a
   configuration error, never a skipped rule.
   The registry provides Python facts through `ast`, Emacs Lisp facts through the batch Emacs

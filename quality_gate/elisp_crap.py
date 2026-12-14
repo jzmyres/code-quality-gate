@@ -448,6 +448,5 @@ DRIVER = CrapDriver(
     requires_suite_coverage=LISP,
     metric_version="elisp-edebug/1",
     measure=_run_elisp_crap,
-    coverage_scored_functions=True,
     can_skip_empty_selection=_has_edebug_evidence,
 )

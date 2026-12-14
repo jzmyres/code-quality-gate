@@ -75,7 +75,6 @@ def _with_driver(
     return replace(
         descriptor,
         requires_suite_coverage=driver.requires_suite_coverage,
-        coverage_scored_functions=driver.coverage_scored_functions,
         provides_suite_coverage=driver.provides_suite_coverage,
         declaration_evidence=driver.declaration_evidence,
         metric_version=version if callable(version) else None,
@@ -276,6 +275,7 @@ ADAPTER = AdapterDescriptor(
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
     reports_function_measurements=True,
+    coverage_scored_functions=True,
 )
 
 
