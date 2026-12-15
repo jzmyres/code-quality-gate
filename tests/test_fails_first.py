@@ -372,6 +372,11 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
                          (name, "passed_on_base", True))
 
+    def assert_not_proved_red(self, result: dict[str, object], needle: str) -> None:
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        self.assertIn(needle, report_text(result, "reason"))
+
     def test_fix_still_refuses_a_new_test_passing_on_base(self) -> None:
         result, _ = self.judge_commit_kind(FIX_SUBJECT)
         self.assert_strict_failure(result, TEST_ID)
@@ -980,8 +985,9 @@ reason = "Test support"
         self.assertFalse(group.can_record(receipt, preserving=False))
         self.assertTrue(group.can_record(receipt, preserving=True))
 
-    def test_replay_evidence_distinguishes_startup_proofs_and_missing_results(self) -> None:
+    def test_replay_evidence_requires_assertion_failures_for_red(self) -> None:
         from quality_gate import fails_first
+        from quality_gate.run_state import Failure, FailureKind
         from quality_gate.test_results import Outcome, SuiteEvidence
 
         file, other = TEST_FILE, "tests/test_other.py"
@@ -990,7 +996,11 @@ reason = "Test support"
         tests = {altered.name: altered, new.name: new}
         files = {altered.name: file, new.name: other}
         outcomes = {altered.name: Outcome.NOT_RUN, new.name: Outcome.FAILED}
-        receipt = SuiteEvidence(files, outcomes, {"launcher.py": "startup failed"}, {})
+        receipt = SuiteEvidence(
+            files, outcomes, {"launcher.py": "startup failed"}, {},
+            failures={new.name: (Failure(FailureKind.ASSERTION),)},
+            collection_failures={"launcher.py": (Failure(FailureKind.ASSERTION),)},
+        )
         suite = mock.create_autospec(fails_first._Suite, instance=True)
         suite.name = "unit"
         suite.replay.return_value = receipt
@@ -998,25 +1008,79 @@ reason = "Test support"
         evidence = fails_first._Evidence()
         evidence.replay(fails_first._Replay(suite, tests, base_started=True), self.repo)
         suite.replay.assert_called_once_with(self.repo, files)
-        self.assertEqual(evidence.red, {altered: "launcher.py: startup failed", new: None})
-        self.assertEqual(evidence.errors, [])
+        self.assertEqual(evidence.red, {new})
+        self.assertEqual(evidence.errors, [f"altered test {altered.name}: launcher.py: startup failed"])
 
         evidence = fails_first._Evidence()
         group = fails_first._Replay(suite, tests, base_started=True)
         evidence.record_suite(group, SuiteEvidence({new.name: file}, outcomes, {file: "load failed"}, {}))
-        self.assertEqual(evidence.red, {altered: f"{file}: load failed"})
-        self.assertEqual(evidence.errors, [f"new test {new.name}: missing result from defining file"])
+        self.assertEqual(evidence.red, set())
+        self.assertEqual(evidence.errors, [
+            f"altered test {altered.name}: {file}: load failed",
+            f"new test {new.name}: missing result from defining file",
+        ])
 
         suite.replay.return_value = SuiteEvidence(files, {new.name: Outcome.PASSED}, {}, {})
         evidence = fails_first._Evidence()
         evidence.replay(fails_first._Replay(suite, tests, base_started=False), self.repo)
-        self.assertEqual((evidence.red, evidence.findings, evidence.errors), ({}, [], []))
+        self.assertEqual((evidence.red, evidence.findings, evidence.errors), (set(), [], []))
         evidence.replay(fails_first._Replay(suite, tests, None), self.repo)
         self.assertEqual(evidence.findings, [fails_first._finding(new)])
         self.assertEqual(evidence.errors, [f"altered test {altered.name}: missing result from defining file"])
 
-    def test_evidence_lines_render_findings_startup_proofs_and_summary(self) -> None:
+    def test_strict_record_proves_red_only_on_an_assertion_failure(self) -> None:
         from quality_gate import fails_first
+        from quality_gate.run_state import Failure, FailureKind
+        from quality_gate.test_results import Outcome
+
+        assertion = fails_first._JudgedTest("assertion", TEST_FILE, "new")
+        missing = fails_first._JudgedTest("missing", TEST_FILE, "new")
+        startup = fails_first._JudgedTest("startup", TEST_FILE, "altered")
+        other = fails_first._JudgedTest("other", TEST_FILE, "altered")
+        skipped = fails_first._JudgedTest("skipped", TEST_FILE, "new")
+        passing = fails_first._JudgedTest("passing", TEST_FILE, "new")
+        definitions = fails_first._DefinitionChanges()
+        evidence = fails_first._Evidence()
+        evidence.record(
+            assertion,
+            fails_first._BaseResult(Outcome.FAILED, failures=(Failure(FailureKind.ASSERTION),)),
+            definitions,
+        )
+        evidence.record(
+            missing,
+            fails_first._BaseResult(
+                Outcome.ERRORED,
+                failures=(Failure(FailureKind.MISSING_DEFINITION, "new_helper"),),
+            ),
+            definitions,
+        )
+        evidence.record(
+            startup,
+            fails_first._BaseResult(
+                startup_failure="could not load", failures=(Failure(FailureKind.ASSERTION),),
+            ),
+            definitions,
+        )
+        evidence.record(
+            other,
+            fails_first._BaseResult(Outcome.ERRORED, failures=(Failure(FailureKind.OTHER),)),
+            definitions,
+        )
+        evidence.record(skipped, fails_first._BaseResult(Outcome.SKIPPED), definitions)
+        evidence.record(passing, fails_first._BaseResult(Outcome.PASSED), definitions)
+        self.assertEqual(evidence.red, {assertion})
+        self.assertEqual(evidence.findings, [fails_first._finding(passing)])
+        self.assertEqual(evidence.errors, [
+            f"new test {missing.name}: errored",
+            f"altered test {startup.name}: could not load",
+            f"altered test {other.name}: errored",
+            f"new test {skipped.name}: skipped",
+        ])
+
+    def test_evidence_lines_render_findings_red_tests_and_summary(self) -> None:
+        from quality_gate import fails_first
+        from quality_gate.run_state import Failure, FailureKind
+        from quality_gate.test_results import Outcome
 
         altered = fails_first._JudgedTest("a", TEST_FILE, "altered")
         new = fails_first._JudgedTest("b", TEST_FILE, "new")
@@ -1035,10 +1099,14 @@ reason = "Test support"
 
         evidence.counts.update({"new": 2, "altered": 2})
         evidence.findings[:] = [fails_first._finding(exempted, "abc"), fails_first._finding(passing)]
-        evidence.red.update({new: 'could not load "café"', altered: None})
+        assertion = fails_first._BaseResult(
+            Outcome.FAILED, failures=(Failure(FailureKind.ASSERTION),),
+        )
+        evidence.record(new, assertion, fails_first._DefinitionChanges())
+        evidence.record(altered, assertion, fails_first._DefinitionChanges())
         evidence.duration_seconds = 1.25
         self.assertTrue(evidence.requires_replay())
-        self.assertEqual(evidence.startup_proofs(), {new.name: 'could not load "café"'})
+        self.assertEqual(evidence.red, {new, altered})
         self.assertEqual(evidence.blocking_label(), "new")
         self.assertEqual(evidence.hidden_changes(), [])
         self.assertEqual(evidence.proof_summary(), ", 2 proved red")
@@ -1047,7 +1115,7 @@ reason = "Test support"
             "check: altered test d exempted by abc",
             "check: not measured (missing receipt)",
             "check: altered test a proved red",
-            'check: new test b proved red by overlay startup failure: "could not load \\"café\\""',
+            "check: new test b proved red",
             "check: 2 new tests, 2 altered tests, 2 proved red (1.250s)",
             "check: suite smoke not measured (no native suite driver)",
         ])
@@ -1076,12 +1144,23 @@ reason = "Test support"
         self.assertEqual([row["subject"] for row in report_rows(result, "findings") if row["blocking"]],
                          ["test_feature.Feature.test_other"])
 
-    def test_import_of_new_module_is_red(self) -> None:
+    def test_import_of_new_module_is_not_red(self) -> None:
         self.add_file("new_module.py", "answer = 2\n")
         test = "\nimport new_module\n" + OLD_TEST + NEW_TEST.replace("a.answer", "new_module.answer")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + test)
-        result = self.assert_passes(1)
-        self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+        result = self.check()
+        self.assert_not_proved_red(result, "new_module")
+
+    def test_import_error_inside_a_new_test_is_not_red(self) -> None:
+        self.add_file("new_module.py", "value = 2\n")
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + """
+    def test_new(self):
+        from new_module import value
+        self.assertEqual(a.answer, value)
+""")
+        result = self.check()
+        self.assert_not_proved_red(result, TEST_ID)
 
     def add_replay_fixture(self) -> None:
         self.add_file("tests/support.py", "def old_helper():\n    return 1\n")
@@ -1142,7 +1221,7 @@ new_value = 2
                     ))
                 result = self.assert_passes(1)
                 self.assertEqual(report_value(result, "measurement", "red_tests"), ["test_b.Cases.test_new"])
-                self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
+                self.assertNotIn("startup_proofs", report_object(result, "measurement"))
 
     def test_legacy_base_uses_current_rules_for_fixture_deletions(self) -> None:
         config = self.read_file("quality-gate.toml")
@@ -1166,7 +1245,7 @@ new_value = 2
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
 
-    def test_defining_file_import_error_marks_each_new_test_red(self) -> None:
+    def test_defining_file_import_error_does_not_prove_new_tests_red(self) -> None:
         self.add_replay_fixture()
         self.add_file("new_module.py", "def new_helper():\n    return 2\n")
         source = "tests/test_b.py"
@@ -1174,9 +1253,8 @@ new_value = 2
                       "        self.assertEqual(new_helper(), 2)\n"
                       "\n    def test_two(self):\n        self.assertEqual(new_helper(), 2)\n"
                       "\nfrom new_module import new_helper\n")
-        result = self.assert_passes(2)
-        self.assertEqual(report_value(result, "measurement", "red_tests"),
-                         ["test_b.Cases.test_one", "test_b.Cases.test_two"])
+        result = self.check()
+        self.assert_not_proved_red(result, "new_module")
 
     def test_no_diff_base_is_not_applicable(self) -> None:
         process, document = self.run_json(env=self.default_tool_env())
@@ -1387,18 +1465,28 @@ new_value = 2
         self.add_file("a.el", "(setq gpw-answer 2)\n")
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
-        self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
+        self.assertNotIn("startup_proofs", report_object(result, "measurement"))
 
-    def test_ert_load_error_in_a_defining_file_is_red(self) -> None:
+    def test_ert_load_error_in_a_defining_file_is_not_red(self) -> None:
         self.use_ert()
         self.add_file("new.el", "(setq gpw-new-answer 2)\n")
         old = self.read_file("tests/cases.el")
         self.add_file("tests/cases.el", old + '(load (expand-file-name "new.el") nil t)\n'
                       "(ert-deftest gpw-new () (should (= gpw-new-answer 2)))\n")
-        result = self.assert_passes(1)
-        self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
+        result = self.check()
+        self.assert_not_proved_red(result, "new.el")
 
-    def test_ert_missing_base_production_proves_suite_red(self) -> None:
+    def test_ert_void_function_is_not_red(self) -> None:
+        self.use_ert()
+        self.add_file("a.el", "(setq gpw-answer 2)\n(defun gpw-value () 2)\n")
+        self.add_file(
+            "tests/cases.el",
+            self.read_file("tests/cases.el") + "(ert-deftest gpw-new () (should (= (gpw-value) 2)))\n",
+        )
+        result = self.check()
+        self.assert_not_proved_red(result, "gpw-new")
+
+    def test_ert_missing_base_production_does_not_prove_suite_red(self) -> None:
         self.use_ert()
         self.add_file("new.el", "(setq gpw-new-answer 2)\n")
         source = "tests/cases.el"
@@ -1408,20 +1496,14 @@ new_value = 2
         self.add_file("tests/suite.el", ERT_LAUNCHER.replace(
             "(ert-run-tests", '(load (expand-file-name "new.el") nil t)\n(ert-run-tests',
         ))
-        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
-        result = self.check_by_id(document, "fails-first")
-        self.assertEqual(result["outcome"], "pass", result)
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
         self.assertEqual(report_value(result, "measurement", "new_tests"), 2)
-        self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new", "gpw-other"])
-        for name in ("gpw-new", "gpw-other"):
-            with self.subTest(name=name):
-                prefix = f"check: fails-first: new test {name} proved red by overlay startup failure: "
-                quote = next((line.removeprefix(prefix) for line in process.stderr.splitlines()
-                              if line.startswith(prefix)), "")
-                self.assertRegex(quote, r'^"<suite startup>: .*new\.el"$')
-                self.assertEqual(
-                    json.loads(quote), report_text(result, "measurement", "startup_proofs", name),
-                )
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        reason = report_text(result, "reason")
+        self.assertIn("<suite startup>", reason)
+        self.assertIn("new.el", reason)
+        self.assertNotIn("startup_proofs", report_object(result, "measurement"))
 
     def test_ert_base_and_replay_startup_failures_are_both_reported(self) -> None:
         self.use_ert()
@@ -1766,6 +1848,16 @@ literal""", str(value))
             {"<suite startup>": (Failure(FailureKind.MISSING_DEFINITION, "missing_startup_helper"),)},
         )
 
+        self.add_file(
+            "tests/conftest.py",
+            'def pytest_sessionstart(session):\n    raise RuntimeError("sessionstart failed")\n',
+        )
+        internal = python_tests.probe_suite(self.repo, spec, directory, None)
+        self.assertIn("<suite startup>", internal.collection_errors)
+        detail = internal.collection_errors["<suite startup>"]
+        self.assertIn("INTERNALERROR", detail)
+        self.assertIn("sessionstart failed", detail)
+
     def judge_pytest_change(self, options: tuple[str, ...], *, candidate_tests: str) -> dict[str, object]:
         """Judge value() moving from 0 to 1 under real pytest run with the given options."""
         pytest_python = create_pytest_venv(self.base / "pytest-venv")
@@ -1786,7 +1878,7 @@ literal""", str(value))
     def assert_pytest_weakening_refused(self, options: tuple[str, ...]) -> None:
         result = self.judge_pytest_change(options, candidate_tests=PYTEST_AT_LEAST)
         self.assert_strict_failure(result, PYTEST_TEST_ID)
-        self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
+        self.assertNotIn("startup_proofs", report_object(result, "measurement"))
 
     def test_pytest_native_n1_refuses_a_weakened_assertion_passing_on_base(self) -> None:
         self.assert_pytest_weakening_refused(("-n", "1"))
@@ -1806,7 +1898,7 @@ literal""", str(value))
         result = self.judge_pytest_change(("-n", "1"), candidate_tests=PYTEST_NEW)
         self.assertEqual(result["outcome"], "pass", result)
         self.assertEqual(report_value(result, "measurement", "red_tests"), [PYTEST_NEW_ID])
-        self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
+        self.assertNotIn("startup_proofs", report_object(result, "measurement"))
 
 
 if __name__ == "__main__":

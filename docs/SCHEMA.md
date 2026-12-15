@@ -925,13 +925,13 @@ paths with the current inventory rules and falls back to the base rules when
 the current rules have no match. Replay measures only selected IDs. Doctest
 replay also runs preceding examples in the same doctest to preserve shared state.
 
-Under the strict rule, a failed or errored selected test is red evidence. When a suite with the same
-check ID and adapter starts on the unmodified base, a replay startup or load
-failure is red evidence for the tests it prevents. The report names each such
-test and quotes the overlay error. If the base suite also fails to start, the
-reason includes both failures. Skips, missing results, and an explicitly requested
-base that cannot be resolved leave the check not measured, with `execution = "not_run"`,
-`outcome = "unsupported"` and `satisfied = false`. When the replay requirement applies, a measured
+Under the strict rule, a selected test is red evidence only when its replay fails by
+assertion. A missing definition, failed import, other error, skip, missing result, or
+replay startup or load failure does not prove a test red and leaves the check not
+measured, with `execution = "not_run"`, `outcome = "unsupported"` and `satisfied = false`;
+the reason retains the actual startup or failure detail. If the base suite also fails
+to start, the reason includes both failures. An explicitly requested base that cannot
+be resolved is likewise not measured. When the replay requirement applies, a measured
 change with zero new and zero altered IDs passes and reports `no new tests`.
 
 Under the preserving rule, a passing test is allowed. An assertion failure
@@ -956,9 +956,8 @@ strict changes. Replay findings have `subject`, `file`, `kind` (`new` or
 the verified `missing_definitions`. The result's `measurement` records
 `commit_kind` (`strict` or `preserving`) and counts in `new_tests`,
 `altered_tests`, and `proved_red`. It also records the IDs in `red_tests`,
-rows with `subject`, `file`, and `kind` in `red_test_details`, the overlay errors by test ID in
-`startup_proofs`, and the check IDs in `unmeasured_suites` that have no native
-driver. `duration_seconds` includes
+rows with `subject`, `file`, and `kind` in `red_test_details`, and the check IDs in
+`unmeasured_suites` that have no native driver. `duration_seconds` includes
 checkout, discovery and replay.
 
 #### Module depth measurement

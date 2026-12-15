@@ -1,7 +1,6 @@
 """Judge new and assertion-altered native tests on the base."""
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
@@ -300,6 +299,9 @@ class _BaseResult:
     def failed(self) -> bool:
         return self.startup_failure is not None or self.outcome in (Outcome.FAILED, Outcome.ERRORED)
 
+    def failed_by_assertion(self) -> bool:
+        return self.startup_failure is None and Failure(FailureKind.ASSERTION) in self.failures
+
     def missing_definitions(self) -> list[str]:
         return sorted({failure.identifier for failure in self.failures if failure.identifier})
 
@@ -314,7 +316,7 @@ class _BaseResult:
     def preserving_status(self, definitions: _DefinitionChanges) -> _FindingStatus | None:
         if not self.failed():
             return _PASSED_ON_BASE if self.outcome == Outcome.PASSED else None
-        if self.startup_failure is None and Failure(FailureKind.ASSERTION) in self.failures:
+        if self.failed_by_assertion():
             return _HIDDEN_CHANGE
         return definitions.missing_replay_status(self.failures)
 
@@ -345,7 +347,7 @@ class _BaseResult:
 @dataclass
 class _Evidence:
     counts: Counter[_TestKind] = field(default_factory=Counter)
-    red: dict[_JudgedTest, str | None] = field(default_factory=dict)
+    red: set[_JudgedTest] = field(default_factory=set)
     findings: list[_TestFinding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
@@ -365,8 +367,8 @@ class _Evidence:
             if finding := _preserving_finding(test, result, definitions):
                 self.findings.append(finding)
                 return
-        elif result.failed():
-            self.red[test] = result.startup_failure
+        elif result.failed_by_assertion():
+            self.red.add(test)
             return
         elif result.outcome == Outcome.PASSED:
             self.findings.append(_finding(test))
@@ -418,9 +420,6 @@ class _Evidence:
     def hidden_changes(self) -> list[str]:
         return sorted(row["subject"] for row in self.findings if row["status"] == _HIDDEN_CHANGE)
 
-    def startup_proofs(self) -> dict[str, str]:
-        return {test.name: proof for test, proof in self.red.items() if proof is not None}
-
     def ordered_findings(self) -> list[FindingDocument]:
         rows = sorted(self.findings, key=lambda row: (row[SUBJECT_FIELD], row["file"]))
         return [dict(row) for row in rows]
@@ -432,11 +431,8 @@ class _Evidence:
         ]
         if self.errors:
             lines.append(f"{prefix}: not measured ({'; '.join(self.errors)})")
-        for test, reason in sorted(self.red.items(), key=lambda item: (item[0].name, item[0].file)):
-            startup = (
-                f" by overlay startup failure: {json.dumps(reason, ensure_ascii=False)}" if reason else ""
-            )
-            lines.append(f"{prefix}: {test.kind} test {test.name} proved red{startup}")
+        for test in sorted(self.red, key=lambda item: (item.name, item.file)):
+            lines.append(f"{prefix}: {test.kind} test {test.name} proved red")
         lines.extend(self.summary(prefix))
         lines.extend(
             f"{prefix}: suite {name} not measured (no native suite driver)" for name in self.unsupported
@@ -795,7 +791,6 @@ def _report(
     result.measurement = measurement_payload({
         "new_tests": new, "altered_tests": altered, "proved_red": len(red),
         "red_tests": [test.name for test in red], "red_test_details": [test.report() for test in red],
-        "startup_proofs": evidence.startup_proofs(),
         "unmeasured_suites": unsupported, "test_only": evidence.test_only,
         "commit_kind": "preserving" if evidence.preserving else "strict",
     })

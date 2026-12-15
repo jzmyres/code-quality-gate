@@ -54,15 +54,16 @@ also runs earlier examples in the same doctest to preserve shared state.
 When pytest-xdist is loaded, a replay runs its selected tests serially whatever the suite's
 worker setting (`-n`, `--dist` or `--tx`): the check appends `-n 0`, so the verdict is the same
 under `-n 0` and `-n N`.
-To keep each test file loadable on the base, reach definitions that are new in
-the change inside the tests that use them, so each test fails on the base by
-itself.
+Structure each new or altered test so it runs on the base and fails there by
+assertion; a test that only fails to load, import, or find a new definition
+does not prove the change.
 
-Under the strict rule, a failure or error proves a new or altered test red.
-A replay startup or load failure proves the tests it prevents red when the
-same suite starts on the unmodified base. The report names each test proved red
-this way and quotes the overlay error. If both attempts fail to start, the
-check is unmeasured and reports both reasons. A passing test blocks the change.
+Under the strict rule, a new or altered test is proved red only when its
+replay fails by assertion. A missing definition, failed import, other error,
+skip, or replay startup or load failure does not prove a test red and leaves
+the check unmeasured; the reason retains the actual startup or failure
+detail. If both attempts fail to start, the check is unmeasured and reports
+both reasons. A passing test blocks the change.
 
 Under the preserving rule, a test may pass on the base. An assertion failure
 blocks the change and names the test as a hidden behaviour change in the

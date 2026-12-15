@@ -292,7 +292,8 @@ def _pytest_probe(
     pytest.hookimpl(hookwrapper=True)(_PytestProbe.pytest_load_initial_conftests)
 
     mode = "--collect-only" if selection is None else "--continue-on-collection-errors"
-    with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+    diagnostics = io.StringIO()
+    with contextlib.redirect_stdout(diagnostics), contextlib.redirect_stderr(diagnostics):
         status = pytest.main(
             [*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe],
         )
