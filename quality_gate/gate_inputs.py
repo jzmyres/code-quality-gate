@@ -6,6 +6,7 @@ refused before its content is read, so a FIFO cannot block the gate.
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import stat
 from pathlib import Path, PurePosixPath
@@ -95,6 +96,13 @@ def _checked_path(root: Path, relative: str) -> Path | None:
     if _checked_parent(root, relative) is None:
         return None
     return path
+
+
+def input_sha256(content: bytes | None) -> str | None:
+    """Digest the bytes read_input returned, or return None for an absent input."""
+    if content is None:
+        return None
+    return hashlib.sha256(content).hexdigest()
 
 
 def read_input(root: Path, relative: str) -> bytes | None:

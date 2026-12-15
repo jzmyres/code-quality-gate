@@ -391,7 +391,7 @@ because this build prints `(devel)` for `--version`. Debian package support has 
 Every later use of a tool recomputes the install's payload digest before the tool runs or is imported:
 Ruff and jscpd binaries, and the coverage package for collection and analysis. The coverage adapter
 passes the effective lock's coverage version and payload digest to `covrun.py`, which verifies the
-install against them before importing it, so an authorized coverage upgrade is checked by the same
+install against them before importing it, so a coverage upgrade is checked by the same
 descriptor in the parent and the child. A mismatch or an invalid tree makes the check `unsupported`; the
 message names the tool, the install directory, and the expected and actual digests, and nothing from
 that install runs. Reinstall the pinned tools with `tools fetch`

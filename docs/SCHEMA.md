@@ -578,13 +578,15 @@ Top-level keys:
 * `repository` - the consumer root's directory basename, when the run captures consumer identity.
 * `revision`, `dirty` - the consumer's HEAD (or null) and worktree state.
   CLI error documents can report null for both fields.
-* `policy_sha256` - the policy file's SHA-256, or null.
+* `policy_sha256` - the SHA-256 of the policy bytes the run read. It is null when the
+  run ended before reading them, or when the policy is missing or refused.
 * `inputs` - the sorted repository-relative paths this run judged the tree by:
   the policy file, the exact paths the policy declares in `[inputs]`, and the
   Ruff configuration file of each lint check (its `ruff_config`, or `ruff.toml`
   by default, also when that file is absent). The tools lock is part of the
-  gate program, not of the judged tree, so it is not listed. Error documents
-  that loaded no policy list the policy file alone.
+  gate program, not of the judged tree, so it is not listed. An error after the
+  policy was parsed, such as a standard profile refusal, lists the same paths. An
+  earlier error lists the policy file alone.
 * `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
   `preflight`, `rejected` or `error`.
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,

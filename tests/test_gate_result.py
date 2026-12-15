@@ -74,7 +74,9 @@ class RepoMapProjectionTests(unittest.TestCase):
         churn.assert_called_once_with(GATE, "src/a.py", "revision")
 
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
-        document: dict[str, object] = {**gate_result.error_document(None, "fixture"), "scope": "full"}
+        document: dict[str, object] = {
+            **gate_result.error_document("fixture", policy.PolicyRecord()), "scope": "full",
+        }
         skipped = {
             "id": "graph", "adapter": "module_graph", "execution": "not_run", "outcome": "unsupported",
             "satisfied": False, "reason": "driver unavailable", "findings": [],
@@ -117,7 +119,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
     def _error_snapshot(self) -> dict[str, object]:
         document = {
-            **gate_result.error_document(None, "fixture failed"),
+            **gate_result.error_document("fixture failed", policy.PolicyRecord()),
             **files.CheckScope("targeted", "main").report(),
         }
         return fixture_mapping(gate_result.project_repository_map(
@@ -141,7 +143,9 @@ class RepoMapProjectionTests(unittest.TestCase):
             self.assertNotIn("layer_debt", module)
 
     def test_projection_requires_state(self) -> None:
-        document: dict[str, object] = {**gate_result.error_document(None, "fixture failed"), "scope": "full"}
+        document: dict[str, object] = {
+            **gate_result.error_document("fixture failed", policy.PolicyRecord()), "scope": "full",
+        }
         document.pop("state", None)
         with self.assertRaisesRegex(ValueError, "invalid or missing state"):
             gate_result.project_repository_map(
@@ -150,7 +154,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             )
 
     def test_projection_rejects_unknown_scope(self) -> None:
-        document = {**gate_result.error_document(None, "fixture failed"), "scope": "unknown"}
+        document = {**gate_result.error_document("fixture failed", policy.PolicyRecord()), "scope": "unknown"}
         with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
             gate_result.project_repository_map(
                 _result_file(self, document).read_text(encoding="utf-8"),
@@ -174,7 +178,9 @@ class RepoMapVerdictTests(unittest.TestCase):
 
 class RepoMapHistoryTests(unittest.TestCase):
     def result(self) -> dict[str, object]:
-        document: dict[str, object] = {**gate_result.error_document(None, "fixture"), "scope": "full"}
+        document: dict[str, object] = {
+            **gate_result.error_document("fixture", policy.PolicyRecord()), "scope": "full",
+        }
         check = {"execution": "completed", "outcome": "pass", "satisfied": True,
                  "reason": None, "findings": []}
         document["checks"] = [{

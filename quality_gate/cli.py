@@ -24,7 +24,7 @@ from .files import (
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
 from .identity import RunIdentity
 from .outline import command_outline
-from .policy import HYGIENE, INVENTORY, Config, GateError, UsageError
+from .policy import HYGIENE, INVENTORY, Config, GateError, PolicyRecord, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
@@ -172,8 +172,7 @@ class _Options:
 @dataclass
 class _Invocation:
     scope: CheckScope | None = None
-    loaded_digest: str | None = None
-    inputs: list[str] | None = None
+    policy: PolicyRecord = field(default_factory=PolicyRecord)
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
@@ -186,27 +185,8 @@ def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
     return _Options(**vars(namespace)), None
 
 
-def _repo_hint(raw: list[str]) -> Path | None:
-    for index, argument in enumerate(raw):
-        if argument == "--repo" and index + 1 < len(raw):
-            return Path(raw[index + 1]).expanduser()
-        if argument.startswith("--repo="):
-            return Path(argument.split("=", 1)[1]).expanduser()
-    return None
-
-
-def _print_error_document(
-    root: Path | None,
-    message: str,
-    raw: list[str],
-    options: _Options,
-    invocation: _Invocation,
-) -> None:
-    root = root if root is not None else _repo_hint(raw)
-    policy = root / "quality-gate.toml" if root is not None else None
-    document = error_document(
-        policy, message, loaded_digest=invocation.loaded_digest, inputs=invocation.inputs,
-    )
+def _print_error_document(message: str, options: _Options, invocation: _Invocation) -> None:
+    document = error_document(message, invocation.policy)
     scope = invocation.scope or options.check_scope()
     if scope is not None:
         add_scope(document, scope)
@@ -277,12 +257,12 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
 
 
 def _report_cli_error(
-    error: GateError, root: Path | None, args: _Options, raw: list[str], invocation: _Invocation,
+    error: GateError, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
     if not isinstance(error, UsageError) and args.command not in (_CHECK_COMMAND, _SURVEY_COMMAND):
         raise error
     if args.command != _OUTLINE_COMMAND and "--json" in raw:
-        _print_error_document(root, str(error), raw, args, invocation)
+        _print_error_document(str(error), args, invocation)
     notes: tuple[str, ...] = tuple(vars(error).get("__notes__", ()))
     print(error, *notes, sep="\n", file=sys.stderr)
     return error.exit_code
@@ -318,7 +298,6 @@ def _run_gate(
 
 
 def _main(raw: list[str], args: _Options) -> int:
-    root: Path | None = None
     invocation = _Invocation()
     try:
         with tool_cache_override(args.tools_dir):
@@ -332,16 +311,14 @@ def _main(raw: list[str], args: _Options) -> int:
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)
                 _resolve_check_scope(root, args, invocation)
-                config = load_config(root)
-                invocation.loaded_digest = config.policy_sha256
-                invocation.inputs = config.inputs
+                config = load_config(root, invocation.policy)
                 with pinned_tools(default_lock_path()) as tools:
                     return _run_gate(root, config, tools, args, invocation.scope)
     except ScratchCleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code
     except GateError as error:
-        return _report_cli_error(error, root, args, raw, invocation)
+        return _report_cli_error(error, args, raw, invocation)
 
 
 def _configure_process(args: _Options, *, set_pool: bool) -> None:
@@ -364,5 +341,5 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == _OUTLINE_COMMAND:
             return command_outline(args.snapshot, args.section, args.module, args.file, args.depth)
     except UsageError as error:
-        return _report_cli_error(error, None, args, raw, _Invocation())
+        return _report_cli_error(error, args, raw, _Invocation())
     return _main(raw, args)

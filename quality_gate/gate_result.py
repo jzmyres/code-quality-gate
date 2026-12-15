@@ -1,7 +1,6 @@
 """Check results, gate identity, consumer revision, and the decision rule."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sys
@@ -57,7 +56,6 @@ from .map_rows import board_column_definitions, build_map_rows
 from .policy import (
     HYGIENE,
     INVENTORY,
-    POLICY_NAME,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
     CLASS_FIELD,
@@ -68,6 +66,7 @@ from .policy import (
     Config,
     GateError,
     PolicyAdapter,
+    PolicyRecord,
     UnsupportedError,
     UsageError,
     policy_order,
@@ -916,13 +915,6 @@ def run_document(root: Path, policy_sha256: str | None, inputs: list[str]) -> Ru
     )
 
 
-def _policy_sha256(path: Path) -> str | None:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
 def check_unsatisfied(result: CheckResult | None) -> bool:
     """Identify a prior check that ran and did not satisfy policy."""
     return result is not None and not result.is_satisfied()
@@ -1151,23 +1143,15 @@ def add_layer_report(document: RunDocument, rows: tuple[LayerDebt, ...]) -> None
     document["layers"] = report["layers"]
 
 
-def error_document(
-    policy: Path | None,
-    message: str,
-    *,
-    loaded_digest: str | None = None,
-    inputs: list[str] | None = None,
-) -> RunDocument:
+def error_document(message: str, policy: PolicyRecord) -> RunDocument:
     """Construct a standard report for failures that prevent check evaluation."""
     return RunDocument(
         schema=RESULT_SCHEMA,
-        inputs=inputs if inputs is not None else [POLICY_NAME],
+        inputs=policy.inputs,
         gate_version="unknown: verification did not complete",
         revision=None,
         dirty=None,
-        policy_sha256=loaded_digest if loaded_digest is not None else (
-            _policy_sha256(policy) if policy is not None else None
-        ),
+        policy_sha256=policy.sha256,
         decision=runner.EXECUTION_ERROR,
         state=runner.EXECUTION_ERROR,
         checks=[],

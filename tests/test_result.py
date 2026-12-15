@@ -299,7 +299,7 @@ class ResultTests(FixtureCase):
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("unrecognized arguments: --ledger", result.stderr)
 
-    def test_usage_error_with_repo_equals_still_finds_policy(self) -> None:
+    def test_usage_error_before_the_policy_is_read_has_no_digest(self) -> None:
         result = self.run_qg(
             f"--repo={self.repo}",
             "check",
@@ -310,10 +310,7 @@ class ResultTests(FixtureCase):
         self.assertEqual(result.returncode, 2, output(result))
         document = self.parse_json(result)
         self.assertEqual(document["decision"], "error")
-        self.assertEqual(
-            document["policy_sha256"],
-            hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
-        )
+        self.assertIsNone(document["policy_sha256"])
 
     def adapter_configs(self) -> dict[str, str]:
         pattern = json.dumps(r"Ran (\d+) tests")

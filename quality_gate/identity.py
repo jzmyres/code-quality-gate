@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import tools as tools_module
-from .gate_inputs import read_input
+from .gate_inputs import input_sha256, read_input
 from .gate_result import RunDocument
 from .policy import POLICY_NAME, Config, UsageError
 from .runner import EXECUTION_ERROR
@@ -34,15 +34,9 @@ class _Snapshot:
     gate_files: dict[str, str] = field(default_factory=dict)
 
 
-def _sha256(content: bytes | None) -> str | None:
-    if content is None:
-        return None
-    return hashlib.sha256(content).hexdigest()
-
-
 def _input_identity_sha256(root: Path, relative: str, *, refused: bool) -> str | None:
     try:
-        return _sha256(read_input(root, relative))
+        return input_sha256(read_input(root, relative))
     except UsageError:
         if refused:
             return "refused"

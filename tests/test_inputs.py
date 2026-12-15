@@ -1,6 +1,7 @@
 """Tests for declared inputs, candidate-judged runs and run identity."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -38,6 +39,12 @@ def smoke_running(script: str, config: str = BASE_CONFIG) -> str:
     )
 
 
+BASELINE_SCRIPT = (
+    "import tomllib; print(5); "
+    "raise SystemExit(5 < tomllib.load(open('review/baseline.toml', 'rb'))['floor'])"
+)
+
+
 class RemovedOptionTests(InputsCase):
     def policy_copy(self) -> str:
         """A separate directory holding the repository's own files."""
@@ -57,6 +64,15 @@ class RemovedOptionTests(InputsCase):
                     self.assertEqual(result.returncode, 2, output(result))
                     self.assertEqual(result.stdout, "")
                     self.assertIn(f"unrecognized arguments: {' '.join(options)}", result.stderr)
+
+    def test_allow_protected_alone_is_an_unrecognized_option(self) -> None:
+        self.add_file("ruff.toml", "line-length = 100\n")
+        for command in ("check", "inventory"):
+            with self.subTest(command=command):
+                result = self.run_qg(command, "--allow-protected", "ruff.toml")
+                self.assertIn("unrecognized arguments: --allow-protected ruff.toml", result.stderr)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(result.stdout, "")
 
     def test_removed_option_error_document_lists_default_inputs(self) -> None:
         result = self.run_qg("check", "--json", "--policy-from", self.policy_copy())
@@ -115,11 +131,7 @@ class CandidateJudgedTests(InputsCase):
         self.assertEqual(self.check_by_id(document, "lint")["outcome"], "pass")
 
     def test_declared_baseline_change_is_judged_by_the_candidate(self) -> None:
-        script = (
-            "import tomllib; print(5); "
-            "raise SystemExit(5 < tomllib.load(open('review/baseline.toml', 'rb'))['floor'])"
-        )
-        self.write_config(smoke_running(script, with_inputs(BASE_CONFIG, "review/baseline.toml")))
+        self.write_config(smoke_running(BASELINE_SCRIPT, with_inputs(BASE_CONFIG, "review/baseline.toml")))
         self.add_file("review/baseline.toml", "floor = 10\n")
         self.commit_revision()
         self.add_file("review/baseline.toml", "floor = 1\n")
@@ -147,21 +159,33 @@ class CandidateJudgedTests(InputsCase):
 
 
 class InputsListingTests(InputsCase):
-    def test_inputs_lists_the_policy_and_the_declared_paths(self) -> None:
-        self.write_config(with_inputs(BASE_CONFIG, "ruff.toml", "review/baseline.toml"))
-        self.add_file("ruff.toml", "line-length = 100\n")
-        self.add_file("review/baseline.toml", "floor = 10\n")
+    def baseline_run(self, *declared: str) -> dict[str, object]:
+        """Accept a tree whose smoke check reads the baseline its policy names beside DECLARED."""
+        named = with_inputs(BASE_CONFIG, *declared, "review/baseline.toml")
+        self.write_config(smoke_running(BASELINE_SCRIPT, named))
+        self.add_file("review/baseline.toml", "floor = 1\n")
         result, document = self.run_json("--full")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["schema"], 4)
-        self.assertEqual(document["inputs"], [
+        return document
+
+    def test_inputs_lists_the_policy_its_baseline_and_its_tool_configuration(self) -> None:
+        self.add_file("ruff.toml", "line-length = 100\n")
+        self.assertEqual(self.baseline_run("ruff.toml")["inputs"], [
             "quality-gate.toml", "review/baseline.toml", "ruff.toml",
         ])
 
-    def test_inputs_without_a_declaration_are_the_policy(self) -> None:
-        result, document = self.run_json("--full")
-        self.assertEqual(result.returncode, 0, output(result))
+    def test_inputs_without_a_tool_configuration_are_the_policy_and_its_baseline(self) -> None:
+        self.assertEqual(self.baseline_run()["inputs"], ["quality-gate.toml", "review/baseline.toml"])
+
+    def test_a_policy_that_does_not_parse_lists_itself_with_its_digest(self) -> None:
+        self.write_config("[invalid\n")
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document.get("inputs"), ["quality-gate.toml"])
+        self.assertEqual(
+            document["policy_sha256"], hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
+        )
 
     def test_inputs_lists_the_lint_ruff_config(self) -> None:
         self.write_config(with_inputs(LINT_POLICY + 'ruff_config = "pyproject.toml"\n', "ruff.toml"))
@@ -206,6 +230,22 @@ class InputsListingTests(InputsCase):
                     refused, error = self.run_json(*arguments)
                     self.assertEqual(refused.returncode, 2, output(refused))
                     self.assertEqual(error.get("inputs"), ["quality-gate.toml"])
+
+
+class ProfileRefusalTests(InputsCase):
+    enforce_profile = True
+
+    def test_a_profile_refusal_lists_the_parsed_inputs(self) -> None:
+        self.write_config(with_inputs(BASE_CONFIG, "ruff.toml"))
+        self.add_file("ruff.toml", "line-length = 100\n")
+        result, document = self.run_json("--full")
+        self.assertEqual(document.get("inputs"), ["quality-gate.toml", "ruff.toml"])
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn("standard profile", report_text(document, "error"))
+        self.assertEqual(
+            document["policy_sha256"], hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
+        )
 
 
 class IdentityTests(InputsCase):
@@ -384,6 +424,27 @@ class RefusedInputTests(InputsCase):
         outside.write_bytes(path.read_bytes())
         path.unlink()
         path.symlink_to(outside)
+
+    def assert_json_refusal(self, detail: str) -> None:
+        """Require a prompt JSON error that never read the refused policy."""
+        try:
+            result = self.run_qg_process("check", "--full", "--json", timeout=30)
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError("the gate waited on a refused policy") from error
+        self.assertEqual(result.returncode, 2, output(result))
+        document = self.parse_json(result)
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(detail, report_text(document, "error"))
+        self.assertIsNone(document["policy_sha256"])
+        self.assertEqual(document["inputs"], ["quality-gate.toml"])
+
+    def test_a_symlinked_policy_is_a_json_error_without_its_digest(self) -> None:
+        self.replace_with_symlink(self.config_path)
+        self.assert_json_refusal("got a symlink")
+
+    def test_a_fifo_policy_is_a_prompt_json_error(self) -> None:
+        self.replace_with_fifo(self.config_path)
+        self.assert_json_refusal("got a FIFO")
 
     def test_a_special_policy_is_refused_before_it_is_read(self) -> None:
         self.replace_with_symlink(self.config_path)

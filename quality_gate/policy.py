@@ -1566,6 +1566,13 @@ def read_policy(path: Path) -> _DecodedPolicy:
     return decode_policy(raw, str(path))
 
 
+@dataclass
+class PolicyRecord:
+    """Keep what a run has established about its policy, for a result written before the run completes."""
+    sha256: str | None = None
+    inputs: list[str] = dataclass_field(default_factory=lambda: [POLICY_NAME])
+
+
 def load_config(
     root: Path, raw: bytes | None, *, adapters: Mapping[str, PolicyAdapter],
 ) -> Config:
