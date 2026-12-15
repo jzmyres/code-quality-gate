@@ -54,9 +54,17 @@ also runs earlier examples in the same doctest to preserve shared state.
 When pytest-xdist is loaded, a replay runs its selected tests serially whatever the suite's
 worker setting (`-n`, `--dist` or `--tx`): the check appends `-n 0`, so the verdict is the same
 under `-n 0` and `-n N`.
-Structure each new or altered test so it runs on the base and fails there by
-assertion; a test that only fails to load, import, or find a new definition
-does not prove the change.
+Under the strict rule, replay first adds a stub for each definition that the
+changed production sources define only in the candidate. The stub is appended
+to the same file in the base checkout, which is created if the base lacks it.
+A Python stub binds the name in its module or class scope to a callable that
+raises `NotImplementedError("not implemented")`. An Emacs Lisp stub is
+`(defun NAME (&rest _) (error "not implemented"))`, printed by the Emacs Lisp
+reader for each `defun`, `cl-defun` or `defmacro` and installed only when the
+name is not already a function. New variables get no stub. Each new or altered
+test therefore runs against stubs of the new names. Structure it so it fails
+there by assertion; a test that only fails to load, import, find or call a new
+definition does not prove the change.
 
 Under the strict rule, a new or altered test is proved red only when its
 replay fails by assertion. A missing definition, failed import, other error,

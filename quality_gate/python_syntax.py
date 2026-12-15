@@ -104,6 +104,17 @@ def definition_names(root: Path, path: str) -> Iterator[tuple[str, str]]:
     yield from _scope_definitions(tree, "")
 
 
+_NOT_IMPLEMENTED = 'def {name}(*args, **kwargs):\n    raise NotImplementedError("not implemented")\n'
+
+
+def stub_source(name: str, scope: str) -> str:
+    """Render module code that binds NAME in SCOPE to a callable raising NotImplementedError."""
+    if not scope:
+        return _NOT_IMPLEMENTED.format(name=name)
+    stub = "_qg_not_implemented"
+    return f"{_NOT_IMPLEMENTED.format(name=stub)}{scope}.{name} = {stub}\ndel {stub}\n"
+
+
 def _declared_string_items(value: ast.expr | None) -> set[str]:
     match value:
         case ast.List(elts=items) | ast.Tuple(elts=items) | ast.Set(elts=items):

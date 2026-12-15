@@ -242,21 +242,22 @@ def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndex
 
 def _python_suite_definitions(
     _spec: policy.AdapterSpec, root: Path, files: list[str],
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[test_results.Definition]:
     for path in files:
         if path.endswith(".py"):
             for name, scope in python_syntax.definition_names(root, path):
-                yield name, f"{path}:{scope}"
+                stub = python_syntax.stub_source(name, scope)
+                yield test_results.Definition(name, f"{path}:{scope}", path, stub)
 
 
 def _elisp_suite_definitions(
     spec: policy.AdapterSpec, root: Path, files: list[str],
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[test_results.Definition]:
     assert isinstance(spec, adapter_core.ElispTestsSpec)
     sources = [path for path in files if path.endswith(".el")]
     if sources:
-        for name in elisp_lang.definition_names(root, sources, spec.budget_seconds):
-            yield name, ""
+        for path, name, stub in elisp_lang.definitions(root, sources, spec.budget_seconds):
+            yield test_results.Definition(name, "", path, stub)
 
 
 LANGUAGE_DRIVERS = MappingProxyType({

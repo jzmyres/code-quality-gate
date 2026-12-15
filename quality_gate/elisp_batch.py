@@ -220,17 +220,25 @@ NAMES_READER = _NAMES_FILE_READER + r"""
 """
 
 
-DEFINITION_NAMES_READER = _NAMES_FILE_READER + r"""
-  (defun qg-definition-names (form)
+DEFINITIONS_READER = _NAMES_FILE_READER + r"""
+  (defun qg-definition-stub (name)
+    (let ((print-length nil) (print-level nil))
+      (prin1-to-string
+       `(unless (fboundp ',name) (defun ,name (&rest _) (error "not implemented"))))))
+
+  (defun qg-definitions (form)
     (when (and (consp form) (proper-list-p form))
       (pcase (car form)
-        ((or 'defun 'cl-defun 'defmacro 'defvar 'defconst 'defcustom)
+        ((and (or 'defun 'cl-defun 'defmacro 'defvar 'defconst 'defcustom) head)
          (when (and (cdr form) (symbolp (cadr form)))
-           (list (symbol-name (cadr form)))))
+           (let ((name (bare-symbol (cadr form))))
+             (list (vector (symbol-name name)
+                           (when (memq head '(defun cl-defun defmacro))
+                             (qg-definition-stub name)))))))
         ((or 'quote 'function '\`) nil)
-        (_ (mapcan #'qg-definition-names (cdr form))))))
+        (_ (mapcan #'qg-definitions (cdr form))))))
 
-  (qg-reader-print-names (lambda (forms) (mapcan #'qg-definition-names forms))))
+  (qg-reader-print-names (lambda (forms) (mapcan #'qg-definitions forms))))
 """
 
 

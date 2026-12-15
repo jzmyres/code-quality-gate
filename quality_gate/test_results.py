@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, Protocol, TypedDict, runtime_checkable
+from typing import Literal, NamedTuple, Protocol, TypedDict, runtime_checkable
 
 from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun
 from .files import MeasurementUnavailableError
@@ -667,6 +667,15 @@ class _SuiteProbe(Protocol):
         ...
 
 
+class Definition(NamedTuple):
+    """Name a source definition, its owner, and the stub that stands in for it where it is new."""
+
+    name: str
+    owner: str
+    path: str
+    stub: str | None
+
+
 @dataclass(frozen=True, kw_only=True)
 class SuiteDriver:
     """Supply policy parsing, execution and discovery for one native suite runner."""
@@ -678,7 +687,7 @@ class SuiteDriver:
     instrumented_languages: frozenset[str]
     missing_test_cpu_reason: str
     probe: _SuiteProbe
-    definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[tuple[str, str]]] | None = None
+    definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[Definition]] | None = None
     location_coverage: str = "none"
     full_measurement_reason: str | None = None
 

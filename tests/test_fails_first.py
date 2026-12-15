@@ -1071,9 +1071,9 @@ reason = "Test support"
         self.assertEqual(evidence.red, {assertion})
         self.assertEqual(evidence.findings, [fails_first._finding(passing)])
         self.assertEqual(evidence.errors, [
-            f"new test {missing.name}: errored",
+            f"new test {missing.name}: errored (missing new_helper)",
             f"altered test {startup.name}: could not load",
-            f"altered test {other.name}: errored",
+            f"altered test {other.name}: errored without an assertion failure",
             f"new test {skipped.name}: skipped",
         ])
 
@@ -1145,22 +1145,41 @@ reason = "Test support"
                          ["test_feature.Feature.test_other"])
 
     def test_import_of_new_module_is_not_red(self) -> None:
-        self.add_file("new_module.py", "answer = 2\n")
-        test = "\nimport new_module\n" + OLD_TEST + NEW_TEST.replace("a.answer", "new_module.answer")
+        self.add_file("new_module.py", "def answer():\n    return 2\n")
+        test = "\nimport new_module\n" + OLD_TEST + NEW_TEST.replace("a.answer", "new_module.answer()")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + test)
         result = self.check()
-        self.assert_not_proved_red(result, "new_module")
+        self.assert_not_proved_red(result, f"{TEST_ID}: errored without an assertion failure")
 
     def test_import_error_inside_a_new_test_is_not_red(self) -> None:
-        self.add_file("new_module.py", "value = 2\n")
+        self.add_file("new_module.py", "def value():\n    return 2\n")
         self.add_file("a.py", "answer = 2\n")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + """
     def test_new(self):
         from new_module import value
-        self.assertEqual(a.answer, value)
+        self.assertEqual(a.answer, value())
 """)
         result = self.check()
-        self.assert_not_proved_red(result, TEST_ID)
+        self.assert_not_proved_red(result, f"{TEST_ID}: errored without an assertion failure")
+
+    def test_test_red_only_by_a_missing_name_runs_against_its_stub(self) -> None:
+        self.add_file("a.py", "answer = 1\n\ndef helper():\n    return 2\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + """
+    def test_new(self):
+        self.assertTrue(hasattr(a, "helper"))
+""")
+        self.assert_strict_failure(self.check(), TEST_ID)
+
+    def test_new_method_runs_against_its_stub_on_the_existing_class(self) -> None:
+        self.add_file("a.py", "answer = 1\n\nclass Box:\n    pass\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 1\n\nclass Box:\n    def size(self):\n        return 2\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + """
+    def test_new(self):
+        self.assertTrue(callable(a.Box.size))
+""")
+        self.assert_strict_failure(self.check(), TEST_ID)
 
     def add_replay_fixture(self) -> None:
         self.add_file("tests/support.py", "def old_helper():\n    return 1\n")
@@ -1254,7 +1273,7 @@ new_value = 2
                       "\n    def test_two(self):\n        self.assertEqual(new_helper(), 2)\n"
                       "\nfrom new_module import new_helper\n")
         result = self.check()
-        self.assert_not_proved_red(result, "new_module")
+        self.assert_not_proved_red(result, "test_b.Cases.test_one: errored without an assertion failure")
 
     def test_no_diff_base_is_not_applicable(self) -> None:
         process, document = self.run_json(env=self.default_tool_env())
@@ -1484,7 +1503,16 @@ new_value = 2
             self.read_file("tests/cases.el") + "(ert-deftest gpw-new () (should (= (gpw-value) 2)))\n",
         )
         result = self.check()
-        self.assert_not_proved_red(result, "gpw-new")
+        self.assert_not_proved_red(result, "gpw-new: failed without an assertion failure")
+
+    def test_ert_test_red_only_by_a_void_function_runs_against_its_stub(self) -> None:
+        self.use_ert()
+        self.add_file("a.el", "(setq gpw-answer 1)\n(defun gpw\\ value () 2)\n")
+        self.add_file(
+            "tests/cases.el",
+            self.read_file("tests/cases.el") + "(ert-deftest gpw-new () (should (fboundp 'gpw\\ value)))\n",
+        )
+        self.assert_strict_failure(self.check(), "gpw-new")
 
     def test_ert_missing_base_production_does_not_prove_suite_red(self) -> None:
         self.use_ert()

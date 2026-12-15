@@ -51,7 +51,7 @@ from .policy import (
 from .policy import GateError as GateError
 from .runner import mark_step, temporary_directory
 from .run_state import Failure, FailureKind
-from .test_results import Outcome, SuiteDriver, SuiteEvidence
+from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
 
 _TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
@@ -258,20 +258,42 @@ def _source_files(root: Path, paths: set[str]) -> list[str]:
     ]
 
 
-def _source_definitions(root: Path, paths: set[str], suite: _Suite) -> _Definitions:
+def _source_definitions(root: Path, paths: set[str], suite: _Suite) -> list[Definition]:
     read_definitions = suite.driver.definitions
     if read_definitions is None:
-        return {}
+        return []
+    return list(read_definitions(suite.spec, root, _source_files(root, paths)))
+
+
+def _owners(rows: list[Definition]) -> _Definitions:
     definitions: _Definitions = {}
-    for name, owner in read_definitions(suite.spec, root, _source_files(root, paths)):
-        definitions.setdefault(name, set()).add(owner)
+    for row in rows:
+        definitions.setdefault(row.name, set()).add(row.owner)
     return definitions
+
+
+def _install_stub(base: Path, path: str, stub: str) -> None:
+    destination = _test_destination(base, path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(destination, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(descriptor, "a", encoding="utf-8") as stream:
+        stream.write(f"\n{stub}")
 
 
 @dataclass(frozen=True)
 class _DefinitionChanges:
     base: _Definitions = field(default_factory=dict)
     candidate: _Definitions = field(default_factory=dict)
+    stubs: tuple[tuple[str, str], ...] = ()
+
+    @classmethod
+    def read(cls, base: list[Definition], candidate: list[Definition]) -> _DefinitionChanges:
+        present = {(row.name, row.owner) for row in base}
+        stubs = tuple(
+            (row.path, row.stub) for row in candidate
+            if row.stub is not None and (row.name, row.owner) not in present
+        )
+        return cls(_owners(base), _owners(candidate), stubs)
 
     def missing_status(self, failure: Failure) -> _FindingStatus | None:
         match failure:
@@ -305,12 +327,14 @@ class _BaseResult:
     def missing_definitions(self) -> list[str]:
         return sorted({failure.identifier for failure in self.failures if failure.identifier})
 
-    def detail(self, *, preserving: bool) -> str:
+    def detail(self) -> str:
         if self.startup_failure:
             return self.startup_failure
         status = self.outcome.value if self.outcome is not None else "missing result from defining file"
-        if preserving and (names := self.missing_definitions()):
+        if names := self.missing_definitions():
             return f"{status} (missing {', '.join(names)})"
+        if self.failed():
+            return f"{status} without an assertion failure"
         return status
 
     def preserving_status(self, definitions: _DefinitionChanges) -> _FindingStatus | None:
@@ -374,8 +398,7 @@ class _Evidence:
             self.findings.append(_finding(test))
             return
         location = " on the base" if self.preserving else ""
-        detail = result.detail(preserving=self.preserving)
-        self.errors.append(f"{test.kind} test {test.name}{location}: {detail}")
+        self.errors.append(f"{test.kind} test {test.name}{location}: {result.detail()}")
 
     def replay(self, group: _Replay, root: Path) -> None:
         try:
@@ -686,6 +709,9 @@ def _replay_changed(
         return
     _checkout(context.root, sha, replay)
     _overlay(context, replay, replay / context.config.path.name)
+    if not evidence.preserving:
+        for path, stub in dict.fromkeys(stub for group in pending for stub in group.definitions.stubs):
+            _install_stub(replay, path, stub)
     for group in pending:
         evidence.replay(group, replay)
 
@@ -694,7 +720,7 @@ def _with_definitions(
     candidate: Path, base: Path, groups: list[_Replay], sources: set[str],
 ) -> list[_Replay]:
     return [
-        replace(group, definitions=_DefinitionChanges(
+        replace(group, definitions=_DefinitionChanges.read(
             _source_definitions(base, sources, group.suite),
             _source_definitions(candidate, sources, group.suite),
         ))
@@ -751,10 +777,8 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             evidence.errors.extend(historic.errors)
             groups = _discover_changed(context.root, suites.values(), historic, evidence).groups
             if evidence.requires_replay():
-                if evidence.preserving:
-                    tests = _classified_test_paths(context, paths, historic_rules, test_classes)
-                    sources = paths - tests
-                    groups = _with_definitions(context.root, base, groups, sources)
+                tests = _classified_test_paths(context, paths, historic_rules, test_classes)
+                groups = _with_definitions(context.root, base, groups, paths - tests)
                 _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
     except SourceReadError:
         raise

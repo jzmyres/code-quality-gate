@@ -282,15 +282,17 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
     return rows
 
 
-def definition_names(root: Path, files: list[str], budget: float) -> Iterator[str]:
-    """Read Elisp definition names without evaluating the changed source files."""
-    command = elisp_batch.batch_command(None, elisp_batch.DEFINITION_NAMES_READER)
+def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[str, str, str | None]]:
+    """Read each Elisp definition's path, name and function stub without evaluating the files."""
+    command = elisp_batch.batch_command(None, elisp_batch.DEFINITIONS_READER)
     reports = _form_reports(_run_reader(root, files, command, budget), files)
     for path in files:
-        for name in _form_rows(reports, path):
-            if not isinstance(name, str):
-                raise ValueError(f"{path}: invalid Emacs definition name")
-            yield name
+        for row in _form_rows(reports, path):
+            match row:
+                case [str() as name, str() | None as stub]:
+                    yield path, name, stub
+                case _:
+                    raise ValueError(f"{path}: invalid Emacs definition row")
 
 
 def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:

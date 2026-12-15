@@ -925,8 +925,12 @@ paths with the current inventory rules and falls back to the base rules when
 the current rules have no match. Replay measures only selected IDs. Doctest
 replay also runs preceding examples in the same doctest to preserve shared state.
 
-Under the strict rule, a selected test is red evidence only when its replay fails by
-assertion. A missing definition, failed import, other error, skip, missing result, or
+Under the strict rule, replay first appends to the base checkout a stub for each
+definition that the changed production sources define only in the candidate: a Python
+callable raising `NotImplementedError("not implemented")` bound in the definition's
+scope, or an Emacs Lisp `(defun NAME (&rest _) (error "not implemented"))` printed by
+the Emacs Lisp reader for each new function or macro. A selected test is red evidence
+only when its replay against those stubs fails by assertion. A missing definition, failed import, other error, skip, missing result, or
 replay startup or load failure does not prove a test red and leaves the check not
 measured, with `execution = "not_run"`, `outcome = "unsupported"` and `satisfied = false`;
 the reason retains the actual startup or failure detail. If the base suite also fails
