@@ -288,7 +288,9 @@ class _DefinitionChanges:
     stubs: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def read(cls, base: list[Definition], candidate: list[Definition], *, stubbed: bool) -> _DefinitionChanges:
+    def read(
+        cls, base: list[Definition], candidate: list[Definition], *, stubbed: bool,
+    ) -> _DefinitionChanges:
         present = {(row.name, row.owner) for row in base}
         stubs = tuple(
             (row.path, row.stub) for row in candidate
