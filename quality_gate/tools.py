@@ -22,15 +22,18 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, Literal, NamedTuple, TypeVar
 
+from .gate_inputs import read_input
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
-from .policy import GateError, RawTable, UnsupportedError, UsageError, describe, string
+from .policy import (
+    LOCK_NAME, POLICY_NAME, GateError, RawTable, UnsupportedError, UsageError, describe, string,
+)
 from .runner import (
     make_directories_writable, publication_directory, record_missing_tool, temporary_file,
 )
@@ -93,7 +96,17 @@ _TOOLS_OPTION = "qg-tools-dir"
 
 def default_lock_path() -> Path:
     """Locate the shipped tool lock relative to the current gate installation."""
-    return Path(__file__).resolve().parent.parent / "tools.lock.toml"
+    return Path(__file__).resolve().parent.parent / LOCK_NAME
+
+
+def run_inputs(root: Path, declared: Iterable[str] = ()) -> list[str]:
+    """List the sorted repository-relative inputs of a run: its policy, tool lock and DECLARED files.
+
+    A gate inside ROOT lists the lock it reads there. A gate outside ROOT lists the lock by its name.
+    """
+    lock = default_lock_path()
+    name = lock.relative_to(root).as_posix() if lock.is_relative_to(root) else LOCK_NAME
+    return sorted({POLICY_NAME, name, *declared})
 
 
 @contextlib.contextmanager
@@ -220,14 +233,13 @@ def _parse_tool[Value](lock: Path, name: str, raw: Value) -> Tool:
 def load_tools(lock: Path) -> dict[str, Tool]:
     """Read and validate a tool lock before any archive or executable is used."""
     try:
-        with lock.open("rb") as stream:
-            document = tomllib.load(stream)
-    except FileNotFoundError:
-        raise UsageError(f"{lock}: expected a tool lock file, got missing") from None
-    except OSError as error:
-        raise UsageError(
-            f"{lock}: expected a readable tool lock file, got {error}"
-        ) from error
+        raw_lock = read_input(lock.parent, lock.name)
+    except UsageError as error:
+        raise UsageError(f"{lock}: expected a readable tool lock file, got {error}") from error
+    if raw_lock is None:
+        raise UsageError(f"{lock}: expected a tool lock file, got missing")
+    try:
+        document = tomllib.loads(raw_lock.decode("utf-8"))
     except (ValueError, RecursionError) as error:
         raise UsageError(f"{lock}: expected valid TOML, got {error}") from error
 

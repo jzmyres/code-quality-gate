@@ -168,11 +168,18 @@ def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
     raise ValueError("invalid Ruff diagnostic")
 
 
-def _run_ruff(root: Path, files: list[str], budget_seconds: int, *, config: str) -> RunResult:
+def _ruff_settings(root: Path, spec: LintSpec) -> tuple[str, ...]:
+    """Select the check's Ruff configuration, or Ruff's built-in settings when the default file is absent."""
+    if spec.ruff_config is None and not os.path.lexists(root / spec.ruff_path):
+        return ("--isolated",)
+    return ("--config", spec.ruff_path)
+
+
+def _run_ruff(root: Path, files: list[str], spec: LintSpec) -> RunResult:
     binary = tool_binary("ruff")
-    child = run([str(binary), "check", "--no-cache", "--config", config,
+    child = run([str(binary), "check", "--no-cache", *_ruff_settings(root, spec),
                  "--output-format", "json", "--", *files],
-                cwd=root, limits=RunLimits(budget_seconds=budget_seconds, capture_limit=None))
+                cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None))
     if child.execution != COMPLETED or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
@@ -191,7 +198,7 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
     """Run pinned Ruff over the selected Python files and reject incomplete diagnostics."""
     mark_step("Ruff lint command")
     try:
-        child = _run_ruff(root, files, spec.budget_seconds, config=spec.ruff_config or "ruff.toml")
+        child = _run_ruff(root, files, spec)
         return _ruff_report(child, {root / path: path for path in files})
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error

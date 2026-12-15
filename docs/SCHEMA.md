@@ -581,10 +581,13 @@ Top-level keys:
   CLI error documents can report null for both fields.
 * `policy_sha256` - the policy file's SHA-256, or null.
 * `inputs` - the sorted repository-relative paths this run judged the tree by:
-  the policy file, the tools lock (`tools.lock.toml`), the exact paths the
-  policy declares in `[inputs]`, and a configured lint check's `ruff_config`
-  file. Error documents that loaded no policy list the policy file and the
-  tools lock.
+  the policy file, the tools lock, the exact paths the policy declares in
+  `[inputs]`, and the Ruff configuration file of each lint check (its
+  `ruff_config`, or `ruff.toml` by default, also when that file is absent). A
+  gate inside the repository lists the lock it reads there, such as
+  `code-quality-gate/tools.lock.toml`. A gate outside it lists
+  `tools.lock.toml`. Error documents that loaded no policy list the policy
+  file and the tools lock.
 * `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
   `preflight`, `rejected` or `error`.
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
@@ -679,13 +682,14 @@ with `--json`. The field is informational, including for rejected checks.
 
 ### Run identity
 
-The gate captures the identity of the run's inputs (the policy file, the tools
-lock, the paths declared in `[inputs]` and a lint check's `ruff_config`), the
-gate's own tools lock, its pins and the resolved tools, and the gate program's own files before the
-checks run and again after they finish. A declared input that is not a regular
-file, or lies under a symlinked parent, is refused before the run. A difference
-in any captured input, tool payload or gate file between the two captures makes
-the decision `error` (exit 2) naming the changed input. The result itself lists
+The gate captures the identity of the run's `inputs`, the tools lock it reads,
+the resolved tools and the gate program's own files before the checks run and
+again after they finish. An input that is not a regular file, or lies under a
+symlinked parent, is refused (exit 2) without waiting on it or following it.
+A difference in any captured input, tool payload or gate file between the two
+captures makes the decision `error` (exit 2) naming the changed input.
+`inventory` applies the same refusal and comparison, and then prints nothing to
+stdout. The result itself lists
 only the sorted `inputs` paths; the identity captures are not published.
 
 Check keys:

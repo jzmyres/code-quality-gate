@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, output, report_strings, report_text
+from support import BASE_CONFIG, output, report_text
 from support_inputs import InputsCase, with_inputs
 from support_lint import LINT_CONFIG
 
@@ -22,25 +22,41 @@ __all__ = ()
 CHARS_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]', 'checks = ["smoke", "chars"]',
 ) + '\n[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\nscope = "all"\n'
+LINT_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+ESCAPED_SOURCE = "value = 1  # " + chr(27) + "\n"
+NESTED_GATE = "code-quality-gate"
+
+
+def smoke_running(script: str, config: str = BASE_CONFIG) -> str:
+    """Make the smoke check of CONFIG run SCRIPT."""
+    return config.replace(
+        'run = ["python3", "-c", "print(1)"]',
+        f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(script)}]',
+    )
 
 
 class RemovedOptionTests(InputsCase):
+    def policy_copy(self) -> str:
+        """A separate directory holding the repository's own files."""
+        directory = self.base / "policy-copy"
+        shutil.copytree(self.repo, directory, ignore=shutil.ignore_patterns(".git"))
+        return str(directory)
+
     def test_removed_options_are_usage_errors_on_check_and_inventory(self) -> None:
-        cases = (
-            ("check", "--policy-from", "nowhere"),
-            ("check", "--allow-protected", "ruff.toml"),
-            ("inventory", "--policy-from", "nowhere"),
-            ("inventory", "--allow-protected", "ruff.toml"),
-        )
-        for args in cases:
-            with self.subTest(args=args):
-                result = self.run_qg(*args)
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(result.stdout, "")
-                self.assertIn(f"unrecognized arguments: {args[1]}", result.stderr)
+        directory = self.policy_copy()
+        for options in (
+            ("--policy-from", directory),
+            ("--policy-from", directory, "--allow-protected", "ruff.toml"),
+        ):
+            for command in ("check", "inventory"):
+                with self.subTest(command=command, options=options):
+                    result = self.run_qg(command, *options)
+                    self.assertEqual(result.returncode, 2, output(result))
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(f"unrecognized arguments: {' '.join(options)}", result.stderr)
 
     def test_removed_option_error_document_lists_default_inputs(self) -> None:
-        result = self.run_qg("check", "--json", "--policy-from", "nowhere")
+        result = self.run_qg("check", "--json", "--policy-from", self.policy_copy())
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("unrecognized arguments: --policy-from", result.stderr)
         document = self.parse_json(result)
@@ -68,33 +84,39 @@ class CandidateJudgedTests(InputsCase):
         self.assertEqual(document["decision"], "accepted")
 
     def test_policy_file_change_is_judged_by_the_candidate(self) -> None:
-        policy = with_inputs(BASE_CONFIG, "ruff.toml")
-        self.write_config(policy)
+        self.write_config(with_inputs(CHARS_POLICY, "ruff.toml"))
         self.add_file("ruff.toml", "line-length = 100\n")
         self.commit_revision()
-        self.write_config(policy.replace("print(1)", "print(2)"))
+        self.write_config(with_inputs(BASE_CONFIG, "ruff.toml"))
+        self.add_file("a.py", ESCAPED_SOURCE)
         result, document = self.run_json("--full")
         self.assert_accepted(result, document)
-        self.assertIn("quality-gate.toml", report_strings(document, "inputs"))
 
     def test_ruff_config_change_is_judged_by_the_candidate(self) -> None:
-        self.write_config(with_inputs(BASE_CONFIG, "ruff.toml"))
-        self.add_file("ruff.toml", "line-length = 100\n")
+        self.write_config(with_inputs(LINT_POLICY, "ruff.toml"))
+        self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
         self.commit_revision()
-        self.add_file("ruff.toml", "line-length = 200\n")
-        result, document = self.run_json("--full")
+        self.add_file("ruff.toml", '[lint]\nselect = ["F821"]\n')
+        self.add_file("a.py", "import os\n")
+        result, document = self.run_json("--full", env=self.default_tool_env())
         self.assert_accepted(result, document)
+        self.assertEqual(self.check_by_id(document, "lint")["outcome"], "pass")
 
     def test_ruff_config_deletion_is_judged_by_the_candidate(self) -> None:
-        self.write_config(with_inputs(BASE_CONFIG, "ruff.toml"))
-        self.add_file("ruff.toml", "line-length = 100\n")
+        self.write_config(with_inputs(LINT_POLICY, "ruff.toml"))
+        self.add_file("ruff.toml", '[lint]\nselect = ["D100"]\n')
         self.commit_revision()
         (self.repo / "ruff.toml").unlink()
-        result, document = self.run_json("--full")
+        result, document = self.run_json("--full", env=self.default_tool_env())
         self.assert_accepted(result, document)
+        self.assertEqual(self.check_by_id(document, "lint")["outcome"], "pass")
 
     def test_declared_baseline_change_is_judged_by_the_candidate(self) -> None:
-        self.write_config(with_inputs(BASE_CONFIG, "review/baseline.toml"))
+        script = (
+            "import tomllib; print(5); "
+            "raise SystemExit(5 < tomllib.load(open('review/baseline.toml', 'rb'))['floor'])"
+        )
+        self.write_config(smoke_running(script, with_inputs(BASE_CONFIG, "review/baseline.toml")))
         self.add_file("review/baseline.toml", "floor = 10\n")
         self.commit_revision()
         self.add_file("review/baseline.toml", "floor = 1\n")
@@ -105,11 +127,20 @@ class CandidateJudgedTests(InputsCase):
         self.write_config(with_inputs(CHARS_POLICY, "ruff.toml"))
         self.add_file("ruff.toml", "line-length = 100\n")
         self.commit_revision()
-        self.add_file("a.py", "value = 1  # " + chr(27) + "\n")
+        self.add_file("a.py", ESCAPED_SOURCE)
         result, document = self.run_json("--full")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         self.assertEqual(self.check_by_id(document, "chars")["outcome"], "fail")
+
+    def test_lint_without_a_config_uses_only_ruffs_built_in_settings(self) -> None:
+        self.add_file(".ruff.toml", "[lint]\nselect = []\n")
+        self.write_config(LINT_POLICY)
+        self.add_file("a.py", "import os\n")
+        result, document = self.run_json("--full", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("check: lint: a.py:1: F401", result.stderr)
+        self.assertEqual(self.check_by_id(document, "lint")["outcome"], "fail")
 
 
 class InputsListingTests(InputsCase):
@@ -130,9 +161,7 @@ class InputsListingTests(InputsCase):
         self.assertEqual(document.get("inputs"), ["quality-gate.toml", "tools.lock.toml"])
 
     def test_inputs_lists_the_lint_ruff_config(self) -> None:
-        policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
-        policy += LINT_CONFIG + 'ruff_config = "pyproject.toml"\n'
-        self.write_config(with_inputs(policy, "ruff.toml"))
+        self.write_config(with_inputs(LINT_POLICY + 'ruff_config = "pyproject.toml"\n', "ruff.toml"))
         self.add_file("ruff.toml", "[lint]\nselect = []\n")
         self.add_file("pyproject.toml", "[tool.ruff.lint]\nselect = []\n")
         result, document = self.run_json("--full", env=self.default_tool_env())
@@ -143,14 +172,35 @@ class InputsListingTests(InputsCase):
         self.assertEqual(refused.returncode, 2, output(refused))
         self.assertEqual(error["inputs"], expected)
 
+    def test_inputs_lists_the_default_ruff_config_whether_or_not_it_exists(self) -> None:
+        self.write_config(LINT_POLICY)
+        env = self.default_tool_env()
+        expected = ["quality-gate.toml", "ruff.toml", "tools.lock.toml"]
+        absent, document = self.run_json("--full", env=env)
+        self.assertEqual(absent.returncode, 0, output(absent))
+        self.assertEqual(document["inputs"], expected)
+        self.add_file("ruff.toml", '[lint]\nselect = ["D100"]\n')
+        present, document = self.run_json("--full", env=env)
+        self.assertEqual(present.returncode, 1, output(present))
+        self.assertEqual(document["inputs"], expected)
+
+    def test_inputs_lists_the_lock_a_gate_inside_the_repository_reads(self) -> None:
+        self.add_file(".gitignore", f"__pycache__/\n{NESTED_GATE}/\n")
+        self.add_file("tools.lock.toml", "not a lock\n")
+        nested = self.repo / NESTED_GATE
+        self.fixture_gate().rename(nested)
+        expected = [f"{NESTED_GATE}/tools.lock.toml", "quality-gate.toml"]
+        with mock.patch.object(self, "fixture_runner", return_value=nested / "qg.py"):
+            accepted = self.run_qg_process("check", "--json", "--full")
+            self.write_config("[invalid\n")
+            invalid = self.run_qg_process("check", "--json", "--full")
+        self.assertEqual(accepted.returncode, 0, output(accepted))
+        self.assertEqual(self.parse_json(accepted).get("inputs"), expected)
+        self.assertEqual(invalid.returncode, 2, output(invalid))
+        self.assertEqual(self.parse_json(invalid).get("inputs"), expected)
+
 
 class IdentityTests(InputsCase):
-    def smoke_running(self, script: str, config: str = BASE_CONFIG) -> str:
-        return config.replace(
-            'run = ["python3", "-c", "print(1)"]',
-            f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(script)}]',
-        )
-
     def assert_changed_during_run(self, what: str) -> None:
         result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
@@ -162,12 +212,12 @@ class IdentityTests(InputsCase):
 
     def test_declared_input_changed_during_the_run_is_error(self) -> None:
         path = self.add_file("ruff.toml", "line-length = 100\n")
-        self.write_config(self.smoke_running(self.append_to(path), with_inputs(BASE_CONFIG, "ruff.toml")))
+        self.write_config(smoke_running(self.append_to(path), with_inputs(BASE_CONFIG, "ruff.toml")))
         self.assert_changed_during_run("input ruff.toml")
 
     def test_declared_input_created_during_the_run_is_error(self) -> None:
         script = "open('generated.txt', 'w').write('x'); print(1)"
-        self.write_config(self.smoke_running(script, with_inputs(BASE_CONFIG, "generated.txt")))
+        self.write_config(smoke_running(script, with_inputs(BASE_CONFIG, "generated.txt")))
         self.assert_changed_during_run("input generated.txt")
 
     def test_a_policy_replaced_after_it_was_decoded_is_an_error(self) -> None:
@@ -182,11 +232,16 @@ class IdentityTests(InputsCase):
             self.assert_changed_during_run("input quality-gate.toml")
 
     def test_a_gate_file_changed_during_the_run_is_an_error(self) -> None:
+        """The message names the helper alone: an interpreter's bytecode cache is not a gate file."""
         helper = "quality_gate/helpers/helper.sh"
         path = self.fixture_gate() / helper
         path.parent.mkdir()
         path.write_text("echo helper\n", encoding="utf-8")
-        self.write_config(self.smoke_running(self.append_to(path)))
+        cache = path.parent / "__pycache__"
+        cache.mkdir()
+        self.write_config(smoke_running(
+            f"open({str(cache / 'cached.pyc')!r}, 'w').close(); {self.append_to(path)}",
+        ))
         with mock.patch.object(self, "fixture_runner", return_value=self.gate / "qg.py"):
             result = self.run_qg_process("check", "--json")
         self.assertEqual(result.returncode, 2, output(result))
@@ -197,51 +252,133 @@ class IdentityTests(InputsCase):
     def test_the_gate_tool_lock_changed_during_the_run_is_an_error(self) -> None:
         lock = self.fixture_gate() / "tools.lock.toml"
         script = f"open({str(lock)!r}, 'a').write('# changed'); print(1)"
-        self.write_config(self.smoke_running(script))
+        self.write_config(smoke_running(script))
         self.assert_changed_during_run("effective input tool lock tools.lock.toml")
 
-    def test_run_never_writes_candidate_inputs(self) -> None:
+    def test_an_input_changed_during_the_inventory_is_an_error_without_output(self) -> None:
+        declared = self.add_file("ruff.toml", "line-length = 100\n")
         self.write_config(with_inputs(BASE_CONFIG, "ruff.toml"))
-        ruff = self.add_file("ruff.toml", "line-length = 100\n")
+        bin_dir = self.base / "fake-bin"
+        bin_dir.mkdir()
+        script = bin_dir / "git"
+        script.write_text(
+            '#!/bin/sh\ncase "$*" in\n'
+            '  *" ls-files -s -z") printf "line-length = 120\\n" > "$QG_TEST_INPUT" ;;\n'
+            'esac\nexec "$QG_REAL_GIT" "$@"\n',
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "QG_REAL_GIT": str(shutil.which("git")),
+            "QG_TEST_INPUT": str(declared),
+        }
+        for selection in ((), ("--list", "python")):
+            with self.subTest(selection=selection):
+                declared.write_text("line-length = 100\n", encoding="utf-8")
+                result = self.run_qg("inventory", *selection, env=env)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(result.stdout, "")
+                self.assertIn("input ruff.toml changed during the run", result.stderr)
+
+
+class WriteFreeRunTests(InputsCase):
+    def tree_state(self) -> dict[str, tuple[int, int, int, int, bytes | None]]:
+        """Identify every path of the candidate tree outside its Git directory."""
+        state: dict[str, tuple[int, int, int, int, bytes | None]] = {}
+        for path in self.repo.rglob("*"):
+            relative = path.relative_to(self.repo)
+            if relative.parts[0] == ".git":
+                continue
+            info = path.lstat()
+            content = path.read_bytes() if path.is_file() else None
+            state[relative.as_posix()] = (
+                info.st_mode, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, content,
+            )
+        return state
+
+    def test_check_and_inventory_leave_the_candidate_tree_untouched(self) -> None:
+        declared = ("ruff.toml", "runner.py", "generated/candidate.txt", "nested/absent.toml")
+        policy = with_inputs(BASE_CONFIG, *declared)
+        self.write_config(policy)
+        self.add_file(".gitignore", "__pycache__/\ngenerated/\n")
+        self.add_file("ruff.toml", "line-length = 100\n")
+        self.add_file("nested/absent.toml", "value = 1\n")
+        runner = self.add_file("runner.py", "#!/usr/bin/env python3\nprint(1)\n")
+        runner.chmod(0o755)
+        self.commit_revision()
+        self.write_config(policy.replace('run = ["python3", "-c", "print(1)"]', 'run = ["./runner.py"]'))
+        self.add_file("ruff.toml", "line-length = 200\n")
+        self.add_file("generated/candidate.txt", "candidate\n")
+        shutil.rmtree(self.repo / "nested")
         moment = 946_684_800_000_000_000
-        paths = (self.config_path, ruff)
-        for path in paths:
+        for path in (self.config_path, *(self.repo / name for name in declared[:-1])):
             os.utime(path, ns=(moment, moment))
-        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths}
-        result, _document = self.run_json("--full")
-        self.assertEqual(result.returncode, 0, output(result))
-        for path in paths:
-            content, modified = before[path]
-            self.assertEqual(path.read_bytes(), content)
-            self.assertEqual(path.stat().st_mtime_ns, modified)
+        monitor = self.base / "fsmonitor.sh"
+        monitor.write_text("#!/bin/sh\nprintf ran > fsmonitor-ran\n", encoding="utf-8")
+        monitor.chmod(0o755)
+        self.git("config", "core.fsmonitor", str(monitor))
+        scratch = self.base / "gate-scratch"
+        scratch.mkdir()
+        before = self.tree_state()
+        self.assertNotIn("nested", before)
+        for arguments in (("check", "--full"), ("inventory",), ("inventory", "--list", "python")):
+            with self.subTest(arguments=arguments):
+                result = self.run_qg(*arguments, env={"TMPDIR": str(scratch)})
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(self.tree_state(), before)
+                self.assertEqual(list(scratch.iterdir()), [])
 
-    def test_symlink_declared_input_is_refused_before_the_run(self) -> None:
+
+class RefusedInputTests(InputsCase):
+    def assert_refused(self, *details: str) -> None:
+        """Require check and inventory to refuse the tree alike, promptly and without output."""
+        messages = []
+        for command in ("check", "inventory"):
+            with self.subTest(command=command):
+                result = self.run_qg_process(command, timeout=30)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(result.stdout, "")
+                for detail in details:
+                    self.assertIn(detail, result.stderr)
+                messages.append(result.stderr.splitlines()[-1])
+        self.assertEqual(len(set(messages)), 1, messages)
+
+    def replace_with_fifo(self, path: Path) -> None:
+        path.unlink(missing_ok=True)
+        os.mkfifo(path)
+
+    def replace_with_symlink(self, path: Path) -> None:
+        outside = self.base / f"outside-{path.name}"
+        outside.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(outside)
+
+    def test_a_special_policy_is_refused_before_it_is_read(self) -> None:
+        self.replace_with_symlink(self.config_path)
+        self.assert_refused(str(self.repo.resolve() / "quality-gate.toml"), "got a symlink")
+        self.replace_with_fifo(self.config_path)
+        self.assert_refused(str(self.repo.resolve() / "quality-gate.toml"), "got a FIFO")
+
+    def test_a_special_tool_lock_is_refused_before_it_is_read(self) -> None:
+        lock = self.fixture_gate() / "tools.lock.toml"
+        self.replace_with_symlink(lock)
+        self.assert_refused(str(lock), "got a symlink")
+        self.replace_with_fifo(lock)
+        self.assert_refused(str(lock), "got a FIFO")
+
+    def test_a_special_declared_input_is_refused(self) -> None:
         self.write_config(with_inputs(BASE_CONFIG, "ruff.toml"))
-        outside = self.base / "outside.toml"
-        outside.write_text("line-length = 200\n", encoding="utf-8")
-        (self.repo / "ruff.toml").symlink_to(outside)
-        result = self.run_qg("check")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("ruff.toml", result.stderr)
-        self.assertIn("a symlink", result.stderr)
+        declared = self.add_file("ruff.toml", "line-length = 100\n")
+        self.replace_with_symlink(declared)
+        self.assert_refused(str(self.repo.resolve() / "ruff.toml"), "got a symlink")
+        self.replace_with_fifo(declared)
+        self.assert_refused(str(self.repo.resolve() / "ruff.toml"), "got a FIFO")
 
-    def test_symlinked_parent_declared_input_is_refused_before_the_run(self) -> None:
+    def test_a_declared_input_below_a_symlinked_parent_is_refused(self) -> None:
         self.write_config(with_inputs(BASE_CONFIG, "cfg/ruff.toml"))
         outside = self.base / "outside"
         outside.mkdir()
         (outside / "ruff.toml").write_text("line-length = 200\n", encoding="utf-8")
         (self.repo / "cfg").symlink_to(outside, target_is_directory=True)
-        result = self.run_qg("check")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("cfg/ruff.toml", result.stderr)
-        self.assertIn("symlinked parent", result.stderr)
-
-    def test_fifo_declared_input_is_refused_without_blocking(self) -> None:
-        self.write_config(with_inputs(BASE_CONFIG, "ruff.toml"))
-        os.mkfifo(self.repo / "ruff.toml")
-        started = time.monotonic()
-        result = self.run_qg("check")
-        elapsed = time.monotonic() - started
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("ruff.toml", result.stderr)
-        self.assertLess(elapsed, 5)
+        self.assert_refused("cfg/ruff.toml", "got a symlinked parent")

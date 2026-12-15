@@ -1162,7 +1162,7 @@ def error_document(
     """Construct a standard report for failures that prevent check evaluation."""
     return RunDocument(
         schema=RESULT_SCHEMA,
-        inputs=inputs if inputs is not None else sorted({POLICY_NAME, LOCK_NAME}),
+        inputs=inputs if inputs is not None else [POLICY_NAME, LOCK_NAME],
         gate_version="unknown: verification did not complete",
         revision=None,
         dirty=None,

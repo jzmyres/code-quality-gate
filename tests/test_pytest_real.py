@@ -161,7 +161,8 @@ class PytestRealTests(FixtureCase):
             return run_alone(context, name)
 
     def _tests_context(self, label: str, files: list[str]) -> AdapterContext:
-        config = load_config(self.repo, adapters=adapters.ADAPTERS)
+        raw_policy = (self.repo / "quality-gate.toml").read_bytes()
+        config = load_config(self.repo, raw_policy, adapters=adapters.ADAPTERS)
         evidence_dir = self.base / f"{label}-evidence"
         evidence_dir.mkdir()
         return AdapterContext(

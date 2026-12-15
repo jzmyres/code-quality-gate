@@ -63,6 +63,7 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .adapter_core import adapter_for as adapter_for
 from .files import select_files
+from .gate_inputs import read_input
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
@@ -550,10 +551,10 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
 
 def load_config(root: Path) -> Config:
     """Read the repository policy and enforce the standard profile against the candidate inventory."""
-    config = policy.load_config(root, adapters=ADAPTERS)
+    config = policy.load_config(root, read_input(root, policy.POLICY_NAME), adapters=ADAPTERS)
     lint_configs = [
-        check.spec.ruff_config for check in config.checks.values()
-        if isinstance(check.spec, lint.LintSpec) and check.spec.ruff_config is not None
+        check.spec.ruff_path for check in config.checks.values()
+        if isinstance(check.spec, lint.LintSpec)
     ]
     config = replace(config, input_paths=(*config.input_paths, *lint_configs))
     return profile.validate(root, config, LANGUAGE_DRIVERS)

@@ -14,8 +14,10 @@ Standard profile: required; threshold 0; judges test files; skips `code = false`
 The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
 uses the language registry to gather diagnostics. For Python it runs pinned Ruff with an explicit
 config file and reads the Ruff JSON output in full. The default is the repository-root
-`ruff.toml`. Set `ruff_config` to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select
-the config file; it is listed in the result's `inputs`. The file must be
+`ruff.toml`. Without that file Ruff runs with its built-in settings (`--isolated`). Set
+`ruff_config` to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select
+the config file. The result's `inputs` list the selected or default file, also when the default is
+absent. An explicitly selected file must exist, be
 regular and self-contained, and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs
 the batch byte compiler and Checkdoc with the configured `load_path`. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
@@ -55,7 +57,7 @@ the command help.
   selected, the selected filename must name
   a regular TOML file; it is listed in the result's `inputs`. `pyproject.toml` must contain `[tool.ruff]`. An explicit
   config must be self-contained and cannot use `extend`. Omitting `ruff_config`
-  uses `ruff.toml`. Emacs Lisp runs batch byte compilation and Checkdoc.
+  uses `ruff.toml`, or Ruff's built-in settings when that file is absent. Emacs Lisp runs batch byte compilation and Checkdoc.
   The optional `load_path` lists repository-relative directories in lookup
   order. The optional `budget_seconds` is a positive integer. The defaults
   are an empty load path and 900 seconds.

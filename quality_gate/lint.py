@@ -48,9 +48,15 @@ class LintSpec:
     budget_seconds: int
     ruff_config: str | None = None
 
+    @property
+    def ruff_path(self) -> str:
+        """Name the Ruff configuration file this check reads: the declared one or the default."""
+        return self.ruff_config or _DEFAULT_RUFF_CONFIG
+
 
 _RUFF_PROJECT = "pyproject.toml"
-_RUFF_CONFIG_NAMES = ("ruff.toml", ".ruff.toml", _RUFF_PROJECT)
+_DEFAULT_RUFF_CONFIG = "ruff.toml"
+_RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", _RUFF_PROJECT)
 
 
 def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:

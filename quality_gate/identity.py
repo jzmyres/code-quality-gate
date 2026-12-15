@@ -7,23 +7,17 @@ the decision an error.
 """
 from __future__ import annotations
 
-import errno
 import hashlib
-import json
-import os
-import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from . import tools as tools_module
-from .files import type_name
+from .gate_inputs import read_input
 from .gate_result import RunDocument
-from .policy import LOCK_NAME, POLICY_NAME, Config, UsageError, declared_inputs
+from .policy import POLICY_NAME, Config, UsageError
 from .runner import EXECUTION_ERROR
-from .tools import ResolvedTool, Tool, default_lock_path, load_tools
-
-_TOOL_PIN_KEYS = ("name", "version", "url", "sha256", "payload_sha256", "binary", "format")
+from .tools import ResolvedTool, Tool, default_lock_path, run_inputs
 
 
 @dataclass(frozen=True)
@@ -40,99 +34,6 @@ class _Snapshot:
     gate_files: dict[str, str] = field(default_factory=dict)
 
 
-def _checked_error(path: Path, detail: str) -> UsageError:
-    return UsageError(
-        f"{path}: input: expected a regular file inside the "
-        f"candidate, got {detail}"
-    )
-
-
-def _kind_name(mode: int) -> str:
-    if stat.S_ISDIR(mode):
-        return "a directory"
-    name = type_name(mode)
-    return f"a {name}" if name else "a non-regular file"
-
-
-def _parent_mode(path: Path) -> int | None:
-    try:
-        return path.lstat().st_mode
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise _checked_error(path, str(error)) from error
-
-
-def _checked_parent(root: Path, relative: str) -> Path | None:
-    current = root
-    for part in PurePosixPath(relative).parts[:-1]:
-        current = current / part
-        mode = _parent_mode(current)
-        if mode is None:
-            return None
-        if stat.S_ISLNK(mode):
-            raise _checked_error(
-                root / relative, f"a symlinked parent {current}"
-            )
-        if not stat.S_ISDIR(mode):
-            return None
-    return current
-
-
-def _open_checked(path: Path) -> int | None:
-    try:
-        return os.open(
-            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        )
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise _checked_error(path, "a symlink") from error
-        raise _checked_error(path, str(error)) from error
-
-
-def _read_regular(path: Path) -> bytes | None:
-    handle = _open_checked(path)
-    if handle is None:
-        return None
-    try:
-        mode = os.fstat(handle).st_mode
-        if not stat.S_ISREG(mode):
-            raise _checked_error(path, _kind_name(mode))
-        with os.fdopen(handle, "rb") as stream:
-            handle = -1
-            return stream.read()
-    finally:
-        if handle >= 0:
-            os.close(handle)
-
-
-def _safe_join(root: Path, relative: str) -> Path | None:
-    path = PurePosixPath(relative)
-    if path.is_absolute() or ".." in path.parts or not path.parts:
-        return None
-    return root.joinpath(*path.parts)
-
-
-def _checked_path(root: Path, relative: str) -> Path | None:
-    path = _safe_join(root, relative)
-    if path is None:
-        raise _checked_error(
-            root / relative, "a path outside the candidate"
-        )
-    if _checked_parent(root, relative) is None:
-        return None
-    return path
-
-
-def _checked_bytes(root: Path, relative: str) -> bytes | None:
-    path = _checked_path(root, relative)
-    if path is None:
-        return None
-    return _read_regular(path)
-
-
 def _sha256(content: bytes | None) -> str | None:
     if content is None:
         return None
@@ -141,7 +42,7 @@ def _sha256(content: bytes | None) -> str | None:
 
 def _input_identity_sha256(root: Path, relative: str, *, refused: bool) -> str | None:
     try:
-        return _sha256(_checked_bytes(root, relative))
+        return _sha256(read_input(root, relative))
     except UsageError:
         if refused:
             return "refused"
@@ -186,33 +87,9 @@ def _tool_identity(tools: dict[str, ResolvedTool]) -> dict[str, _ToolIdentity]:
     }
 
 
-def _file_identity_sha256(path: Path) -> str | None:
-    try:
-        return _sha256(_read_regular(path))
-    except UsageError:
-        return "refused"
-
-
-def _tool_pins_sha256(tools: dict[str, Tool]) -> str:
-    pins = {
-        name: {key: getattr(tool, key) for key in _TOOL_PIN_KEYS}
-        for name, tool in tools.items()
-    }
-    encoded = json.dumps(
-        pins,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _effective_identity() -> dict[str, str | None]:
-    lock_path = default_lock_path()
-    return {
-        f"tool lock {LOCK_NAME}": _file_identity_sha256(lock_path),
-        "tool pins": _tool_pins_sha256(load_tools(lock_path)),
-    }
+def _lock_identity(*, refused: bool) -> dict[str, str | None]:
+    lock = default_lock_path()
+    return {f"tool lock {lock.name}": _input_identity_sha256(lock.parent, lock.name, refused=refused)}
 
 
 def _section_problems[Value](
@@ -244,9 +121,9 @@ def _capture(
     return _Snapshot(
         inputs={
             path: _input_identity_sha256(root, path, refused=refused)
-            for path in declared_inputs(config)
+            for path in run_inputs(root, config.input_paths)
         },
-        effective_inputs=_effective_identity(),
+        effective_inputs=_lock_identity(refused=refused),
         tools=_tool_identity(resolved_tools),
         gate_files=_gate_identity(Path(__file__).resolve().parent.parent),
     )
@@ -270,10 +147,8 @@ class RunIdentity:
         before.inputs[POLICY_NAME] = config.policy_sha256
         return cls(root=root, config=config, resolved_tools=resolved_tools, before=before)
 
-    def finish(
-        self, code: int, document: RunDocument, notices: list[str],
-    ) -> tuple[int, RunDocument]:
-        """Attach an error decision when anything identified changed during the run."""
+    def changes(self) -> str:
+        """Name everything identified that changed during the run, or return an empty string."""
         before = replace(
             self.before,
             tools={
@@ -282,10 +157,15 @@ class RunIdentity:
             },
         )
         after = _capture(self.root, self.config, self.resolved_tools, refused=True)
-        problems = _identity_problems(before, after)
-        if not problems:
+        return "; ".join(_identity_problems(before, after))
+
+    def finish(
+        self, code: int, document: RunDocument, notices: list[str],
+    ) -> tuple[int, RunDocument]:
+        """Attach an error decision when anything identified changed during the run."""
+        message = self.changes()
+        if not message:
             return code, document
-        message = "; ".join(problems)
         notices.append(f"check: error: {message}")
         document["decision"] = EXECUTION_ERROR
         document["error"] = message

@@ -173,7 +173,8 @@ vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` 
 `path_scope.py` detects hard-coded home and checkout paths and escaping relative paths,
 `coverage_tool.py` loads and combines the pinned wheel's data,
 `checks.py` runs every adapter and assembles the
-result, `gate_result.py` computes the decision, `identity.py` owns run identity (the policy,
+result, `gate_inputs.py` reads the policy, lock and configuration files without following symlinks,
+`gate_result.py` computes the decision, `identity.py` owns run identity (the policy,
 tools lock and declared inputs captured before and after the checks), and `cli.py` holds the
 argument parser and dispatch. `qg.py` is only the entry point.
 
@@ -688,12 +689,13 @@ and exit 2. An argument containing NUL is a configuration error.
 ### Run identity
 
 The gate judges the tree it checks using that tree's own policy file and configuration files, and
-runs the tools its own lock pins. Every result lists the policy file, `tools.lock.toml` and the
-declared configuration files in its top-level `inputs`. Before the checks
-run and again after they finish, the gate captures the identity of those inputs, the lock and
-pins it uses, the resolved tools, and the gate program's own files. A declared input that is
+runs the tools its own lock pins. Every result lists the policy file, the tools lock and the
+configuration files in its top-level `inputs`. Before the checks
+run and again after they finish, the gate captures the identity of those inputs, the lock it
+reads, the resolved tools, and the gate program's own files. An input that is
 not a regular file, or lies under a symlinked parent, is refused before the run. An added, removed
-or changed input or gate file during the run makes the decision `error` (exit 2). The result fields
+or changed input or gate file during the run makes the decision `error` (exit 2). `inventory`
+refuses the same inputs and changes with exit 2 and an empty stdout. The result fields
 are in [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's
 pinned gate commit travels with the candidate tree it judges.
 
@@ -1108,10 +1110,10 @@ Notes:
   (also recognized by Ruff). Directives are recognized in comment tokens, so text inside strings does
   not count. Inline and file-wide suppressions each have a threshold of zero.
 * `[inputs] paths` is a list of exact repository-relative paths (no globs) that the result lists
-  in its `inputs`, alongside the policy file, the tools lock and a lint check's `ruff_config`
-  file. The declaration is data only; no check enforces it. Removing a path changes the policy
-  file, which is always an input. The example declares `ruff.toml`, and the lint check
-  passes `--config ruff.toml` explicitly, so Ruff cannot discover a
+  in its `inputs`, alongside the policy file, the tools lock and each lint check's Ruff
+  configuration file. The declaration is data only; no check enforces it. Removing a path changes the policy
+  file, which is always an input. The lint check passes `--config ruff.toml` explicitly, or
+  `--isolated` when that default file is absent, so Ruff cannot discover a
   different configuration file elsewhere.
 
 ## Pinned tools and this repository

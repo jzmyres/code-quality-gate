@@ -223,8 +223,8 @@ DECISIONS = (
         "Every enforced check must be satisfied.",
     ),
     Decision(
-        "identity_non_regular_input",
-        "quality_gate/identity.py",
+        "input_non_regular",
+        "quality_gate/gate_inputs.py",
         "_read_regular",
         "remove_raise",
         "raise _checked_error(path, _kind_name(mode))",

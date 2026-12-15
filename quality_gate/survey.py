@@ -23,6 +23,7 @@ from .files import (
 )
 from .guidance import load_guidance, run_guidance
 from .runner import COMPLETED, EXECUTION_ERROR, scratch_run, temporary_directory
+from .tools import run_inputs
 
 _GRAPH = "module-graph"
 _OTHER = "other"
@@ -170,7 +171,7 @@ def _survey_document(
     )
     results = [inventory, graph]
     decision = gate_result.decision(results)
-    document = gate_result.run_document(root, config.policy_sha256, policy.declared_inputs(config))
+    document = gate_result.run_document(root, config.policy_sha256, run_inputs(root))
     document.update(gate_result.RunDocument(
         decision=decision, state=decision, classes={},
         checks=[result.to_json() for result in results],

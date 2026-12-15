@@ -87,7 +87,6 @@ from .policy import (
     Config,
     INVENTORY,
     UsageError,
-    declared_inputs,
     policy_order,
 )
 from .policy import (
@@ -103,7 +102,7 @@ from .runner import (
     make_directories_writable,
     temporary_directory,
 )
-from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path
+from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path, run_inputs
 from .identity import RunIdentity
 
 RUN_ALLOWANCE_SECONDS = 300
@@ -1179,7 +1178,7 @@ def _result_document(
     evidence: _ResultEvidence,
     selection: _FinalizeSelection,
 ) -> gate_result.RunDocument:
-    document = gate_result.run_document(root, config.policy_sha256, declared_inputs(config))
+    document = gate_result.run_document(root, config.policy_sha256, run_inputs(root, config.input_paths))
     document.update(gate_result.RunDocument(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),

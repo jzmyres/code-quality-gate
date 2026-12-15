@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import sys
 from dataclasses import dataclass, field
@@ -20,8 +22,9 @@ from .files import (
     resolve_scope,
 )
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
+from .identity import RunIdentity
 from .outline import command_outline
-from .policy import HYGIENE, INVENTORY, Config, GateError, UsageError, declared_inputs
+from .policy import HYGIENE, INVENTORY, Config, GateError, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
@@ -29,6 +32,7 @@ from .tools import (
     command_tools_path,
     default_lock_path,
     load_tools,
+    run_inputs,
     tool_cache_override,
 )
 from .worklist import command_worklist
@@ -225,10 +229,16 @@ def _reject_nul(raw: list[str]) -> None:
         )
 
 
-def _run_builtin(root: Path, config: Config, args: _Options) -> int:
-    if args.command == INVENTORY:
-        return command_inventory(root, config, args.list_class)
-    return command_hygiene(root, config)
+def _run_inventory(root: Path, config: Config, list_class: str | None) -> int:
+    """Print the inventory only when the inputs that decided it are valid and stayed unchanged."""
+    identity = RunIdentity.start(root, config, {})
+    listing = io.StringIO()
+    with contextlib.redirect_stdout(listing):
+        code = command_inventory(root, config, list_class)
+    if changes := identity.changes():
+        raise UsageError(f"inventory: error: {changes}")
+    print(listing.getvalue(), end="")
+    return code
 
 
 def _run_tools(args: _Options) -> int:
@@ -297,16 +307,17 @@ def _main(raw: list[str], args: _Options) -> int:
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)
                 _resolve_check_scope(root, args, invocation)
+                invocation.inputs = run_inputs(root)
                 config = load_config(root)
                 invocation.loaded_digest = config.policy_sha256
-                invocation.inputs = declared_inputs(config)
+                invocation.inputs = run_inputs(root, config.input_paths)
                 load_tools(default_lock_path())
                 commands = {
                     "worklist": partial(
                         command_worklist, root, config, args.check_ids, json_output=args.json,
                     ),
-                    INVENTORY: partial(_run_builtin, root, config, args),
-                    HYGIENE: partial(_run_builtin, root, config, args),
+                    INVENTORY: partial(_run_inventory, root, config, args.list_class),
+                    HYGIENE: partial(command_hygiene, root, config),
                     _CHECK_COMMAND: partial(
                         checks.command_check,
                         root,

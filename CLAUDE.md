@@ -7,7 +7,7 @@ implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, 
 `ratchet`, `clones`, `source_chars`, `output_patterns`,
 `suites` (the `tests` check), `python_tests` (Python runner), `crap` (the shared CRAP check), `python_crap`, `elisp_crap` and `shell_crap` (language evidence), `shape`, `mutation`, `variant_dispatch`, `elisp_tests` (Lisp runner), `elisp_lint`, `elisp/qg-elisp-child.el`,
 `elisp/qg-elisp-complexity.el`, `elisp/qg-elisp-lint.el`, `verification`, `covrun`,
-`coverage_tool`, `checks`, `gate_result`,
+`coverage_tool`, `checks`, `gate_inputs`, `gate_result`,
 `identity`, `cli`);
 `qg.py` is the entry point. Each check module owns its descriptor, spec parser, and runner.
 `adapter_core.py` provides the shared adapter types, registration validation, and helpers.

@@ -1313,11 +1313,6 @@ def _parse_inputs(document: dict[str, object], path: Path) -> tuple[str, ...]:
     return paths
 
 
-def declared_inputs(config: Config) -> list[str]:
-    """List the sorted repository-relative inputs this run judged the tree by."""
-    return sorted({POLICY_NAME, LOCK_NAME, *config.input_paths})
-
-
 def _validate_module_directory(path: Path, key: str, directory: object) -> None:
     if not isinstance(directory, str):
         raise config_error(path, key, "a string", repr(directory))
@@ -1568,14 +1563,10 @@ def read_policy(path: Path) -> _DecodedPolicy:
 
 
 def load_config(
-    root: Path, *, adapters: Mapping[str, PolicyAdapter],
+    root: Path, raw: bytes | None, *, adapters: Mapping[str, PolicyAdapter],
 ) -> Config:
-    """Read the repository policy and validate it against the supplied adapter registry."""
+    """Validate the policy bytes read from the repository against the supplied adapter registry."""
     path = root / POLICY_NAME
-    try:
-        decoded = read_policy(path)
-    except FileNotFoundError:
-        raise ConfigError(
-            f"{path}: expected a configuration file, got missing"
-        ) from None
-    return _config_from_document(root, path, decoded, adapters=adapters)
+    if raw is None:
+        raise ConfigError(f"{path}: expected a configuration file, got missing")
+    return _config_from_document(root, path, decode_policy(raw, str(path)), adapters=adapters)
