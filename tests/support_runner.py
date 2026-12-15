@@ -21,9 +21,9 @@ def write_siblings(root: Path, masks: dict[int, bytes]) -> None:
 
 
 def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is None:
-        process.kill()
-    process.wait()
+    with process:
+        if process.poll() is None:
+            process.kill()
 
 
 def _detached_child_program(pid_file: Path) -> str:
