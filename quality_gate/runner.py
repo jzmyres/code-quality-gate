@@ -1250,7 +1250,11 @@ def _wait_failure(
 
 
 def _reap(process: subprocess.Popen[bytes]) -> str | None:
-    """Wait for the leader, and report why the group was not confirmed gone."""
+    """Wait for the leader, and report why the group was not confirmed gone.
+
+    A group that cannot be inspected goes to _kill_and_wait, which inspects it
+    again and reports the failure.
+    """
     try:
         process.wait(timeout=CLEANUP_SECONDS)
     except subprocess.TimeoutExpired:
@@ -1261,7 +1265,7 @@ def _reap(process: subprocess.Popen[bytes]) -> str | None:
     try:
         alive = _group_alive(process.pid)
     except OSError:
-        alive = True  # _kill_and_wait inspects the group again and reports the failure
+        alive = True
     return _kill_and_wait(process) if alive else None
 
 

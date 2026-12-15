@@ -95,6 +95,8 @@ _SHELL_CASE_CLAUSE = "CaseClause"
 _SHELL_IF_CLAUSE = "IfClause"
 _SHELL_FILE = "File"
 _SHELL_CALL = "CallExpr"
+_SHELL_BLOCK = "Block"
+_SHELL_SUBSHELL = "Subshell"
 _SHELL_ARITHMETIC_COMMAND = "ArithmCmd"
 _SHELL_BINARY_ARITHMETIC = "BinaryArithm"
 _SHELL_TEST = "TestClause"
@@ -109,8 +111,8 @@ _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     _SHELL_CALL: {"Assigns": ["Assign"], "Args": ["Word"]},
     "Assign": {"Index": "", "Value": "Word", "Array": "ArrayExpr"},
     "Redirect": {"Word": "Word", "Hdoc": "Word"},
-    "Block": {"Stmts": ["Stmt"]},
-    "Subshell": {"Stmts": ["Stmt"]},
+    _SHELL_BLOCK: {"Stmts": ["Stmt"]},
+    _SHELL_SUBSHELL: {"Stmts": ["Stmt"]},
     _SHELL_IF_CLAUSE: {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
     "ElseClause": {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
     "WhileClause": {"Cond": ["Stmt"], "Do": ["Stmt"]},
@@ -163,8 +165,8 @@ _SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], _ShellScalar | list[JsonObject]] =
     ("Assign", "Array"): None,
     ("Redirect", "Hdoc"): None,
     ("Redirect", "N"): None,
-    ("Block", "Stmts"): [],
-    ("Subshell", "Stmts"): [],
+    (_SHELL_BLOCK, "Stmts"): [],
+    (_SHELL_SUBSHELL, "Stmts"): [],
     (_SHELL_IF_CLAUSE, "Else"): None,
     ("ElseClause", "Cond"): [],
     ("ElseClause", "Else"): None,
@@ -971,7 +973,7 @@ def _unmeasurable_fallback(node: JsonObject, fields: _ShellFields, detail: str) 
     return ValueError(f"{fields.source}:{line}: shell fallback cannot be measured: {detail}")
 
 
-_SHELL_GROUPS = frozenset({"Block", "Subshell"})
+_SHELL_GROUPS = frozenset({_SHELL_BLOCK, _SHELL_SUBSHELL})
 
 
 @dataclass(frozen=True)
@@ -1538,7 +1540,7 @@ class _ShellShapeSyntax:
     @property
     def child_shell(self) -> bool:
         return (
-            self.kind in {"Subshell", "CmdSubst", "ProcSubst", "CoprocClause"}
+            self.kind in {_SHELL_SUBSHELL, "CmdSubst", "ProcSubst", "CoprocClause"}
             or self.background or (self.kind == _SHELL_BINARY_COMMAND and self.operator in ("|", "|&"))
         )
 
