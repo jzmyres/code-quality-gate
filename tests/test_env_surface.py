@@ -735,3 +735,58 @@ def local(argv):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProcessReachTests(unittest.TestCase):
+    def reach(self, source: str) -> tuple[env_surface._ProcessReach, list[ast.AST]]:
+        nodes = list(ast.walk(ast.parse(source)))
+        return env_surface._ProcessReach(nodes), nodes
+
+    def first_call(self, source: str) -> ast.Call:
+        return next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call))
+
+    def test_namespace_nodes_reach_every_function(self) -> None:
+        _namespace_node = env_surface._namespace_node
+        for source in ("from extra import *", "eval", "x.__dict__", "'f_globals'", "vars(x)"):
+            with self.subTest(source=source):
+                self.assertTrue(any(map(_namespace_node, ast.walk(ast.parse(source)))))
+        for source in ("from extra import name", "evaluate", "x.y", "'text'", "vars()", "probe(x)"):
+            with self.subTest(source=source):
+                self.assertFalse(any(map(_namespace_node, ast.walk(ast.parse(source)))))
+
+    def test_called_names_collect_every_part_of_the_callee(self) -> None:
+        call = self.first_call("mock.patch.object(target, 'run')")
+        self.assertEqual(env_surface._called_names(call.func), {"mock", "patch", "object"})
+
+    def test_names_process_reads_names_aliases_and_dotted_strings(self) -> None:
+        reach, _ = self.reach("import subprocess as sp\nfrom os import environ\n")
+        for source in ("f(sp)", "f(environ)", "f(dict)", "f('subprocess.run')", "f('os')"):
+            with self.subTest(source=source):
+                self.assertTrue(reach.names_process(self.first_call(source)))
+        for source in ("f(other)", "f('other.run')", "f(3)"):
+            with self.subTest(source=source):
+                self.assertFalse(reach.names_process(self.first_call(source)))
+
+    def test_process_store_needs_a_process_root(self) -> None:
+        reach, _ = self.reach("import subprocess as sp\n")
+        for source, expected in (
+            ("sp.run = other", True), ("del subprocess.run", True), ("os.environ = {}", True),
+            ("self.run = other", False), ("x = subprocess.run", False), ("subprocess.name = 1", False),
+        ):
+            with self.subTest(source=source):
+                stored = [node for node in ast.walk(ast.parse(source)) if reach.process_store(node)]
+                self.assertEqual(bool(stored), expected)
+
+    def test_module_wide_mutations_must_name_a_process_object(self) -> None:
+        for source, expected in (
+            ("setattr(subprocess, 'run', other)", True),
+            ("from builtins import setattr as reflect\nreflect(os, 'environ', {})", True),
+            ("mock.patch.object(subprocess, 'run')", True),
+            ("patch('os.environ', {})", True),
+            ("setattr(other, 'run', fake)", False),
+            ("mock.patch.object(other, 'run')", False),
+            ("subprocess.run(argv)", False),
+        ):
+            with self.subTest(source=source):
+                reach, nodes = self.reach(source)
+                self.assertEqual(any(map(reach.module_wide, nodes)), expected)

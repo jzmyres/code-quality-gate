@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import hashlib
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -115,10 +117,12 @@ PYTHON_NAMESPACE_FIELDS = frozenset({
     "__builtins__", "__dict__", "__getattribute__", "__globals__", "f_globals", "modules",
 })
 _NAMESPACE_FIELDS = PYTHON_NAMESPACE_FIELDS | {"__setattr__", "__delattr__", "f_builtins", "f_locals"}
-_MODULE_LOADS = {"eval", "exec", "globals"}
-_LOCAL_LOADS = {"locals", "vars"}
-_CAPABILITIES = {"setattr", "delattr"}
-_PROCESS_MODULES = {"os", "subprocess", "builtins"}
+_MODULE_LOADS = frozenset(function.__name__ for function in (eval, exec, globals))
+_LOCAL_LOADS = frozenset(function.__name__ for function in (locals, vars))
+_CAPABILITIES = frozenset(function.__name__ for function in (setattr, delattr))
+_PROCESS_MODULES = frozenset(
+    {os.__name__, builtins.__name__} | {target.partition(".")[0] for target in SUBPROCESS_LAUNCHES}
+)
 _PROCESS_ATTRIBUTES = {target.removeprefix("subprocess.") for target in SUBPROCESS_LAUNCHES} | {
     "environ", "copy", "dict", "__code__",
 }
@@ -153,61 +157,66 @@ def _module_imports(nodes: list[ast.AST]) -> dict[str, str]:
     return imports
 
 
-class _ProcessReach:
-    """Decide which dynamic constructs can change the names a child environment is judged by."""
-
-    def __init__(self, nodes: list[ast.AST]) -> None:
-        imports = _module_imports(nodes)
-        self.process = {*_PROCESS_MODULES, "dict"} | {
-            name for name, target in imports.items() if target.split(".")[0] in _PROCESS_MODULES
-        }
-        self.capabilities = _CAPABILITIES | {
-            name for name, target in imports.items() if target.rsplit(".", 1)[-1] in _CAPABILITIES
-        }
-
-    def names_process(self, call: ast.Call) -> bool:
-        return any(
-            isinstance(node, ast.Name) and node.id in self.process
-            or isinstance(node, ast.Constant) and isinstance(node.value, str)
-            and node.value.split(".")[0] in _PROCESS_MODULES
-            for node in ast.walk(call)
-        )
-
-    def mutating_call(self, call: ast.Call) -> bool:
-        func = call.func
-        chain: list[str] = []
-        while isinstance(func, ast.Attribute):
-            chain.append(func.attr)
-            func = func.value
-        if isinstance(func, ast.Name):
-            chain.append(func.id)
-        capability = isinstance(call.func, ast.Name) and call.func.id in self.capabilities
-        return (capability or "patch" in chain) and self.names_process(call)
-
-    def module_wide(self, node: ast.AST) -> bool:
-        match node:
-            case ast.ImportFrom(names=aliases):
-                return any(alias.name == "*" for alias in aliases)
-            case ast.Name(id=name, ctx=ast.Load()):
-                return name in _MODULE_LOADS
-            case ast.Attribute(attr=attr, value=value, ctx=ctx):
-                return attr in _NAMESPACE_FIELDS or (
-                    not isinstance(ctx, ast.Load) and attr in _PROCESS_ATTRIBUTES
-                    and _root_name(value) in self.process
-                )
-            case ast.Constant(value=value):
-                return value in _NAMESPACE_FIELDS
-            case ast.Call(func=ast.Name(id="vars"), args=[_, *_]):
-                return True
-            case ast.Call():
-                return self.mutating_call(node)
-        return False
+def _namespace_node(node: ast.AST) -> bool:
+    match node:
+        case ast.ImportFrom(names=aliases):
+            return any(alias.name == "*" for alias in aliases)
+        case ast.Name(id=name, ctx=ast.Load()):
+            return name in _MODULE_LOADS
+        case ast.Attribute(attr=field) | ast.Constant(value=field):
+            return field in _NAMESPACE_FIELDS
+        case ast.Call(func=ast.Name(id=name), args=[_, *_]):
+            return name == vars.__name__
+    return False
 
 
 def _root_name(node: ast.AST) -> str | None:
     while isinstance(node, ast.Attribute):
         node = node.value
     return node.id if isinstance(node, ast.Name) else None
+
+
+def _called_names(func: ast.expr) -> set[str]:
+    return {
+        node.attr if isinstance(node, ast.Attribute) else node.id
+        for node in ast.walk(func) if isinstance(node, (ast.Attribute, ast.Name))
+    }
+
+
+class _ProcessReach:
+    """Decide which dynamic constructs can change the names a child environment is judged by."""
+
+    def __init__(self, nodes: list[ast.AST]) -> None:
+        imports = _module_imports(nodes)
+        self.process = {*_PROCESS_MODULES, dict.__name__} | {
+            name for name, target in imports.items() if target.partition(".")[0] in _PROCESS_MODULES
+        }
+        self.mutators = {*_CAPABILITIES, "patch"} | {
+            name for name, target in imports.items() if target.rpartition(".")[2] in _CAPABILITIES
+        }
+
+    def names_process(self, call: ast.Call) -> bool:
+        """Report whether a call names a process module or the dict builtin, by name or dotted string."""
+        return any(
+            isinstance(node, ast.Name) and node.id in self.process
+            or isinstance(node, ast.Constant) and str(node.value).partition(".")[0] in _PROCESS_MODULES
+            for node in ast.walk(call)
+        )
+
+    def process_store(self, node: ast.AST) -> bool:
+        """Report a store or deletion of a launch or environment attribute on a process name."""
+        return (
+            isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load)
+            and node.attr in _PROCESS_ATTRIBUTES and _root_name(node.value) in self.process
+        )
+
+    def module_wide(self, node: ast.AST) -> bool:
+        """Report a construct that can rebind what any function in the module resolves."""
+        if _namespace_node(node) or self.process_store(node):
+            return True
+        return isinstance(node, ast.Call) and bool(_called_names(node.func) & self.mutators) and (
+            self.names_process(node)
+        )
 
 
 def _local_namespace(node: ast.AST) -> bool:
