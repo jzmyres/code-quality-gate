@@ -5,8 +5,8 @@ reason recorded, and every check declared by policy.
 Its core is one standard-library Python 3.12 command plus pinned external tools; the Python test
 and CRAP adapters also load the pinned coverage wheel from the tools cache. A consuming repository pins it as a git
 submodule and keeps its own `quality-gate.toml`. The policy and result contract is
-[`docs/SCHEMA.md`](docs/SCHEMA.md). The trust-root contract for
-`check --policy-from` is [`docs/TRUST.md`](docs/TRUST.md); this README explains how to use it.
+[`docs/SCHEMA.md`](docs/SCHEMA.md). The gate judges the tree it checks using that tree's own
+files; there is no protected-input mechanism. This README explains how to use it.
 
 See [docs/checks/](docs/checks/) for each check's documentation.
 
@@ -18,9 +18,8 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
 * **checks** - checks are declared in policy and run in policy order; adapters measure, the core decides;
 * **tools** - external tools are pinned by version, URL, archive SHA-256 and payload SHA-256,
   and fetched explicitly;
-* **result** - `check --json` writes one machine-readable schema-3 result that separates execution,
-  the adapter’s raw outcome and policy satisfaction, and carries diagnostics.
-  `--policy-from` adds a `trust` object and result schema 4.
+* **result** - `check --json` writes one machine-readable schema-4 result that separates execution,
+  the adapter’s raw outcome and policy satisfaction, lists the run's `inputs`, and carries diagnostics.
 
 Test runs and per-function CRAP scores are measured evidence. Each [CRAP check](docs/checks/crap.md)
 uses `adapter = "crap"` and names one language sub-table.
@@ -54,8 +53,8 @@ its path.
 **Policy.** `quality-gate.toml` declares the classes and rules that classify every file, `[code]`
 detection, an optional `[modules]` ownership and interface map, and one `[checks.ID]` table per
 configured check naming its adapter, enforcement and that
-adapter’s keys, including its threshold when applicable. `[protect]` adds further paths the trust
-root guards. The shape is in
+adapter’s keys, including its threshold when applicable. `[inputs]` declares exact paths the
+result lists as the run's inputs. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
 
 **Tools.** `tools fetch` installs the pinned tools once, and every later run is offline and verifies
@@ -63,9 +62,8 @@ each install before it is used. See [tools](#tools).
 
 **Run.** `python3 -I qg.py check` runs inventory, hygiene, and the
 configured checks in policy order,
-with `--json` for one result document and `--only` for a partial run; a caller that must not trust
-the candidate passes `--policy-from DIR` so the policy, tools lock and protected paths come
-from a trusted directory outside the candidate. See [check](#check) and [Trust root](#trust-root).
+with `--json` for one result document and `--only` for a partial run. See [check](#check) and
+[Run identity](#run-identity).
 
 **Result.** The run reports a decision, an exit code and, with `--json`, one machine-readable result
 document. See [Exit codes](#exit-codes) and [the result contract](docs/SCHEMA.md).
@@ -79,7 +77,7 @@ in how each one invokes the gate.
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
 | This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
-| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
+| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
 ### Standard profile and consumer migration
@@ -106,7 +104,7 @@ false-alarm count, and fixes for each review. When a new false alarm is found, a
 It stays open until a fix records the gate commit and the ID of a unittest that reproduces the
 false alarm.
 
-With `--policy-from` the trusted policy must cover the candidate tree.
+The candidate policy must cover the candidate tree.
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `types` check assigned
 to their Python classes. They also need an enforced [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-boundaries)
@@ -128,7 +126,7 @@ contains a language it covers, the check fails and names the classes and the det
 
 At the next gate pin bump, delete `[checks.module-contracts]`. With a `[modules]` declaration, set the graph’s enforcement to
 `"enforced"` and include every class that contains owned code. Update the policy
-selected by `--policy-from` together with the gate pin.
+together with the gate pin.
 
 ## Requirements
 
@@ -175,8 +173,8 @@ vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` 
 `path_scope.py` detects hard-coded home and checkout paths and escaping relative paths,
 `coverage_tool.py` loads and combines the pinned wheel's data,
 `checks.py` runs every adapter and assembles the
-result, `gate_result.py` computes identity and the decision, `trust.py` owns
-`--policy-from` protected inputs, effective inputs and run identity, and `cli.py` holds the
+result, `gate_result.py` computes the decision, `identity.py` owns run identity (the policy,
+tools lock and declared inputs captured before and after the checks), and `cli.py` holds the
 argument parser and dispatch. `qg.py` is only the entry point.
 
 Define a new check's `ADAPTER` in its own module and add it to the tuple in `adapters.py`.
@@ -239,11 +237,6 @@ classifies the submodule path and `.gitmodules`:
     class = "config"
     reason = "submodule declarations"
 
-`--policy-from DIR` compares protected files by SHA-256 against the extracted
-trusted directory. A submodule pin is not a file in that directory, so the
-caller checks it. Run the gate from a trusted copy outside the candidate, as
-described below.
-
 `check` never downloads a tool. If a configured check needs a pinned tool and it is missing, the check's
 outcome is `unsupported` and the message names `python3 -I code-quality-gate/qg.py tools fetch`.
 
@@ -285,8 +278,6 @@ The CLI reports the worker count and the check pool once on stderr at startup:
     python3 -I qg.py inventory
     python3 -I qg.py --repo /path/to/repo inventory
     python3 -I qg.py inventory --list python
-    python3 -I /path/to/trusted-gate/qg.py --repo /path/to/repo inventory --list python --policy-from /path/to/trusted-copy
-    python3 -I /path/to/trusted-gate/qg.py --repo /path/to/repo inventory --policy-from /path/to/trusted-copy --allow-protected quality-gate.toml
 
 The first form prints a summary such as `inventory: 42 files match 7 rules`. `--list CLASS` prints the
 files of one class, one per line, and prints nothing for a known but empty class. It exits 2 for an
@@ -294,13 +285,8 @@ unknown class, so a Makefile can use it as the single source of file lists:
 
     python_files=$(python3 -I qg.py inventory --list python)
 
-`--policy-from DIR` classifies the working tree using the effective policy from an absolute path to
-a trusted directory outside the candidate, with the same protected-input validation as `check`. An
-unapproved change to any protected path, the policy included, blocks inventory before it prints a
-summary or file list. It uses the same blocked report as `check`, naming the path and the trusted and
-candidate file hashes. To use a reviewed replacement, pass `--allow-protected PATH`; repeat the option for
-multiple paths. The option requires `--policy-from`. Run the gate from a trusted copy outside the
-candidate, as described under [Trust root](#trust-root).
+`inventory` classifies the working tree using the candidate's own policy in
+`DIR/quality-gate.toml`.
 
 Inventory fails (exit 1) and prints every violation when a file matches no rule, a file matches more
 than one rule, a rule matches no file, a rule has an empty reason, a rule names a class that does not
@@ -452,9 +438,6 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --base main --json
     python3 -I qg.py check --only lint clones
     python3 -I qg.py check --preflight --diff-base REV
-    python3 -I qg.py check --preflight --diff-base REV --policy-from DIR
-    python3 -I qg.py check --policy-from DIR
-    python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
 
 `check` runs `inventory` and `hygiene`, followed by the configured checks in policy order.
 It prints progress on stdout and failures on stderr. When inventory fails, hygiene still runs
@@ -487,9 +470,9 @@ the fails-first change check is `not_applicable` and diff-sensitive state checks
 use their configured bases. `--base` sets the scope reference independently.
 When findings fail in multiple layers, the check summary identifies the first failing layer
 and names the later layers whose findings wait for it. A targeted pass has the same decision as
-full verification with the same current inputs and judged change. Trusted full verification
-requires an explicit `--full` run in the trusted
-runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
+full verification with the same current inputs and judged change. Full verification
+requires an explicit `--full` run
+with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
 
 When a finalized check has a resolved base, `change_cost` reports additions and removals
 from that commit to the candidate revision. It counts lines, definitions, files, modules,
@@ -513,8 +496,7 @@ summary spells it and `CAUSE` is a root check id. A consequence still rejects an
 
 `check --only CHECK [CHECK ...]` runs inventory and hygiene, then the selected checks and their
 requirements in policy order. It remains partial when combined with `--base`, which records the
-scope reference for diagnostics, or with `--policy-from DIR`, which evaluates the selected checks
-under the trusted policy, or under the changed policy when `--allow-protected` authorizes it. The
+scope reference for diagnostics. The
 suite runner uses the policy's configured arguments in both cases. An unknown or repeated check id
 is a usage error. `--full` excludes `--only` and `--base`.
 
@@ -529,8 +511,7 @@ described below.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
 `--base`, `--full` or `--only`. Each conflict names both flags
-before any check runs. With `--policy-from DIR` the plan and every check use the trusted policy, or
-the changed policy when `--allow-protected` authorizes it. A preflight
+before any check runs. A preflight
 never decides `accepted` or `accepted_with_exceptions`. Its result has `preflight.not_covered`, one
 `{id, reason}` per check its plan leaves out, in policy order, with the reason `runs a test suite`,
 `requires suite evidence` or `requires uncovered check A, B`. A check skipped because inventory
@@ -572,8 +553,8 @@ stat refreshes. This guarantee excludes policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
-The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
-top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
+The result schema is `4`. Its
+top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `inputs`, `decision`, `state`,
 `checks`. A `decision = "error"` document also has `error`, a
 `check --only` document has `selected`, and a finalized `check --preflight` document has
 `preflight`.
@@ -707,33 +688,16 @@ satisfied and an advisory check fails, and `accepted` (exit 0) otherwise. With `
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.
 
-### Trust root
+### Run identity
 
-`check --policy-from DIR` evaluates the working tree against the policy, tools lock and
-`[protect] paths` from an absolute path to a trusted directory instead of the candidate's copies. The
-directory is an extracted tree outside the candidate; it is the only trusted source. Any other value,
-including a revision or a relative path, is a usage error naming it. A missing directory or one inside
-the candidate root is also a usage error. The gate reads the trusted files with plain file reads, never
-follows a symlink inside `DIR`, and reads nothing from the candidate's `.git` for them. Make the copy
-outside the candidate and make it read-only:
-
-    git -C TRUSTED_REPO archive REV | tar -x -C DEST
-    chmod -R a-w DEST
-
-An unauthorized change to the policy, the tools lock or any other protected path makes
-the decision `blocked` (exit 1) and names the path. `--allow-protected PATH` accepts a reviewed
-replacement and reports it as authorized. The protected scope includes paths from the trusted
-policy and paths added by an authorized replacement.
-Protected candidate files must be reached without following a symlink. The trusted directory compares
-files and globs only, so the caller checks a submodule pin. The gate records protected-input, tool-payload
-and gate-program identities before the checks and again after them, re-enumerating the protected scope
-(including ignored untracked files); an added, removed or changed protected path makes the decision `error`
-(exit 2).
-It refuses to run from a gate program inside the candidate root. A trust result reports `trust.path`
-and `trust.digest`. The full contract is [`docs/TRUST.md`](docs/TRUST.md); the result fields are in
-[`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's pinned gate
-commit is a candidate input until its submodule path is handled by the caller. See the
-[out-of-scope limits](docs/TRUST.md#out-of-scope) and their mitigations.
+The gate judges the tree it checks using that tree's own policy file, tools lock and declared
+configuration files. Every result lists those files in its top-level `inputs`. Before the checks
+run and again after they finish, the gate captures the identity of the run's inputs, effective
+inputs, tool pins and resolved tools, and the gate program's own files. A declared input that is
+not a regular file, or lies under a symlinked parent, is refused before the run. An added, removed
+or changed input or gate file during the run makes the decision `error` (exit 2). The result fields
+are in [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's
+pinned gate commit travels with the candidate tree it judges.
 
 Install the local pre-push hook with `make install-hooks`. It sets this repository's
 `core.hooksPath` to `scripts`. For a push to `main`, the hook uses the destination's
@@ -903,12 +867,10 @@ a guidance table for the gate to run.
 ### Exit codes
 
 * `0` - the command passed, possibly with exceptions;
-* `1` - a check failed, a missing tool made a check unsupported, or a trust run is `blocked` by an
-  unauthorized protected path;
+* `1` - a check failed or a missing tool made a check unsupported;
 * `2` - missing or invalid configuration, invalid command line, a repository that is not the top
-  level of a git work tree, an unknown inventory class, a malformed tool lock, a missing
-  `--policy-from` trusted directory, a trusted directory inside the candidate, a gate program inside
-  the candidate, a protected input, tool payload or gate file that changed during the run, a run or
+  level of a git work tree, an unknown inventory class, a malformed tool lock, a declared
+  input, tool payload or gate file that changed during the run, a run or
   test temporary directory that cannot be removed, or an invalid outline snapshot or node.
 
 ## Configuration
@@ -1025,8 +987,8 @@ and the allowed keys. The complete shape is:
     enforcement = "enforced"
     requires = "tests"                    # optional; an earlier test-producing check
 
-    [protect]                             # optional; used only with --policy-from
-    paths = ["ruff.toml", "Makefile", ".github/workflows/*.yml"]
+    [inputs]                              # optional; exact paths listed in the result's inputs
+    paths = ["ruff.toml", "Makefile"]
 
     [[rule]]
     pattern = "*.py"                      # fnmatch on the repository-relative path
@@ -1147,12 +1109,11 @@ Notes:
   codes, `# ruff: file-ignore[...]`, Flake8's `# flake8: noqa` forms, and isort's `# isort: skip_file`
   (also recognized by Ruff). Directives are recognized in comment tokens, so text inside strings does
   not count. Inline and file-wide suppressions each have a threshold of zero.
-* `[protect] paths` is a list of repository-relative paths or `fnmatch` globs that `--policy-from`
-  treats as protected inputs. The list always comes from the trusted directory, so a candidate cannot
-  unprotect a path; without `--policy-from` it is parsed and ignored. The trusted directory compares
-  protected files and globs only, so the caller checks a submodule pin. The example protects `ruff.toml`
-  and the lint check
-  passes `--config ruff.toml`: a candidate cannot weaken lint policy, and Ruff cannot discover a
+* `[inputs] paths` is a list of exact repository-relative paths (no globs) that the result lists
+  in its `inputs`, alongside the policy file, the tools lock and a lint check's `ruff_config`
+  file. The declaration is data only; no check enforces it. Removing a path changes the policy
+  file, which is always an input. The example declares `ruff.toml`, and the lint check
+  passes `--config ruff.toml` explicitly, so Ruff cannot discover a
   different configuration file elsewhere.
 
 ## Pinned tools and this repository
@@ -1171,14 +1132,11 @@ CRAP are policy checks, so the Makefile does not duplicate them.
 
 The tests call the gate's command, `quality_gate.cli.main`, in-process on disposable fixture git
 repositories. `tests/support.py`'s `run_qg` sets `os.environ`, the working directory and
-stdout/stderr for the call, uses a fixture gate copy's lock through `tools.lock_override`, restores
+stdout/stderr for the call, uses a fixture gate copy's lock through a patched `default_lock_path`, restores
 the temporary-directory cache and the run-limit signal handler, and turns an unexpected exception
 into exit 1 with its traceback. Tests start `qg.py` as a process through `run_qg_process` only
-where the property belongs to the process: the modified gate copies in `tests/test_trust.py`
-(`test_gate_new_extension_files_appear_in_identity_with_digests`,
-`test_gate_identity_excludes_bytecode_cache_directories` and
-`test_gate_elisp_helper_changed_during_check_is_an_identity_error`), whose subject is a gate run
-from another directory, and the equivalence test in `tests/test_support.py`, which runs both
+where the property belongs to the process: the
+equivalence test in `tests/test_support.py`, which runs both
 paths. A test that needs to patch the gate patches it in-process around `run_qg`; a
 `run_qg_process` call on a fixture gate copy starts the original `qg.py` through
 `fixture_runner`, so every gate it starts runs the measured `quality_gate` package. The
@@ -1311,8 +1269,7 @@ python3 -I qg.py tools fetch
 make -k check DIFF_BASE=origin/main
 ```
 
-To judge the change with the base commit's program and policy, use the local commands in
-[the trust contract](docs/TRUST.md#who-judges-each-ci-event). The approved push run judges the
+The gate judges the candidate tree with that tree's own program and policy. The approved push run judges the
 tip of the push after it lands on `main`.
 
 On manual dispatch the matrix runs `make -k check` on the candidate with `DIFF_BASE`
@@ -1344,5 +1301,5 @@ Reproduce the manual self-check locally with the same tools cache. The workflow 
 
 The core gate is deliberately language-agnostic; adapters measure and the core decides. The test and
 CRAP adapters described above are the first ones. The policy contract is fixed
-at policy schema 2 (result schema 3, or 4 with a trust object) so later evidence, such as property,
+at policy schema 2 (result schema 4) so later evidence, such as property,
 fuzzing, bounded or proof evidence, arrives as adapters without reworking the core.

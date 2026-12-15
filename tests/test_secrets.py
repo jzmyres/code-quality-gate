@@ -31,7 +31,6 @@ from support import (
     RunOptions,
     SharedRepoCase,
     report_object,
-    report_rows,
     report_text,
     report_value,
 )
@@ -206,28 +205,7 @@ class SecretsTests(SharedRepoCase):
         self.add_file("records/digest.json", json.dumps({"record": {"tokens_sha256": digest}}))
         self.add_file("records/control.yaml", "record: {}\n")
 
-    def test_authorized_candidate_digest_fields_do_not_exempt_a_finding(self) -> None:
-        binary = self._require_scanner()
-        trusted = self._digest_field_trust()
-        self.write_config(self._digest_field_config())
-        self._add_digest_field_record()
-        self.commit_all()
-        result = self.run_qg_process(
-            "--tools-dir", str(binary.parent.parent), "check", "--full", "--json",
-            "--policy-from", str(trusted), "--allow-protected", "quality-gate.toml",
-        )
-        report = self.parse_json(result)
-        policy = next(
-            row for row in report_rows(report, "trust", "protected") if row["path"] == "quality-gate.toml"
-        )
-        self.assertEqual(policy["status"], "authorized")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(report["decision"], "rejected")
-        self.assertEqual(self.check_by_id(report, "secrets")["outcome"], "fail")
-        self.assertIn("records/digest.json", result.stderr)
-        self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
-
-    def test_trusted_directory_digest_fields_exempt_the_finding(self) -> None:
+    def test_candidate_digest_fields_exempt_the_finding(self) -> None:
         binary = self._require_scanner()
         self.write_config(self._digest_field_config())
         self._add_digest_field_record()
@@ -236,7 +214,7 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
         self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
 
-    def test_digest_field_exemption_requires_policy_from(self) -> None:
+    def test_digest_field_exemption_applies_in_a_plain_run(self) -> None:
         binary = self._require_scanner()
         self.write_config(self._digest_field_config())
         self._add_digest_field_record()
@@ -245,10 +223,9 @@ class SecretsTests(SharedRepoCase):
         _, trusted_check = self._run_provenance(binary, trusted, 0, 0)
         self.assertEqual(report_value(trusted_check, "measurement", "verified_digest_fields"), 1)
 
-        result, candidate_check = self._run_provenance(binary, None, 1, 0)
-        self.assertEqual(candidate_check["outcome"], "fail")
-        self.assertIn("records/digest.json", result.stderr)
-        self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
+        result, candidate_check = self._run_provenance(binary, None, 0, 0)
+        self.assertEqual(candidate_check["outcome"], "pass")
+        self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
 
 
     def test_digest_fields_verify_only_a_whole_canonical_scalar(self) -> None:
@@ -261,7 +238,7 @@ class SecretsTests(SharedRepoCase):
         result, check = self._run_provenance(binary, trusted, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 5)
         self.assertNotIn(digest, result.stdout + result.stderr)
-        self._run_provenance(binary, None, 1, 0)
+        self._run_provenance(binary, None, 0, 0)
 
     def test_digest_fields_keep_noncanonical_values_and_provider_tokens(self) -> None:
         binary = self._require_scanner()
@@ -414,8 +391,7 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual(mappings._scalar(5, b"folded plain", 0, continued=True), (5, 5))
         self.assertIsNone(mappings.read(8, b"  continuation", 0))
 
-    def test_digest_fields_are_protected_and_require_algorithm_and_writer_reason(self) -> None:
-        trusted = self._digest_field_trust()
+    def test_digest_fields_require_algorithm_and_writer_reason(self) -> None:
         first, _, declaration = self._digest_field_config().partition("[[checks.secrets.digest_fields]]")
         for key in ("algorithm", "reason", "writer"):
             with self.subTest(key=key):
@@ -426,9 +402,7 @@ class SecretsTests(SharedRepoCase):
                 with self.assertRaisesRegex(ConfigError, rf"digest_fields\[0\]\.{key}"):
                     load_config(self.repo)
         self.write_config(self._digest_field_config())
-        result = self.run_qg_process("check", "--json", "--policy-from", str(trusted))
-        self.assertEqual(self.parse_json(result)["decision"], "blocked")
-        self.assertIn("quality-gate.toml", result.stdout)
+        self.assertEqual(load_config(self.repo).input_paths, ())
 
     def test_digest_fields_refuse_invalid_declaration_values(self) -> None:
         config = self._digest_field_config()
@@ -821,12 +795,11 @@ payload_sha256 = "{digest}"
         )
 
     def _run_provenance(
-        self, binary: Path, trusted: Path | None, status: int, verified: int | None,
+        self, binary: Path, _trusted: Path | None, status: int, verified: int | None,
         *, repo: Path | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        trust_args = ["--only", "secrets"] if trusted is None else ["--policy-from", str(trusted)]
         result = self.run_qg(
-            "--tools-dir", str(binary.parent.parent), "check", "--json", *trust_args, repo=repo,
+            "--tools-dir", str(binary.parent.parent), "check", "--json", "--only", "secrets", repo=repo,
         )
         self.assertEqual(result.returncode, status, result.stderr)
         check = self.check_by_id(self.parse_json(result), "secrets")
@@ -1294,17 +1267,17 @@ reason = "payload fixtures"
         result, _ = self._run_provenance(binary, None, 0, 1)
         self.assertNotIn(digest, result.stdout + result.stderr)
 
-    def test_untrusted_run_does_not_apply_digest_fields(self) -> None:
+    def test_plain_run_applies_digest_fields(self) -> None:
         binary = self._require_scanner()
         self.write_config(self._digest_field_config())
         self._add_digest_field_record()
         self.commit_all()
         result = self.run_qg("--tools-dir", str(binary.parent.parent), "check", "--json", "--only", "secrets")
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         check = self.check_by_id(self.parse_json(result), "secrets")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertNotIn("verified_digest_fields", report_object(check.get("measurement") or {}))
-        self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_object(check.get("measurement") or {})["verified_digest_fields"], 1)
+        self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
 
     def test_near_digests_stay_findings(self) -> None:
         tracked = hashlib.sha256(TRACKED_PAYLOAD).hexdigest()
@@ -1597,9 +1570,10 @@ reason = "synthetic twin payloads"
         result, _ = self._run_provenance(binary, trusted, 1, 0)
         self.assertIn("RuleID: generic-api-key", result.stderr)
 
-    def test_policy_from_ignores_candidate_only_declarations(self) -> None:
+    def test_candidate_only_declarations_apply(self) -> None:
         binary, trusted, _ = self._provenance_fixture(declare_in_trusted=False)
-        self._run_provenance(binary, trusted, 1, 0)
+        result, _ = self._run_provenance(binary, trusted, 0, 1)
+        self.assertEqual(self.parse_json(result)["schema"], 4)
 
     def test_gzip_payload_hashes_decoded_bytes_from_tracked_regular_input(self) -> None:
         binary = self._require_scanner()

@@ -128,21 +128,24 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
             *(f"unmapped fixture {name}" for name in extra),
         ]))
 
-    def test_named_scope_result_trust_and_workflow_contracts(self) -> None:
+    def test_named_scope_result_identity_and_workflow_contracts(self) -> None:
+        from quality_gate.gate_result import RESULT_SCHEMA
+
+        self.assertEqual(RESULT_SCHEMA, 4)
         names = (
             "test_diff_base.OneResolutionTests.test_full_diff_base_wins",
             "test_diff_base.OneResolutionTests.test_partial_keeps_a_separate_targeted_reference",
             "test_diff_base.OneResolutionTests.test_policy_diff_base_is_pinned_before_dispatch",
             "test_result.GateLedgerTests.test_empty_targeted_diff_keeps_runtime_and_records_real_execution",
             "test_result.GateLedgerTests.test_shared_override_is_taken_from_the_scheduler",
-            "test_result.GateLedgerTests.test_trusted_targeted_uses_merge_base_and_records_final_trust_decision",
+            "test_result.GateLedgerTests.test_targeted_uses_merge_base_and_judges_the_candidate_policy",
             "test_workflow.FullVerificationEntryTests.test_tracked_full_verification_entries_capture_explicit_full",
             "test_workflow.FullVerificationEntryTests.test_tracked_discovery_preserves_git_diagnostics",
             "test_test_efficiency.TestEvidenceTests.test_partial_base_preserves_the_configured_workers",
             "test_adapters.GitPayloadCommandTests.test_only_expected_git_payload_statuses_are_returned",
             "test_result.GateLedgerTests.test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change",
             "test_result.GateLedgerTests.test_identity_git_failures_reach_result_and_ledger",
-            "test_trust.IdentityTrustTests.test_trusted_identity_lists_exactly_the_resolved_tools",
+            "test_inputs.IdentityTests.test_identity_problems_detect_only_changed_sections",
             "test_gate_result.CheckedGitTests.test_keeps_git_stderr_on_signal_budget_and_cleanup_failure",
             "test_test_shards.ShardsTests.test_runner_rejects_the_removed_affected_protocol",
             "test_worklist.WorklistOrderTests.test_a_worklist_run_leaves_no_run_directory",

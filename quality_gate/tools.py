@@ -86,8 +86,6 @@ class ResolvedTool(NamedTuple):
     payload_sha256: str
 
 
-_LOCK_OVERRIDE: Path | None = None
-_LOCK_TOOLS: dict[str, Tool] | None = None
 _CACHE_OVERRIDE: ContextVar[Path | None] = ContextVar("tool_cache_override", default=None)
 TOOL_RESOLUTIONS: ContextVar[dict[str, ResolvedTool] | None] = ContextVar("tool_resolutions", default=None)
 _TOOLS_OPTION = "qg-tools-dir"
@@ -95,24 +93,7 @@ _TOOLS_OPTION = "qg-tools-dir"
 
 def default_lock_path() -> Path:
     """Locate the shipped tool lock relative to the current gate installation."""
-    if _LOCK_OVERRIDE is not None:
-        return _LOCK_OVERRIDE
     return Path(__file__).resolve().parent.parent / "tools.lock.toml"
-
-
-@contextlib.contextmanager
-def lock_override(path: Path | None, tools: dict[str, Tool] | None = None) -> Iterator[None]:
-    """Use PATH and its captured tool definitions for the duration of the block."""
-    global _LOCK_OVERRIDE, _LOCK_TOOLS
-    previous = _LOCK_OVERRIDE
-    previous_tools = _LOCK_TOOLS
-    _LOCK_OVERRIDE = path
-    _LOCK_TOOLS = tools
-    try:
-        yield
-    finally:
-        _LOCK_OVERRIDE = previous
-        _LOCK_TOOLS = previous_tools
 
 
 @contextlib.contextmanager
@@ -264,9 +245,7 @@ def load_tools(lock: Path) -> dict[str, Tool]:
 
 
 def _current_tools() -> tuple[Path, dict[str, Tool]]:
-    """Return the active lock and the definitions fixed for this run."""
-    if _LOCK_OVERRIDE is not None and _LOCK_TOOLS is not None:
-        return _LOCK_OVERRIDE, dict(_LOCK_TOOLS)
+    """Return the active lock and its definitions."""
     lock = default_lock_path()
     return lock, load_tools(lock)
 

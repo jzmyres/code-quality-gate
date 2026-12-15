@@ -25,7 +25,7 @@ class InProcessRunQGTests(FixtureCase):
             Path.cwd(),
             sys.stdout,
             sys.stderr,
-            tools._LOCK_OVERRIDE,
+            tools.default_lock_path,
             signal.getsignal(signal.SIGALRM),
         )
 
@@ -34,7 +34,7 @@ class InProcessRunQGTests(FixtureCase):
         self.assertEqual(Path.cwd(), before[1])
         self.assertIs(sys.stdout, before[2])
         self.assertIs(sys.stderr, before[3])
-        self.assertIs(tools._LOCK_OVERRIDE, before[4])
+        self.assertIs(tools.default_lock_path, before[4])
         self.assertIs(signal.getsignal(signal.SIGALRM), before[5])
 
     def test_a_call_restores_the_process_state_it_changes(self) -> None:

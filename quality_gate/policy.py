@@ -8,7 +8,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import Callable, ClassVar, Final, Generic, Literal, Protocol, TypeGuard, TypeVar
+from typing import Callable, ClassVar, Final, Generic, Literal, Protocol, TypeVar
 
 INVENTORY = "inventory"
 HYGIENE = "hygiene"
@@ -41,7 +41,9 @@ _PYTHON_IMPORT_ROOTS_KEY = "python_import_roots"
 RULE_FIELD: Final = "rule"
 NAMES_KEY = "names"
 API_SHAPE_KEY = "api_shape"
-PROTECT_KEY = "protect"
+INPUTS_KEY = "inputs"
+POLICY_NAME = "quality-gate.toml"
+LOCK_NAME = "tools.lock.toml"
 CAPABILITIES_KEY = "capabilities"
 TOP_LEVEL_KEYS = (
     SCHEMA_KEY,
@@ -55,7 +57,7 @@ TOP_LEVEL_KEYS = (
     NAMES_KEY,
     API_SHAPE_KEY,
     _HISTORY_KEY,
-    PROTECT_KEY,
+    INPUTS_KEY,
     MODULES_KEY,
     CAPABILITIES_KEY,
 )
@@ -174,11 +176,9 @@ class Config:
     modules_declared: bool = dataclass_field(default=False, kw_only=True)
     capabilities: dict[str, CapabilityDef]
     policy_sha256: str
-    protect_paths: tuple[str, ...] = ()
+    input_paths: tuple[str, ...] = ()
     module_dirs: tuple[str, ...] | None = None
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
-    trusted_policy: bool = dataclass_field(default=False, kw_only=True)
-    policy_from_trusted_directory: bool = dataclass_field(default=False, kw_only=True)
     publication_trees: tuple[_PublicationTree, ...] = ()
     forbidden_paths: tuple[str, ...] = ()
     history: HistorySpec | None = None
@@ -259,11 +259,6 @@ class PolicyAdapter(Protocol):
     @property
     def parse(self) -> PolicyParser | None:
         """Provide the adapter-specific policy parser, if its checks have configurable inputs."""
-        ...
-
-    @property
-    def parse_candidate_inputs(self) -> bool:
-        """Indicate whether policy paths must also be validated in the candidate checkout."""
         ...
 
     @property
@@ -397,16 +392,6 @@ class PolicyAdapter(Protocol):
         ...
 
 
-class _CandidatePolicyAdapter(Protocol):
-    @property
-    def parse(self) -> Callable[[dict[str, object], Path | None, Path, str], ParsedSpec] | None:
-        ...
-
-
-def _parses_candidate_inputs(descriptor: PolicyAdapter) -> TypeGuard[_CandidatePolicyAdapter]:
-    return descriptor.parse_candidate_inputs
-
-
 def config_error(path: Path | str, key: str, expected: str, actual: str) -> ConfigError:
     """Describe a malformed policy field with its source path, expected value and actual value."""
     return ConfigError(f"{path}: {key}: expected {expected}, got {actual}")
@@ -467,31 +452,6 @@ class NumberBounds:
 
 
 _DEFAULT_NUMBER_BOUNDS = NumberBounds()
-
-
-@dataclass(frozen=True, kw_only=True)
-class _InputLocations:
-    root: Path
-    candidate: Path | None
-    path: Path
-
-
-@dataclass(frozen=True, kw_only=True)
-class _CheckParseInputs:
-    root: Path
-    path: Path
-    candidate_root: Path
-    parse_candidate_inputs: bool
-
-
-@dataclass(frozen=True, kw_only=True)
-class PolicyValidation:
-    """Select which inputs to validate when reading a policy."""
-    candidate_root: Path | None = None
-    parse_candidate_inputs: bool = True
-
-
-_DEFAULT_POLICY_VALIDATION = PolicyValidation()
 
 
 def unique(
@@ -1100,16 +1060,12 @@ def _parse_check_inputs(
     key: str,
     descriptor: PolicyAdapter,
     *,
-    locations: _InputLocations,
+    root: Path,
+    path: Path,
 ) -> ParsedSpec:
-    path = locations.path
-    if _parses_candidate_inputs(descriptor):
-        parse_candidate = descriptor.parse
-        assert parse_candidate is not None
-        return parse_candidate(raw, locations.candidate, path, key)
     parse = descriptor.parse
     assert parse is not None
-    return parse(raw, locations.root, path, key)
+    return parse(raw, root, path, key)
 
 
 def _narrowed_classes(
@@ -1152,18 +1108,13 @@ def _check_definition(
     ), raw
 
 
-def _adapter_spec(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) -> ParsedSpec:
-    path = locations.path
+def _adapter_spec(check: CheckDef, raw: RawTable, *, root: Path, path: Path) -> ParsedSpec:
     full_key = f"checks.{check.id}"
     descriptor = check.descriptor
     assert descriptor is not None
     if not descriptor.parser_validates_keys:
         check_keys(raw, descriptor.allowed_keys(), path, full_key)
-    candidate = locations.candidate_root if locations.parse_candidate_inputs else None
-    parsed = _parse_check_inputs(
-        raw, full_key, descriptor,
-        locations=_InputLocations(root=locations.root, candidate=candidate, path=path),
-    )
+    parsed = _parse_check_inputs(raw, full_key, descriptor, root=root, path=path)
     validate_threshold_reasons(raw, path, full_key)
     return parsed
 
@@ -1256,19 +1207,16 @@ def _parse_checks(
     path: Path,
     *,
     adapters: Mapping[str, PolicyAdapter],
-    validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
 ) -> dict[str, CheckDef]:
     definitions = {
         name: _check_definition(name, raw, adapters=adapters, path=path)
         for name, raw in raw_checks.items()
     }
-    locations = _CheckParseInputs(
-        root=root, path=path, candidate_root=validation.candidate_root or root,
-        parse_candidate_inputs=validation.parse_candidate_inputs,
-    )
     checks: dict[str, CheckDef] = {}
     for name, (check, table) in definitions.items():
-        checks[name] = _complete_check(check, _adapter_spec(check, table, locations), checks, path)
+        checks[name] = _complete_check(
+            check, _adapter_spec(check, table, root=root, path=path), checks, path,
+        )
     _validate_declaration_order(checks, path)
     return checks
 
@@ -1354,12 +1302,20 @@ def _parse_hygiene(
     return max_bytes, trees, forbidden
 
 
-def _parse_protect(document: dict[str, object], path: Path) -> tuple[str, ...]:
-    protect = optional_table(document, PROTECT_KEY, path, PROTECT_KEY)
-    if protect is None:
+def _parse_inputs(document: dict[str, object], path: Path) -> tuple[str, ...]:
+    inputs = optional_table(document, INPUTS_KEY, path, INPUTS_KEY)
+    if inputs is None:
         return ()
-    check_keys(protect, ("paths",), path, PROTECT_KEY)
-    return optional_string_list(protect, "paths", path, "protect.paths")
+    check_keys(inputs, ("paths",), path, INPUTS_KEY)
+    paths = optional_string_list(inputs, "paths", path, "inputs.paths")
+    for index, value in enumerate(paths):
+        validate_exact_path(path, f"inputs.paths[{index}]", value)
+    return paths
+
+
+def declared_inputs(config: Config) -> list[str]:
+    """List the sorted repository-relative inputs this run judged the tree by."""
+    return sorted({POLICY_NAME, LOCK_NAME, *config.input_paths})
 
 
 def _validate_module_directory(path: Path, key: str, directory: object) -> None:
@@ -1519,28 +1475,20 @@ def _require_module_contract_check(
         raise config_error(path, "checks.module-graph.enforcement", "enforced", repr(enforcement))
 
 
-def config_from_data(
-    root: Path,
-    path: Path,
-    decoded: DecodedPolicy,
-    *,
-    adapters: Mapping[str, PolicyAdapter],
-    validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
-) -> Config:
-    """Validate a decoded policy against the registry and resolve its paths and dependencies."""
-    return _config_from_document(root, path, decoded, adapters=adapters, validation=validation)
-
-
 def _config_from_document(
     root: Path,
     path: Path,
-    decoded: DecodedPolicy,
+    decoded: _DecodedPolicy,
     *,
     adapters: Mapping[str, PolicyAdapter],
-    validation: PolicyValidation,
 ) -> Config:
     """Resolve a decoded policy's sections into the validated configuration."""
     document = decoded.document
+    if "protect" in document:
+        raise ConfigError(
+            f"{path}: [protect]: expected no [protect] table, "
+            "got the removed protected-inputs table; declare tool configuration under [inputs]"
+        )
     check_keys(document, TOP_LEVEL_KEYS, path, "")
     schema = _declared_schema(document, path)
 
@@ -1559,10 +1507,10 @@ def _config_from_document(
     modules = parse_modules(document, path) if modules_declared else {}
     raw_checks = _configured_checks(document, path, adapters=adapters)
     checks = _narrow_checks(
-        _parse_checks(raw_checks, root, path, adapters=adapters, validation=validation),
+        _parse_checks(raw_checks, root, path, adapters=adapters),
         raw_checks, path, classes,
     )
-    protect_paths = _parse_protect(document, path)
+    input_paths = _parse_inputs(document, path)
     module_dirs = _parse_module_dirs(document, path)
     required_tables = {
         descriptor.required_policy_table
@@ -1586,7 +1534,7 @@ def _config_from_document(
         history=_parse_history(document, path),
         names=_parse_names(document, path, required_tables),
         error_root=_parse_error_root(document, path, required_tables),
-        protect_paths=protect_paths,
+        input_paths=input_paths,
         module_dirs=module_dirs,
         modules=modules,
         modules_declared=modules_declared,
@@ -1596,22 +1544,22 @@ def _config_from_document(
 
 
 @dataclass(frozen=True)
-class DecodedPolicy:
+class _DecodedPolicy:
     """Keep the decoded document and the digest of the exact bytes that supplied it."""
     document: dict[str, object]
     sha256: str
 
 
-def decode_policy(raw: bytes, label: str) -> DecodedPolicy:
+def decode_policy(raw: bytes, label: str) -> _DecodedPolicy:
     """Decode the policy bytes from the caller's selected source."""
     try:
         document = tomllib.loads(raw.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ConfigError(f"{label}: expected valid TOML, got {error}") from error
-    return DecodedPolicy(document, hashlib.sha256(raw).hexdigest())
+    return _DecodedPolicy(document, hashlib.sha256(raw).hexdigest())
 
 
-def read_policy(path: Path) -> DecodedPolicy:
+def read_policy(path: Path) -> _DecodedPolicy:
     """Read a policy file from the working tree and decode its contents."""
     try:
         raw = path.read_bytes()
@@ -1626,20 +1574,13 @@ def read_policy(path: Path) -> DecodedPolicy:
 
 def load_config(
     root: Path, *, adapters: Mapping[str, PolicyAdapter],
-    validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
 ) -> Config:
     """Read the repository policy and validate it against the supplied adapter registry."""
-    path = root / "quality-gate.toml"
+    path = root / POLICY_NAME
     try:
         decoded = read_policy(path)
     except FileNotFoundError:
         raise ConfigError(
             f"{path}: expected a configuration file, got missing"
         ) from None
-    return config_from_data(
-        root,
-        path,
-        decoded,
-        adapters=adapters,
-        validation=validation,
-    )
+    return _config_from_document(root, path, decoded, adapters=adapters)

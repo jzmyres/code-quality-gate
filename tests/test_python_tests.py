@@ -37,6 +37,7 @@ from support import (
     report_array,
     report_object,
     report_rows,
+    report_strings,
     report_text,
     unreadable_cgroup,
 )
@@ -857,72 +858,22 @@ class PackageOrigin(unittest.TestCase):
         self.assertEqual(list(destination.rglob("*.pyc")), [])
 
 
-class AuthorizedCoverageTests(FixtureCase):
-    def test_an_authorized_lock_reaches_the_coverage_runner(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.write_config(tests_config())
-        self.add_file(
-            "tests/test_sample.py",
-            PYTHON_TEST_HEADER
-            + "\nclass Sample(unittest.TestCase):\n"
-            "    def test_one(self):\n"
-            "        self.assertTrue(True)\n",
-        )
-        lock = (GATE / "tools.lock.toml").read_text(encoding="utf-8")
-        self.add_file("tools.lock.toml", lock)
-        self.commit_all()
-        directory = str(self.trusted_directory(
-            self.git("rev-parse", "HEAD").stdout.strip()
-        ))
-
-        source = coverage_tool._coverage_installation()
-        tools = self.base / "tools"
-        destination = tools / source.name
-        copy_tree_writable(source, destination)
-        (destination / "authorized-upgrade.txt").write_text(
-            "authorized\n", encoding="utf-8"
-        )
-        payload = self.payload_digest(destination)
-        pinned = gate_tools.load_tools(GATE / "tools.lock.toml")[coverage_tool.coverage_tool_name()]
-        self.assertNotEqual(payload, pinned.payload_sha256)
-        changed = lock.replace(
-            f'payload_sha256 = "{pinned.payload_sha256}"',
-            f'payload_sha256 = "{payload}"',
-        )
-        self.assertNotEqual(changed, lock)
-        self.add_file("tools.lock.toml", changed)
-
-        result, document = self.run_json(
-            "--policy-from",
-            directory,
-            "--allow-protected",
-            "tools.lock.toml",
-            tools_dir=tools,
-        )
-        assert_tests_pass(self, result, document, 1)
-
-
-class TrustedCoverageLockTests(FixtureCase):
-    def test_trusted_lock_reaches_the_coverage_runner(self) -> None:
+class GateCoverageLockTests(FixtureCase):
+    def test_gate_lock_reaches_the_coverage_runner(self) -> None:
         installed = coverage_tool._coverage_installation()
-        tool_cache = self.base / "trusted-tools"
+        tool_cache = self.base / "gate-tools"
         destination = tool_cache / installed.name
         copy_tree_writable(installed, destination)
-        (destination / "trusted-upgrade.txt").write_text(
-            "trusted\n", encoding="utf-8"
+        (destination / "pinned-upgrade.txt").write_text(
+            "pinned\n", encoding="utf-8"
         )
         digest = self.payload_digest(destination)
         bundled = gate_tools.load_tools(GATE / "tools.lock.toml")[
             coverage_tool.coverage_tool_name()
         ]
         self.assertNotEqual(digest, bundled.payload_sha256)
-        bundled_lock = (GATE / "tools.lock.toml").read_text(encoding="utf-8")
-        trusted_lock = bundled_lock.replace(
-            f'payload_sha256 = "{bundled.payload_sha256}"',
-            f'payload_sha256 = "{digest}"',
-        )
-        self.assertNotEqual(trusted_lock, bundled_lock)
-        self.add_file("tools.lock.toml", trusted_lock)
+        self.fixture_gate()
+        self.set_tool_payload(coverage_tool.coverage_tool_name(), digest)
         self.add_file(
             "tests/test_sample.py",
             PYTHON_TEST_HEADER
@@ -932,14 +883,10 @@ class TrustedCoverageLockTests(FixtureCase):
         )
         (self.repo / "a.py").unlink()
         self.write_config(tests_config())
-        self.commit_all()
-        directory = str(self.trusted_directory(
-            self.git("rev-parse", "HEAD").stdout.strip()
-        ))
-        result, document = self.run_json(
-            "--policy-from", directory, tools_dir=tool_cache
-        )
+        result, document = self.run_json(tools_dir=tool_cache)
         assert_tests_pass(self, result, document, 1)
+        self.assertEqual(document["schema"], 4)
+        self.assertIn("tools.lock.toml", report_strings(document, "inputs"))
 
 
 class CovrunTests(unittest.TestCase):

@@ -36,14 +36,14 @@ finding prints every candidate, sorted, after `path candidates:`.
 
 ## Public digests
 
-A value that is provably public does not fail the check, in any run. A value
-that is only claimed to be public does not pass on the candidate's own word.
+A value that is provably public does not fail the check, in any run.
 A proof is a digest the gate recomputes from bytes it read. Nobody can choose
 bytes whose SHA-256, SHA-384 or SHA-512 digest equals a given credential, so a
-recomputed match needs no trust. A `digest_fields` row is a claim, because the
-gate recomputes nothing for it.
+recomputed match needs no trust. A `digest_fields` declaration is different:
+the candidate policy itself declares the field public, and the gate verifies
+the field location and the whole digest's format without recomputing anything.
 
-Two proofs apply in every run, with or without `--policy-from`:
+Two proofs apply in every run:
 
 * A tracked file's digest. A flagged value is verified, with no declaration,
   when its whole value equals the SHA-256, SHA-384 or SHA-512 hexadecimal
@@ -61,17 +61,17 @@ Two proofs apply in every run, with or without `--policy-from`:
   `measurement.verified_tracked_file_digests`, without values or locations.
 * A declared `sha256_provenance` proof. The gate recomputes the digest from
   the declared payload's bytes and verifies that the entire reported value
-  matches. It applies from any effective policy, because the candidate cannot
+  matches. It applies in every run, because the candidate cannot
   choose bytes that match a credential.
 
-`digest_fields` declarations take effect only when the effective policy comes
-from the `--policy-from` directory. Use them when a named writer owns a field
+`digest_fields` declarations in the candidate policy take effect in every
+run. Use them when a named writer owns a field
 that holds a public digest neither proof covers. The gate verifies the field
 location and the whole digest's format.
 
 The proof boundary is the captured snapshot and, for a historical payload,
 the candidate's Git history. A digest of bytes outside them, such as a
-download or a file that is not tracked, needs a trusted `digest_fields`
+download or a file that is not tracked, needs a `digest_fields`
 declaration or remains a finding. The tracked-file rule fails safe in two
 further cases. A value stays a finding when the file that holds it is larger
 than 16 MiB, because the gate does not read that file. It also stays a finding
@@ -101,8 +101,8 @@ the published vocabulary prover, run
 
 A publisher can declare public content identities by record and field in a
 policy. The declaration makes the writer responsible for that field.
-`digest_fields` declarations take effect only when the effective policy
-comes from the `--policy-from` directory.
+`digest_fields` declarations in the candidate policy take effect in every
+run.
 
 ```toml
 [[checks.secrets.digest_fields]]

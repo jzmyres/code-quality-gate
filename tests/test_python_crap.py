@@ -1231,12 +1231,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         self.add_covering_test(tamper=tamper)
         self.commit_all()
-        directory = str(self.trusted_directory(
-            self.git("rev-parse", "HEAD").stdout.strip()
-        ))
-        return self.run_json(
-            "--policy-from", directory, env=self.default_tool_env()
-        )
+        return self.run_json(env=self.default_tool_env())
 
     def assert_risky_score(self, document: dict[str, object]) -> None:
         check = self.check_by_id(document, "crap")
@@ -1294,13 +1289,9 @@ class CoverageConfigurationAttackTests(FixtureCase):
                     + f"        {replace}\n",
                 )
                 self.commit_all(kind)
-                directory = str(self.trusted_directory(
-                    self.git("rev-parse", "HEAD").stdout.strip(),
-                    name=f"trusted-{kind}",
-                ))
                 started = time.monotonic()
                 result = self.run_qg(
-                    "check", "--json", "--policy-from", directory,
+                    "check", "--json",
                     env=self.default_tool_env(), timeout=8,
                 )
                 elapsed = time.monotonic() - started
@@ -1338,12 +1329,9 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 "coverage_config_problem = _change_config_after_validation\n"
             )
         self.commit_all()
-        directory = str(self.trusted_directory(
-            self.git("rev-parse", "HEAD").stdout.strip()
-        ))
         result = subprocess.run(
             [sys.executable, "-I", str(self.gate / "qg.py"), "--repo", str(self.repo),
-             "check", "--json", "--policy-from", directory],
+             "check", "--json"],
             cwd=self.repo, env=self.default_tool_env(), capture_output=True,
             text=True, timeout=30,
         )
@@ -1427,8 +1415,9 @@ class CoverageConfigurationAttackTests(FixtureCase):
             + "    def test_ok(self):\n        self.assertTrue(True)\n",
         )
         result, document = self.run_json(tools_dir=tools)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn("tool payload", result.stderr)
         check = self.check_by_id(document, "tests")
         self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(report_value(check, "diagnostics", "exit_code"), 0)

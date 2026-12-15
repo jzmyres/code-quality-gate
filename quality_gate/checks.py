@@ -87,6 +87,7 @@ from .policy import (
     Config,
     INVENTORY,
     UsageError,
+    declared_inputs,
     policy_order,
 )
 from .policy import (
@@ -103,7 +104,8 @@ from .runner import (
     temporary_directory,
 )
 from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path
-from .trust import Trust
+from .identity import RunIdentity
+from .lint import LintSpec
 
 RUN_ALLOWANCE_SECONDS = 300
 _FILES_MEASURED = "files"
@@ -1147,20 +1149,15 @@ def _enforced_failures(results: list[CheckResult]) -> list[str]:
     ]
 
 
-def _failure_entries(results: list[CheckResult]) -> list[tuple[str, list[str] | None]]:
-    """Every reported failure, with its root checks or null when it is a root."""
-    by_id = {result.id: result for result in results}
-    return [
-        (identifier, by_id[identifier].caused_by)
-        for identifier in _builtin_failures(results) + _enforced_failures(results)
-    ]
-
-
 def _rejection_lines(
     results: list[CheckResult], guidance: Guidance,
 ) -> list[str]:
     """Report consequences and fix guidance before the rejection verdict."""
-    entries = _failure_entries(results)
+    by_id = {result.id: result for result in results}
+    entries = [
+        (identifier, by_id[identifier].caused_by)
+        for identifier in _builtin_failures(results) + _enforced_failures(results)
+    ]
     roots: list[str] = []
     consequences: list[str] = []
     for name, caused_by in entries:
@@ -1176,12 +1173,6 @@ def _rejection_lines(
     return lines
 
 
-def _assign_causes(config: Config, results: list[CheckResult]) -> None:
-    causes = gate_result.check_causes(config, results)
-    for result in results:
-        result.caused_by = causes[result.id]
-
-
 def _result_document(
     root: Path,
     config: Config,
@@ -1189,7 +1180,11 @@ def _result_document(
     evidence: _ResultEvidence,
     selection: _FinalizeSelection,
 ) -> gate_result.RunDocument:
-    document = gate_result.run_document(root, config.policy_sha256)
+    input_names = set(declared_inputs(config))
+    for check in config.checks.values():
+        if isinstance(check.spec, LintSpec) and check.spec.ruff_config is not None:
+            input_names.add(check.spec.ruff_config)
+    document = gate_result.run_document(root, config.policy_sha256, sorted(input_names))
     document.update(gate_result.RunDocument(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
@@ -1199,11 +1194,15 @@ def _result_document(
         },
         checks=[result.to_json() for result in evidence.results],
     ))
+    _attach_selection(document, selection)
+    return document
+
+
+def _attach_selection(document: gate_result.RunDocument, selection: _FinalizeSelection) -> None:
     if selection.preflight is not None:
         document[_PREFLIGHT] = selection.preflight
     elif selection.selected is not None:
         document["selected"] = list(selection.selected)
-    return document
 
 
 def _inventory_row(
@@ -1267,23 +1266,6 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
     return result, files, classes, int(check_unsatisfied(result))
 
 
-def _hygiene_check(root: Path, config: Config) -> CheckResult:
-    print("check: hygiene", flush=True)
-    hygiene_start = time.monotonic()
-    hygiene = hygiene_result(root, config)
-    for message in hygiene.messages:
-        print(message, file=sys.stderr)
-    if hygiene.ok:
-        print(hygiene.summary)
-    return _builtin_result(
-        HYGIENE,
-        messages=hygiene.messages,
-        argv=hygiene.argv,
-        completion=_BuiltinCompletion(
-            ok=hygiene.ok, duration_seconds=time.monotonic() - hygiene_start, execution=hygiene.execution
-        ),
-    )
-
 _ACCEPTED_WITH_EXCEPTIONS = "accepted_with_exceptions"
 DECISION_MESSAGES = {
     "accepted": "check: passed",
@@ -1308,25 +1290,6 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
         joiner = " and" if decision == _ACCEPTED_WITH_EXCEPTIONS else " with"
         verdict = f"{verdict}{joiner} {omitted} not applicable"
     print(f"{verdict} ({len(results) - omitted} checks)", flush=True)
-
-
-def _print_check_report(
-    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
-) -> None:
-    decision = document["decision"]
-    if decision == REJECTED:
-        _print_failing_layers(document)
-    if notices:
-        print(*notices, sep="\n", file=sys.stderr)
-    elif decision == EXECUTION_ERROR:
-        print(f"check: error: {document.get(EXECUTION_ERROR)}", file=sys.stderr)
-    elif decision == REJECTED:
-        print(
-            *_rejection_lines(results, document["guidance"]),
-            sep="\n", file=sys.stderr,
-        )
-    else:
-        _print_pass_summary(decision, results)
 
 
 def _decision_exit_code(decision: str) -> int:
@@ -1385,30 +1348,6 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope, config: Conf
         descriptor = adapter_for(result.adapter)
         if descriptor is not None and descriptor.read_only_graph:
             _bounded_graph_result(result, scope)
-
-
-def _finalize_check(
-    root: Path,
-    config: Config,
-    *,
-    selection: _FinalizeSelection,
-    evidence: _ResultEvidence,
-    configuration_error: str | None,
-) -> tuple[int, gate_result.RunDocument]:
-    scope = selection.scope
-    exit_code = _decision_exit_code(evidence.decision)
-    if scope.name == "targeted":
-        _bounded_results(evidence.results, scope, config)
-    document = _result_document(
-        root,
-        config,
-        evidence=evidence,
-        selection=selection,
-    )
-    if configuration_error is not None:
-        document["error"] = configuration_error
-    gate_result.add_scope(document, scope)
-    return exit_code, document
 
 
 def _reject_unknown_checks(config: Config, identifiers: list[str]) -> None:
@@ -1546,7 +1485,23 @@ def _run_builtins(
     progress.done(inventory)
     results.append(inventory)
     progress.start(HYGIENE)
-    hygiene = _hygiene_check(root, config)
+    print("check: hygiene", flush=True)
+    hygiene_start = time.monotonic()
+    hygiene_outcome = hygiene_result(root, config)
+    for message in hygiene_outcome.messages:
+        print(message, file=sys.stderr)
+    if hygiene_outcome.ok:
+        print(hygiene_outcome.summary)
+    hygiene = _builtin_result(
+        HYGIENE,
+        messages=hygiene_outcome.messages,
+        argv=hygiene_outcome.argv,
+        completion=_BuiltinCompletion(
+            ok=hygiene_outcome.ok,
+            duration_seconds=time.monotonic() - hygiene_start,
+            execution=hygiene_outcome.execution,
+        ),
+    )
     progress.done(hygiene)
     results.append(hygiene)
     return files, classes, code
@@ -1577,23 +1532,6 @@ def _check_command(
         results=results,
         progress=progress,
     )
-
-
-@contextlib.contextmanager
-def _check_trust(trust: Trust | None) -> Iterator[contextlib.AbstractContextManager[None]]:
-    if trust is None:
-        yield contextlib.nullcontext()
-        return
-    try:
-        yield trust.activate()
-    except BaseException as error:
-        try:
-            trust.close()
-        except Exception as cleanup_error:
-            error.add_note(str(cleanup_error))
-        raise
-    else:
-        trust.close()
 
 
 def _check_output(*, json_output: bool) -> contextlib.AbstractContextManager[TextIO | None]:
@@ -1673,16 +1611,24 @@ def _run_check_engine(
             preflight=preflight, changed_only=changed_only,
         )
         _check_command(root, config, results, selection=finalize_selection, progress=progress)
-        _assign_causes(config, results)
+        causes = gate_result.check_causes(config, results)
+        for result in results:
+            result.caused_by = causes[result.id]
         unevaluated = finalize_selection.unevaluated
         decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
-        code, document = _finalize_check(
+        exit_code = _decision_exit_code(decision)
+        if scope.name == "targeted":
+            _bounded_results(results, scope, config)
+        document = _result_document(
             root,
             config,
-            selection=finalize_selection,
             evidence=_ResultEvidence(decision=decision, results=results),
-            configuration_error=configuration_error,
+            selection=finalize_selection,
         )
+        if configuration_error is not None:
+            document["error"] = configuration_error
+        gate_result.add_scope(document, scope)
+        code = exit_code
         code = _finish_check_layers(
             config, results, document, code=code, selection=finalize_selection,
         )
@@ -1704,21 +1650,39 @@ def _finish_check_layers(
     return code
 
 
+def _publish_header(document: gate_result.RunDocument, *, json_output: bool) -> None:
+    if json_output:
+        print(json.dumps(document, indent=2, allow_nan=False), flush=True)
+    with _check_output(json_output=json_output):
+        if cost := document.get("change_cost"):
+            print(gate_result.change_cost_line(cost), flush=True)
+        if document["scope"] == "targeted" and document["widening_reasons"]:
+            reasons = ", ".join(document["widening_reasons"])
+            print(f"check: targeted widening ({reasons})", flush=True)
+
+
 def _publish_check(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str], *, json_output: bool,
 ) -> None:
     sys.stdout.flush()
     sys.stderr.flush()
-    if json_output:
-        print(json.dumps(document, indent=2, allow_nan=False), flush=True)
+    _publish_header(document, json_output=json_output)
     if results:
         with _check_output(json_output=json_output):
-            if cost := document.get("change_cost"):
-                print(gate_result.change_cost_line(cost), flush=True)
-            if document["scope"] == "targeted" and document["widening_reasons"]:
-                reasons = ", ".join(document["widening_reasons"])
-                print(f"check: targeted widening ({reasons})", flush=True)
-            _print_check_report(document, results, notices)
+            decision = document["decision"]
+            if decision == REJECTED:
+                _print_failing_layers(document)
+            if notices:
+                print(*notices, sep="\n", file=sys.stderr)
+            elif decision == EXECUTION_ERROR:
+                print(f"check: error: {document.get(EXECUTION_ERROR)}", file=sys.stderr)
+            elif decision == REJECTED:
+                print(
+                    *_rejection_lines(results, document["guidance"]),
+                    sep="\n", file=sys.stderr,
+                )
+            else:
+                _print_pass_summary(decision, results)
 
 
 def _check_scope(
@@ -1750,7 +1714,6 @@ def command_check(
     root: Path,
     config: Config,
     *,
-    trust: Trust | None = None,
     options: CheckOptions = _DEFAULT_CHECK_OPTIONS,
 ) -> int:
     """Run policy checks and publish the chosen report, returning the corresponding process status."""
@@ -1759,20 +1722,22 @@ def command_check(
     results: list[CheckResult] = []
     notices: list[str] = []
     progress = CheckProgress(enabled=options.progress)
+    resolved_tools: dict[str, ResolvedTool] = {}
+    token = TOOL_RESOLUTIONS.set(resolved_tools)
     try:
-        with _check_trust(trust) as activation:
-            with activation:
-                catalog = load_guidance(ADAPTERS)
-                code, document = _run_check_engine(
-                    root, config, selection=selection, results=results, progress=progress,
-                )
-            if trust is not None:
-                code, document = trust.finish(code, document, notices=notices)
+        identity = RunIdentity.start(root, config, resolved_tools)
+        catalog = load_guidance(ADAPTERS)
+        code, document = _run_check_engine(
+            root, config, selection=selection, results=results, progress=progress,
+        )
+        code, document = identity.finish(code, document, notices=notices)
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
         _publish_check_map(document, options.map_path)
     except GateError:
         progress.end(EXECUTION_ERROR)
         raise
+    finally:
+        TOOL_RESOLUTIONS.reset(token)
     progress.end(document["decision"])
     _publish_check(document, results, notices, json_output=json_output)
     return code

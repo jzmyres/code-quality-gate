@@ -8,14 +8,14 @@ implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, 
 `suites` (the `tests` check), `python_tests` (Python runner), `crap` (the shared CRAP check), `python_crap`, `elisp_crap` and `shell_crap` (language evidence), `shape`, `mutation`, `variant_dispatch`, `elisp_tests` (Lisp runner), `elisp_lint`, `elisp/qg-elisp-child.el`,
 `elisp/qg-elisp-complexity.el`, `elisp/qg-elisp-lint.el`, `verification`, `covrun`,
 `coverage_tool`, `checks`, `gate_result`,
-`trust`, `cli`);
+`identity`, `cli`);
 `qg.py` is the entry point. Each check module owns its descriptor, spec parser, and runner.
 `adapter_core.py` provides the shared adapter types, registration validation, and helpers.
 `adapters.py` assembles the descriptors in registry order, loads policy, and owns the immutable
 language driver table. Imports between modules follow the module contracts in `quality-gate.toml`.
-Checks receive the drivers through their run context.
-`check --policy-from DIR` takes its policy, tool lock and protected paths from an
-absolute trusted directory; `docs/TRUST.md` is the contract. This repository's own
+Checks receive the drivers through their run context. The gate judges the tree it checks using
+that tree's own policy, tool lock and declared `[inputs]`; there is no protected-input mechanism.
+This repository's own
 `quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks`, and `elisp`
 classes with `scope = "tree"`.
 The regular gate and the CI run on push to `main` omit mutation testing. For mutation
@@ -31,8 +31,7 @@ python3 -I qg.py tools fetch
 make -k check DIFF_BASE=origin/main
 ```
 
-See [the trust contract](docs/TRUST.md#who-judges-each-ci-event) for the commands to check with
-the base commit's program and policy.
+See [the README](README.md#check) for how the gate judges a candidate tree.
 
 Policy declares `schema = 2`, code classes with their `checks`, and one `[checks.ID]` table per check
 using an adapter from the registry in `adapters.py`. Adapters declare evidence
@@ -44,7 +43,7 @@ configuration, never repository coverage files or `COVERAGE_*` overrides; Python
 property accessors, overload declarations are skipped, and each file's outside-function code is a
 `PATH:<module>` subject. Clone evidence is complete only when jscpd's own source count covers every
 selected file and its SARIF has one jscpd run with results. `check --json` writes one machine-readable
-schema-3 result to stdout (schema 4 with a `trust` object under `--policy-from`), with execution, raw
+schema-4 result to stdout, listing the run's `inputs`, with execution, raw
 outcome, satisfaction and diagnostics; human
 lines go to stderr. Start by reading `README.md` and `docs/SCHEMA.md`, then the module
 that owns the concern; tests execute the real command on disposable fixture repositories.

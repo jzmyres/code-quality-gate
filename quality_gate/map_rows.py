@@ -11,7 +11,7 @@ from typing import Literal, NamedTuple, TypedDict
 from .json_input import JsonObject, JsonValue, array, field, mapping
 from .map_derived import NEAR_FRACTION
 from .policy import ARCHITECTURE_LAYER, DETAIL_LAYER, INTERFACE_LAYER, LAYER_ORDER, SHAPE_LAYER
-from .runner import BLOCKED, EXECUTION_ERROR, REJECTED
+from .runner import EXECUTION_ERROR, REJECTED
 
 _MISSING = "not measured"
 _NO_CHECK = "no check"
@@ -1084,7 +1084,6 @@ def _status_result(
     groups_by_decision = {
         None: (_MISSING,),
         "accepted": ("passed", f"all {counts[_PASS]} checks passed"),
-        BLOCKED: failure,
         EXECUTION_ERROR: failure,
         REJECTED: failure,
     }

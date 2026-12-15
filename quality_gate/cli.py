@@ -2,18 +2,16 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import sys
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Never
 
 from . import checks, runner
 from .adapters import load_config
 from .files import (
-    STANDALONE_BUILTINS,
     CheckScope,
     command_hygiene,
     command_inventory,
@@ -23,19 +21,16 @@ from .files import (
 )
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
 from .outline import command_outline
-from .policy import HYGIENE, INVENTORY, Config, GateError, UsageError
+from .policy import HYGIENE, INVENTORY, Config, GateError, UsageError, declared_inputs
 from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
-    TOOL_RESOLUTIONS,
-    ResolvedTool,
     command_tools_fetch,
     command_tools_path,
     default_lock_path,
     load_tools,
     tool_cache_override,
 )
-from .trust import Trust, prepare_trust
 from .worklist import command_worklist
 
 _CHECK_COMMAND = "check"
@@ -48,25 +43,6 @@ class _Parser(argparse.ArgumentParser):
 
     def error(self, message: str) -> Never:
         raise UsageError(f"{self.prog}: {message}")
-
-
-def _add_policy_from_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--policy-from",
-        metavar="DIR",
-        help="evaluate the working tree against an absolute trusted "
-        "directory's policy and inputs",
-    )
-
-
-def _add_allow_protected_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--allow-protected",
-        metavar="PATH",
-        action="append",
-        default=[],
-        help="authorize the candidate's version of a protected path",
-    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -88,8 +64,6 @@ def _build_parser() -> argparse.ArgumentParser:
     inventory.add_argument(
         "--list", dest="list_class", metavar="CLASS", help="print one class's files"
     )
-    _add_policy_from_argument(inventory)
-    _add_allow_protected_argument(inventory)
     commands.add_parser(HYGIENE, help="check ignored and oversized files")
     tools = commands.add_parser("tools", help="manage pinned external tools")
     tool_commands = tools.add_subparsers(
@@ -130,8 +104,6 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="run only these checks and their prerequisites as a partial run",
     )
-    _add_policy_from_argument(check)
-    _add_allow_protected_argument(check)
     worklist = commands.add_parser(
         "worklist", help="report advisory findings by layer"
     )
@@ -165,8 +137,6 @@ class _Options:
     tools_dir: str | None = None
     command: str = ""
     list_class: str | None = None
-    policy_from: str | None = None
-    allow_protected: list[str] = field(default_factory=list)
     tools_command: str = ""
     lock: str | None = None
     check: bool = False
@@ -199,6 +169,7 @@ class _Options:
 class _Invocation:
     scope: CheckScope | None = None
     loaded_digest: str | None = None
+    inputs: list[str] | None = None
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
@@ -229,7 +200,9 @@ def _print_error_document(
 ) -> None:
     root = root if root is not None else _repo_hint(raw)
     policy = root / "quality-gate.toml" if root is not None else None
-    document = error_document(policy, message, loaded_digest=invocation.loaded_digest)
+    document = error_document(
+        policy, message, loaded_digest=invocation.loaded_digest, inputs=invocation.inputs,
+    )
     scope = invocation.scope or options.check_scope()
     if scope is not None:
         add_scope(document, scope)
@@ -258,22 +231,6 @@ def _run_builtin(root: Path, config: Config, args: _Options) -> int:
     return command_hygiene(root, config)
 
 
-def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | None) -> int:
-    if args.command in STANDALONE_BUILTINS:
-        return _run_builtin(root, config, args)
-    return checks.command_check(
-        root,
-        config,
-        options=checks.CheckOptions(
-            json_output=args.json,
-            only_ids=args.only,
-            scope=scope,
-            map_path=args.map_path,
-            progress=args.progress,
-        ),
-    )
-
-
 def _run_tools(args: _Options) -> int:
     lock = (
         Path(args.lock).expanduser()
@@ -283,57 +240,6 @@ def _run_tools(args: _Options) -> int:
     if args.tools_command == "fetch":
         return command_tools_fetch(lock, check=args.check)
     return command_tools_path(lock, args.name)
-
-
-def _load_trust(root: Path, args: _Options, invocation: _Invocation) -> Trust:
-    assert args.policy_from is not None
-    trust = prepare_trust(root, args.policy_from, args.allow_protected)
-    invocation.loaded_digest = trust.config.policy_sha256
-    return trust
-
-
-def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> int:
-    resolved_tools: dict[str, ResolvedTool] = {}
-    token = TOOL_RESOLUTIONS.set(resolved_tools)
-    try:
-        trust = _load_trust(root, args, invocation)
-        trust.resolved_tools = resolved_tools
-        return checks.command_check(
-            root,
-            trust.config,
-            trust=trust,
-            options=checks.CheckOptions(
-                json_output=args.json,
-                only_ids=args.only,
-                scope=invocation.scope,
-                map_path=args.map_path,
-                progress=args.progress,
-            ),
-        )
-    finally:
-        TOOL_RESOLUTIONS.reset(token)
-
-
-def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) -> int:
-    trust = _load_trust(root, args, invocation)
-    try:
-        if trust.report_blocked():
-            return 1
-        stream = io.StringIO()
-        with contextlib.redirect_stdout(stream):
-            code = command_inventory(root, trust.config, args.list_class)
-        code, _ = trust.finish(code, {})
-        if code == 0:
-            print(stream.getvalue(), end="")
-        return code
-    finally:
-        trust.close()
-
-
-_TRUSTED_COMMANDS = {
-    _CHECK_COMMAND: _run_trusted_check,
-    INVENTORY: _run_trusted_inventory,
-}
 
 
 def _reject_preflight_options(args: _Options) -> None:
@@ -358,22 +264,6 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
     _reject_preflight_options(args)
     if args.full and (args.only is not None or args.base is not None):
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")
-
-
-def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
-    trusted = _TRUSTED_COMMANDS.get(args.command)
-    if trusted is not None and args.policy_from is not None:
-        return trusted(root, args, invocation)
-    if args.allow_protected:
-        raise UsageError(
-            "qg.py: --allow-protected: expected --policy-from"
-        )
-    config = load_config(root)
-    invocation.loaded_digest = config.policy_sha256
-    load_tools(default_lock_path())
-    if args.command == "worklist":
-        return command_worklist(root, config, args.check_ids, json_output=args.json)
-    return _dispatch(root, config, args, invocation.scope)
 
 
 def _report_cli_error(
@@ -407,7 +297,30 @@ def _main(raw: list[str], args: _Options) -> int:
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)
                 _resolve_check_scope(root, args, invocation)
-                return _run_gate(root, args, invocation)
+                config = load_config(root)
+                invocation.loaded_digest = config.policy_sha256
+                invocation.inputs = declared_inputs(config)
+                load_tools(default_lock_path())
+                commands = {
+                    "worklist": partial(
+                        command_worklist, root, config, args.check_ids, json_output=args.json,
+                    ),
+                    INVENTORY: partial(_run_builtin, root, config, args),
+                    HYGIENE: partial(_run_builtin, root, config, args),
+                    _CHECK_COMMAND: partial(
+                        checks.command_check,
+                        root,
+                        config,
+                        options=checks.CheckOptions(
+                            json_output=args.json,
+                            only_ids=args.only,
+                            scope=invocation.scope,
+                            map_path=args.map_path,
+                            progress=args.progress,
+                        ),
+                    ),
+                }
+                return commands[args.command]()
     except ScratchCleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code

@@ -38,7 +38,6 @@ from quality_gate.tools import (
     _extract_wheel,
     _pinned_tool,
     _wheel_member_record,
-    lock_override,
 )
 
 __all__ = ()
@@ -104,7 +103,7 @@ _DEFAULT_LOCK_ARTIFACT = _LockArtifact()
 
 class ToolsTests(FixtureCase):
     def test_repository_lock_pins_shfmt_conda_artifact(self) -> None:
-        with lock_override(GATE / "tools.lock.toml"):
+        with mock.patch.object(gate_tools, "default_lock_path", lambda: GATE / "tools.lock.toml"):
             _, tool = _pinned_tool("shfmt")
 
         self.assertEqual(tool.version, "3.14.1")
@@ -525,7 +524,8 @@ class ToolsTests(FixtureCase):
             entries,
         )
         self.assertEqual(self.payload_digest(installation), payload)
-        with lock_override(lock), gate_tools.tool_cache_override(tools):
+        with mock.patch.object(gate_tools, "default_lock_path", lambda: lock), \
+                gate_tools.tool_cache_override(tools):
             _, verified = gate_tools.installed_tool("jscpd")
             self.assertEqual(verified, installation)
 
@@ -2001,7 +2001,7 @@ class ToolUseVerificationTests(FixtureCase):
             return scandir(path)
 
         with (
-            lock_override(self.gate / "tools.lock.toml"),
+            mock.patch.object(gate_tools, "default_lock_path", lambda: self.gate / "tools.lock.toml"),
             gate_tools.tool_cache_override(tools),
             mock.patch("quality_gate.payload.os.scandir", side_effect=unreadable),
         ):

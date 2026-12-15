@@ -14,7 +14,7 @@ min_length = 2
 [api_shape]
 error_root = "quality_gate.policy.GateError"
 
-[protect]
+[inputs]
 paths = ["ruff.toml"]
 
 [classes.python]
@@ -248,7 +248,7 @@ files = [
     "quality_gate/cli.py",
     "quality_gate/outline.py",
     "quality_gate/survey.py",
-    "quality_gate/trust.py",
+    "quality_gate/identity.py",
     "quality_gate/worklist.py",
 ]
 entry_points = ["quality_gate/cli.py"]

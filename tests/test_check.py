@@ -29,7 +29,6 @@ from support import (
     fixture_config,
     output,
     report_field,
-    report_object,
     report_rows,
     report_text,
     sarif_report,
@@ -55,7 +54,6 @@ from quality_gate.gate_result import CheckResult
 from quality_gate.lint import LintSpec
 from quality_gate.policy import CheckDef, ParsedSpec
 from quality_gate.type_check import TypesSpec
-from support_trust import TrustCase
 
 __all__ = ()
 
@@ -582,7 +580,7 @@ def _without_durations(stdout: bytes) -> bytes:
     return re.sub(rb'(?m)^( +"duration_seconds": )[-+\d.eE]+', rb'\g<1>0', stdout)
 
 
-class ConcurrentCheckTests(TrustCase):
+class ConcurrentCheckTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.run_log = self.base / "adapter-runs"
@@ -803,46 +801,6 @@ class ConcurrentCheckTests(TrustCase):
             result = self.run_qg("check")
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_check_runs("first", "second", "dependent")
-
-    def test_trusted_tool_identities_keep_sequential_order(self) -> None:
-        names = {"first": "ruff", "second": "jscpd"}
-        parent = os.getpid()
-        second_resolved = self.base / "second-resolved"
-
-        def run(context: AdapterContext) -> CheckResult:
-            identifier = context.check.id
-            if os.getpid() != parent and identifier == "first":
-                _wait_for_marker(second_resolved)
-            tools.installed_tool(names[identifier])
-            if os.getpid() != parent and identifier == "second":
-                second_resolved.touch()
-            return stub_check_result(context.check, 60)
-
-        self.use_independent_checks(run)
-        revision = self.directory_revision()
-        for name in names.values():
-            pin = tools.load_tools(self.gate / "tools.lock.toml")[name]
-            binary = self.home / ".local/share/code-quality-gate/tools" / f"{name}-{pin.version}" / pin.binary
-            binary.parent.mkdir(parents=True, exist_ok=True)
-            binary.touch()
-
-        identities = []
-        with mock.patch.object(
-            tools, "tool_payload_digest", side_effect=lambda pin, _path: pin.payload_sha256,
-        ):
-            for pool in (1, 2):
-                with mock.patch.object(runner, "CHECK_POOL", pool):
-                    result = self.run_qg("check", "--full", "--json", "--policy-from", revision)
-                self.assertEqual(result.returncode, 0, output(result))
-                self.assert_check_runs("first", "second")
-                document = self.parse_json(result)
-                identities.append([
-                    list(report_object(document, "trust", snapshot, "tools").items())
-                    for snapshot in ("identity_before", "identity_after")
-                ])
-        self.assertEqual(identities[0], identities[1])
-        for identity in identities[1]:
-            self.assertEqual([name for name, _value in identity], list(names.values()))
 
     def test_adjacent_module_graph_checks_report_diagnostics_once(self) -> None:
         def run(context: AdapterContext) -> CheckResult:

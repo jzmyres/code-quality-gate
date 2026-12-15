@@ -88,19 +88,14 @@ forbidden_paths = ["*.pt", "*.ckpt", "*/artifact/*", "*/training.jsonl", "*.log"
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(field, result.stderr)
 
-    def test_candidate_cannot_authorize_its_own_publication(self) -> None:
-        self.write_config(BASE_CONFIG)
-        self.commit_all()
-        trusted = self.trusted_directory(self.git("rev-parse", "HEAD").stdout.strip())
+    def test_candidate_policy_governs_its_own_publication(self) -> None:
         self.write_config(BASE_CONFIG + PUBLICATION)
         self.publish("reports/a/summary.md")
-        arguments = ("check", "--json", "--policy-from", str(trusted))
-        result = self.run_qg(*arguments)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(json.loads(result.stdout)["decision"], "blocked")
-        self.assertIn("quality-gate.toml", result.stderr)
-        allowed = self.run_qg(*arguments, "--allow-protected", "quality-gate.toml")
-        self.assertEqual(allowed.returncode, 0, output(allowed))
+        result = self.run_qg("check", "--json")
+        self.assertEqual(result.returncode, 0, output(result))
+        document = json.loads(result.stdout)
+        self.assertEqual(document["schema"], 4)
+        self.assertEqual(document["decision"], "accepted")
 
 
 class HygieneTests(FixtureCase):

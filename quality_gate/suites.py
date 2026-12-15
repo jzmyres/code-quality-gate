@@ -66,7 +66,6 @@ ADAPTER = AdapterDescriptor(
     None,
     _run,
     budget=spec_budget,
-    parse_candidate_inputs=True,
     parser_validates_keys=True,
     runs_suite=True,
     judges_tests=False,

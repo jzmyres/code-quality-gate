@@ -190,7 +190,7 @@ class ResultTests(FixtureCase):
         completed, document = self.run_json("--full")
         self.assertEqual(completed.returncode, 0, output(completed))
         identity = {
-            "schema": 3, "decision": "accepted", "dirty": False,
+            "schema": 4, "decision": "accepted", "dirty": False,
             "revision": self.git("rev-parse", "HEAD").stdout.strip(),
             "policy_sha256": hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
         }
@@ -288,7 +288,7 @@ class ResultTests(FixtureCase):
         result = self.run_qg("check", "--json", "--unknown-option")
         self.assertEqual(result.returncode, 2, output(result))
         document = self.parse_json(result)
-        self.assertEqual(document["schema"], 3)
+        self.assertEqual(document["schema"], 4)
         self.assertEqual(document["decision"], "error")
         self.assertEqual(document["checks"], [])
         self.assertIn("unrecognized arguments", report_text(document, "error"))
@@ -591,43 +591,44 @@ reason = "Submodule configuration"
             mock.patch.object(checks, "_run_selected_check", side_effect=replace_policy),
         ):
             result, document = self.run_json("--only", "last")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
         self.assertEqual([row["id"] for row in report_rows(document, "checks")],
                          ["inventory", "hygiene", "smoke", "first", "last"])
         self.assertEqual(document["scope"], "partial")
         self.assertEqual(document["policy_sha256"], hashlib.sha256(original.encode()).hexdigest())
 
-    def test_trusted_targeted_uses_merge_base_and_records_final_trust_decision(self) -> None:
+    def test_targeted_uses_merge_base_and_judges_the_candidate_policy(self) -> None:
         self.write_config(_policy_with(("smoke", "lint"), ["""
 [checks.lint]
 adapter = "command"
 enforcement = "enforced"
 run = ["python3", "-c", "print('lint')", "{files}"]
-"""]) + '\n[protect]\npaths = ["*.md"]\n')
+"""]))
         self.add_file("tools.lock.toml", "")
         self.commit_all()
-        trusted = self.trusted_directory("HEAD")
         self.git("switch", "-c", "other")
         self.add_file("README.md", "# other branch\n")
         self.commit_all("change on other branch")
         self.git("switch", "main")
-        options = ("--policy-from", str(trusted), "--base", "other")
+        options = ("--base", "other")
         result = self.run_qg_process("check", *options)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("check: lint: passed", result.stdout)
         with mock.patch.object(files, "run", wraps=files.run) as probes:
             self.run_json(*options)
-        self.assertTrue(any(call.args[0][-4:] == ["ls-files", "-z", "-c", "-o"]
+        self.assertTrue(any("merge-base" in call.args[0]
                             for call in probes.call_args_list))
         policy_text = self.read_file("quality-gate.toml")
-        self.write_config(policy_text + "\n# unauthorized change\n")
+        self.write_config(policy_text + "\n# candidate change\n")
         result, document = self.run_json(*options)
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["schema"], 4)
-        notices = result.stderr.splitlines()
-        self.assertTrue(notices[-2].startswith("check: protected input "), result.stderr)
-        self.assertTrue(notices[-1].startswith("check: blocked:"), result.stderr)
-        self.assertNotIn("check: partial run passed", result.stderr)
+        self.assertEqual(document["decision"], "accepted")
+        self.assertEqual(
+            document["policy_sha256"],
+            hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
+        )
 
 
     def test_adapter_and_builtin_findings_retain_available_locations(self) -> None:
@@ -740,18 +741,18 @@ enforcement = "enforced"
         log = self.merged_check(status=1)
         self.assertIn("fixture diagnostic", log)
 
-    def test_authorized_trusted_run_uses_the_candidate_policy_digest(self) -> None:
-        self.add_file("tools.lock.toml", "")
-        self.commit_all()
-        trusted = self.trusted_directory("HEAD")
-        candidate = BASE_CONFIG + "\n# authorized policy bytes\n"
+    def test_candidate_policy_digest_is_reported(self) -> None:
+        candidate = BASE_CONFIG + "\n# candidate policy bytes\n"
         self.write_config(candidate)
-        result, document = self.run_json(
-            "--policy-from", str(trusted), "--allow-protected", "quality-gate.toml",
+        result, document = self.run_json()
+        self.assertEqual(
+            (result.returncode, document["schema"], document["decision"]),
+            (0, 4, "accepted"),
+            output(result),
         )
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["schema"], 4)
-        self.assertEqual(document["decision"], "accepted")
+        self.assertEqual(
+            document["policy_sha256"], hashlib.sha256(candidate.encode()).hexdigest(),
+        )
 
     def test_no_flag_ignores_former_destination_and_takes_one_sample(self) -> None:
         with mock.patch.object(gate_result, "run_document", wraps=gate_result.run_document) as sample:
@@ -760,7 +761,7 @@ enforcement = "enforced"
             (result.returncode, document["decision"], result.stderr.splitlines()[-1]),
             (0, "accepted", "check: passed (3 checks)"), output(result),
         )
-        sample.assert_called_once_with(self.repo, document["policy_sha256"])
+        sample.assert_called_once_with(self.repo, document["policy_sha256"], document["inputs"])
 
     def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self) -> None:
         self.commit_all()
@@ -834,11 +835,8 @@ enforcement = "enforced"
         self.assertEqual(document["error"], "active dispatch")
         self.assertEqual(observed, ["smoke", "abort"])
 
-    def test_trust_drift_is_finalized_before_ordered_publication(self) -> None:
+    def test_policy_drift_is_finalized_before_ordered_publication(self) -> None:
         policy_path = self.repo / "quality-gate.toml"
-        self.add_file("tools.lock.toml", "")
-        self.commit_all()
-        trusted = self.trusted_directory("HEAD")
         decoded = policy_path.read_bytes()
         original = checks._run_selected_check
 
@@ -849,7 +847,7 @@ enforcement = "enforced"
 
         stdout, stderr = io.StringIO(), io.StringIO()
         argv = self.gate_arguments(
-            ("check", "--json", "--policy-from", str(trusted)),
+            ("check", "--json"),
             None, include_repo=True,
         )
         with (
@@ -948,7 +946,7 @@ class FailureCauseTests(FixtureCase):
         self.assertEqual(
             self.check_by_id(document, "crap")["caused_by"], ["tests"]
         )
-        self.assertEqual(document["schema"], 3)
+        self.assertEqual(document["schema"], 4)
 
     def test_a_failing_crap_with_a_passing_suite_is_a_root(self) -> None:
         self.crap_setup()

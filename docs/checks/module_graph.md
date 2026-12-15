@@ -368,5 +368,4 @@ uses only resolved graph edges, so an unresolved operand produces no capability 
 violations are checked across the full graph, regardless of the diff, allowed
 dependencies or module entry points. A call can violate both the interface and capability rules.
 
-At their next gate pin bump, consumers delete `[checks.module-contracts]` and make the same
-policy change in the trusted snapshot if using `--policy-from`.
+At their next gate pin bump, consumers delete `[checks.module-contracts]`.

@@ -218,7 +218,6 @@ class MapRowTests(TestCase):
             ("accepted", ["passed", "all 1 checks passed"]),
             ("accepted_with_exceptions", ["passed", "accepted with exceptions"]),
             ("rejected", ["failed", "rejected", "0 of 1 checks failed"]),
-            ("blocked", ["failed", "blocked", "0 of 1 checks failed"]),
             ("error", ["failed", "error", "0 of 1 checks failed"]),
         )
         for decision, groups in cases:

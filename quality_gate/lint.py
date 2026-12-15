@@ -77,8 +77,6 @@ def _ruff_settings(content: bytes, name: str) -> RawTable:
 
 
 def _validate_ruff_config(context: AdapterContext, name: str) -> None:
-    if name not in context.config.protect_paths:
-        raise GateError(f"{name}: Ruff config must be listed literally in [protect].paths")
     content = read_regular(context.root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
@@ -246,7 +244,6 @@ ADAPTER = AdapterDescriptor(
     _run,
     location_coverage="complete",
     budget=spec_budget,
-    parse_candidate_inputs=True,
     runs_suite=False,
     judges_tests=True,
     judges_non_code=False,

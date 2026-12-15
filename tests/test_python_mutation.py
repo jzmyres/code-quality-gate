@@ -1209,10 +1209,15 @@ class IsolationTests(MutationCase):
             "tests/test_app.py": STRONG_CLASSIFY + f"""
     def test_mutation_tools_dir_loads_coverage(self):
         sys.path.insert(0, {str(gate)!r})
-        from quality_gate.coverage_tool import import_coverage
-        from quality_gate.tools import lock_override
+        from unittest import mock
 
-        with lock_override(pathlib.Path({str(gate / "tools.lock.toml")!r})):
+        from quality_gate import tools as gate_tools
+        from quality_gate.coverage_tool import import_coverage
+
+        with mock.patch.object(
+            gate_tools, "default_lock_path",
+            lambda: pathlib.Path({str(gate / "tools.lock.toml")!r}),
+        ):
             self.assertEqual(import_coverage().__file__, {str(module)!r})
 """,
         })

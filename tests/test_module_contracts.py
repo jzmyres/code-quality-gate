@@ -23,6 +23,7 @@ from support import (
     report_array,
     report_object,
     report_rows,
+    report_strings,
     report_text,
     report_value,
     with_clones,
@@ -1072,30 +1073,15 @@ enforcement = "enforced"
                 if expected:
                     self.commit_all()
 
-    def test_trusted_check_uses_the_effective_map_over_candidate_files(self) -> None:
-        self.write_config(NO_ALLOWANCE)
-        self.add_file("app/main.py", "import app.helper\n")
-        self.commit_all()
-        trusted = str(self.trusted_directory("HEAD"))
-        self.write_config(CONTRACT_CONFIG)
-        self.add_file("app/main.py", "import app.helper\nimport library.api\n")
-        result, document, check = self.contract(1, "--policy-from", trusted)
-        self.assertEqual(document["decision"], "blocked")
-        self.assert_interface(result, report_rows(check, "findings")[0], target="library/api.py",
-                              failed=["dependency-not-allowed"])
-        self.contract(0, "--policy-from", trusted, "--allow-protected", "quality-gate.toml")
-
-    def test_authorized_map_cannot_repair_an_invalid_trusted_policy_before_loading(self) -> None:
+    def test_an_invalid_candidate_map_is_refused_before_loading(self) -> None:
         self.write_config(BASE_CONFIG + CONTRACT_MAP)
         self.commit_all()
-        trusted = self.trusted_directory("HEAD")
-        self.write_config(CONTRACT_CONFIG)
-        self.git("add", "-A")
-        result = self.run_qg_process(
-            "check", "--policy-from", str(trusted), "--allow-protected", "quality-gate.toml",
-        )
+        result = self.run_qg_process("check")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("[modules]: expected [checks.module-graph], got missing", result.stderr)
+        _, document = self.run_json()
+        self.assertEqual((document["schema"], document["decision"]), (4, "error"))
+        self.assertIn("quality-gate.toml", report_strings(document, "inputs"))
 
     def test_inventory_failure_skips_map_resolution_and_extraction(self) -> None:
         self.add_file("unknown.txt", "")

@@ -57,6 +57,8 @@ from .map_rows import board_column_definitions, build_map_rows
 from .policy import (
     HYGIENE,
     INVENTORY,
+    LOCK_NAME,
+    POLICY_NAME,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
     CLASS_FIELD,
@@ -900,17 +902,18 @@ def _consumer_head(root: Path) -> str | None:
     return head.stdout_text.strip() or None
 
 
-def run_document(root: Path, policy_sha256: str | None) -> RunDocument:
+def run_document(root: Path, policy_sha256: str | None, inputs: list[str]) -> RunDocument:
     """Initialize a check or survey report with one sample of the consumer checkout."""
     revision = _consumer_head(root)
     status = run_git(root, ["status", "--porcelain"], "git status")
     return RunDocument(
-        schema=3,
+        schema=RESULT_SCHEMA,
         gate_version=_gate_version(),
         repository=root.name,
         revision=revision,
         dirty=bool(status.stdout_text.strip()),
         policy_sha256=policy_sha256,
+        inputs=inputs,
     )
 
 
@@ -939,10 +942,11 @@ def _root_causes(
     return policy_order(config, roots)
 
 
-def _check_causes(
-    config: Config, identifier: str, by_id: dict[str, CheckResult]
+def _result_cause(
+    config: Config, identifier: str, result: CheckResult, by_id: dict[str, CheckResult],
 ) -> list[str] | None:
-    """A check's root causes: ids for a consequence, null for a root."""
+    if result.is_satisfied():
+        return None
     if config.checks_module_contracts(identifier) and check_unsatisfied(by_id.get("inventory")):
         return ["inventory"]
     if identifier not in config.checks:
@@ -957,11 +961,7 @@ def check_causes(
     """Every check's caused_by value, null for a root or a satisfied entry."""
     by_id = {result.id: result for result in results}
     return {
-        identifier: (
-            _check_causes(config, identifier, by_id)
-            if not result.is_satisfied()
-            else None
-        )
+        identifier: _result_cause(config, identifier, result, by_id)
         for identifier, result in by_id.items()
     }
 
@@ -1010,6 +1010,9 @@ def decision(
     if unevaluated is not None:
         return unevaluated
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
+
+
+RESULT_SCHEMA = 4
 
 
 class _WorklistChurn(TypedDict):
@@ -1076,45 +1079,6 @@ class HistoryMeasurement(TypedDict):
     skipped_large_changesets: int
 
 
-class GateFileIdentity(TypedDict, total=False):
-    """Identify the gate files that were used to evaluate the checkout."""
-    digest: str
-    files: dict[str, str]
-
-
-class TrustToolIdentity(TypedDict, total=False):
-    """Identify the configured tool and the payload observed on disk."""
-    version: str
-    payload_sha256: str | None
-
-
-class TrustIdentity(TypedDict, total=False):
-    """Collect the revisions and digests used to detect changes during evaluation."""
-    revision: str
-    protected: dict[str, dict[str, str | None]]
-    effective_inputs: dict[str, str | None]
-    tools: dict[str, TrustToolIdentity]
-    gate: GateFileIdentity
-
-
-class ProtectedInputReport(TypedDict):
-    """Report the observed content digests and authorization for a protected path."""
-    path: str
-    rev_sha256: str | None
-    candidate_sha256: str | None
-    status: str
-    ignored_entries: NotRequired[list[str]]
-
-
-class TrustReport(TypedDict):
-    """Expose the trusted inputs and the observed identities before and after evaluation."""
-    path: str
-    digest: str
-    protected: list[ProtectedInputReport]
-    identity_before: TrustIdentity | None
-    identity_after: TrustIdentity | None
-
-
 class _ClassReport(TypedDict):
     code: bool
     checks: list[str]
@@ -1166,7 +1130,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     selected: list[str]
     preflight: PreflightReport
     change_cost: dict[str, int | dict[str, str]]
-    trust: TrustReport
+    inputs: list[str]
 
 
 def add_scope(document: RunDocument, scope: CheckScope) -> None:
@@ -1193,10 +1157,12 @@ def error_document(
     message: str,
     *,
     loaded_digest: str | None = None,
+    inputs: list[str] | None = None,
 ) -> RunDocument:
     """Construct a standard report for failures that prevent check evaluation."""
     return RunDocument(
-        schema=3,
+        schema=RESULT_SCHEMA,
+        inputs=inputs if inputs is not None else sorted({POLICY_NAME, LOCK_NAME}),
         gate_version="unknown: verification did not complete",
         revision=None,
         dirty=None,
@@ -1344,7 +1310,7 @@ def _map_validate_check(row: JsonObject) -> None:
 
 
 def _map_validate_header(document: JsonObject) -> None:
-    _require(condition=document.get(SCHEMA_FIELD) in (3, 4), field="check result schema")
+    _require(condition=document.get(SCHEMA_FIELD) == RESULT_SCHEMA, field="check result schema")
     scope = document.get("scope")
     _require(condition=isinstance(scope, str) and scope in MAP_SCOPES, field="scope")
     _require(condition=isinstance(document.get("decision"), str), field="decision")
@@ -2398,7 +2364,7 @@ def _change_check_bases(source: _MapInput) -> dict[str, str]:
 def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]) -> None:
     """Refuse a run document whose decision or state is not a known verdict."""
     verdicts = {*success_decisions, runner.EXECUTION_ERROR, runner.REJECTED}
-    if _map_text(document, "decision") not in {*verdicts, runner.BLOCKED}:
+    if _map_text(document, "decision") not in verdicts:
         raise ValueError("invalid decision")
     state = document.get("state")
     _require(condition=isinstance(state, str) and state in verdicts, field="state")

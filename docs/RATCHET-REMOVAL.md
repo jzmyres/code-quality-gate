@@ -2,7 +2,7 @@
 
 The baseline ratchet, layer-order comparison and revision debt report no longer run.
 Their policy inputs and reporting fields were removed with them. The gate continues to
-evaluate thresholds, report advisories and check the identity of protected inputs.
+evaluate thresholds, report advisories and capture run identity.
 
 The comparison with the job base lists production definitions removed from each module.
 A removed class is listed once and includes its members. Private name changes are
@@ -64,7 +64,8 @@ identified separately below.
 - `quality_gate/test_cost.py` removed `_ConfirmedCosts.entries_with_evidence`,
   `_baseline_domain` and the baseline-only fields `_SuiteCosts.complete` and
   `_ConfirmedCosts.unmeasured`.
-- `quality_gate/trust.py` removed `_not_applied`, `Trust.publish_prune`, `_baseline_names`,
+- `quality_gate/trust.py` (since removed with the protected-input mechanism) removed
+  `_not_applied`, `Trust.publish_prune`, `_baseline_names`,
   `_entries_from_bytes`, `_rev_entries`, `_candidate_entries`, `_merge_entries`,
   `_check_baseline_name`, `_baseline_status`, `_CandidateBaseline`, `_merged_baseline`,
   `_required_candidate_entries`, `_candidate_baseline`, `_BaselinePolicies`,

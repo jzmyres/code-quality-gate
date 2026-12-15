@@ -548,25 +548,7 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     return names, rule.empty_selection_reason(context.inventory_files, context.classes, drivers)
 
 
-_DEFAULT_POLICY_VALIDATION = policy.PolicyValidation()
-
-
-def load_config(root: Path, *, validation: policy.PolicyValidation = _DEFAULT_POLICY_VALIDATION) -> Config:
+def load_config(root: Path) -> Config:
     """Read the repository policy and enforce the standard profile against the candidate inventory."""
-    config = policy.load_config(root, adapters=ADAPTERS, validation=validation)
-    return profile.validate(validation.candidate_root or root, config, LANGUAGE_DRIVERS)
-
-
-def config_from_document(
-    root: Path,
-    path: Path,
-    decoded: policy.DecodedPolicy,
-    *,
-    validation: policy.PolicyValidation = _DEFAULT_POLICY_VALIDATION,
-) -> Config:
-    """Parse a policy, applying the profile when its file and inputs share a root."""
-    candidate_root = validation.candidate_root
-    config = policy.config_from_data(root, path, decoded, adapters=ADAPTERS, validation=validation)
-    if path.parent != root:
-        return config
-    return profile.validate(candidate_root, config, LANGUAGE_DRIVERS)
+    config = policy.load_config(root, adapters=ADAPTERS)
+    return profile.validate(root, config, LANGUAGE_DRIVERS)

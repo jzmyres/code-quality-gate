@@ -15,7 +15,7 @@ The `lint` check belongs to the `detail` layer. It selects files from the classe
 uses the language registry to gather diagnostics. For Python it runs pinned Ruff with an explicit
 config file and reads the Ruff JSON output in full. The default is the repository-root
 `ruff.toml`. Set `ruff_config` to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select
-a protected config. List the selected filename literally in `[protect] paths`. The file must be
+the config file; it is listed in the result's `inputs`. The file must be
 regular and self-contained, and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs
 the batch byte compiler and Checkdoc with the configured `load_path`. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
@@ -24,7 +24,7 @@ selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only 
 contains Emacs Lisp files. The runner reports `bash: not measured (no lint reader)`
 once when the selection contains shell files.
 
-Lint uses a threshold of zero and metric version `lint/1`. With a trusted policy, the gate
+Lint uses a threshold of zero and metric version `lint/1`. The gate
 validates `load_path` against the candidate tree.
 The report lists each diagnostic's repository-relative path, line, rule and message. An empty
 selection fails. A tool that cannot run or returns invalid output fails the check with its name and
@@ -52,14 +52,14 @@ the command help.
   and uses the language registry. Python runs pinned Ruff with an explicit
   config path and JSON output. `ruff_config` optionally selects a root-level
   `ruff.toml`, `.ruff.toml`, or `pyproject.toml`. When Python inputs are
-  selected, the filename must appear literally in `[protect] paths` and name
-  a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. An explicit
+  selected, the selected filename must name
+  a regular TOML file; it is listed in the result's `inputs`. `pyproject.toml` must contain `[tool.ruff]`. An explicit
   config must be self-contained and cannot use `extend`. Omitting `ruff_config`
   uses `ruff.toml`. Emacs Lisp runs batch byte compilation and Checkdoc.
   The optional `load_path` lists repository-relative directories in lookup
   order. The optional `budget_seconds` is a positive integer. The defaults
   are an empty load path and 900 seconds.
-  With a trusted policy, `load_path` validation uses the candidate tree.
+  `load_path` validation uses the candidate tree.
   A tool that cannot run or produces malformed output fails with its name and
   input paths. A tool that reports zero diagnostics passes. An empty file
   selection fails.

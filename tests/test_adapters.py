@@ -53,7 +53,6 @@ from quality_gate import (
     secrets,
     static_findings,
     swallowed_errors,
-    trust,
 )
 from quality_gate.adapter_core import AdapterContext, occurrence_spec
 from quality_gate.coverage_tool import CoverageMode
@@ -240,7 +239,7 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(constructors, [], "adapters.py must compose descriptors supplied by checks")
 
     def _assert_language_drivers_belong_to_composition(self) -> None:
-        composition_callers = {"checks.py", "cli.py", "survey.py", "trust.py", "worklist.py"}
+        composition_callers = {"checks.py", "cli.py", "survey.py", "worklist.py"}
         for path in sorted((GATE / "quality_gate").rglob("*.py")):
             if path == Path(adapters.__file__):
                 continue
@@ -257,10 +256,10 @@ class ArchitectureTests(unittest.TestCase):
     def test_core_imports_only_core_modules(self) -> None:
         core = {
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
-            "graph_evidence", "guidance", "json_input", "map_derived", "map_rows", "outline",
+            "graph_evidence", "guidance", "json_input", "lint", "map_derived", "map_rows", "outline",
             "output_patterns",
             "payload", "policy",
-            "ratchet", "regexrun", "runner", "shell_syntax", "static_findings", "survey", "tools", "trust",
+            "ratchet", "regexrun", "runner", "shell_syntax", "static_findings", "survey", "tools", "identity",
             "worklist",
         }
         for module in sorted(core | {"qg"}):
@@ -585,17 +584,12 @@ requires = "python-suite"
 
 
 
-    def test_effective_policy_keeps_the_digest_of_the_bytes_decoded(self) -> None:
-        trusted_raw = (BASE_CONFIG + "\n# trusted source\n").encode("utf-8")
-        self.config_path.write_bytes(trusted_raw)
-        self.add_file("tools.lock.toml", "")
-        self.commit_all()
-        source = self.trusted_directory("HEAD")
+    def test_policy_keeps_the_digest_of_the_bytes_decoded(self) -> None:
         working_raw = (BASE_CONFIG + "\n# working tree\n").encode("utf-8")
         self.config_path.write_bytes(working_raw)
         decode = policy.decode_policy
 
-        def replace_after_decode(raw: bytes, label: str) -> policy.DecodedPolicy:
+        def replace_after_decode(raw: bytes, label: str) -> policy._DecodedPolicy:
             decoded = decode(raw, label)
             self.config_path.write_bytes(working_raw + b"\n# changed after decoding\n")
             return decoded
@@ -604,12 +598,7 @@ requires = "python-suite"
             config = load_config(self.repo)
         decoder.assert_called_once_with(working_raw, str(self.config_path))
         self.assertEqual(config.policy_sha256, hashlib.sha256(working_raw).hexdigest())
-        self.config_path.write_bytes(working_raw)
-        for allowed, effective in (([], trusted_raw), (["quality-gate.toml"], working_raw)):
-            with self.subTest(allowed=allowed):
-                prepared = trust.prepare_trust(self.repo, str(source), allowed)
-                self.addCleanup(prepared.close)
-                self.assertEqual(prepared.config.policy_sha256, hashlib.sha256(effective).hexdigest())
+        self.assertEqual(config.input_paths, ())
 
 
 

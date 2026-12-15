@@ -127,9 +127,9 @@ the install against that version and payload digest with the same encoding `tool
 the shared verifier by path, so it starts no extra interpreter and adds no gate package or gate
 repository path to the measured program's imports. Two tests hold that invariant: one runs the
 runner with a measured script that reports every `quality_gate` module in its `sys.modules`, and
-one parses `covrun.py` for a `quality_gate` import. With `--policy-from`, the version and payload
-digest are the authorized effective lock's, so the parent and the coverage runner agree on an
-authorized coverage upgrade.
+one parses `covrun.py` for a `quality_gate` import. The version and payload
+digest come from the gate's own tool lock, so the parent and the coverage runner agree on the
+pinned coverage version.
 
 `coverage = "line" | "branch"` chooses the mode; it defaults to `"line"`, and any other value is a
 configuration error naming the key, the value and the two allowed values. The mode chooses the

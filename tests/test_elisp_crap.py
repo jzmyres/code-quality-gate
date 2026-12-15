@@ -19,7 +19,6 @@ from support import (
     report_value,
 )
 from support_elisp_tests import MODULE, SUITE, config
-from support_trust import TrustCase
 
 from quality_gate import elisp_crap
 
@@ -559,19 +558,21 @@ checks = ["crap"]
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(counter.read_text(encoding="utf-8").splitlines(), ["run"])
 
-class ElispCrapTrustTests(TrustCase):
-    def test_trusted_policy_refuses_suite_symlink_outside_candidate(self) -> None:
+class ElispCrapSuitePathTests(FixtureCase):
+    def test_suite_symlink_outside_candidate_is_refused(self) -> None:
         (self.repo / "a.py").unlink()
         self.add_file("src/core.el", MODULE)
         suite = self.add_file("tests/suite.el", SUITE)
         self.write_config(crap_config())
-        revision = self.directory_revision()
         outside = self.base / "outside.el"
         outside.write_text(SUITE, encoding="utf-8")
         suite.unlink()
         suite.symlink_to(outside)
-        result, document = self.trust_json(revision)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
+        result, document = self.run_json()
+        self.assertEqual(
+            (result.returncode, document["schema"], document["decision"]),
+            (2, 4, "error"),
+            output(result),
+        )
         self.assertIn("checks.legacy-tests.lisp.suite", result.stderr)
         self.assertIn("repository-relative", result.stderr)

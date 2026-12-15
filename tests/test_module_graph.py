@@ -3617,11 +3617,10 @@ sh ./caller.sh
         self.configure_graph(elisp=True, shell=True)
         self.cycle_fixture(0)
         self.commit_all()
-        trusted = str(self.trusted_directory("HEAD"))
         trees, occurrences = self.cycle_fixture(4, extra=True)
         with self.mock_shell_parser(trees):
             check = self.tree(1)
-            completed, document = self.run_json("--policy-from", trusted, "--base", "HEAD",
+            completed, document = self.run_json("--base", "HEAD",
                                                 env=self.default_tool_env())
         self.assertEqual(completed.returncode, 1, output(completed))
         full = report_object(check, "measurement")

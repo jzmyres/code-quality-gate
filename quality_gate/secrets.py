@@ -1496,12 +1496,6 @@ def _secrets_git_command(
     )
 
 
-def _proof_spec(context: AdapterContext) -> _SecretsSpec:
-    spec = context.check.spec
-    assert isinstance(spec, _SecretsSpec)
-    return spec if context.config.policy_from_trusted_directory else _SecretsSpec(spec.digests, ())
-
-
 def _run_secrets(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     try:
@@ -1518,7 +1512,8 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
             budget = RATCHET_BUDGET_SECONDS
             root = context.root.resolve()
             selected, tracked = _secrets_paths(root)
-            spec = _proof_spec(context)
+            spec = context.check.spec
+            assert isinstance(spec, _SecretsSpec)
             launch = partial(
                 run, cwd=scan_dir, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None),
             )

@@ -201,20 +201,11 @@ def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
         raise UsageError(f"{option} {detail}: the adapter supplies the worker count")
 
 
-def _bundled_runner(argv: tuple[str, ...], *, trusted: bool) -> bool:
-    return trusted and argv[:2] == ("{python}", "quality_gate/test_shards.py")
-
-
 def _test_command(
     root: Path, argv: tuple[str, ...], data_dir: Path, *,
-    trusted: bool = False, selection: tuple[str, ...] = (),
+    selection: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], Path | None]:
-    if _bundled_runner(argv, trusted=trusted):
-        bundled_runner = Path(__file__).with_name("test_shards.py")
-        argv = (argv[0], str(bundled_runner), *argv[2:])
-        shards = True
-    else:
-        shards = _uses_shard_runner(root, argv)
+    shards = _uses_shard_runner(root, argv)
     if "/" in argv[0] and not (root / argv[0]).exists():
         raise UsageError(f"suite launcher {argv[0]!r} does not exist")
     _refuse_selection(argv, shards=shards)
@@ -693,8 +684,7 @@ def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | 
     """Name the runner kind and its arguments, or the command and kind when it cannot carry a selection."""
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
-    trusted = context.config.trusted_policy
-    if _bundled_runner(spec.run, trusted=trusted) or _uses_shard_runner(context.root, spec.run):
+    if _uses_shard_runner(context.root, spec.run):
         return "shards", spec.run[2:]
     _, kind, arguments = _probe_command(context.root, spec.run)
     if kind in ("unittest", suite_probe.PYTEST):
@@ -763,9 +753,7 @@ def _run_suite(
     deadline = start + spec.budget_seconds
     evidence_dir = context.evidence_dir
     try:
-        argv, result_report = _test_command(
-            root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, selection=selection,
-        )
+        argv, result_report = _test_command(root, spec.run, evidence_dir / "data", selection=selection)
         argv = _expand_workers(argv)
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"

@@ -1,17 +1,17 @@
-# Schema reference (policy version 2, result version 3, trust result version 4)
+# Schema reference (policy version 2, result version 4)
 
 This is the authoritative contract for the gate's policy and result
 formats. The files in `plans/` are historical records; where they disagree with
-this document, this document wins. The trust-root semantics behind
-`--policy-from` are specified in [`TRUST.md`](TRUST.md).
+this document, this document wins. The gate judges the tree it checks using
+that tree's own policy, tool lock and declared configuration files; there is no
+protected-input mechanism and no `--policy-from` option.
 
 Policy version 2 is a breaking change from version 1: policy files declare
 `schema = 2`, and the result
 separates execution, the adapter's raw outcome and policy satisfaction. Result
-documents declare `schema = 3`, which adds `caused_by` to every check, naming the root check ids a failure follows from or null for a root
-and for a satisfied entry. A result produced with `--policy-from` adds a
-`trust` object and declares `schema = 4`; a result without it is schema 3 and
-has no `trust` key.
+documents declare `schema = 4` and list the run's `inputs`. Every check names
+`caused_by`, the root check ids a failure follows from or null for a root
+and for a satisfied entry.
 
 Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
 
@@ -153,8 +153,8 @@ adapter = "verification"
 enforcement = "enforced"
 requires = "tests"            # optional; defaults to every earlier test-producing check
 
-[protect]                     # optional; used only with --policy-from
-paths = ["ruff.toml", "Makefile", ".github/workflows/*.yml"]
+[inputs]                      # optional; exact paths the result lists as inputs
+paths = ["ruff.toml", "Makefile"]
 
 [[rule]]
 pattern = "*.py"
@@ -197,10 +197,10 @@ Rules:
   for that check's configured `min_tokens`.
 * Every class named by a rule and every check named by a class must exist.
   Every code class must list at least one check.
-* `[protect]` has one optional key, `paths`, a list of repository-relative
-  paths or `fnmatch` globs. It is the caller's protected-input list for
-  `check --policy-from DIR`; without that option it is parsed and ignored. The
-  list used by a trust run always comes from `DIR`.
+* Optional top-level `[inputs]` has one key, `paths`, a list of exact
+  repository-relative paths (no globs). The declaration is data only: it is
+  listed in the result's `inputs` and takes part in run-identity capture, but
+  no check enforces it. A policy with a `[protect]` table is refused.
 
 ### Standard profile
 
@@ -290,8 +290,8 @@ The check reports repository-relative paths.
 Its measurement always has `verified_sha256_provenance` and `verified_tracked_file_digests`, the
 counts of findings verified by a declared payload digest and by the digest of a tracked regular
 file. Both proofs are recomputed, so they apply in every run. `verified_digest_fields` and
-`digest_field_locations` appear only when `digest_fields` take effect, which requires a policy
-from the `--policy-from` directory. See [Public digests](checks/secrets.md#public-digests).
+`digest_field_locations` appear only when the candidate policy declares `digest_fields`.
+See [Public digests](checks/secrets.md#public-digests).
 
 Detector rules require enforced coverage when `ALARMS` records reviews for that adapter on at least
 two distinct repositories and none of its reviews is open. Until then, any configured advisory or
@@ -318,9 +318,6 @@ Consumers with Python or Emacs Lisp must declare an enforced `names` check, assi
 the relevant classes, and supply the shared `[names]` table. These requirements apply to the editor
 repository on its next pin bump.
 
-With `--policy-from`, the gate applies the profile to the trusted policy against the candidate
-inventory.
-
 A class-scoped check with zero selected files reports `not_applicable`, with `0 files` in its
 reason and `measurement.files = 0` in JSON. This outcome contributes no evidence and does not block
 the decision by itself. The success summary counts it separately, for example
@@ -341,8 +338,7 @@ checks in force. Tracked ignored files outside the declarations fail hygiene.
 `[hygiene].forbidden_paths` lists optional path patterns with the same matching
 semantics. Both pattern forms reject empty, `.` or `..` components and NUL
 characters. Forbidden paths fail for tracked and stageable files, including
-inside a publication tree. Both settings follow the selected trusted policy
-when using `--policy-from`.
+inside a publication tree. Both settings come from the candidate policy.
 
 ### Python import roots
 
@@ -535,11 +531,12 @@ The example shows the configured tests result from the `checks` array.
 
 ```json
 {
-  "schema": 3,
+  "schema": 4,
   "gate_version": "f1d0810...",
   "revision": "8dbb703...",
   "dirty": false,
   "policy_sha256": "5a3781...",
+  "inputs": ["quality-gate.toml", "ruff.toml", "tools.lock.toml"],
   "decision": "accepted_with_exceptions",
   "state": "accepted_with_exceptions",
   "classes": {
@@ -578,16 +575,19 @@ The example shows the configured tests result from the `checks` array.
 
 Top-level keys:
 
-* `schema` - `3`, or `4` when a `trust` object is present.
+* `schema` - `4`.
 * `gate_version` - the gate's own revision, or `unknown: ...`.
 * `repository` - the consumer root's directory basename, when the run captures consumer identity.
 * `revision`, `dirty` - the consumer's HEAD (or null) and worktree state.
   CLI error documents can report null for both fields.
-* `policy_sha256` - the effective policy file's SHA-256, or null. With
-  `--policy-from` and an unauthorized candidate policy, this is the trusted
-  directory's policy; an authorized replacement is the candidate's.
+* `policy_sha256` - the policy file's SHA-256, or null.
+* `inputs` - the sorted repository-relative paths this run judged the tree by:
+  the policy file, the tools lock (`tools.lock.toml`), the exact paths the
+  policy declares in `[inputs]`, and a configured lint check's `ruff_config`
+  file. Error documents that loaded no policy list the policy file and the
+  tools lock.
 * `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
-  `preflight`, `rejected`, `blocked` or `error`.
+  `preflight`, `rejected` or `error`.
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
   `partial`, `preflight`, `rejected` or `error`. The same decision rule evaluates built-in results
   and checks without the adapter's change-check designation.
@@ -601,10 +601,9 @@ Top-level keys:
   `general` contains the bundled `order`, `principles`, and `refused` arrays of strings.
   `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
   `refused` array, regardless of the check’s outcome.
-* `selected` - present only on a `check --only` result (including with `--policy-from`). Lists the requested check IDs and
+* `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.
-* `preflight` - present only on a finalized `check --preflight` result (including with
-  `--policy-from`). It has four keys, each in policy order. `not_covered` lists one `{id, reason}`
+* `preflight` - present only on a finalized `check --preflight` result. It has four keys, each in policy order. `not_covered` lists one `{id, reason}`
   object per configured check the run did not run, or `[]`. The reason is `runs a test suite`,
   `requires suite evidence`, or `requires uncovered check A, B` naming the checks in its
   requirement closure that did not run. A check skipped because inventory failed keeps its own
@@ -649,7 +648,6 @@ Top-level keys:
   They appear on finalized checks.
 * `widening_reasons` - reasons why targeted measurement uses wider work. Each
   invocation measures current inputs, including when the scope path union is empty.
-* `trust` - present only on a `--policy-from` result; see below.
 * `error` - present only on a `decision = "error"` document.
 
 ### Change cost
@@ -680,71 +678,16 @@ Measurement failure leaves the other available counts intact. The single
 `check: change cost:` line shows only nonzero measured counts and uses stderr
 with `--json`. The field is informational, including for rejected checks.
 
-### Trust object
+### Run identity
 
-A `--policy-from` result adds one `trust` object and declares schema 4:
-
-```json
-{
-  "schema": 4,
-  "trust": {
-    "path": "/trusted/tree",
-    "digest": "9e12...",
-    "protected": [
-      {
-        "path": "Makefile",
-        "rev_sha256": "c2a2...",
-        "candidate_sha256": "d29f...",
-        "status": "blocked"
-      }
-    ],
-    "identity_before": {
-      "revision": "/trusted/tree",
-      "protected": {
-        "Makefile": {
-          "rev_sha256": "c2a2...",
-          "candidate_sha256": "d29f..."
-        }
-      },
-      "effective_inputs": {
-        "policy quality-gate.toml": "5a37...",
-        "tool lock tools.lock.toml": "8c51...",
-        "tool pins": "a43d..."
-      },
-      "tools": {
-        "ruff": {"version": "0.17.0", "payload_sha256": "720b..."}
-      },
-      "gate": {
-        "digest": "a1b2...",
-        "files": {"qg.py": "9c40...", "quality_gate/checks.py": "6842..."}
-      }
-    },
-    "identity_after": {}
-  }
-}
-```
-
-* `path` is the trusted directory and `digest` is a SHA-256 over the trusted
-  files the gate read, in sorted path order.
-* `protected` has one entry per protected input. `path` is
-  repository-relative; `rev_sha256` and `candidate_sha256` are lowercase
-  SHA-256 hex or null when the file is absent (in `identity_after`, `refused`
-  means the candidate file could not be read safely). `status` is `unchanged`,
-  `authorized` or `blocked`. An unauthorized change to a protected input blocks the decision.
-* `identity_before` and `identity_after` record `DIR`'s path as `revision`,
-  each protected input's file SHA-256 values, the effective policy, tool lock,
-  and tool pins under `effective_inputs`, and the gate
-  program's own per-file SHA-256 values plus one combined `digest`. The `tools`
-  section records each tool the run resolves, with its version and
-  `payload_sha256` at first resolution in `identity_before` and at the end of
-  the run in `identity_after`. An end-of-run tool digest is null when the install
-  is missing or `invalid` when the tree has no digest. The protected scope is
-  enumerated again for `identity_after`, including ignored untracked files,
-  and an added or removed path is a difference; a refused candidate path is
-  recorded as `refused`.
-  `identity_after` is captured after the checks. A difference in any protected
-  or effective input, tool payload or gate file makes the decision `error`
-  (exit 2) naming the changed input.
+The gate captures the identity of the run's inputs (the policy file, the tools
+lock, the paths declared in `[inputs]` and the effective inputs a run reads),
+the tool pins and resolved tools, and the gate program's own files before the
+checks run and again after they finish. A declared input that is not a regular
+file, or lies under a symlinked parent, is refused before the run. A difference
+in any captured input, tool payload or gate file between the two captures makes
+the decision `error` (exit 2) naming the changed input. The result itself lists
+only the sorted `inputs` paths; the identity captures are not published.
 
 Check keys:
 
@@ -1225,12 +1168,8 @@ A run scoped by `--only` is `rejected` when a built-in or an enforced check is u
 every enforced check is satisfied and a completed advisory check fails. Consumers requiring full
 verification require `scope: full` and a
 `decision` of `accepted` or `accepted_with_exceptions`.
-`blocked` (exit 1, trust runs only) means an unauthorized protected input
-differs from the trusted directory. For policy and tool lock changes, the run reports the trusted
-version it applied. A
-check that reads another protected path reads the candidate's file. The checks
-still ran and are reported. `error` (exit 2) is invalid policy, usage,
-configuration, a run that exceeds its limit, or a protected input, effective input, tool payload
+`error` (exit 2) is invalid policy, usage,
+configuration, a run that exceeds its limit, or a declared input, effective input, tool payload
 or gate file that changed during the run.
 
 A budget or signal makes the raw outcome fail, and policy satisfaction then decides
@@ -1530,7 +1469,7 @@ includes the recorded history coupling measurements.
 | Section | Rows and snapshot fields |
 | --- | --- |
 | 1 Status | `Repository` gives the repository name, `revision <first 12 characters>`, `clean` or `uncommitted changes`, and `whole repository` or `changed files only`. Missing values display `not measured`. Each summary group has its own `value` column. |
-| | `Result` gives `failed` for `rejected`, `blocked`, and `error`, `not measured` when there is no decision, and `passed` for every other decision. For decisions other than `accepted`, the second group names the decision with underscores replaced by spaces. A failed result then gives `<f> of <n> checks failed`. An `accepted` result gives `all <n> checks passed` in its second group. The row appends `<k> not measured` when applicable. A survey gives `survey only (no project policy)`. |
+| | `Result` gives `failed` for `rejected` and `error`, `not measured` when there is no decision, and `passed` for every other decision. For decisions other than `accepted`, the second group names the decision with underscores replaced by spaces. A failed result then gives `<f> of <n> checks failed`. An `accepted` result gives `all <n> checks passed` in its second group. The row appends `<k> not measured` when applicable. A survey gives `survey only (no project policy)`. |
 | | `Next` gives `fix <layer> first` for `plan.active_layer`, followed by up to three of its `top_items` across checks in descending churn × current value order, breaking ties by check and subject. Each item displays `<check> at <location>` and uses its subject when no location is available. With no active layer the value is `nothing measured to fix`. |
 | | If any check is unmeasured, `Not measured` follows Next using the `nv` layout. Its single value is `<k> of <n> checks, most often: <reason>`. The reason is the first line of the most frequent reason, with ties broken by check order. |
 | | `Checks by layer` gives one group per `LAYER_ORDER` layer as `<layer> <passed> of <n> passed`. A layer that lists zero checks displays `<layer> no checks`. A missing layer or missing check list displays `<layer> not measured`. It appends `, <k> not measured` when any layer member has a state other than `pass` or `fail`. |
@@ -1560,7 +1499,7 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
 ## Versions and superseded proposals
 
 * Policy: `schema = 2`.
-* Result: `schema = 3`; `schema = 4` when `--policy-from` adds `trust`.
+* Result: `schema = 4`.
 * Worklist result: `schema = 1`.
 * Repository map: `schema = "repo-map/3"`.
 * Metric versions: `command-exit/1`, `test-count/1`,

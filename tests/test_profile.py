@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 import unittest
 from dataclasses import replace
@@ -12,7 +11,6 @@ from support import (
     BASE_CONFIG,
     GATE,
     SECRETS_CHECK,
-    TOOLS_LOCK,
     FixtureCase,
     output,
 )
@@ -521,18 +519,16 @@ run = ["missing-command", "{files}"]
         self.assertEqual(check["outcome"], "not_applicable")
         self.assertEqual(check["measurement"], {"files": 0})
 
-    def test_profile_applies_to_trusted_policy_and_candidate_inventory(self) -> None:
-        from support import report_text
+    def test_profile_applies_to_the_candidate_policy_and_inventory(self) -> None:
+        from support import report_strings, report_text
 
-        trusted = self.base / "trusted"
-        trusted.mkdir()
-        shutil.copy2(TOOLS_LOCK, trusted / TOOLS_LOCK.name)
-        trusted_policy = trusted / self.config_path.name
-        trusted_policy.write_text(PROFILE_POLICY.replace('"lint", ', ""), encoding="utf-8")
+        self.write_config(PROFILE_POLICY.replace('"lint", ', ""))
         self.add_file("second.py", "print(2)\n")
-        result, document = self.run_json("--policy-from", str(trusted))
+        result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
+        self.assertEqual(document["schema"], 4)
+        self.assertIn("quality-gate.toml", report_strings(document, "inputs"))
         self.assertRegex(report_text(document, "error"), r"lint.*python.*2 files detected")
 
 

@@ -123,7 +123,6 @@ class AdapterDescriptor:
     suite_coverage_runners: Mapping[str, str] = field(default_factory=dict)
     requires_tests: bool = False
     budget: Callable[[AdapterSpec], int] | None = None
-    parse_candidate_inputs: bool = False
     parser_validates_keys: bool = False
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import hashlib
 import json
 import re
 import tempfile
@@ -13,10 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 import support_gate_delta
-import support_trust
 from support import (
-    BASE_CONFIG, fixture_check, output, report_array, report_rows, report_text, report_value,
-    stub_check_result,
+    BASE_CONFIG, FixtureCase, fixture_check, output, report_array, report_rows, report_text,
+    report_value, stub_check_result,
 )
 from support_gate_delta import (
     CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
@@ -516,39 +514,28 @@ class GraphReachTests(unittest.TestCase):
         ])
 
 
-class TrustedPreflightTests(support_trust.TrustCase):
-    def test_trusted_preflight_uses_the_trusted_policy_when_the_candidate_weakens_it(self) -> None:
+class CandidatePreflightTests(FixtureCase):
+    def test_preflight_uses_the_candidate_policy_when_it_weakens_it(self) -> None:
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "chars"]') + (
             '\n[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\nscope = "all"\n'
         )
         self.write_config(config)
-        revision = self.directory_revision()
+        self.commit_all()
         base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        trusted_sha = hashlib.sha256((Path(revision) / "quality-gate.toml").read_bytes()).hexdigest()
         self.add_file("a.py", "value = 1  # " + chr(27) + "\n")
         enforced = 'enforcement = "enforced"\nscope = "all"'
         self.write_config(config.replace(enforced, 'enforcement = "advisory"\nscope = "all"'))
 
-        untrusted, untrusted_document = self.run_json("--preflight", "--diff-base", base_sha)
-        self.assertEqual(untrusted.returncode, 0, output(untrusted))
-        self.assertEqual(untrusted_document["decision"], "preflight")
-        self.assertEqual(self.check_by_id(untrusted_document, "chars")["enforcement"], "advisory")
-
-        result, document = self.trust_json(revision, "--preflight", "--diff-base", base_sha)
-        self.assertEqual(result.returncode, 1, output(result))
+        result, document = self.run_json("--preflight", "--diff-base", base_sha)
+        self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual((document["schema"], document["scope"]), (4, "preflight"))
-        self.assertEqual(document["decision"], "blocked")
-        self.assertEqual(document["policy_sha256"], trusted_sha)
-        self.assertEqual(self.protected(document, "quality-gate.toml")["status"], "blocked")
-        chars = self.check_by_id(document, "chars")
-        self.assertEqual(
-            (chars["enforcement"], chars["outcome"], chars["satisfied"]), ("enforced", "fail", False),
-        )
+        self.assertEqual(document["decision"], "preflight")
+        self.assertEqual(self.check_by_id(document, "chars")["enforcement"], "advisory")
         self.assertEqual(
             document["preflight"], {
                 "not_covered": [{"id": "smoke", "reason": "runs a test suite"}],
-                "changed_only": ["chars"],
-                "widened": [],
+                "changed_only": [],
+                "widened": [{"id": "chars", "reason": "the policy file quality-gate.toml changed"}],
                 "selected": [],
             },
         )

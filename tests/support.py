@@ -634,7 +634,7 @@ class FixtureCase(unittest.TestCase):
         self, *args: str, env: dict[str, str] | None = None, cwd: Path | None = None,
         repo: Path | None = None, include_repo: bool = True, timeout: int = 120,
     ) -> subprocess.CompletedProcess[str]:
-        from quality_gate import cli, tools
+        from quality_gate import checks, cli, identity, tools
 
         argv = self.gate_arguments(args, repo, include_repo=include_repo)
         stdout = io.StringIO()
@@ -652,7 +652,13 @@ class FixtureCase(unittest.TestCase):
                     if self.gate == GATE:
                         code = cli.main(argv)
                     else:
-                        with tools.lock_override(self.gate / "tools.lock.toml"):
+                        lock = self.gate / "tools.lock.toml"
+                        with (
+                            mock.patch.object(tools, "default_lock_path", lambda: lock),
+                            mock.patch.object(cli, "default_lock_path", lambda: lock),
+                            mock.patch.object(checks, "default_lock_path", lambda: lock),
+                            mock.patch.object(identity, "default_lock_path", lambda: lock),
+                        ):
                             code = cli.main(argv)
                 except SystemExit as error:
                     status = error.code
