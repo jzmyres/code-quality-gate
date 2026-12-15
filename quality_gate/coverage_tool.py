@@ -16,6 +16,7 @@ from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 
+from .files import type_name
 from .json_input import JsonObject, load_json
 from .policy import GateError, UnsupportedError, UsageError
 from .tools import installed_tool
@@ -32,16 +33,6 @@ class CoverageMode(StrEnum):
 
     LINE = "line"
     BRANCH = "branch"
-
-
-_COVERAGE_FILE_KINDS = {
-    "d": "directory",
-    "p": "FIFO",
-    "l": "symlink",
-    "s": "socket",
-    "c": "character device",
-    "b": "block device",
-}
 
 
 def coverage_tool_name(version: tuple[int, ...] = sys.version_info[:2]) -> str:
@@ -126,10 +117,8 @@ def coverage_config_path(data_dir: Path) -> Path:
 
 
 def _coverage_file_kind(mode: int) -> str:
-    kind = _COVERAGE_FILE_KINDS.get(stat.filemode(mode)[0])
-    if kind is not None:
-        return kind
-    return "non-regular file"
+    links_and_directories = {stat.S_IFLNK: "symlink", stat.S_IFDIR: "directory"}
+    return type_name(mode) or links_and_directories.get(stat.S_IFMT(mode), "non-regular file")
 
 
 def _open_coverage_config(path: Path) -> int:
