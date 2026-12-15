@@ -1178,7 +1178,7 @@ fails before any mutant runs. Its test IDs give suite order and its reached even
 reaching tests. The runner exposes the current test ID through the environment, so hits from child
 processes are attributed to the test that started them; a hit that cannot be attributed is recorded
 as unattributed. The declared decisions in `tests/mutate_gate.py` cover threshold
-comparisons, gate decisions, trust-root identity and protection, the rule that an ERT run must
+comparisons, gate decisions, input reading and run identity, the rule that an ERT run must
 execute a test, and the rule that a test suite
 may not leave temporary paths. They use comparison flips, boolean negation, an opposite boolean return,
 and removal of a raise. This is a selected set of faults,

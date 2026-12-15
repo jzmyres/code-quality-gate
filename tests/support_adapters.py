@@ -1,4 +1,4 @@
-"""Adapter descriptors shared by check, trust and worklist fixtures."""
+"""Adapter descriptors shared by check and worklist fixtures."""
 from __future__ import annotations
 
 import dataclasses

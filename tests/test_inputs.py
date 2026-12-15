@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, output, report_text
+from support import BASE_CONFIG, TOOLS_LOCK, output, report_text
 from support_inputs import InputsCase, with_inputs
 from support_lint import LINT_CONFIG
 
@@ -193,20 +193,19 @@ class InputsListingTests(InputsCase):
         (self.repo / "tools.lock.toml").mkdir()
         self.add_file("tools.lock.toml/notes.py", "VALUE = 1\n")
         nested = self.repo / NESTED_GATE
-        shutil.copytree(self.fixture_gate(), nested)
-        outside = self.fixture_runner()
-        for runner in (outside, nested / "qg.py"):
-            with self.subTest(runner=runner.name), \
-                    mock.patch.object(self, "fixture_runner", return_value=runner):
-                accepted = self.run_qg_process("check", "--json", "--full")
-                self.assertEqual(accepted.returncode, 0, output(accepted))
-                self.assertEqual(self.parse_json(accepted).get("inputs"), ["quality-gate.toml"])
-                listing = self.run_qg_process("inventory")
+        nested.mkdir()
+        shutil.copy2(TOOLS_LOCK, nested)
+        for gate in (self.gate, nested):
+            with self.subTest(gate=gate.name), mock.patch.object(self, "gate", gate):
+                result, document = self.run_json("--full")
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(document.get("inputs"), ["quality-gate.toml"])
+                listing = self.run_qg("inventory")
                 self.assertEqual(listing.returncode, 0, output(listing))
                 for arguments in (("--unknown-option",), ("--only", "unknown-check")):
-                    refused = self.run_qg_process("check", "--json", *arguments)
+                    refused, error = self.run_json(*arguments)
                     self.assertEqual(refused.returncode, 2, output(refused))
-                    self.assertEqual(self.parse_json(refused).get("inputs"), ["quality-gate.toml"])
+                    self.assertEqual(error.get("inputs"), ["quality-gate.toml"])
 
 
 class IdentityTests(InputsCase):
