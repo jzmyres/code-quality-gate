@@ -5,6 +5,7 @@ check run. The runner, decision rule and command dispatch all read it.
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import os
@@ -14,6 +15,7 @@ import stat
 import sys
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePath, PurePosixPath
@@ -781,32 +783,73 @@ def read_utf8(root: Path, relative: str) -> str:
         raise GateError(f"cannot read {relative}: {error}") from error
 
 
-def _read_regular_at(parent: int, name: str, *, nonregular: str) -> bytes:
+class _InputError(UsageError):
+    """A file the gate reads cannot be read safely or completely."""
+
+
+_FAILED_READS: ContextVar[list[str] | None] = ContextVar("failed_reads", default=None)
+
+
+def failed_reads() -> list[str]:
+    """Return the current run's record of files that opened and then failed to read."""
+    recorded = _FAILED_READS.get()
+    return recorded if recorded is not None else []
+
+
+def require_complete_reads() -> None:
+    """Refuse to publish a run in which a file failed to read, whatever its reader made of the failure."""
+    if failures := failed_reads():
+        raise _InputError(failures[0])
+
+
+@contextlib.contextmanager
+def complete_reads() -> Iterator[None]:
+    """Make every failed read of the block an input error, also one that a check handled or reworded."""
+    token = _FAILED_READS.set([])
+    try:
+        try:
+            yield
+        except GateError as error:
+            if failures := failed_reads():
+                raise _InputError(failures[0]) from error
+            raise
+        require_complete_reads()
+    finally:
+        _FAILED_READS.reset(token)
+
+
+def _read_regular_at(parent: int, name: str, *, path: Path, nonregular: str) -> bytes:
     handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    with os.fdopen(handle, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise GateError(nonregular)
-        return stream.read()
+    try:
+        with os.fdopen(handle, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise GateError(nonregular)
+            return stream.read()
+    except OSError as error:
+        message = f"{path}: input: expected a readable file, got {error}"
+        failed_reads().append(message)
+        raise _InputError(message) from error
 
 
 def read_regular(root: Path, relative: str) -> bytes | None:
-    """Read bytes from a regular repository entry while rejecting unsafe substitutions."""
+    """Read bytes from a regular repository entry while rejecting unsafe substitutions.
+
+    A failure after the file opened is an _InputError that the run refuses; see complete_reads.
+    """
     parent = -1
     try:
         parent = parent_fd(root, relative)
         name = PurePosixPath(relative).name
         if not stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
             return None
-        return _read_regular_at(parent, name, nonregular=f"cannot scan {relative}: expected a regular file")
+        return _read_regular_at(
+            parent, name, path=root / relative, nonregular=f"cannot scan {relative}: expected a regular file",
+        )
     except OSError as error:
         raise GateError(f"cannot scan {relative}: {error}") from error
     finally:
         if parent >= 0:
             os.close(parent)
-
-
-class InputError(UsageError):
-    """A file that judges the tree cannot be read safely."""
 
 
 def _input_kind(path: Path) -> str:
@@ -823,12 +866,14 @@ def read_input(root: Path, relative: str) -> bytes | None:
     expected = f"{root / relative}: input: expected a regular file"
     try:
         content = read_regular(root, relative)
+    except _InputError:
+        raise
     except GateError as error:
         if isinstance(error.__cause__, FileNotFoundError):
             return None
-        raise InputError(f"{expected}, got {error.__cause__ or error}") from error
+        raise _InputError(f"{expected}, got {error.__cause__ or error}") from error
     if content is None:
-        raise InputError(f"{expected}, got {_input_kind(root / relative)}")
+        raise _InputError(f"{expected}, got {_input_kind(root / relative)}")
     return content
 
 

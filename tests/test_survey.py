@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
+from unittest import mock
 
 from support import FixtureCase, output, report_array
 from support_json import report_object, report_rows
 
-from quality_gate import adapters, files, gate_result, policy
+from quality_gate import adapters, files, gate_result, policy, survey, tools
+from quality_gate.guidance import Guidance, load_guidance
 from quality_gate.json_input import JsonObject
 from quality_gate.map_derived import MapFile
 
@@ -85,7 +88,8 @@ class SurveyTests(FixtureCase):
         })
 
     def test_survey_measures_one_commit_without_reporting_coupling(self) -> None:
-        """Require repeated shared revisions before reporting a pair."""
+        """Require repeated shared revisions before reporting a pair, without a tools lock to read."""
+        (self.fixture_gate() / "tools.lock.toml").unlink()
         self.config_path.unlink()
         (self.repo / ".gitignore").unlink()
         self.commit_all()
@@ -98,6 +102,42 @@ class SurveyTests(FixtureCase):
             {"README.md": "measured", "a.py": "measured"},
         )
         self.assertEqual(policy.survey_history(self.config_path), policy.HistorySpec(500, 5, 5, 30, 30))
+
+    def test_survey_refuses_a_tool_when_the_lock_was_unusable_at_its_start(self) -> None:
+        """Ignore pins that appear later, and refuse only the tool that needs them."""
+        lock = self.fixture_gate() / "tools.lock.toml"
+        pins = lock.read_bytes()
+        lock.unlink()
+        self.commit_all()
+
+        def restore_before_the_graph(adapters: Iterable[str]) -> Guidance:
+            lock.write_bytes(pins)
+            with self.assertRaisesRegex(policy.UsageError, "expected a tool lock file, got missing"):
+                tools._pinned_tool("shfmt")
+            return load_guidance(adapters)
+
+        with mock.patch.object(survey, "load_guidance", side_effect=restore_before_the_graph):
+            self.survey_snapshot()
+        lock.write_text("[invalid\n", encoding="utf-8")
+        with tools.deferred_tools(lock), self.assertRaisesRegex(policy.UsageError, "expected valid TOML"):
+            tools._pinned_tool("shfmt")
+
+    def test_survey_resolves_tools_from_the_lock_read_at_its_start(self) -> None:
+        """Keep the first pins when the lock changes before the graph is measured."""
+        lock = self.fixture_gate() / "tools.lock.toml"
+        pin = tools.load_tools(lock)["shfmt"]
+        self.commit_all()
+        resolved: list[tools.Tool] = []
+
+        def repin_before_the_graph(adapters: Iterable[str]) -> Guidance:
+            self.set_tool_version("shfmt", "0.0.0")
+            resolved.append(tools._pinned_tool("shfmt")[1])
+            return load_guidance(adapters)
+
+        with mock.patch.object(survey, "load_guidance", side_effect=repin_before_the_graph):
+            self.survey_snapshot()
+        self.assertEqual(resolved, [pin])
+        self.assertEqual(tools.load_tools(lock)["shfmt"].version, "0.0.0")
 
     def test_survey_without_policy_reports_the_cycle_and_leaves_a_clean_tree(self) -> None:
         """Project the normal graph findings without changing the checkout."""
@@ -237,7 +277,6 @@ class SurveyTests(FixtureCase):
 
     def test_derived_policy_assigns_each_source_to_its_language_and_module(self) -> None:
         """Select the graph check by language and leave module ownership to the map."""
-        from quality_gate import survey
 
         suffixes = survey._source_suffixes()
         self.assertEqual(suffixes[".py"], "python")

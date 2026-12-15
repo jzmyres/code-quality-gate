@@ -47,11 +47,13 @@ from .files import (
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
+    failed_reads,
     format_class_names,
     interpreter_language,
     inventoried_source_languages,
     partition_languages,
     read_regular,
+    require_complete_reads,
     resolve_diff_base,
     select_files,
     source_languages,
@@ -774,6 +776,7 @@ class _UnitDelivery:
     results: list[CheckResult] | None
     output: list[_OutputCall]
     resolutions: dict[str, ResolvedTool] | None
+    failed_reads: list[str]
     failure: tuple[_FailureLink, ...] = ()
     check_id: str | None = None
 
@@ -822,8 +825,8 @@ def _measure_unit_in_worker(
             results = list(dispatch.measure(unit))
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
-        return _UnitDelivery(None, [], None, _failure_chain(error), failing)
-    return _UnitDelivery(results, output, resolved_tools())
+        return _UnitDelivery(None, [], None, failed_reads(), _failure_chain(error), failing)
+    return _UnitDelivery(results, output, resolved_tools(), failed_reads())
 
 
 @dataclass(frozen=True)
@@ -949,6 +952,7 @@ def _dispatch_workers(
             for index, delivery in enumerate(deliveries):
                 deadline.check = batch[min(index + 1, len(batch) - 1)][0].id
                 collected.append(delivery)
+                failed_reads().extend(delivery.failed_reads)
                 if delivery.failure:
                     failures.append(delivery)
                     jobs.close()
@@ -1738,6 +1742,7 @@ def command_check(
             root, config, selection=selection, results=results, progress=progress,
         )
         code, document = identity.finish(code, document, notices)
+        require_complete_reads()
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
         _publish_check_map(document, options.map_path)
     except GateError:

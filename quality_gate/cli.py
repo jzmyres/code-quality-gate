@@ -16,6 +16,7 @@ from .files import (
     CheckScope,
     command_hygiene,
     command_inventory,
+    complete_reads,
     requested_scope,
     resolve_repo,
     resolve_scope,
@@ -31,6 +32,7 @@ from .tools import (
     command_tools_fetch,
     command_tools_path,
     default_lock_path,
+    deferred_tools,
     pinned_tools,
     tool_cache_override,
 )
@@ -314,15 +316,16 @@ def _main(raw: list[str], args: _Options) -> int:
         with tool_cache_override(args.tools_dir):
             if args.command == "tools":
                 return _run_tools(args)
-            if args.command == _SURVEY_COMMAND:
-                assert args.map_path is not None
-                with pinned_tools(default_lock_path()):
-                    return command_survey(resolve_repo(args.repo), args.map_path, progress=args.progress)
-            with scratch_run():
-                _requested_check_scope(args, invocation)
-                root = resolve_repo(args.repo)
-                _resolve_check_scope(root, args, invocation)
-                return _run_gate(root, args, invocation)
+            with complete_reads():
+                if args.command == _SURVEY_COMMAND:
+                    assert args.map_path is not None
+                    with deferred_tools(default_lock_path()):
+                        return command_survey(resolve_repo(args.repo), args.map_path, progress=args.progress)
+                with scratch_run():
+                    _requested_check_scope(args, invocation)
+                    root = resolve_repo(args.repo)
+                    _resolve_check_scope(root, args, invocation)
+                    return _run_gate(root, args, invocation)
     except ScratchCleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code

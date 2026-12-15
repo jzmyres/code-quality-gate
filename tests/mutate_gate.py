@@ -227,7 +227,7 @@ DECISIONS = (
         "quality_gate/files.py",
         "read_input",
         "remove_raise",
-        'raise InputError(f"{expected}, got {_input_kind(root / relative)}")',
+        'raise _InputError(f"{expected}, got {_input_kind(root / relative)}")',
         "Checked inputs must be regular files.",
     ),
     Decision(

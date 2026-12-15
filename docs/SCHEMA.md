@@ -672,8 +672,12 @@ again after they finish. The inputs are the policy file and the Ruff
 configuration file of each lint check (its `ruff_config`, or `ruff.toml` by
 default, also when that file is absent). An input or lock that is not a regular
 file, or that lies under a symlinked directory, is refused (exit 2) without
-waiting on it or following it. One that cannot be read, at the start or when a
-check reads it, is an error (exit 2). No check runs when the policy file no
+waiting on it or following it. A file that the gate's regular-file guard opened
+and then could not read, an input, the lock or a file the inventory or a check
+reads, makes the run an error (exit 2): `check --json` prints only the error
+result, `inventory` and `worklist` print no report, and `survey` writes no map.
+A file that is missing when the gate looks it up or opens it is absent, not
+unreadable. No check runs when the policy file no
 longer holds the bytes the run decoded.
 A difference in any captured input, the tools lock, a tool payload or a gate file between the two
 captures makes the decision `error` (exit 2) naming what changed.

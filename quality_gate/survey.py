@@ -18,6 +18,7 @@ from .files import (
     InventoryClasses,
     git,
     read_regular,
+    require_complete_reads,
     source_language,
     split_nul,
 )
@@ -196,6 +197,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
                 json.dumps(document, allow_nan=False), checks.DECISION_MESSAGES,
                 adapters=ADAPTERS, survey_definitions=definitions,
             )
+        require_complete_reads()
         gate_result.write_repository_map(map_path, projection)
     except policy.GateError:
         events.end(EXECUTION_ERROR)

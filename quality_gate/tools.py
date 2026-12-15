@@ -98,7 +98,7 @@ class RunTools:
 
 
 _CACHE_OVERRIDE: ContextVar[Path | None] = ContextVar("tool_cache_override", default=None)
-_RUN_TOOLS: ContextVar[RunTools | None] = ContextVar("run_tools", default=None)
+_RUN_TOOLS: ContextVar[RunTools | UsageError | None] = ContextVar("run_tools", default=None)
 _TOOLS_OPTION = "qg-tools-dir"
 
 
@@ -264,11 +264,13 @@ def _parse_lock(lock: Path, raw_lock: bytes) -> dict[str, Tool]:
     return tools
 
 
-@contextlib.contextmanager
-def pinned_tools(lock: Path) -> Iterator[RunTools]:
-    """Resolve every tool of the block from the pins LOCK holds on entry."""
+def _snapshot(lock: Path) -> RunTools:
     raw_lock = read_lock(lock)
-    run = RunTools(lock, hashlib.sha256(raw_lock).hexdigest(), _parse_lock(lock, raw_lock))
+    return RunTools(lock, hashlib.sha256(raw_lock).hexdigest(), _parse_lock(lock, raw_lock))
+
+
+@contextlib.contextmanager
+def _run_tools[Snapshot: RunTools | UsageError](run: Snapshot) -> Iterator[Snapshot]:
     token = _RUN_TOOLS.set(run)
     try:
         yield run
@@ -276,15 +278,30 @@ def pinned_tools(lock: Path) -> Iterator[RunTools]:
         _RUN_TOOLS.reset(token)
 
 
+def pinned_tools(lock: Path) -> contextlib.AbstractContextManager[RunTools]:
+    """Resolve every tool of the block from the pins LOCK holds on entry."""
+    return _run_tools(_snapshot(lock))
+
+
+def deferred_tools(lock: Path) -> contextlib.AbstractContextManager[RunTools | UsageError]:
+    """Resolve tools as pinned_tools does, but refuse an unusable LOCK only when a tool is resolved."""
+    try:
+        return _run_tools(_snapshot(lock))
+    except UsageError as error:
+        return _run_tools(error)
+
+
 def resolved_tools() -> dict[str, ResolvedTool] | None:
-    """Return the current run's resolutions, or None outside a run."""
+    """Return the current run's resolutions, or None without a run's pins."""
     run = _RUN_TOOLS.get()
-    return run.resolved if run is not None else None
+    return run.resolved if isinstance(run, RunTools) else None
 
 
 def _current_tools() -> tuple[Path, Mapping[str, Tool]]:
     """Return the current run's lock and pins, or the gate's own outside a run."""
     run = _RUN_TOOLS.get()
+    if isinstance(run, UsageError):
+        raise run
     if run is not None:
         return run.lock, run.pins
     lock = default_lock_path()

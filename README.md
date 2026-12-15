@@ -692,9 +692,9 @@ every tool from those pins. Before the checks run and again after they finish, t
 the identity of its inputs (the policy file and each lint check's Ruff configuration file), the
 lock it reads, the resolved tools, and the gate program's own files. An input or lock that is not a
 regular file, lies under a symlinked directory or cannot be read is refused before the run, and so is
-a policy file that no longer holds the bytes the run decoded. A Ruff configuration that lint cannot
-read, or an input or gate file that is added, removed or changed during the run, makes the decision
-`error` (exit 2). `inventory` refuses the same inputs and changes with exit 2 and an empty stdout.
+a policy file that no longer holds the bytes the run decoded. A file the gate opened through its
+regular-file guard and then could not read, in the inventory or in any check, or an input or gate file
+that is added, removed or changed during the run, makes the decision `error` (exit 2). `inventory` refuses the same inputs and changes with exit 2 and an empty stdout.
 The result fields are in [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted,
 and a consumer's pinned gate commit travels with the candidate tree it judges.
 
@@ -774,7 +774,8 @@ and fails if projection fails.
 top-level folder, with top-level files in `root`, and reports only structural
 module-graph rules. It measures history over up to 500 first-parent commits. It
 writes the map to `PATH` and exits 0 when the snapshot is written, including when
-the graph reports findings.
+the graph reports findings. It needs the tools lock only when the graph resolves a pinned tool,
+and then uses the pins the lock held when the survey started.
 
 `survey --map PATH --progress` also streams progress events for `inventory` and
 `module-graph` to stderr. See the [progress event schema](docs/SCHEMA.md#progress-events).

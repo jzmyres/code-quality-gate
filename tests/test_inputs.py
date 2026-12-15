@@ -19,7 +19,7 @@ from unittest import mock
 from support import BASE_CONFIG, SECRETS_CHECK, FixtureCase, output, report_rows, report_text
 from support_lint import LINT_CONFIG
 
-from quality_gate import checks, policy
+from quality_gate import checks, policy, runner
 from quality_gate import tools as gate_tools
 from quality_gate.adapters import load_config
 from quality_gate.guidance import Guidance, load_guidance
@@ -329,20 +329,26 @@ class WriteFreeRunTests(FixtureCase):
 
 
 class UnreadableStream(io.FileIO):
-    """Fail every read of a file that opened."""
+    """Fail every read of a file that opened with the error CODE."""
+
+    def __init__(self, handle: int, code: int) -> None:
+        super().__init__(handle, "rb")
+        self.code = code
 
     def read(self, size: int | None = -1, /) -> bytes:
-        raise OSError(errno.EIO, os.strerror(errno.EIO))
+        raise OSError(self.code, os.strerror(self.code))
 
 
-def reads_failing(path: Path, *, after: int = 0) -> contextlib.AbstractContextManager[object]:
-    """Let PATH open and fail one read of it, the one that follows AFTER good ones."""
+def reads_failing(
+    path: Path, *, after: int = 0, times: int = 1, code: int = errno.EIO,
+) -> contextlib.AbstractContextManager[object]:
+    """Let PATH open and fail TIMES reads of it, those that follow AFTER good ones in a process."""
     open_stream = os.fdopen
     opened = itertools.count()
 
     def fdopen(handle: int, mode: str = "r") -> IO[bytes] | IO[str]:
-        if os.path.samestat(os.fstat(handle), path.stat()) and next(opened) == after:
-            return UnreadableStream(handle, "rb")
+        if os.path.samestat(os.fstat(handle), path.stat()) and after <= next(opened) < after + times:
+            return UnreadableStream(handle, code)
         return open_stream(handle, mode)
 
     return mock.patch.object(os, "fdopen", fdopen)
@@ -392,6 +398,15 @@ class RefusedInputTests(FixtureCase):
         self.replace_with_fifo(self.config_path)
         self.assert_json_refusal("got a FIFO")
 
+    def assert_failed_read(
+        self, path: Path, result: subprocess.CompletedProcess[str], document: dict[str, object],
+    ) -> None:
+        """Require the run's only result to be the error that PATH failed to read."""
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(f"{path.name}: input: expected a readable file, got ", report_text(document, "error"))
+        self.assertIn("Input/output error", report_text(document, "error"))
+
     def test_a_read_error_after_opening_is_a_json_error(self) -> None:
         lock = self.fixture_gate() / "tools.lock.toml"
         policy_sha256 = hashlib.sha256(self.config_path.read_bytes()).hexdigest()
@@ -400,7 +415,7 @@ class RefusedInputTests(FixtureCase):
                 result, document = self.run_json("--full")
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
-                self.assertIn(f"{path}: input: expected a regular file", report_text(document, "error"))
+                self.assertIn(f"{path}: input: expected a readable file", report_text(document, "error"))
                 self.assertIn("Input/output error", report_text(document, "error"))
                 self.assertEqual(document["policy_sha256"], digest)
 
@@ -410,10 +425,68 @@ class RefusedInputTests(FixtureCase):
         ruff_config = self.add_file("ruff.toml", UNUSED_IMPORT_IS_REFUSED)
         with reads_failing(ruff_config, after=2):
             result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+        self.assert_failed_read(ruff_config, result, document)
+
+    def test_a_read_error_during_the_inventory_is_one_json_error(self) -> None:
+        """Each input reads well for the policy or the run identity before the inventory reads it."""
+        self.write_config(LINT_POLICY)
+        ruff_config = self.add_file("ruff.toml", UNUSED_IMPORT_IS_REFUSED)
+        for path, after in ((self.config_path, 2), (ruff_config, 1)):
+            with self.subTest(path=path.name), reads_failing(path, after=after):
+                result, document = self.run_json("--full", env=self.default_tool_env())
+                self.assert_failed_read(path, result, document)
+
+    def test_a_read_error_a_check_reports_as_its_failure_is_one_json_error(self) -> None:
+        """The source reads well for the inventory; each check then reads it, in this process or a worker."""
+        identifiers = ("source_chars", "path_scope")
+        self.write_config(BASE_CONFIG.replace(
+            'checks = ["smoke"]', f"checks = {json.dumps(['smoke', *identifiers])}",
+        ) + "".join(
+            f'\n[checks.{name}]\nadapter = "{name}"\nenforcement = "enforced"\n' for name in identifiers
+        ))
+        source = self.repo / "a.py"
+        for pool in (1, 2):
+            with (
+                self.subTest(pool=pool),
+                mock.patch.object(runner, "CHECK_POOL", pool),
+                reads_failing(source, after=1),
+            ):
+                result, document = self.run_json("--full")
+                self.assert_failed_read(source, result, document)
+
+    def test_a_read_error_while_the_scope_is_resolved_is_one_json_error(self) -> None:
+        self.commit_all()
+        self.git("update-index", "--assume-unchanged", "a.py")
+        source = self.repo / "a.py"
+        with reads_failing(source):
+            result, document = self.run_json("--base", "HEAD")
+        self.assert_failed_read(source, result, document)
+
+    def test_a_read_error_stops_a_survey_and_a_worklist_without_a_report(self) -> None:
+        self.write_config(BASE_CONFIG.replace(
+            'enforcement = "enforced"', 'enforcement = "advisory"\nlayer = "detail"',
+        ))
+        self.commit_all()
+        report = self.base / "survey.json"
+        for arguments in (("survey", "--map", str(report)), ("worklist",)):
+            with self.subTest(command=arguments[0]), reads_failing(self.repo / "a.py"):
+                result = self.run_qg(*arguments)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn("a.py: input: expected a readable file", result.stderr.splitlines()[-1])
+                self.assertNotIn("advisory findings", result.stdout)
+                self.assertFalse(report.exists())
+
+    def test_only_a_file_that_never_opened_counts_as_absent(self) -> None:
+        self.write_config(LINT_POLICY)
+        absent = self.run_qg("inventory")
+        self.assertEqual(absent.returncode, 0, output(absent))
+        self.assertNotEqual(absent.stdout, "")
+        ruff_config = self.add_file("ruff.toml", "line-length = 100\n")
+        with reads_failing(ruff_config, times=9, code=errno.ENOENT):
+            result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
-        self.assertIn(f"{ruff_config}: input: expected a regular file", report_text(document, "error"))
-        self.assertIn("Input/output error", report_text(document, "error"))
+        self.assertEqual(result.stdout, "")
+        self.assertIn("ruff.toml: input: expected a readable file", result.stderr)
 
     def test_a_refused_policy_reports_the_digest_of_the_bytes_read(self) -> None:
         invalid = b"[invalid\n"
