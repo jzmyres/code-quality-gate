@@ -47,16 +47,16 @@ class SwallowedErrorsTests(FixtureCase):
         super().setUp()
         self.write_config(CONFIG)
 
-    def check_errors(self, exit_code: int) -> dict[str, object]:
+    def check_errors(self) -> dict[str, object]:
         self.git("add", "-A")
         result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
-        self.assertEqual(result.returncode, exit_code, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         return self.check_by_id(report, CHECK)
 
     def test_violation_without_a_baseline_is_a_finding(self) -> None:
         path, source, _ = PYTHON[0]
         self.add_file(path, source)
-        findings = report_rows(self.check_errors(1), "findings")
+        findings = report_rows(self.check_errors(), "findings")
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0]["locations"], [{"path": path, "start_line": 3, "end_line": 3}])
 
@@ -65,7 +65,7 @@ class SwallowedErrorsTests(FixtureCase):
     ) -> None:
         for path, source, _ in fixtures:
             self.add_file(path, source)
-        check = self.check_errors(1)
+        check = self.check_errors()
         self.assertEqual(check["outcome"], "fail")
         expected = [
             {"path": path, "line": line, "language": language, "construct": construct}
@@ -106,7 +106,7 @@ class SwallowedErrorsTests(FixtureCase):
             "sample-exc-info.py",
             "try:\n    work()\nexcept OSError:\n    logger.error('work failed', exc_info=True)\n",
         )
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["line"]) for row in rows],
             [("sample-exc-false.py", 3), ("sample-fixed.py", 4), ("sample-named.py", 3)],
@@ -131,7 +131,7 @@ class SwallowedErrorsTests(FixtureCase):
         }
         for path, source in samples.items():
             self.add_file(path, source)
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["line"]) for row in rows],
             [
@@ -205,7 +205,7 @@ class SwallowedErrorsTests(FixtureCase):
             "from contextlib import suppress\nwith another_manager() as suppress:\n"
             "    with suppress(ValueError):\n        work()\n",
         )
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["line"], row["construct"]) for row in rows],
             [
@@ -235,7 +235,7 @@ class SwallowedErrorsTests(FixtureCase):
             "try:\n    work()\nexcept Exception:\n    try:\n        risky()\n"
             "    except ValueError:\n        logger.exception('inner')\n",
         )
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["line"]) for row in rows],
             [("sample-active.py", 3), ("sample-shadowed.py", 3)],
@@ -265,7 +265,7 @@ class SwallowedErrorsTests(FixtureCase):
             "import sys\ntry:\n    work()\nexcept Exception:\n"
             "    report(sys.exception())\n",
         )
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["line"]) for row in rows],
             [("sample-assigned.py", 4), ("sample-bare.py", 3), ("sample-unused.py", 4)],
@@ -277,7 +277,7 @@ class SwallowedErrorsTests(FixtureCase):
             "try:\n    work()\nexcept ValueError:\n    pass\n"
             "try:\n    work()\nexcept OSError:\n    ...\n",
         )
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["line"], row["construct"]) for row in rows],
             [("sample.py", 3, "except ValueError: pass"), ("sample.py", 7, "except OSError: ...")],
@@ -298,7 +298,7 @@ class SwallowedErrorsTests(FixtureCase):
         self.add_file(
             "sample-shell-near.sh", "work || echo 'work failed'\nwork && true\nwork || ! true\n",
         )
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["construct"]) for row in rows],
             [
@@ -310,10 +310,26 @@ class SwallowedErrorsTests(FixtureCase):
             ],
         )
 
+    def test_shell_group_fallback_is_judged_by_its_last_statement(self) -> None:
+        self.add_file("sample-exit.sh", 'work || { echo "work failed: $?" >&2; exit 1; }\n')
+        self.add_file("sample-reported.sh", 'work || { echo "work failed: $?" >&2; true; }\n')
+        self.add_file("sample-block.sh", "work || { cleanup; true; }\n")
+        self.add_file("sample-subshell.sh", "work || ( cleanup; : )\n")
+        self.add_file("sample-silenced.sh", 'work || { echo "$?" >/dev/null; true; }\n')
+        self.add_file("sample-negated-group.sh", "work || ! { false; }\n")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
+        self.assertEqual(
+            [(row["path"], row["line"], row["construct"]) for row in rows],
+            [
+                ("sample-block.sh", 1, "|| true"), ("sample-negated-group.sh", 1, "|| ! false"),
+                ("sample-silenced.sh", 1, "|| true"), ("sample-subshell.sh", 1, "|| :"),
+            ],
+        )
+
     def test_shell_unmeasurable_fallback_fails_with_its_location(self) -> None:
         self.add_file("sample-variable.sh", 'work || "$fallback"\n')
-        self.add_file("sample-compound.sh", "work || { cleanup; }\n")
-        check = self.check_errors(1)
+        self.add_file("sample-compound.sh", "work || if ready; then true; fi\n")
+        check = self.check_errors()
         self.assertEqual(check["outcome"], "error")
         reason = report_text(check, "reason")
         self.assertIn("sample-variable.sh:1", reason)
@@ -332,7 +348,7 @@ class SwallowedErrorsTests(FixtureCase):
             "(let ((ignore-errors 1)) ignore-errors)\n"
             "(lambda (ignore-error) ignore-error)\n",
         )
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual(
             [(row["path"], row["construct"]) for row in rows],
             [("sample-fixed.el", "condition-case error"), ("sample-named.el", "condition-case file-error")],
@@ -342,7 +358,7 @@ class SwallowedErrorsTests(FixtureCase):
         for path, source in (("sample.py", "try:\n"), ("sample.sh", "if true; then\n"),
                              ("sample.el", "(work\n")):
             self.add_file(path, source)
-        check = self.check_errors(1)
+        check = self.check_errors()
         self.assertEqual(check["outcome"], "error")
         reason = report_text(check, "reason")
         for path in ("sample.py", "sample.sh", "sample.el"):
@@ -350,7 +366,7 @@ class SwallowedErrorsTests(FixtureCase):
 
     def test_missing_driver_fails_closed(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
-        check = self.check_errors(1)
+        check = self.check_errors()
         self.assertEqual(check["outcome"], "error")
         self.assertIn(
             "sample.js: javascript: swallowed errors not measured",
@@ -372,7 +388,7 @@ reason = "The legacy file intentionally ignores errors"
         source = "try:\n    work()\nexcept:\n    pass  # swallowed_errors: ignore\n"
         self.add_file("legacy.py", source)
         self.add_file("sample-legacy.py", source)
-        rows = report_rows(self.check_errors(1), "measurement", "findings")
+        rows = report_rows(self.check_errors(), "measurement", "findings")
         self.assertEqual([row["path"] for row in rows], ["sample-legacy.py"])
 
 

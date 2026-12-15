@@ -918,7 +918,9 @@ def _is_status_expansion(node: JsonObject) -> bool:
     return (node.get("Type"), value) == ("ParamExp", "?")
 
 
-def _observable_output(redirects: list[JsonObject], fields: _ShellFields) -> bool:
+def _observable_output(redirects: list[JsonObject], fields: _ShellFields, *, captured: bool) -> bool:
+    """Whether standard output stays observable; a substitution CAPTURED it unless redirected."""
+    silent = {b"/dev/null", b"-", b"1"} if captured else {b"/dev/null", b"-"}
     for redirect in reversed(redirects):
         descriptor = fields.optional_node(redirect, "N", "Redirect")
         if descriptor is not None and fields.read(descriptor, "Value", str) != "1":
@@ -926,8 +928,8 @@ def _observable_output(redirects: list[JsonObject], fields: _ShellFields) -> boo
         if fields.read(redirect, "Op", str).startswith(">"):
             word = fields.node(redirect, "Word")
             target = _source_word(_shell_word(word, fields), fields, head=True)
-            return target not in {b"/dev/null", b"1", b"-"}
-    return False
+            return target not in silent
+    return not captured
 
 
 def _reporting_command(command: JsonObject, fields: _ShellFields) -> list[JsonObject]:
@@ -939,13 +941,14 @@ def _reporting_command(command: JsonObject, fields: _ShellFields) -> list[JsonOb
     return []
 
 
-def _substitution_reports_status(stmt: JsonObject, fields: _ShellFields) -> bool:
+def _reports_status(stmt: JsonObject, fields: _ShellFields, *, captured: bool) -> bool:
+    """Whether STMT prints the failed status `$?` where it can be observed."""
     command = fields.optional_node(stmt, "Cmd", "Stmt")
     if command is None:
         return False
     args = _reporting_command(command, fields)
     redirects = fields.nodes(stmt, "Redirs", "Stmt")
-    if not _observable_output(redirects, fields):
+    if not _observable_output(redirects, fields, captured=captured):
         return False
     return any(
         _is_status_expansion(node)
@@ -958,7 +961,7 @@ def _arguments_report_status(args: list[JsonObject], fields: _ShellFields) -> bo
         for node, kind in _shell_nodes(argument, fields, root_kind="Word"):
             if kind == "CmdSubst":
                 statements = fields.nodes(node, "Stmts", kind)
-                if statements and _substitution_reports_status(statements[0], fields):
+                if statements and _reports_status(statements[0], fields, captured=True):
                     return True
     return False
 
@@ -966,6 +969,36 @@ def _arguments_report_status(args: list[JsonObject], fields: _ShellFields) -> bo
 def _unmeasurable_fallback(node: JsonObject, fields: _ShellFields, detail: str) -> ValueError:
     line = fields.read(node, "OpPos.Line", int)
     return ValueError(f"{fields.source}:{line}: shell fallback cannot be measured: {detail}")
+
+
+_SHELL_GROUPS = frozenset({"Block", "Subshell"})
+
+
+@dataclass(frozen=True)
+class _FallbackStatus:
+    """The statement whose status a fallback leaves, and the group statement that first sees `$?`."""
+
+    final: JsonObject
+    negated: bool
+    first: JsonObject | None
+
+
+def _fallback_status(node: JsonObject, fields: _ShellFields) -> _FallbackStatus:
+    """Follow brace groups and subshells to the last statement, whose status they return."""
+    statement = fields.node(node, "Y")
+    negated = False
+    first = None
+    while True:
+        negated ^= fields.read(statement, "Negated", bool, "Stmt")
+        command = fields.optional_node(statement, "Cmd", "Stmt")
+        kind = None if command is None else fields.read(command, "Type", str)
+        if command is None or kind not in _SHELL_GROUPS:
+            return _FallbackStatus(statement, negated, first)
+        statements = fields.nodes(command, "Stmts", kind)
+        if not statements:
+            raise _unmeasurable_fallback(node, fields, "fallback group is empty")
+        first = statements[0] if first is None else first
+        statement = statements[-1]
 
 
 def _fallback_args(node: JsonObject, right: JsonObject, fields: _ShellFields) -> list[JsonObject]:
@@ -985,18 +1018,20 @@ _DISCARDING_FALLBACKS = {(b"true", False): b"true", (b":", False): b":", (b"fals
 
 
 def _shell_fallback(node: JsonObject, fields: _ShellFields) -> bytes | None:
-    right = fields.node(node, "Y")
-    args = _fallback_args(node, right, fields)
+    status = _fallback_status(node, fields)
+    args = _fallback_args(node, status.final, fields)
     if not args:
         return None
     head = _source_word(_shell_word(args[0], fields), fields, head=True)
     if head is None:
         raise _unmeasurable_fallback(node, fields, "fallback command is not a literal word")
-    negated = fields.read(right, "Negated", bool, "Stmt")
-    target = _DISCARDING_FALLBACKS.get((head, negated))
-    if target is not None and not _arguments_report_status(args[1:], fields):
-        return target
-    return None
+    target = _DISCARDING_FALLBACKS.get((head, status.negated))
+    if target is None or _arguments_report_status(args[1:], fields):
+        return None
+    if status.first is not None and status.first is not status.final:
+        if _reports_status(status.first, fields, captured=False):
+            return None
+    return target
 
 
 def _shell_swallowed_rows(fields: _ShellFields, tree: JsonObject) -> Iterator[swallowed_errors.Finding]:
