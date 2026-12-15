@@ -985,22 +985,27 @@ class _FallbackStatus:
     first: JsonObject | None
 
 
+def _group_statements(statement: JsonObject, fields: _ShellFields) -> list[JsonObject] | None:
+    """The statements of a brace group or subshell, or None for any other command."""
+    command = fields.optional_node(statement, "Cmd", "Stmt")
+    if command is None:
+        return None
+    kind = fields.read(command, "Type", str)
+    return fields.nodes(command, "Stmts", kind) if kind in _SHELL_GROUPS else None
+
+
 def _fallback_status(node: JsonObject, fields: _ShellFields) -> _FallbackStatus:
     """Follow brace groups and subshells to the last statement, whose status they return."""
     statement = fields.node(node, "Y")
-    negated = False
+    negated = fields.read(statement, "Negated", bool, "Stmt")
     first = None
-    while True:
-        negated ^= fields.read(statement, "Negated", bool, "Stmt")
-        command = fields.optional_node(statement, "Cmd", "Stmt")
-        kind = None if command is None else fields.read(command, "Type", str)
-        if command is None or kind not in _SHELL_GROUPS:
-            return _FallbackStatus(statement, negated, first)
-        statements = fields.nodes(command, "Stmts", kind)
+    while (statements := _group_statements(statement, fields)) is not None:
         if not statements:
             raise _unmeasurable_fallback(node, fields, "fallback group is empty")
         first = statements[0] if first is None else first
         statement = statements[-1]
+        negated ^= fields.read(statement, "Negated", bool, "Stmt")
+    return _FallbackStatus(statement, negated, first)
 
 
 def _fallback_args(node: JsonObject, right: JsonObject, fields: _ShellFields) -> list[JsonObject]:
@@ -1028,12 +1033,15 @@ def _shell_fallback(node: JsonObject, fields: _ShellFields) -> bytes | None:
     if head is None:
         raise _unmeasurable_fallback(node, fields, "fallback command is not a literal word")
     target = _DISCARDING_FALLBACKS.get((head, status.negated))
-    if target is None or _arguments_report_status(args[1:], fields):
-        return None
-    if status.first is not None and status.first is not status.final:
-        if _reports_status(status.first, fields, captured=False):
-            return None
-    return target
+    return None if target is None or _status_reported(status, args, fields) else target
+
+
+def _status_reported(status: _FallbackStatus, args: list[JsonObject], fields: _ShellFields) -> bool:
+    """Whether the fallback prints the failed status in its arguments or its group's first statement."""
+    if _arguments_report_status(args[1:], fields):
+        return True
+    first = status.first
+    return first is not None and first is not status.final and _reports_status(first, fields, captured=False)
 
 
 def _shell_swallowed_rows(fields: _ShellFields, tree: JsonObject) -> Iterator[swallowed_errors.Finding]:
