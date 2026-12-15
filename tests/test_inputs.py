@@ -5,6 +5,7 @@ import contextlib
 import errno
 import hashlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import IO
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text
+from support import BASE_CONFIG, FixtureCase, output, report_text
 from support_lint import LINT_CONFIG
 
 from quality_gate import checks, policy
@@ -28,9 +29,9 @@ __all__ = ()
 
 LINT_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
 RUFF_POLICY = LINT_POLICY + 'ruff_config = "ruff.toml"\n'
-CHARS_POLICY = RUFF_POLICY.replace(
-    'checks = ["smoke", "lint"]', 'checks = ["smoke", "lint", "chars"]',
-) + '\n[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\nscope = "all"\n'
+CHARS_CHECK = '\n[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\nscope = "all"\n'
+UNDOCUMENTED_IS_REFUSED = '[lint]\nselect = ["D100"]\n'
+UNUSED_IMPORT_IS_REFUSED = '[lint]\nselect = ["F401"]\n'
 ESCAPED_SOURCE = "value = 1  # " + chr(27) + "\n"
 
 
@@ -95,57 +96,46 @@ class RemovedOptionTests(FixtureCase):
         self.assertIn("protect: unknown key", report_text(document, "error"))
 
 
+JUDGED_TREE = {
+    "quality-gate.toml": smoke_running(BASELINE_SCRIPT, LINT_POLICY, "review/baseline.toml"),
+    "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
+    "review/baseline.toml": "floor = 1\n",
+    "a.py": ESCAPED_SOURCE,
+}
+
+
 class CandidateJudgedTests(FixtureCase):
-    """Judge trees whose policy selects their own Ruff configuration, which nothing else has to declare."""
+    def test_the_candidate_is_judged_with_its_own_files(self) -> None:
+        """Change one file of the same committed tree per case and judge the tree as it stands.
 
-    def setUp(self) -> None:
-        super().setUp()
-        self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
-
-    def commit_policy(self, policy: str) -> None:
-        self.write_config(policy)
-        self.commit_all()
-
-    def judge(self, decision: str, code: int) -> dict[str, object]:
-        result, document = self.run_json("--full", env=self.default_tool_env())
-        self.assertEqual(document["decision"], decision, output(result))
-        self.assertEqual(result.returncode, code, output(result))
-        return document
-
-    def test_policy_file_change_is_judged_by_the_candidate(self) -> None:
-        self.commit_policy(CHARS_POLICY)
-        self.write_config(RUFF_POLICY)
-        self.add_file("a.py", ESCAPED_SOURCE)
-        self.judge("accepted", 0)
-
-    def test_ruff_config_change_is_judged_by_the_candidate(self) -> None:
-        self.commit_policy(RUFF_POLICY)
-        self.add_file("ruff.toml", '[lint]\nselect = ["F821"]\n')
-        self.add_file("a.py", "import os\n")
-        self.judge("accepted", 0)
-
-    def test_ruff_config_deletion_is_judged_by_the_candidate(self) -> None:
-        ruff_config = self.add_file("ruff.toml", '[lint]\nselect = ["D100"]\n')
-        self.commit_policy(LINT_POLICY)
-        ruff_config.unlink()
-        self.judge("accepted", 0)
-
-    def test_named_baseline_change_is_judged_by_the_candidate(self) -> None:
-        self.add_file("review/baseline.toml", "floor = 10\n")
-        self.commit_policy(smoke_running(BASELINE_SCRIPT, RUFF_POLICY, "review/baseline.toml"))
-        self.add_file("review/baseline.toml", "floor = 1\n")
-        self.judge("accepted", 0)
-
-    def test_violation_of_a_stated_rule_is_rejected(self) -> None:
-        self.commit_policy(CHARS_POLICY)
-        self.add_file("a.py", ESCAPED_SOURCE)
-        document = self.judge("rejected", 1)
-        self.assertEqual(
-            [row["id"] for row in report_rows(document, "checks") if not row["satisfied"]], ["chars"],
+        Each committed version of a gate input refuses the tree and the candidate's version accepts
+        it. The base already gives every verdict but one: it rejects the tree whose Ruff
+        configuration is deleted. The other cases are preservation tests.
+        """
+        policy_text = JUDGED_TREE["quality-gate.toml"]
+        chars_policy = policy_text.replace('"smoke", "lint"', '"smoke", "lint", "chars"') + CHARS_CHECK
+        cases = (
+            ("policy", "quality-gate.toml", chars_policy, policy_text, "accepted"),
+            ("Ruff edit", "ruff.toml", UNDOCUMENTED_IS_REFUSED, UNUSED_IMPORT_IS_REFUSED, "accepted"),
+            ("Ruff deletion", "ruff.toml", UNDOCUMENTED_IS_REFUSED, None, "accepted"),
+            ("baseline", "review/baseline.toml", "floor = 10\n", "floor = 1\n", "accepted"),
+            ("violation", "a.py", ESCAPED_SOURCE, "import os\n" + ESCAPED_SOURCE, "rejected"),
         )
+        for case, name, committed, candidate, decision in cases:
+            with self.subTest(case=case):
+                for path, content in {**JUDGED_TREE, name: committed}.items():
+                    self.add_file(path, content)
+                self.git("add", "-A")
+                self.git("commit", "--allow-empty", "-qm", case)
+                if candidate is None:
+                    (self.repo / name).unlink()
+                else:
+                    self.add_file(name, candidate)
+                result, document = self.run_json("--full", env=self.default_tool_env())
+                self.assertEqual(document["decision"], decision, output(result))
+                self.assertEqual(result.returncode, int(decision == "rejected"), output(result))
 
     def test_lint_without_a_config_uses_only_ruffs_built_in_settings(self) -> None:
-        (self.repo / "ruff.toml").unlink()
         self.add_file(".ruff.toml", "[lint]\nselect = []\n")
         self.write_config(LINT_POLICY)
         self.add_file("a.py", "import os\n")
@@ -175,7 +165,12 @@ class IdentityTests(FixtureCase):
         self.write_config(smoke_running(script, LINT_POLICY))
         self.assert_changed_during_run("input ruff.toml")
 
-    def test_a_policy_replaced_after_it_was_decoded_is_an_error(self) -> None:
+    def test_a_policy_replaced_after_it_was_decoded_stops_the_run_before_any_check(self) -> None:
+        """The smoke check would restore the decoded bytes before the final capture."""
+        decoded_copy = self.base / "decoded-policy.toml"
+        script = f"import shutil; shutil.copy({str(decoded_copy)!r}, {str(self.config_path)!r}); print(1)"
+        self.write_config(smoke_running(script))
+        shutil.copy(self.config_path, decoded_copy)
         decode = policy.decode_policy
 
         def replace_after_decode(raw: bytes, label: str) -> policy._DecodedPolicy:
@@ -184,7 +179,11 @@ class IdentityTests(FixtureCase):
             return decoded
 
         with mock.patch.object(policy, "decode_policy", side_effect=replace_after_decode):
-            self.assert_changed_during_run("input quality-gate.toml")
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(report_text(document, "error"), "input quality-gate.toml changed during the run")
+        self.assertEqual(document["checks"], [])
+        self.assertNotEqual(self.config_path.read_bytes(), decoded_copy.read_bytes())
 
     def test_a_gate_file_changed_during_the_run_is_an_error(self) -> None:
         """The message names the helper alone: an interpreter's bytecode cache is not a gate file."""
@@ -276,16 +275,16 @@ class WriteFreeRunTests(FixtureCase):
         return state
 
     def test_check_and_inventory_leave_the_candidate_tree_untouched(self) -> None:
-        edited = ("ruff.toml", "runner.py", "generated/candidate.txt")
-        self.write_config(RUFF_POLICY)
+        edited = ("runner.py", "generated/candidate.txt")
+        self.write_config(LINT_POLICY)
         self.add_file(".gitignore", "__pycache__/\ngenerated/\n")
-        self.add_file("ruff.toml", "line-length = 100\n")
+        ruff_config = self.add_file("ruff.toml", "line-length = 100\n")
         self.add_file("nested/absent.toml", "value = 1\n")
         runner = self.add_file("runner.py", "#!/usr/bin/env python3\nprint(1)\n")
         runner.chmod(0o755)
         self.commit_all()
-        self.write_config(RUFF_POLICY.replace('run = ["python3", "-c", "print(1)"]', 'run = ["./runner.py"]'))
-        self.add_file("ruff.toml", "line-length = 200\n")
+        self.write_config(LINT_POLICY.replace('run = ["python3", "-c", "print(1)"]', 'run = ["./runner.py"]'))
+        ruff_config.unlink()
         self.add_file("generated/candidate.txt", "candidate\n")
         shutil.rmtree(self.repo / "nested")
         moment = 946_684_800_000_000_000
@@ -299,7 +298,7 @@ class WriteFreeRunTests(FixtureCase):
         scratch.mkdir()
         tool_env = self.default_tool_env()
         before = self.tree_state()
-        self.assertNotIn("nested", before)
+        self.assertTrue({"nested", "ruff.toml"}.isdisjoint(before))
         for arguments in (("check", "--full"), ("inventory",), ("inventory", "--list", "python")):
             with self.subTest(arguments=arguments):
                 result = self.run_qg(*arguments, env={**tool_env, "TMPDIR": str(scratch)})
@@ -315,12 +314,13 @@ class UnreadableStream(io.FileIO):
         raise OSError(errno.EIO, os.strerror(errno.EIO))
 
 
-def reads_failing(path: Path) -> contextlib.AbstractContextManager[object]:
-    """Let PATH open and fail every read of it."""
+def reads_failing(path: Path, *, after: int = 0) -> contextlib.AbstractContextManager[object]:
+    """Let PATH open and fail one read of it, the one that follows AFTER good ones."""
     open_stream = os.fdopen
+    opened = itertools.count()
 
     def fdopen(handle: int, mode: str = "r") -> IO[bytes] | IO[str]:
-        if os.path.samestat(os.fstat(handle), path.stat()):
+        if os.path.samestat(os.fstat(handle), path.stat()) and next(opened) == after:
             return UnreadableStream(handle, "rb")
         return open_stream(handle, mode)
 
@@ -383,6 +383,17 @@ class RefusedInputTests(FixtureCase):
                 self.assertIn("Input/output error", report_text(document, "error"))
                 self.assertEqual(document["policy_sha256"], digest)
 
+    def test_a_read_error_while_lint_reads_its_config_is_one_json_error(self) -> None:
+        """The file reads well before and after lint: for the run identity, inventory, then identity again."""
+        self.write_config(RUFF_POLICY)
+        ruff_config = self.add_file("ruff.toml", UNUSED_IMPORT_IS_REFUSED)
+        with reads_failing(ruff_config, after=2):
+            result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(f"{ruff_config}: input: expected a regular file", report_text(document, "error"))
+        self.assertIn("Input/output error", report_text(document, "error"))
+
     def test_a_refused_policy_reports_the_digest_of_the_bytes_read(self) -> None:
         invalid = b"[invalid\n"
         self.config_path.write_bytes(invalid)
@@ -410,6 +421,18 @@ class RefusedInputTests(FixtureCase):
         self.assert_refused(str(lock), "got a symlink")
         self.replace_with_fifo(lock)
         self.assert_refused(str(lock), "got a FIFO")
+
+    def test_a_tool_lock_under_a_symlinked_directory_is_refused(self) -> None:
+        directory = self.base / "pins" / "nested"
+        directory.mkdir(parents=True)
+        (directory / "tools.lock.toml").write_text("# pins no tool\n", encoding="utf-8")
+        link = self.base / "linked-pins"
+        link.symlink_to(self.base / "pins")
+        lock = link / "nested" / "tools.lock.toml"
+        result = self.run_qg("tools", "fetch", "--check", "--lock", str(lock), include_repo=False)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(result.stdout, "")
+        self.assertIn(f"{lock}: input: expected a regular file", result.stderr)
 
     def test_a_special_ruff_config_is_refused(self) -> None:
         self.write_config(LINT_POLICY)

@@ -7,7 +7,6 @@ import io
 import json
 import sys
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import Never
 
@@ -209,16 +208,41 @@ def _reject_nul(raw: list[str]) -> None:
         )
 
 
-def _run_inventory(root: Path, config: Config, tools: RunTools, list_class: str | None) -> int:
+def _run_check(
+    root: Path, config: Config, tools: RunTools, args: _Options, invocation: _Invocation,
+) -> int:
+    return checks.command_check(
+        root,
+        config,
+        tools,
+        options=checks.CheckOptions(
+            json_output=args.json,
+            only_ids=args.only,
+            scope=invocation.scope,
+            map_path=args.map_path,
+            progress=args.progress,
+        ),
+    )
+
+
+def _run_inventory(
+    root: Path, config: Config, tools: RunTools, args: _Options, _invocation: _Invocation,
+) -> int:
     """Print the inventory only when the inputs that decided it are valid and stayed unchanged."""
     identity = RunIdentity.start(root, config, tools, judging_files(config))
     listing = io.StringIO()
     with contextlib.redirect_stdout(listing):
-        code = command_inventory(root, config, list_class)
+        code = command_inventory(root, config, args.list_class)
     if changes := identity.changes():
         raise UsageError(f"inventory: error: {changes}")
     print(listing.getvalue(), end="")
     return code
+
+
+_IDENTIFIED_COMMANDS = {
+    _CHECK_COMMAND: _run_check,
+    INVENTORY: _run_inventory,
+}
 
 
 def _run_tools(args: _Options) -> int:
@@ -256,6 +280,17 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")
 
 
+def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
+    config = load_config(root, invocation.policy)
+    with pinned_tools(default_lock_path()) as tools:
+        identified = _IDENTIFIED_COMMANDS.get(args.command)
+        if identified is not None:
+            return identified(root, config, tools, args, invocation)
+        if args.command == "worklist":
+            return command_worklist(root, config, args.check_ids, json_output=args.json)
+        return command_hygiene(root, config)
+
+
 def _report_cli_error(
     error: GateError, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
@@ -273,30 +308,6 @@ def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) ->
         resolve_scope(root, invocation.scope, args.base, args.diff_base)
 
 
-def _run_gate(
-    root: Path, config: Config, tools: RunTools, args: _Options, scope: CheckScope | None,
-) -> int:
-    commands = {
-        "worklist": partial(command_worklist, root, config, args.check_ids, json_output=args.json),
-        INVENTORY: partial(_run_inventory, root, config, tools, args.list_class),
-        HYGIENE: partial(command_hygiene, root, config),
-        _CHECK_COMMAND: partial(
-            checks.command_check,
-            root,
-            config,
-            tools,
-            options=checks.CheckOptions(
-                json_output=args.json,
-                only_ids=args.only,
-                scope=scope,
-                map_path=args.map_path,
-                progress=args.progress,
-            ),
-        ),
-    }
-    return commands[args.command]()
-
-
 def _main(raw: list[str], args: _Options) -> int:
     invocation = _Invocation()
     try:
@@ -311,9 +322,7 @@ def _main(raw: list[str], args: _Options) -> int:
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)
                 _resolve_check_scope(root, args, invocation)
-                config = load_config(root, invocation.policy)
-                with pinned_tools(default_lock_path()) as tools:
-                    return _run_gate(root, config, tools, args, invocation.scope)
+                return _run_gate(root, args, invocation)
     except ScratchCleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code

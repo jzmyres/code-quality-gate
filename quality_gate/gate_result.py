@@ -932,11 +932,10 @@ def _root_causes(
     return policy_order(config, roots)
 
 
-def _result_cause(
-    config: Config, identifier: str, result: CheckResult, by_id: dict[str, CheckResult],
+def _check_causes(
+    config: Config, identifier: str, by_id: dict[str, CheckResult]
 ) -> list[str] | None:
-    if result.is_satisfied():
-        return None
+    """A check's root causes: ids for a consequence, null for a root."""
     if config.checks_module_contracts(identifier) and check_unsatisfied(by_id.get("inventory")):
         return ["inventory"]
     if identifier not in config.checks:
@@ -951,7 +950,11 @@ def check_causes(
     """Every check's caused_by value, null for a root or a satisfied entry."""
     by_id = {result.id: result for result in results}
     return {
-        identifier: _result_cause(config, identifier, result, by_id)
+        identifier: (
+            _check_causes(config, identifier, by_id)
+            if not result.is_satisfied()
+            else None
+        )
         for identifier, result in by_id.items()
     }
 

@@ -172,8 +172,7 @@ vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` 
 `path_scope.py` detects hard-coded home and checkout paths and escaping relative paths,
 `coverage_tool.py` loads and combines the pinned wheel's data,
 `checks.py` runs every adapter and assembles the
-result, `gate_inputs.py` reads the policy, lock and configuration files without following symlinks,
-`gate_result.py` computes the decision, `identity.py` owns run identity (the policy,
+result, `gate_result.py` computes the decision, `identity.py` owns run identity (the policy,
 tools lock and Ruff configuration captured before and after the checks), and `cli.py` holds the
 argument parser and dispatch. `qg.py` is only the entry point.
 
@@ -692,11 +691,12 @@ runs the tools its own lock pins. It reads that lock once, when the run starts, 
 every tool from those pins. Before the checks run and again after they finish, the gate captures
 the identity of its inputs (the policy file and each lint check's Ruff configuration file), the
 lock it reads, the resolved tools, and the gate program's own files. An input or lock that is not a
-regular file, or that cannot be read, is refused before the run. An added, removed or changed input
-or gate file during the run makes the decision `error` (exit 2). `inventory` refuses the same inputs
-and changes with exit 2 and an empty stdout. The result fields are in
-[`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's pinned
-gate commit travels with the candidate tree it judges.
+regular file, lies under a symlinked directory or cannot be read is refused before the run, and so is
+a policy file that no longer holds the bytes the run decoded. A Ruff configuration that lint cannot
+read, or an input or gate file that is added, removed or changed during the run, makes the decision
+`error` (exit 2). `inventory` refuses the same inputs and changes with exit 2 and an empty stdout.
+The result fields are in [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted,
+and a consumer's pinned gate commit travels with the candidate tree it judges.
 
 Install the local pre-push hook with `make install-hooks`. It sets this repository's
 `core.hooksPath` to `scripts`. For a push to `main`, the hook uses the destination's

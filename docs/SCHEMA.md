@@ -671,8 +671,10 @@ the resolved tools and the gate program's own files before the checks run and
 again after they finish. The inputs are the policy file and the Ruff
 configuration file of each lint check (its `ruff_config`, or `ruff.toml` by
 default, also when that file is absent). An input or lock that is not a regular
-file is refused (exit 2) without waiting on it or following it, and one that
-cannot be read is an error (exit 2).
+file, or that lies under a symlinked directory, is refused (exit 2) without
+waiting on it or following it. One that cannot be read, at the start or when a
+check reads it, is an error (exit 2). No check runs when the policy file no
+longer holds the bytes the run decoded.
 A difference in any captured input, the tools lock, a tool payload or a gate file between the two
 captures makes the decision `error` (exit 2) naming what changed.
 `inventory` applies the same refusal and comparison, and then prints nothing to

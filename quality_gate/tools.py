@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, Literal, NamedTuple, TypeVar
 
-from .gate_inputs import read_input
+from .files import read_input
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
 from .policy import GateError, RawTable, UnsupportedError, UsageError, describe, string
@@ -230,12 +230,14 @@ def _parse_tool[Value](lock: Path, name: str, raw: Value) -> Tool:
 
 def load_tools(lock: Path) -> dict[str, Tool]:
     """Read and validate a tool lock before any archive or executable is used."""
-    return _parse_lock(lock, _read_lock(lock))
+    return _parse_lock(lock, read_lock(lock))
 
 
-def _read_lock(lock: Path) -> bytes:
+def read_lock(lock: Path) -> bytes:
+    """Read a tool lock, refusing one that is missing, special or behind a symlinked directory."""
+    path = lock.absolute()
     try:
-        raw_lock = read_input(lock)
+        raw_lock = read_input(Path(path.anchor), str(path.relative_to(path.anchor)))
     except UsageError as error:
         raise UsageError(f"{lock}: expected a readable tool lock file, got {error}") from error
     if raw_lock is None:
@@ -265,7 +267,7 @@ def _parse_lock(lock: Path, raw_lock: bytes) -> dict[str, Tool]:
 @contextlib.contextmanager
 def pinned_tools(lock: Path) -> Iterator[RunTools]:
     """Resolve every tool of the block from the pins LOCK holds on entry."""
-    raw_lock = _read_lock(lock)
+    raw_lock = read_lock(lock)
     run = RunTools(lock, hashlib.sha256(raw_lock).hexdigest(), _parse_lock(lock, raw_lock))
     token = _RUN_TOOLS.set(run)
     try:
@@ -274,10 +276,10 @@ def pinned_tools(lock: Path) -> Iterator[RunTools]:
         _RUN_TOOLS.reset(token)
 
 
-def resolved_tools() -> dict[str, ResolvedTool]:
-    """Return the current run's resolutions, or an unattached mapping outside a run."""
+def resolved_tools() -> dict[str, ResolvedTool] | None:
+    """Return the current run's resolutions, or None outside a run."""
     run = _RUN_TOOLS.get()
-    return run.resolved if run is not None else {}
+    return run.resolved if run is not None else None
 
 
 def _current_tools() -> tuple[Path, Mapping[str, Tool]]:
@@ -339,7 +341,8 @@ def installed_tool(name: str) -> tuple[Tool, Path]:
     _lock, tool = _pinned_tool(name)
     directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
     digest = _verify_tool_payload(tool, directory)
-    resolved_tools().setdefault(name, ResolvedTool(tool, directory, digest))
+    if (resolved := resolved_tools()) is not None:
+        resolved.setdefault(name, ResolvedTool(tool, directory, digest))
     return tool, directory
 
 

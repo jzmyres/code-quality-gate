@@ -62,8 +62,7 @@ from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .adapter_core import adapter_for as adapter_for
-from .files import select_files
-from .gate_inputs import input_sha256, read_input
+from .files import input_sha256, read_input, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
@@ -555,7 +554,7 @@ def load_config(root: Path, record: policy.PolicyRecord | None = None) -> Config
     RECORD keeps the digest of the bytes read, so it survives a later refusal.
     """
     record = record or policy.PolicyRecord()
-    raw_policy = read_input(root / policy.POLICY_NAME)
+    raw_policy = read_input(root, policy.POLICY_NAME)
     record.sha256 = input_sha256(raw_policy)
     config = policy.load_config(root, raw_policy, adapters=ADAPTERS)
     return profile.validate(root, config, LANGUAGE_DRIVERS)

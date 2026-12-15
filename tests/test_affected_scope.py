@@ -135,7 +135,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
             "test_diff_base.OneResolutionTests.test_policy_diff_base_is_pinned_before_dispatch",
             "test_result.GateLedgerTests.test_empty_targeted_diff_keeps_runtime_and_records_real_execution",
             "test_result.GateLedgerTests.test_shared_override_is_taken_from_the_scheduler",
-            "test_inputs.IdentityTests.test_a_policy_replaced_after_it_was_decoded_is_an_error",
+            "test_inputs.IdentityTests.test_a_policy_replaced_after_it_was_decoded_stops_the_run_before_any_check",
             "test_workflow.FullVerificationEntryTests.test_tracked_full_verification_entries_capture_explicit_full",
             "test_workflow.FullVerificationEntryTests.test_tracked_discovery_preserves_git_diagnostics",
             "test_test_efficiency.TestEvidenceTests.test_partial_base_preserves_the_configured_workers",

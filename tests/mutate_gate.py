@@ -224,10 +224,10 @@ DECISIONS = (
     ),
     Decision(
         "input_non_regular",
-        "quality_gate/gate_inputs.py",
+        "quality_gate/files.py",
         "read_input",
         "remove_raise",
-        "raise _checked_error(path, _kind_name(mode))",
+        'raise InputError(f"{expected}, got {_input_kind(root / relative)}")',
         "Checked inputs must be regular files.",
     ),
     Decision(

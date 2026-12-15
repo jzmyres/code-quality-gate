@@ -1,6 +1,8 @@
 """Evaluate and report diagnostics gathered through the language registry."""
 from __future__ import annotations
 
+import errno
+import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
@@ -18,7 +20,7 @@ from .adapter_core import (
     language_measurement,
     spec_budget,
 )
-from .files import partition_languages, read_regular, source_languages
+from .files import InputError, partition_languages, read_input, source_languages
 from .gate_result import (
     measurement_payload,
     CheckResult,
@@ -83,9 +85,9 @@ def _ruff_settings(content: bytes, name: str) -> RawTable:
 
 
 def _validate_ruff_config(context: AdapterContext, name: str) -> None:
-    content = read_regular(context.root, name)
+    content = read_input(context.root, name)
     if content is None:
-        raise GateError(f"{name}: Ruff config must be a regular file")
+        raise GateError(f"cannot read {name}: {os.strerror(errno.ENOENT)}")
     if "extend" in _ruff_settings(content, name):
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
 
@@ -176,6 +178,8 @@ def _run(context: AdapterContext) -> CheckResult:
         if spec.ruff_config is not None and "python" in sources.values():
             _validate_ruff_config(context, spec.ruff_config)
         batch = collect(context.root, spec, sources, driver_for)
+    except InputError as error:
+        return tests_result(str(error), source=source, configuration_error=True)
     except GateError as error:
         return tests_result(str(error), source=source)
     return finish_diagnostics(

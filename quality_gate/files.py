@@ -20,9 +20,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import NotRequired, Protocol, TypedDict
 
 from .policy import (
-    STANDALONE_BUILTINS as STANDALONE_BUILTINS,
-)
-from .policy import (
+    STANDALONE_BUILTINS,
     CheckDef,
     Config,
     ConfigError,
@@ -740,13 +738,12 @@ def _shebang_interpreter(first_line: str, path: PurePath | str = "<shebang>") ->
     return _env_interpreter(words[1] if len(words) == 2 else "", path)
 
 
-def type_name(mode: int) -> str | None:
-    """Describe a filesystem mode in a diagnostic for unsupported entries."""
+def _type_name(mode: int) -> str | None:
     return _TYPE_NAMES.get(stat.S_IFMT(mode))
 
 
 def _entry_type(path: Path) -> str | None:
-    return type_name(path.lstat().st_mode)
+    return _type_name(path.lstat().st_mode)
 
 
 def _shebang_line(path: Path) -> str:
@@ -805,6 +802,41 @@ def read_regular(root: Path, relative: str) -> bytes | None:
     finally:
         if parent >= 0:
             os.close(parent)
+
+
+class InputError(UsageError):
+    """A file that judges the tree cannot be read safely."""
+
+
+def _input_kind(path: Path) -> str:
+    """Describe the entry that stands where a regular input file was expected."""
+    try:
+        mode = path.lstat().st_mode
+    except OSError as error:
+        return str(error)
+    links_and_directories = {stat.S_IFLNK: "symlink", stat.S_IFDIR: "directory"}
+    return f"a {links_and_directories.get(stat.S_IFMT(mode)) or _type_name(mode)}"
+
+
+def read_input(root: Path, relative: str) -> bytes | None:
+    """Read a file that judges the tree through the regular-file guard, or return None when it is absent."""
+    expected = f"{root / relative}: input: expected a regular file"
+    try:
+        content = read_regular(root, relative)
+    except GateError as error:
+        if isinstance(error.__cause__, FileNotFoundError):
+            return None
+        raise InputError(f"{expected}, got {error.__cause__ or error}") from error
+    if content is None:
+        raise InputError(f"{expected}, got {_input_kind(root / relative)}")
+    return content
+
+
+def input_sha256(content: bytes | None) -> str | None:
+    """Digest the bytes read_input returned, or return None for an absent input."""
+    if content is None:
+        return None
+    return hashlib.sha256(content).hexdigest()
 
 
 def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:
@@ -1332,7 +1364,7 @@ def _size_violation(root: Path, relative: str, max_bytes: int) -> str | None:
         info = (root / relative).lstat()
     except OSError as error:
         return f"hygiene: {relative}: cannot measure size: {error}"
-    kind = type_name(info.st_mode)
+    kind = _type_name(info.st_mode)
     if kind is not None:
         return f"hygiene: {relative}: unsupported file type {kind} (expected a regular file or symlink)"
     if info.st_size > max_bytes:
