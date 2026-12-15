@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import IO
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_text
+from support import BASE_CONFIG, SECRETS_CHECK, FixtureCase, output, report_rows, report_text
 from support_lint import LINT_CONFIG
 
 from quality_gate import checks, policy
@@ -29,10 +29,8 @@ __all__ = ()
 
 LINT_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
 RUFF_POLICY = LINT_POLICY + 'ruff_config = "ruff.toml"\n'
-CHARS_CHECK = '\n[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\nscope = "all"\n'
 UNDOCUMENTED_IS_REFUSED = '[lint]\nselect = ["D100"]\n'
 UNUSED_IMPORT_IS_REFUSED = '[lint]\nselect = ["F401"]\n'
-ESCAPED_SOURCE = "value = 1  # " + chr(27) + "\n"
 
 
 def smoke_running(script: str, config: str = BASE_CONFIG, *arguments: str) -> str:
@@ -96,15 +94,36 @@ class RemovedOptionTests(FixtureCase):
         self.assertIn("protect: unknown key", report_text(document, "error"))
 
 
+PROFILE_CHECKS = (
+    "lint", "comments", "clones", "source_chars", "compat_shims", "swallowed_errors", "variant_dispatch",
+)
+JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml").replace(
+    'patterns = ["*.py", "*.sh", "*.el"]', 'patterns = ["*.sh"]',
+).replace("code = true", "code = false").replace(
+    'checks = ["smoke"]', f"checks = {json.dumps(['smoke', *PROFILE_CHECKS])}",
+) + "".join(
+    f'\n[checks.{adapter}]\nadapter = "{adapter}"\nenforcement = "enforced"\n' for adapter in PROFILE_CHECKS
+) + SECRETS_CHECK
 JUDGED_TREE = {
-    "quality-gate.toml": smoke_running(BASELINE_SCRIPT, LINT_POLICY, "review/baseline.toml"),
+    "quality-gate.toml": JUDGED_POLICY,
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
     "review/baseline.toml": "floor = 1\n",
-    "a.py": ESCAPED_SOURCE,
+    "a.py": "print('a')\n",
 }
 
 
 class CandidateJudgedTests(FixtureCase):
+    """Judge trees whose policy meets the standard profile, which these runs enforce.
+
+    The Python file is in a class without code, so the profile asks for no types, tests or coverage.
+    """
+
+    enforce_profile = True
+
+    def write_tree(self, changes: dict[str, str]) -> None:
+        for path, content in {**JUDGED_TREE, **changes}.items():
+            self.add_file(path, content)
+
     def test_the_candidate_is_judged_with_its_own_files(self) -> None:
         """Change one file of the same committed tree per case and judge the tree as it stands.
 
@@ -112,33 +131,35 @@ class CandidateJudgedTests(FixtureCase):
         it. The base already gives every verdict but one: it rejects the tree whose Ruff
         configuration is deleted. The other cases are preservation tests.
         """
-        policy_text = JUDGED_TREE["quality-gate.toml"]
-        chars_policy = policy_text.replace('"smoke", "lint"', '"smoke", "lint", "chars"') + CHARS_CHECK
-        cases = (
-            ("policy", "quality-gate.toml", chars_policy, policy_text, "accepted"),
-            ("Ruff edit", "ruff.toml", UNDOCUMENTED_IS_REFUSED, UNUSED_IMPORT_IS_REFUSED, "accepted"),
-            ("Ruff deletion", "ruff.toml", UNDOCUMENTED_IS_REFUSED, None, "accepted"),
-            ("baseline", "review/baseline.toml", "floor = 10\n", "floor = 1\n", "accepted"),
-            ("violation", "a.py", ESCAPED_SOURCE, "import os\n" + ESCAPED_SOURCE, "rejected"),
+        forbidding_policy = JUDGED_POLICY + '\n[hygiene]\nforbidden_paths = ["a.py"]\n'
+        cases: tuple[tuple[str, str, str, str | None, list[str]], ...] = (
+            ("policy", "quality-gate.toml", forbidding_policy, JUDGED_POLICY, []),
+            ("Ruff edit", "ruff.toml", UNDOCUMENTED_IS_REFUSED, UNUSED_IMPORT_IS_REFUSED, []),
+            ("Ruff deletion", "ruff.toml", UNDOCUMENTED_IS_REFUSED, None, []),
+            ("baseline", "review/baseline.toml", "floor = 10\n", "floor = 1\n", []),
+            ("violation", "a.py", JUDGED_TREE["a.py"], "import os\n", ["lint"]),
         )
-        for case, name, committed, candidate, decision in cases:
+        tool_env = self.default_tool_env()
+        for case, name, committed, candidate, refused in cases:
             with self.subTest(case=case):
-                for path, content in {**JUDGED_TREE, name: committed}.items():
-                    self.add_file(path, content)
+                self.write_tree({name: committed})
                 self.git("add", "-A")
                 self.git("commit", "--allow-empty", "-qm", case)
                 if candidate is None:
                     (self.repo / name).unlink()
                 else:
                     self.add_file(name, candidate)
-                result, document = self.run_json("--full", env=self.default_tool_env())
-                self.assertEqual(document["decision"], decision, output(result))
-                self.assertEqual(result.returncode, int(decision == "rejected"), output(result))
+                result, document = self.run_json("--full", env=tool_env)
+                self.assertEqual(
+                    [row["id"] for row in report_rows(document, "checks") if not row["satisfied"]],
+                    refused, output(result),
+                )
+                self.assertEqual(document["decision"], "rejected" if refused else "accepted", output(result))
+                self.assertEqual(result.returncode, int(bool(refused)), output(result))
 
     def test_lint_without_a_config_uses_only_ruffs_built_in_settings(self) -> None:
-        self.add_file(".ruff.toml", "[lint]\nselect = []\n")
-        self.write_config(LINT_POLICY)
-        self.add_file("a.py", "import os\n")
+        self.write_tree({".ruff.toml": "[lint]\nselect = []\n", "a.py": "import os\n"})
+        (self.repo / "ruff.toml").unlink()
         result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("check: lint: a.py:1: F401", result.stderr)
