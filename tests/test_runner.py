@@ -900,6 +900,26 @@ class CleanupDiagnosticTests(unittest.TestCase):
             failure = runner._kill_and_wait(_FakeProcess([0]))
         self.assertEqual(failure, runner.CLEANUP_ERROR)
 
+    def test_an_uninspectable_group_names_the_inspection_failure(self) -> None:
+        now = 0.0
+
+        def unreadable(_pid: int) -> bool:
+            nonlocal now
+            now = runner.CLEANUP_SECONDS + 0.1
+            raise OSError("denied")
+
+        with (
+            mock.patch.object(runner.time, "monotonic", side_effect=lambda: now),
+            mock.patch.object(runner.sys, "platform", "linux"),
+            mock.patch.object(runner.os, "killpg", return_value=None),
+            mock.patch.object(runner, "_signal_group", return_value=None),
+            mock.patch.object(runner, "_proc_group_running", side_effect=unreadable),
+        ):
+            failure = runner._kill_and_wait(_FakeProcess([0]))
+        self.assertEqual(
+            str(failure), f"{runner.CLEANUP_ERROR}; cannot inspect process group 4242: OSError: denied",
+        )
+
     def test_a_surviving_group_reports_signalling_and_wait_failures(self) -> None:
         signal_failure = "cannot signal process group 4242 with signal 9: PermissionError: denied"
         with mock.patch.object(runner, "_signal_group", return_value=signal_failure), mock.patch.object(

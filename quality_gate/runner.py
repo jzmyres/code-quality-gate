@@ -778,16 +778,23 @@ def _proc_group_running(pid: int) -> bool:
 
 
 def _group_alive(pid: int) -> bool:
-    """Whether the group may still hold a live member; cannot tell means yes."""
+    """Whether the group may still hold a live member.
+
+    A group that answers the probe but cannot be inspected counts as alive off
+    Linux; on Linux an unreadable process table raises OSError, so the caller
+    can report why absence is unconfirmed.
+    """
     try:
         os.killpg(pid, 0)
     except ProcessLookupError:
         return False
     except OSError:
         return True
-    with contextlib.suppress(OSError):
-        return not sys.platform.startswith("linux") or _proc_group_running(pid)
-    return True
+    return not sys.platform.startswith("linux") or _proc_group_running(pid)
+
+
+def _inspection_error(pid: int, error: OSError) -> str:
+    return f"cannot inspect process group {pid}: {type(error).__name__}: {error}"
 
 
 def _subreaper_failure() -> str | None:
@@ -1131,7 +1138,13 @@ def _read_ready(
 
 
 def _process_finished(process: subprocess.Popen[bytes]) -> bool:
-    return process.poll() is not None and not _group_alive(process.pid)
+    """Whether the leader exited and its group is gone; cleanup reports a group it cannot inspect."""
+    if process.poll() is None:
+        return False
+    try:
+        return not _group_alive(process.pid)
+    except OSError:
+        return False
 
 
 def _finished(process: subprocess.Popen[bytes], selector: selectors.BaseSelector) -> bool:
@@ -1198,10 +1211,14 @@ def _kill_and_wait(process: subprocess.Popen[bytes]) -> str | None:
     deadline = now + CLEANUP_SECONDS
     gone = False
     signal_failure: str | None = None
+    inspection: str | None = None
     while now < deadline:
         signal_failure = _combine_cleanup(signal_failure, _signal_group(process.pid, signal.SIGKILL))
         process.poll()
-        absent = not _group_alive(process.pid)
+        try:
+            absent = not _group_alive(process.pid)
+        except OSError as error:
+            absent, inspection = False, _inspection_error(process.pid, error)
         now = time.monotonic()
         if absent:
             gone = now <= deadline
@@ -1212,9 +1229,11 @@ def _kill_and_wait(process: subprocess.Popen[bytes]) -> str | None:
     try:
         process.wait(timeout=max(0.0, deadline - time.monotonic()))
     except (OSError, subprocess.TimeoutExpired) as error:
-        return _wait_failure(process.pid, error, gone=gone, signal_failure=signal_failure)
+        failure = signal_failure if gone else _combine_cleanup(signal_failure, inspection)
+        return _wait_failure(process.pid, error, gone=gone, signal_failure=failure)
     if not gone:
-        return _wait_failure(process.pid, None, gone=gone, signal_failure=signal_failure)
+        unconfirmed = _combine_cleanup(signal_failure, inspection)
+        return _wait_failure(process.pid, None, gone=gone, signal_failure=unconfirmed)
     return signal_failure
 
 
@@ -1239,9 +1258,11 @@ def _reap(process: subprocess.Popen[bytes]) -> str | None:
     except OSError as error:
         failed = f"cannot wait for process {process.pid}: {type(error).__name__}: {error}"
         return _combine_cleanup(_kill_and_wait(process), failed)
-    if not _group_alive(process.pid):
-        return None
-    return _kill_and_wait(process)
+    try:
+        alive = _group_alive(process.pid)
+    except OSError:
+        alive = True  # _kill_and_wait inspects the group again and reports the failure
+    return _kill_and_wait(process) if alive else None
 
 
 def _was_signalled(execution: str, returncode: int | None) -> bool:

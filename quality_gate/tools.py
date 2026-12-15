@@ -294,14 +294,16 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> str:
     binary = directory / tool.binary
     try:
         if not binary.is_file():
-            try:
-                directory.lstat()
-            except FileNotFoundError:
-                record_missing_tool(tool.name, PINNED_TOOL_LANGUAGES.get(tool.name))
-            raise UnsupportedError(
+            missing = UnsupportedError(
                 f"{tool.name} {tool.version} is not installed at {binary}; "
                 f"run '{TOOLS_FETCH}'"
             )
+            try:
+                directory.lstat()
+            except FileNotFoundError as absent:
+                record_missing_tool(tool.name, PINNED_TOOL_LANGUAGES.get(tool.name))
+                raise missing from absent
+            raise missing
         actual = tool_payload_digest(tool, directory)
     except OSError as error:
         raise UnsupportedError(
