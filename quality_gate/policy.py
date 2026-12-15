@@ -1484,11 +1484,6 @@ def _config_from_document(
 ) -> Config:
     """Resolve a decoded policy's sections into the validated configuration."""
     document = decoded.document
-    if "protect" in document:
-        raise ConfigError(
-            f"{path}: [protect]: expected no [protect] table, "
-            "got the removed protected-inputs table; declare tool configuration under [inputs]"
-        )
     check_keys(document, TOP_LEVEL_KEYS, path, "")
     schema = _declared_schema(document, path)
 

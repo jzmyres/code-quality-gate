@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import os
 import stat
 import sys
@@ -87,15 +86,6 @@ forbidden_paths = ["*.pt", "*.ckpt", "*/artifact/*", "*/training.jsonl", "*.log"
                 result = self.run_qg("hygiene")
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(field, result.stderr)
-
-    def test_candidate_policy_governs_its_own_publication(self) -> None:
-        self.write_config(BASE_CONFIG + PUBLICATION)
-        self.publish("reports/a/summary.md")
-        result = self.run_qg("check", "--json")
-        self.assertEqual(result.returncode, 0, output(result))
-        document = json.loads(result.stdout)
-        self.assertEqual(document["schema"], 4)
-        self.assertEqual(document["decision"], "accepted")
 
 
 class HygieneTests(FixtureCase):

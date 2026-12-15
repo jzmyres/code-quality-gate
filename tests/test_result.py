@@ -356,7 +356,6 @@ class ResultTests(FixtureCase):
                 self.assertIn("bad-lock.toml", document["error"])
 
 
-
 def _failing_file_command_block(*arguments: str) -> str:
     source = "raise SystemExit(9)"
     return _command_block("skipped", source).replace(
@@ -598,39 +597,6 @@ reason = "Submodule configuration"
         self.assertEqual(document["scope"], "partial")
         self.assertEqual(document["policy_sha256"], hashlib.sha256(original.encode()).hexdigest())
 
-    def test_targeted_uses_merge_base_and_judges_the_candidate_policy(self) -> None:
-        self.write_config(_policy_with(("smoke", "lint"), ["""
-[checks.lint]
-adapter = "command"
-enforcement = "enforced"
-run = ["python3", "-c", "print('lint')", "{files}"]
-"""]))
-        self.add_file("tools.lock.toml", "")
-        self.commit_all()
-        self.git("switch", "-c", "other")
-        self.add_file("README.md", "# other branch\n")
-        self.commit_all("change on other branch")
-        self.git("switch", "main")
-        options = ("--base", "other")
-        result = self.run_qg_process("check", *options)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("check: lint: passed", result.stdout)
-        with mock.patch.object(files, "run", wraps=files.run) as probes:
-            self.run_json(*options)
-        self.assertTrue(any("merge-base" in call.args[0]
-                            for call in probes.call_args_list))
-        policy_text = self.read_file("quality-gate.toml")
-        self.write_config(policy_text + "\n# candidate change\n")
-        result, document = self.run_json(*options)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["schema"], 4)
-        self.assertEqual(document["decision"], "accepted")
-        self.assertEqual(
-            document["policy_sha256"],
-            hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
-        )
-
-
     def test_adapter_and_builtin_findings_retain_available_locations(self) -> None:
         self.write_config(_policy_with(("smoke", "comments", "module-graph"), ["""
 [checks.comments]
@@ -740,19 +706,6 @@ enforcement = "enforced"
         ]))
         log = self.merged_check(status=1)
         self.assertIn("fixture diagnostic", log)
-
-    def test_candidate_policy_digest_is_reported(self) -> None:
-        candidate = BASE_CONFIG + "\n# candidate policy bytes\n"
-        self.write_config(candidate)
-        result, document = self.run_json()
-        self.assertEqual(
-            (result.returncode, document["schema"], document["decision"]),
-            (0, 4, "accepted"),
-            output(result),
-        )
-        self.assertEqual(
-            document["policy_sha256"], hashlib.sha256(candidate.encode()).hexdigest(),
-        )
 
     def test_no_flag_ignores_former_destination_and_takes_one_sample(self) -> None:
         with mock.patch.object(gate_result, "run_document", wraps=gate_result.run_document) as sample:

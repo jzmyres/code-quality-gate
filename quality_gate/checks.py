@@ -105,7 +105,6 @@ from .runner import (
 )
 from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path
 from .identity import RunIdentity
-from .lint import LintSpec
 
 RUN_ALLOWANCE_SECONDS = 300
 _FILES_MEASURED = "files"
@@ -1180,11 +1179,7 @@ def _result_document(
     evidence: _ResultEvidence,
     selection: _FinalizeSelection,
 ) -> gate_result.RunDocument:
-    input_names = set(declared_inputs(config))
-    for check in config.checks.values():
-        if isinstance(check.spec, LintSpec) and check.spec.ruff_config is not None:
-            input_names.add(check.spec.ruff_config)
-    document = gate_result.run_document(root, config.policy_sha256, sorted(input_names))
+    document = gate_result.run_document(root, config.policy_sha256, declared_inputs(config))
     document.update(gate_result.RunDocument(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
@@ -1730,7 +1725,7 @@ def command_check(
         code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,
         )
-        code, document = identity.finish(code, document, notices=notices)
+        code, document = identity.finish(code, document, notices)
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
         _publish_check_map(document, options.map_path)
     except GateError:

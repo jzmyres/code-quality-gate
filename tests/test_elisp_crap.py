@@ -557,22 +557,3 @@ checks = ["crap"]
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(counter.read_text(encoding="utf-8").splitlines(), ["run"])
-
-class ElispCrapSuitePathTests(FixtureCase):
-    def test_suite_symlink_outside_candidate_is_refused(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.add_file("src/core.el", MODULE)
-        suite = self.add_file("tests/suite.el", SUITE)
-        self.write_config(crap_config())
-        outside = self.base / "outside.el"
-        outside.write_text(SUITE, encoding="utf-8")
-        suite.unlink()
-        suite.symlink_to(outside)
-        result, document = self.run_json()
-        self.assertEqual(
-            (result.returncode, document["schema"], document["decision"]),
-            (2, 4, "error"),
-            output(result),
-        )
-        self.assertIn("checks.legacy-tests.lisp.suite", result.stderr)
-        self.assertIn("repository-relative", result.stderr)

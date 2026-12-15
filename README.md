@@ -6,7 +6,7 @@ Its core is one standard-library Python 3.12 command plus pinned external tools;
 and CRAP adapters also load the pinned coverage wheel from the tools cache. A consuming repository pins it as a git
 submodule and keeps its own `quality-gate.toml`. The policy and result contract is
 [`docs/SCHEMA.md`](docs/SCHEMA.md). The gate judges the tree it checks using that tree's own
-files; there is no protected-input mechanism. This README explains how to use it.
+policy and tool configuration. This README explains how to use it.
 
 See [docs/checks/](docs/checks/) for each check's documentation.
 
@@ -284,9 +284,6 @@ files of one class, one per line, and prints nothing for a known but empty class
 unknown class, so a Makefile can use it as the single source of file lists:
 
     python_files=$(python3 -I qg.py inventory --list python)
-
-`inventory` classifies the working tree using the candidate's own policy in
-`DIR/quality-gate.toml`.
 
 Inventory fails (exit 1) and prints every violation when a file matches no rule, a file matches more
 than one rule, a rule matches no file, a rule has an empty reason, a rule names a class that does not
@@ -690,10 +687,11 @@ and exit 2. An argument containing NUL is a configuration error.
 
 ### Run identity
 
-The gate judges the tree it checks using that tree's own policy file, tools lock and declared
-configuration files. Every result lists those files in its top-level `inputs`. Before the checks
-run and again after they finish, the gate captures the identity of the run's inputs, effective
-inputs, tool pins and resolved tools, and the gate program's own files. A declared input that is
+The gate judges the tree it checks using that tree's own policy file and configuration files, and
+runs the tools its own lock pins. Every result lists the policy file, `tools.lock.toml` and the
+declared configuration files in its top-level `inputs`. Before the checks
+run and again after they finish, the gate captures the identity of those inputs, the lock and
+pins it uses, the resolved tools, and the gate program's own files. A declared input that is
 not a regular file, or lies under a symlinked parent, is refused before the run. An added, removed
 or changed input or gate file during the run makes the decision `error` (exit 2). The result fields
 are in [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's
@@ -1155,7 +1153,7 @@ handling, and exercise the write-free `-BI` invocation from a fresh copy of the 
 Tool-use tests prove that a tampered Ruff or coverage install is `unsupported` before it runs
 and that a full run leaves the coverage install unchanged. Contract tests cover result typing,
 diagnostics, the bounded runner’s group kill and output cap, JSON usage errors, removed-input
-refusals, and the trust root’s policy, protected-path and identity rules.
+refusals, the listed inputs, and run identity.
 
 ## Mutation-testing the gate
 

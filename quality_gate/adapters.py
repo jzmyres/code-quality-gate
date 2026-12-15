@@ -551,4 +551,9 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
 def load_config(root: Path) -> Config:
     """Read the repository policy and enforce the standard profile against the candidate inventory."""
     config = policy.load_config(root, adapters=ADAPTERS)
+    lint_configs = [
+        check.spec.ruff_config for check in config.checks.values()
+        if isinstance(check.spec, lint.LintSpec) and check.spec.ruff_config is not None
+    ]
+    config = replace(config, input_paths=(*config.input_paths, *lint_configs))
     return profile.validate(root, config, LANGUAGE_DRIVERS)

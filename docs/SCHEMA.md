@@ -3,8 +3,7 @@
 This is the authoritative contract for the gate's policy and result
 formats. The files in `plans/` are historical records; where they disagree with
 this document, this document wins. The gate judges the tree it checks using
-that tree's own policy, tool lock and declared configuration files; there is no
-protected-input mechanism and no `--policy-from` option.
+that tree's own policy and tool configuration files.
 
 Policy version 2 is a breaking change from version 1: policy files declare
 `schema = 2`, and the result
@@ -200,7 +199,7 @@ Rules:
 * Optional top-level `[inputs]` has one key, `paths`, a list of exact
   repository-relative paths (no globs). The declaration is data only: it is
   listed in the result's `inputs` and takes part in run-identity capture, but
-  no check enforces it. A policy with a `[protect]` table is refused.
+  no check enforces it.
 
 ### Standard profile
 
@@ -681,8 +680,8 @@ with `--json`. The field is informational, including for rejected checks.
 ### Run identity
 
 The gate captures the identity of the run's inputs (the policy file, the tools
-lock, the paths declared in `[inputs]` and the effective inputs a run reads),
-the tool pins and resolved tools, and the gate program's own files before the
+lock, the paths declared in `[inputs]` and a lint check's `ruff_config`), the
+gate's own tools lock, its pins and the resolved tools, and the gate program's own files before the
 checks run and again after they finish. A declared input that is not a regular
 file, or lies under a symlinked parent, is refused before the run. A difference
 in any captured input, tool payload or gate file between the two captures makes

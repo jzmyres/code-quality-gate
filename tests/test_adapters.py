@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
-import hashlib
 import importlib
 import inspect
 import io
@@ -256,7 +255,7 @@ class ArchitectureTests(unittest.TestCase):
     def test_core_imports_only_core_modules(self) -> None:
         core = {
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
-            "graph_evidence", "guidance", "json_input", "lint", "map_derived", "map_rows", "outline",
+            "graph_evidence", "guidance", "json_input", "map_derived", "map_rows", "outline",
             "output_patterns",
             "payload", "policy",
             "ratchet", "regexrun", "runner", "shell_syntax", "static_findings", "survey", "tools", "identity",
@@ -576,31 +575,6 @@ requires = "python-suite"
         measured = self.run_adapter(without_crap, "verify", classes, prior)
         self.assertIsNotNone(measured.ratchet, measured.reason)
         self.assert_no_cover_findings(measured, {})
-
-
-
-
-
-
-
-
-    def test_policy_keeps_the_digest_of_the_bytes_decoded(self) -> None:
-        working_raw = (BASE_CONFIG + "\n# working tree\n").encode("utf-8")
-        self.config_path.write_bytes(working_raw)
-        decode = policy.decode_policy
-
-        def replace_after_decode(raw: bytes, label: str) -> policy._DecodedPolicy:
-            decoded = decode(raw, label)
-            self.config_path.write_bytes(working_raw + b"\n# changed after decoding\n")
-            return decoded
-
-        with mock.patch.object(policy, "decode_policy", side_effect=replace_after_decode) as decoder:
-            config = load_config(self.repo)
-        decoder.assert_called_once_with(working_raw, str(self.config_path))
-        self.assertEqual(config.policy_sha256, hashlib.sha256(working_raw).hexdigest())
-        self.assertEqual(config.input_paths, ())
-
-
 
     def test_lint_uses_the_registered_driver(self) -> None:
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')

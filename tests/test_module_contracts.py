@@ -23,7 +23,6 @@ from support import (
     report_array,
     report_object,
     report_rows,
-    report_strings,
     report_text,
     report_value,
     with_clones,
@@ -1073,16 +1072,6 @@ enforcement = "enforced"
                 if expected:
                     self.commit_all()
 
-    def test_an_invalid_candidate_map_is_refused_before_loading(self) -> None:
-        self.write_config(BASE_CONFIG + CONTRACT_MAP)
-        self.commit_all()
-        result = self.run_qg_process("check")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("[modules]: expected [checks.module-graph], got missing", result.stderr)
-        _, document = self.run_json()
-        self.assertEqual((document["schema"], document["decision"]), (4, "error"))
-        self.assertIn("quality-gate.toml", report_strings(document, "inputs"))
-
     def test_inventory_failure_skips_map_resolution_and_extraction(self) -> None:
         self.add_file("unknown.txt", "")
         with mock.patch.object(module_graph, "resolve_ownership") as ownership, \
@@ -1489,7 +1478,6 @@ reason = "Lisp source"
             for key, value in report_object(contract, "measurement").items():
                 if key not in ("owners", "module_interfaces", "rules"):
                     self.assertEqual(report[key], value, f"{identifier}.{key}")
-
 
 
 class ModuleGraphScopeTests(SharedRepoCase):

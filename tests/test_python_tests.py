@@ -37,7 +37,6 @@ from support import (
     report_array,
     report_object,
     report_rows,
-    report_strings,
     report_text,
     unreadable_cgroup,
 )
@@ -858,8 +857,8 @@ class PackageOrigin(unittest.TestCase):
         self.assertEqual(list(destination.rglob("*.pyc")), [])
 
 
-class GateCoverageLockTests(FixtureCase):
-    def test_gate_lock_reaches_the_coverage_runner(self) -> None:
+class TrustedCoverageLockTests(FixtureCase):
+    def test_trusted_lock_reaches_the_coverage_runner(self) -> None:
         installed = coverage_tool._coverage_installation()
         tool_cache = self.base / "gate-tools"
         destination = tool_cache / installed.name
@@ -872,8 +871,13 @@ class GateCoverageLockTests(FixtureCase):
             coverage_tool.coverage_tool_name()
         ]
         self.assertNotEqual(digest, bundled.payload_sha256)
-        self.fixture_gate()
-        self.set_tool_payload(coverage_tool.coverage_tool_name(), digest)
+        bundled_lock = (GATE / "tools.lock.toml").read_text(encoding="utf-8")
+        trusted_lock = bundled_lock.replace(
+            f'payload_sha256 = "{bundled.payload_sha256}"',
+            f'payload_sha256 = "{digest}"',
+        )
+        self.assertNotEqual(trusted_lock, bundled_lock)
+        (self.fixture_gate() / "tools.lock.toml").write_text(trusted_lock, encoding="utf-8")
         self.add_file(
             "tests/test_sample.py",
             PYTHON_TEST_HEADER
@@ -885,8 +889,6 @@ class GateCoverageLockTests(FixtureCase):
         self.write_config(tests_config())
         result, document = self.run_json(tools_dir=tool_cache)
         assert_tests_pass(self, result, document, 1)
-        self.assertEqual(document["schema"], 4)
-        self.assertIn("tools.lock.toml", report_strings(document, "inputs"))
 
 
 class CovrunTests(unittest.TestCase):

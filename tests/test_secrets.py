@@ -196,10 +196,6 @@ class SecretsTests(SharedRepoCase):
     def _digest_field_config(self) -> str:
         return BASE_CONFIG + DECLARATION + DIGEST_FIELDS
 
-    def _digest_field_trust(self) -> Path:
-        self.commit_all()
-        return self.trusted_directory(self.git("rev-parse", "HEAD").stdout.strip())
-
     def _add_digest_field_record(self) -> None:
         digest = hashlib.sha256(b"synthetic digest-field trust fixture").hexdigest()
         self.add_file("records/digest.json", json.dumps({"record": {"tokens_sha256": digest}}))
@@ -209,24 +205,10 @@ class SecretsTests(SharedRepoCase):
         binary = self._require_scanner()
         self.write_config(self._digest_field_config())
         self._add_digest_field_record()
-        trusted = self._digest_field_trust()
-        result, check = self._run_provenance(binary, trusted, 0, 0)
+        self.commit_all()
+        result, check = self._run_provenance(binary, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
         self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
-
-    def test_digest_field_exemption_applies_in_a_plain_run(self) -> None:
-        binary = self._require_scanner()
-        self.write_config(self._digest_field_config())
-        self._add_digest_field_record()
-        trusted = self._digest_field_trust()
-
-        _, trusted_check = self._run_provenance(binary, trusted, 0, 0)
-        self.assertEqual(report_value(trusted_check, "measurement", "verified_digest_fields"), 1)
-
-        result, candidate_check = self._run_provenance(binary, None, 0, 0)
-        self.assertEqual(candidate_check["outcome"], "pass")
-        self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
-
 
     def test_digest_fields_verify_only_a_whole_canonical_scalar(self) -> None:
         binary = self._require_scanner()
@@ -234,11 +216,10 @@ class SecretsTests(SharedRepoCase):
         self.write_config(self._digest_field_config())
         for path, content in _digest_record_formats({"tokens_sha256": digest}).items():
             self.add_file(path, content)
-        trusted = self._digest_field_trust()
-        result, check = self._run_provenance(binary, trusted, 0, 0)
+        self.commit_all()
+        result, check = self._run_provenance(binary, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 5)
         self.assertNotIn(digest, result.stdout + result.stderr)
-        self._run_provenance(binary, None, 0, 0)
 
     def test_digest_fields_keep_noncanonical_values_and_provider_tokens(self) -> None:
         binary = self._require_scanner()
@@ -248,8 +229,8 @@ class SecretsTests(SharedRepoCase):
         for index, value in enumerate(values):
             for path, content in _digest_record_formats({"tokens_sha256": value}).items():
                 self.add_file(path.replace("digest", f"digest{index}"), content)
-        trusted = self._digest_field_trust()
-        result, check = self._run_provenance(binary, trusted, 1, 0)
+        self.commit_all()
+        result, check = self._run_provenance(binary, 1, 0)
         self.assertEqual(report_value(check, "measurement", "digest_field_locations"), [])
         for index in range(len(values)):
             for path in _digest_record_formats({}):
@@ -264,8 +245,8 @@ class SecretsTests(SharedRepoCase):
             self.add_file(path, content)
         self.add_file("records/notes.md", f"tokens_sha256: {digest}\n")
         self.add_file("records/plain.json", json.dumps(f"tokens_sha256: {digest}"))
-        trusted = self._digest_field_trust()
-        result, check = self._run_provenance(binary, trusted, 1, 0)
+        self.commit_all()
+        result, check = self._run_provenance(binary, 1, 0)
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 5)
         self.assertEqual(result.stderr.count("RuleID: generic-api-key"), 7)
 
@@ -279,8 +260,8 @@ class SecretsTests(SharedRepoCase):
             {"record": {"tokens_sha256": digest}, "extra": {"tokens_sha256": digest}},
         ))
         self.add_file("records/continuation.yaml", f"record:\n  tokens_sha256: {digest}\n    extra text\n")
-        trusted = self._digest_field_trust()
-        result, check = self._run_provenance(binary, trusted, 1, 0)
+        self.commit_all()
+        result, check = self._run_provenance(binary, 1, 0)
         self.assertEqual(report_value(check, "measurement", "digest_field_locations"), [])
         for path in ("duplicate.json", "ambiguous.json", "continuation.yaml"):
             self.assertIn(f"records/{path}", result.stderr)
@@ -391,19 +372,6 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual(mappings._scalar(5, b"folded plain", 0, continued=True), (5, 5))
         self.assertIsNone(mappings.read(8, b"  continuation", 0))
 
-    def test_digest_fields_require_algorithm_and_writer_reason(self) -> None:
-        first, _, declaration = self._digest_field_config().partition("[[checks.secrets.digest_fields]]")
-        for key in ("algorithm", "reason", "writer"):
-            with self.subTest(key=key):
-                changed = "\n".join(
-                    line for line in declaration.splitlines() if not line.startswith(f"{key} =")
-                )
-                self.write_config(first + "[[checks.secrets.digest_fields]]" + changed)
-                with self.assertRaisesRegex(ConfigError, rf"digest_fields\[0\]\.{key}"):
-                    load_config(self.repo)
-        self.write_config(self._digest_field_config())
-        self.assertEqual(load_config(self.repo).input_paths, ())
-
     def test_digest_fields_refuse_invalid_declaration_values(self) -> None:
         config = self._digest_field_config()
         for key, original, invalid, message in (
@@ -415,12 +383,17 @@ class SecretsTests(SharedRepoCase):
              "expected a named field selector with an optional leading '**', got invalid selector"),
             ("pointer", '["record", "tokens_sha256"]', '["record", "*"]',
              "expected a named field selector with an optional leading '**', got invalid selector"),
+            ("algorithm", '"sha256"', "", "expected a non-empty string, got missing"),
+            ("writer", '"fixture publisher"', "", "expected a non-empty string, got missing"),
+            ("reason", '"The fixture publisher hashes the source bytes."', "",
+             "expected a non-empty string, got missing"),
             ("algorithm", '"sha256"', '"sha1"', "expected sha256, sha384 or sha512, got 'sha1'"),
             ("reason", '"The fixture publisher hashes the source bytes."', '"Another owner publishes it."',
              "expected a reason naming the declared writer, got writer missing"),
         ):
             with self.subTest(key=key, invalid=invalid):
-                self.write_config(config.replace(f"{key} = {original}", f"{key} = {invalid}", 1))
+                line = f"{key} = {invalid}" if invalid else ""
+                self.write_config(config.replace(f"{key} = {original}", line, 1))
                 with self.assertRaises(ConfigError) as caught:
                     load_config(self.repo)
                 self.assertIn(f"checks.secrets.digest_fields[0].{key}: {message}", str(caught.exception))
@@ -751,9 +724,9 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual((result.verified, result.unresolved), (1, 0))
 
     def _provenance_fixture(
-        self, *, declare_in_trusted: bool = True, tracked_payload: bool = True,
+        self, *, tracked_payload: bool = True,
         pointer: str = "/pack/0/tokens_sha256", payload: bytes = struct.pack("<4q", 7, 31, 151, 4),
-    ) -> tuple[Path, Path, str]:
+    ) -> tuple[Path, str]:
         binary = self._require_scanner()
         digest = hashlib.sha256(payload).hexdigest()
         base = BASE_CONFIG + """
@@ -774,19 +747,14 @@ pointer = "{pointer}"
 payload = "pack.raw"
 payload_sha256 = "{digest}"
 """
-        if declare_in_trusted:
-            self.write_config(base + declaration)
-        else:
-            self.write_config(base)
+        self.write_config(base + declaration)
         self.add_file("report.json", self._digest_record(digest))
         if tracked_payload:
             self.add_file("pack.raw", payload)
         self.commit_all()
-        trusted = self.trusted_directory("HEAD")
-        self.write_config(base + declaration)
         if not tracked_payload:
             self.add_file("pack.raw", payload)
-        return binary, trusted, digest
+        return binary, digest
 
     @staticmethod
     def _digest_record(digest: str, **extra: str) -> str:
@@ -795,7 +763,7 @@ payload_sha256 = "{digest}"
         )
 
     def _run_provenance(
-        self, binary: Path, _trusted: Path | None, status: int, verified: int | None,
+        self, binary: Path, status: int, verified: int | None,
         *, repo: Path | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         result = self.run_qg(
@@ -820,7 +788,7 @@ payload_sha256 = "{digest}"
     def _declare_typed_proof(
         self, operand: secrets._GitPayload | secrets._GzipPayload, digest: str, record_bytes: str,
         *, archive: bool = False,
-    ) -> Path:
+    ) -> None:
         name = "report.json.gz" if archive else "report.json"
         original = record_bytes.encode()
         content = gzip.compress(original, mtime=0) if archive else original
@@ -856,27 +824,25 @@ payload_sha256 = "{digest}"
             declaration += f'decoded_sha256 = "{hashlib.sha256(original).hexdigest()}"\n'
         self.write_config(base + declaration)
         self.commit_all()
-        revision = self.git("rev-parse", "HEAD").stdout.strip()
-        return self.trusted_directory(revision, name=f"trusted-{revision}")
 
     def test_git_proof_uses_old_bytes_in_no_local_clone_and_keeps_other_findings(self) -> None:
         binary = self._require_scanner()
         operand, digest = self._git_fixture(":(top)old operand.raw")
-        trusted = self._declare_typed_proof(operand, digest, self._digest_record(digest))
+        self._declare_typed_proof(operand, digest, self._digest_record(digest))
         self.add_file(operand.path, b"new tracked bytes")
         self.commit_all()
         clone = self.base / "fresh"
         self.git("clone", "--no-local", "--single-branch", "--no-tags", str(self.repo), str(clone))
         self.assertFalse((clone / ".git/objects/info/alternates").exists())
         self.assertEqual((clone / operand.path).read_bytes(), b"new tracked bytes")
-        result, _ = self._run_provenance(binary, trusted, 0, 1, repo=clone)
+        result, _ = self._run_provenance(binary, 0, 1, repo=clone)
         self.assertNotIn(digest, result.stdout + result.stderr)
 
         (clone / operand.path).unlink()
         adjacent, undeclared = _synthetic_credential(), _synthetic_credential(43)
         (clone / "report.json").write_text(self._digest_record(digest, adjacent=adjacent))
         (clone / "undeclared.json").write_text(self._digest_record(undeclared))
-        result, check = self._run_provenance(binary, trusted, 1, 1, repo=clone)
+        result, check = self._run_provenance(binary, 1, 1, repo=clone)
         self.assertEqual(check["reason"], "Betterleaks reported 2 unresolved finding(s)")
         self.assertEqual(result.stderr.count("RuleID: github-pat"), 2)
         for value in (digest, adjacent, undeclared):
@@ -989,19 +955,19 @@ payload_sha256 = "{digest}"
         binary = self._require_scanner()
         operand, digest = self._git_fixture()
         record = self._digest_record(digest)
-        trusted = self._declare_typed_proof(operand, digest, record, archive=True)
-        self._run_provenance(binary, trusted, 0, 1)
+        self._declare_typed_proof(operand, digest, record, archive=True)
+        self._run_provenance(binary, 0, 1)
         self.add_file("report.json.gz", gzip.compress(record.encode(), mtime=1))
-        self._run_provenance(binary, trusted, 0, 0)
+        self._run_provenance(binary, 0, 0)
 
         for invalid in (
             json.dumps({"pack": [{"tokens_sha256": digest}] * 2}),
             record.replace('"tokens_sha256"', '"tokens_sha256": "placeholder", "tokens_sha256"'),
         ):
-            trusted = self._declare_typed_proof(operand, digest, invalid, archive=True)
-            self._run_provenance(binary, trusted, 0, 0)
+            self._declare_typed_proof(operand, digest, invalid, archive=True)
+            self._run_provenance(binary, 0, 0)
 
-    def _python_provenance_fixture(self) -> tuple[Path, Path, bytes, str]:
+    def _python_provenance_fixture(self) -> tuple[Path, bytes, str]:
         binary = self._require_scanner()
         payload = b"quality gate synthetic Python payload\n"
         digest = hashlib.sha256(payload).hexdigest()
@@ -1019,27 +985,25 @@ payload_sha256 = "{digest}"
 """)
         self.add_file("unused.raw", b"synthetic file for the inventory rule")
         self.commit_all()
-        trusted = self.trusted_directory("HEAD")
-        return binary, trusted, payload, digest
+        return binary, payload, digest
 
     def test_python_provenance_requires_two_tracked_files(self) -> None:
-        binary, trusted, payload, digest = self._python_provenance_fixture()
+        binary, payload, digest = self._python_provenance_fixture()
         self.add_file("checksums.py", f"DIGESTS = {{'token_config.json': '{digest}'}}\n")
         self.git("add", "checksums.py")
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
         self.add_file("pack.raw", payload)
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
         self.git("add", "pack.raw")
-        result, check = self._run_provenance(binary, trusted, 0, 1)
+        result, check = self._run_provenance(binary, 0, 1)
         self.assertEqual(report_value(check, "diagnostics", "exit_code"), 3)
         self.assertNotIn(digest, result.stdout + result.stderr)
-        self._run_provenance(binary, None, 0, 1)
 
         self.add_file("pack.raw", b"other synthetic payload bytes")
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
 
     def test_python_proof_keeps_other_digest_values_and_adjacent_credentials(self) -> None:
-        binary, trusted, payload, digest = self._python_provenance_fixture()
+        binary, payload, digest = self._python_provenance_fixture()
         credential = _synthetic_credential()
         other = hashlib.sha256(b"a distinct synthetic 64-hex scanner fixture").hexdigest()
         self.add_file("pack.raw", payload)
@@ -1049,9 +1013,9 @@ payload_sha256 = "{digest}"
             f'DIGESTS.update({{"token_config.json": "{other}"}})\n'
         ))
         self.git("add", "pack.raw")
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
         self.git("add", "checksums.py")
-        result, check = self._run_provenance(binary, trusted, 1, 1)
+        result, check = self._run_provenance(binary, 1, 1)
         self.assertEqual(check["reason"], "Betterleaks reported 2 unresolved finding(s)")
         self.assertEqual(result.stderr.count("RuleID: github-pat"), 1)
         self.assertEqual(result.stderr.count("RuleID: generic-api-key"), 1)
@@ -1059,7 +1023,7 @@ payload_sha256 = "{digest}"
             self.assertNotIn(value, result.stdout + result.stderr)
 
     def test_python_provenance_hashes_gzip_operand_and_scans_it(self) -> None:
-        binary, _, _, original = self._python_provenance_fixture()
+        binary, _, original = self._python_provenance_fixture()
         payload = f'token = "{_synthetic_credential()}"\n'.encode()
         digest = hashlib.sha256(payload).hexdigest()
         archive = gzip.compress(payload, mtime=0)
@@ -1081,25 +1045,24 @@ reason = "synthetic compressed payload"
         self.add_file("pack.gz", archive)
         self.add_file("checksums.py", f"DIGESTS = {{'token_config.json': '{digest}'}}\n")
         self.commit_all()
-        trusted = self.trusted_directory("HEAD", name="trusted-python-gzip")
-        checked, _ = self._run_provenance(binary, trusted, 1, 1)
+        checked, _ = self._run_provenance(binary, 1, 1)
         self.assertEqual(checked.stderr.count("RuleID: github-pat"), 1)
         self.assertNotIn("RuleID: generic-api-key", checked.stderr)
 
         self.add_file("pack.gz", gzip.compress(payload, mtime=1))
-        altered, _ = self._run_provenance(binary, trusted, 1, 0)
+        altered, _ = self._run_provenance(binary, 1, 0)
         self.assertIn("RuleID: github-pat", altered.stderr)
         self.assertIn("RuleID: generic-api-key", altered.stderr)
 
     def test_python_proof_refuses_equal_shape_same_line_even_if_declared_site_is_last(self) -> None:
-        binary, trusted, payload, digest = self._python_provenance_fixture()
+        binary, payload, digest = self._python_provenance_fixture()
         self.add_file("pack.raw", payload)
         self.add_file("checksums.py", (
             f"OTHER = {{'token_config.json': '{digest}'}}; "
             f"DIGESTS = {{'token_config.json': '{digest}'}}\n"
         ))
         self.git("add", "pack.raw", "checksums.py")
-        _, check = self._run_provenance(binary, trusted, 0, 0)
+        _, check = self._run_provenance(binary, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_tracked_file_digests"), 2)
 
     def test_python_proof_requires_literal_top_level_assignment_and_its_exact_span(self) -> None:
@@ -1258,26 +1221,14 @@ reason = "payload fixtures"
             with self.subTest(algorithm=name, spelling=spelling.__name__):
                 digest = spelling(hashlib.new(name, TRACKED_PAYLOAD).hexdigest())
                 binary = self._tracked_digest_fixture(digest)
-                result, check = self._run_provenance(binary, None, 0, 0)
+                result, check = self._run_provenance(binary, 0, 0)
                 self.assertEqual(report_object(check["measurement"])["verified_tracked_file_digests"], 1)
                 self.assertNotIn(digest, result.stdout + result.stderr)
 
     def test_untrusted_run_applies_sha256_provenance(self) -> None:
-        binary, _, digest = self._provenance_fixture()
-        result, _ = self._run_provenance(binary, None, 0, 1)
+        binary, digest = self._provenance_fixture()
+        result, _ = self._run_provenance(binary, 0, 1)
         self.assertNotIn(digest, result.stdout + result.stderr)
-
-    def test_plain_run_applies_digest_fields(self) -> None:
-        binary = self._require_scanner()
-        self.write_config(self._digest_field_config())
-        self._add_digest_field_record()
-        self.commit_all()
-        result = self.run_qg("--tools-dir", str(binary.parent.parent), "check", "--json", "--only", "secrets")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        check = self.check_by_id(self.parse_json(result), "secrets")
-        self.assertEqual(check["outcome"], "pass")
-        self.assertEqual(report_object(check.get("measurement") or {})["verified_digest_fields"], 1)
-        self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
 
     def test_near_digests_stay_findings(self) -> None:
         tracked = hashlib.sha256(TRACKED_PAYLOAD).hexdigest()
@@ -1308,21 +1259,21 @@ reason = "payload fixtures"
         self.assertEqual(hashing.mock_calls, [])
 
     def test_trusted_payload_verifies_exact_json_scalar(self) -> None:
-        binary, trusted, digest = self._provenance_fixture()
-        result, check = self._run_provenance(binary, trusted, 0, 1)
+        binary, digest = self._provenance_fixture()
+        result, check = self._run_provenance(binary, 0, 1)
         self.assertEqual(report_value(check, "diagnostics", "exit_code"), 3)
         self.assertNotIn(digest, result.stderr)
         self.assertNotIn(digest, result.stdout)
 
         credential = _synthetic_credential()
         self.add_file("report.json", self._digest_record(digest, padding="0" * 500, credential=credential))
-        result, _ = self._run_provenance(binary, trusted, 1, 1)
+        result, _ = self._run_provenance(binary, 1, 1)
         self.assertIn("RuleID: github-pat", result.stderr)
         self.assertNotIn("RuleID: generic-api-key", result.stderr)
         self.assertNotIn(credential, result.stdout + result.stderr)
 
     def test_fragment_local_columns_verify_exact_json_scalar(self) -> None:
-        binary, trusted, digest = self._provenance_fixture(
+        binary, digest = self._provenance_fixture(
             pointer="/toy.token_reader", payload=b"quality-gate synthetic provenance\n",
         )
         fields = f'"toy.token_reader": "{digest}"'.encode()
@@ -1338,17 +1289,17 @@ reason = "payload fixtures"
         self.assertEqual((finding["StartLine"], finding["StartColumn"]), (2, 106))
         self.assertEqual(record.splitlines()[1].index(b"token_reader") + 1, 306)
 
-        result, _ = self._run_provenance(binary, trusted, 0, 1)
+        result, _ = self._run_provenance(binary, 0, 1)
         self.assertNotIn(digest, result.stdout + result.stderr)
 
         credential = _synthetic_credential()
         self.add_file("report.json", _fragmented_record(fields + f', "credential": "{credential}"'.encode()))
-        result, _ = self._run_provenance(binary, trusted, 1, 1)
+        result, _ = self._run_provenance(binary, 1, 1)
         self.assertIn("RuleID: github-pat", result.stderr)
         self.assertNotIn(credential, result.stdout + result.stderr)
 
         self.add_file("pack.raw", b"different payload")
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
+        result, _ = self._run_provenance(binary, 1, 0)
         self.assertIn("RuleID: generic-api-key", result.stderr)
 
     def _twin_slot_run(
@@ -1388,8 +1339,7 @@ reason = "synthetic twin payloads"
         )
         first, second = json.loads(scanner.stdout)
         self.assertEqual(first, second)
-        trusted = self.trusted_directory("HEAD") if declared else None
-        return self._run_provenance(binary, trusted, status, verified)
+        return self._run_provenance(binary, status, verified)
 
     def test_identical_rows_verify_when_every_slot_is_a_declared_digest(self) -> None:
         first, second = (hashlib.sha256(payload).hexdigest() for payload in TWIN_PAYLOADS)
@@ -1453,20 +1403,20 @@ reason = "synthetic twin payloads"
         self.assertEqual(checked.fullmatch.call_count, count)
 
     def test_fragment_local_column_can_coincide_with_another_match(self) -> None:
-        binary, trusted, digest = self._provenance_fixture(pointer="/toy.token_reader")
+        binary, digest = self._provenance_fixture(pointer="/toy.token_reader")
         rng = random.Random(43)
         credential = "".join(rng.choices(string.ascii_letters + string.digits, k=64))
         first = f'"toy.token_reader": "{digest}",'.encode()
         second = f'"other.token_reader": "{credential}"'.encode()
         self.add_file("report.json", _fragmented_record(first.ljust(198) + second))
 
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
+        result, _ = self._run_provenance(binary, 1, 0)
         self.assertIn("Column: 106\nRuleID: generic-api-key", result.stderr)
         self.assertIn("Column: 306\nRuleID: generic-api-key", result.stderr)
         self.assertNotIn(credential, result.stdout + result.stderr)
 
         self.add_file("report.json", _fragmented_record(second))
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
+        result, _ = self._run_provenance(binary, 1, 0)
         self.assertIn("RuleID: generic-api-key", result.stderr)
 
     def test_overlapping_match_spans_are_all_candidates(self) -> None:
@@ -1489,27 +1439,27 @@ reason = "synthetic twin payloads"
         self.assertEqual(candidates.counts(lambda _: True), {0: 1})
 
     def test_nonmatching_payload_and_wrong_pointer_refuse_provenance(self) -> None:
-        binary, trusted, digest = self._provenance_fixture()
+        binary, digest = self._provenance_fixture()
         self.add_file("report.json", self._digest_record(digest).replace('"pack"', '"other"'))
-        self._run_provenance(binary, trusted, 0, 0)
+        self._run_provenance(binary, 0, 0)
 
         self.add_file("report.json", self._digest_record(digest))
         self.add_file("pack.raw", b"different payload")
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
+        result, _ = self._run_provenance(binary, 1, 0)
         self.assertIn("RuleID: generic-api-key", result.stderr)
 
     def test_same_digest_in_another_json_scalar_gets_no_provenance(self) -> None:
-        binary, trusted, digest = self._provenance_fixture()
+        binary, digest = self._provenance_fixture()
         self.add_file("report.json", json.dumps({
             "pack": [{"tokens_sha256": digest}, {"tokens_sha256": digest}],
         }))
-        _, check = self._run_provenance(binary, trusted, 0, 0)
+        _, check = self._run_provenance(binary, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_tracked_file_digests"), 2)
 
         self.add_file("report.json", json.dumps({
             "other": {"tokens_sha256": digest}, "pack": [{"tokens_sha256": digest}],
         }))
-        result, check = self._run_provenance(binary, trusted, 0, 1)
+        result, check = self._run_provenance(binary, 0, 1)
         self.assertEqual(report_value(check, "measurement", "verified_tracked_file_digests"), 1)
         self.assertNotIn(digest, result.stdout + result.stderr)
 
@@ -1551,29 +1501,24 @@ reason = "synthetic twin payloads"
         self.assertEqual(parse.call_count, 4)
 
     def test_duplicate_json_member_cannot_claim_provenance(self) -> None:
-        binary, trusted, digest = self._provenance_fixture()
+        binary, digest = self._provenance_fixture()
         self.add_file("report.json", self._digest_record(digest).replace(
             '"tokens_sha256"', '"tokens_sha256": "placeholder", "tokens_sha256"',
         ))
-        self._run_provenance(binary, trusted, 0, 0)
+        self._run_provenance(binary, 0, 0)
 
     def test_untracked_payload_leaves_finding(self) -> None:
-        binary, trusted, _ = self._provenance_fixture(tracked_payload=False)
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
+        binary, _ = self._provenance_fixture(tracked_payload=False)
+        result, _ = self._run_provenance(binary, 1, 0)
         self.assertIn("RuleID: generic-api-key", result.stderr)
 
     def test_symlinked_payload_leaves_finding(self) -> None:
-        binary, trusted, _ = self._provenance_fixture()
+        binary, _ = self._provenance_fixture()
         payload = self.repo / "pack.raw"
         payload.rename(self.repo / "original.raw")
         payload.symlink_to("original.raw")
-        result, _ = self._run_provenance(binary, trusted, 1, 0)
+        result, _ = self._run_provenance(binary, 1, 0)
         self.assertIn("RuleID: generic-api-key", result.stderr)
-
-    def test_candidate_only_declarations_apply(self) -> None:
-        binary, trusted, _ = self._provenance_fixture(declare_in_trusted=False)
-        result, _ = self._run_provenance(binary, trusted, 0, 1)
-        self.assertEqual(self.parse_json(result)["schema"], 4)
 
     def test_gzip_payload_hashes_decoded_bytes_from_tracked_regular_input(self) -> None:
         binary = self._require_scanner()
@@ -1581,21 +1526,20 @@ reason = "synthetic twin payloads"
         digest = hashlib.sha256(payload).hexdigest()
         archive = gzip.compress(payload, mtime=0)
         operand = _gzip_operand(archive, len(payload))
-        trusted = self._declare_typed_proof(operand, digest, self._digest_record(digest))
+        self._declare_typed_proof(operand, digest, self._digest_record(digest))
         path = self.add_file(operand.path, archive)
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
 
         self.git("add", "--", operand.path)
-        self._run_provenance(binary, trusted, 0, 1)
-        self._run_provenance(binary, None, 0, 1)
+        self._run_provenance(binary, 0, 1)
 
         path.write_bytes(gzip.compress(payload, mtime=1))
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
         original = self.base / "original.gz"
         original.write_bytes(archive)
         path.unlink()
         path.symlink_to(original)
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
 
     def test_gzip_payload_requires_matching_decoded_digest_and_size(self) -> None:
         binary = self._require_scanner()
@@ -1610,8 +1554,8 @@ reason = "synthetic twin payloads"
             (replace(operand, decoded_size=len(payload) + 1), correct_digest, 1),
         ):
             with self.subTest(declaration=declaration, digest=digest):
-                trusted = self._declare_typed_proof(declaration, digest, self._digest_record(digest))
-                self._run_provenance(binary, trusted, status, 0)
+                self._declare_typed_proof(declaration, digest, self._digest_record(digest))
+                self._run_provenance(binary, status, 0)
 
     def test_gzip_payload_keeps_record_proof_and_scans_both_archives(self) -> None:
         binary = self._require_scanner()
@@ -1622,8 +1566,8 @@ reason = "synthetic twin payloads"
         operand = _gzip_operand(archive, len(payload))
         self.add_file(operand.path, archive)
         record = self._digest_record(digest, credential=neighbor)
-        trusted = self._declare_typed_proof(operand, digest, record, archive=True)
-        result, check = self._run_provenance(binary, trusted, 1, 1)
+        self._declare_typed_proof(operand, digest, record, archive=True)
+        result, check = self._run_provenance(binary, 1, 1)
         self.assertEqual(check["reason"], "Betterleaks reported 2 unresolved finding(s)")
         self.assertEqual(result.stderr.count("RuleID: github-pat"), 2)
         for path in (operand.path, "report.json.gz"):
@@ -1632,7 +1576,7 @@ reason = "synthetic twin payloads"
             self.assertNotIn(value, result.stdout + result.stderr)
 
         self.add_file("report.json.gz", gzip.compress(record.encode(), mtime=1))
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
 
     def test_gzip_payload_reader_rejects_bad_members_and_compressed_overruns(self) -> None:
         payload = b"synthetic payload\x00"
@@ -1682,7 +1626,7 @@ reason = "synthetic twin payloads"
 
     def _gzip_fixture(
         self, record: bytes, payload: bytes, *, decoded_pin: str | None = None, tracked: bool = True,
-    ) -> tuple[Path, Path]:
+    ) -> Path:
         binary = self._require_scanner()
         archive = gzip.compress(record, mtime=0)
         self.write_config(BASE_CONFIG + DECLARATION + f"""
@@ -1710,33 +1654,31 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         self.commit_all()
         if not tracked:
             self.add_file("report.json.gz", archive)
-        revision = self.git("rev-parse", "HEAD").stdout.strip()
-        return binary, self.trusted_directory(revision, name=f"trusted-{revision}")
+        return binary
 
     def test_gzip_proof_requires_both_captured_hashes(self) -> None:
         payload = b"gzip proof synthetic payload\x00"
         digest = hashlib.sha256(payload).hexdigest()
         record = self._digest_record(digest).encode()
-        binary, trusted = self._gzip_fixture(record, payload)
-        result, _ = self._run_provenance(binary, trusted, 0, 1)
+        binary = self._gzip_fixture(record, payload)
+        result, _ = self._run_provenance(binary, 0, 1)
         self.assertNotIn(digest, result.stdout + result.stderr)
-        self._run_provenance(binary, None, 0, 1)
 
         self.add_file("report.json.gz", gzip.compress(record, mtime=1))
-        self._run_provenance(binary, trusted, 0, 0)
+        self._run_provenance(binary, 0, 0)
 
         self.add_file("report.json.gz", gzip.compress(record, mtime=0))
         self.add_file("pack.raw", b"different payload")
-        self._run_provenance(binary, trusted, 1, 0)
+        self._run_provenance(binary, 1, 0)
 
     def test_gzip_with_wrong_decoded_pin_or_untracked_archive_refuses_provenance(self) -> None:
         payload = b"gzip proof synthetic payload\x00"
         record = self._digest_record(hashlib.sha256(payload).hexdigest()).encode()
-        binary, trusted = self._gzip_fixture(record, payload, tracked=False)
-        self._run_provenance(binary, trusted, 0, 0)
+        binary = self._gzip_fixture(record, payload, tracked=False)
+        self._run_provenance(binary, 0, 0)
 
-        binary, trusted = self._gzip_fixture(record, payload, decoded_pin="0" * 64)
-        self._run_provenance(binary, trusted, 0, 0)
+        binary = self._gzip_fixture(record, payload, decoded_pin="0" * 64)
+        self._run_provenance(binary, 0, 0)
 
     def test_gzip_proof_keeps_same_line_and_nested_findings(self) -> None:
         payload = b"gzip proof synthetic payload\x00"
@@ -1745,8 +1687,8 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         nested_credential = _synthetic_credential(43)
         nested = base64.b64encode(f'token = "{nested_credential}"'.encode()).decode()
         record = self._digest_record(digest, credential=credential, embedded=nested).encode()
-        binary, trusted = self._gzip_fixture(record, payload)
-        result, check = self._run_provenance(binary, trusted, 1, 1)
+        binary = self._gzip_fixture(record, payload)
+        result, check = self._run_provenance(binary, 1, 1)
         self.assertEqual(check["reason"], "Betterleaks reported 2 unresolved finding(s)")
         self.assertEqual(result.stderr.count("RuleID: github-pat"), 2)
         for value in (digest, credential, nested_credential, nested):
@@ -1763,8 +1705,8 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             self._digest_record(digest, invalid="replace").encode().replace(b"replace", b"\xff"),
         ):
             with self.subTest(record=record):
-                binary, trusted = self._gzip_fixture(record, payload)
-                self._run_provenance(binary, trusted, 0, 0)
+                binary = self._gzip_fixture(record, payload)
+                self._run_provenance(binary, 0, 0)
 
     def test_gzip_reader_rejects_corruption_extra_members_and_size_overruns(self) -> None:
         record = b'{"record": "synthetic"}\n'

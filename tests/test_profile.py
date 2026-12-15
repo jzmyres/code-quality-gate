@@ -519,20 +519,6 @@ run = ["missing-command", "{files}"]
         self.assertEqual(check["outcome"], "not_applicable")
         self.assertEqual(check["measurement"], {"files": 0})
 
-    def test_profile_applies_to_the_candidate_policy_and_inventory(self) -> None:
-        from support import report_strings, report_text
-
-        self.write_config(PROFILE_POLICY.replace('"lint", ', ""))
-        self.add_file("second.py", "print(2)\n")
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
-        self.assertEqual(document["schema"], 4)
-        self.assertIn("quality-gate.toml", report_strings(document, "inputs"))
-        self.assertRegex(report_text(document, "error"), r"lint.*python.*2 files detected")
-
-
-
     def test_a_tighter_crap_threshold_loads(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 5"))
         self.assertEqual(load_config(self.repo).checks["crap"].threshold, 5)
