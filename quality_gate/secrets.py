@@ -24,9 +24,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from . import digest_fields
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
-from .digest_fields import RecordValue, is_record_value
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
 from .gate_result import (
     PATH_FIELD,
@@ -35,6 +33,7 @@ from .gate_result import (
     measurement_payload,
 )
 from .graph_evidence import SourceReadError
+from .json_input import JsonObject, JsonValue
 from .json_input import load_json as load_json
 from .policy import (
     RATCHET_BUDGET_SECONDS,
@@ -49,10 +48,8 @@ from .policy import (
     config_error,
     integer,
     string,
-    string_list,
     unique,
     validate_exact_path,
-    validate_module_path,
 )
 from .python_syntax import read_python
 from .runner import (
@@ -83,7 +80,8 @@ _REDACTED_ASSIGNMENT = re.compile(r'([A-Za-z0-9_.-]+"[ \t]*:[ \t]*")REDACTED"')
 _PYTHON_REDACTED_ASSIGNMENT = re.compile(r"""([A-Za-z0-9_.-]+["'][ \t]*:[ \t]*(["']))REDACTED\2""")
 _SHA256 = re.compile(rb"[0-9a-f]{64}")
 _HEX = re.compile(rb"[0-9A-Fa-f]+")
-_DIGEST_ALGORITHMS = {width: algorithm for algorithm, width in digest_fields.HEX_WIDTHS.items()}
+_SHA256_NAME = "sha256"
+_DIGEST_ALGORITHMS = {64: _SHA256_NAME, 96: "sha384", 128: "sha512"}
 _DIGEST_WIDTHS = frozenset(_DIGEST_ALGORITHMS)
 _MARKER = "verified-provenance-position"
 _GIT_FINDING_FIELDS = ("Commit", "Author", "Email", "Date", "Message")
@@ -106,9 +104,9 @@ _RAW_FINDING_FIELDS = {
     _ATTRIBUTES, _TAGS, _FINGERPRINT, _SYMLINK_FILE, "Description", "Entropy", *_GIT_FINDING_FIELDS,
 }
 _GENERIC_API_KEY = "generic-api-key"
-_DIGEST_FIELD_RULES = frozenset({_GENERIC_API_KEY, "generic-password", "generic-username"})
-_DIGEST_FIELD_REDACTION = re.compile(r"((?:(?!REDACTED)[\t -~])+)REDACTED((?:(?!REDACTED)[\t -~])*)")
+_DIGEST_REDACTION = re.compile(r"((?:(?!REDACTED)[\t -~])+)REDACTED((?:(?!REDACTED)[\t -~])*)")
 _OpenParent = Callable[[Path, str], int]
+_Span = tuple[int, int]
 _DigestSpan = tuple[int, int, str]
 type _GitRun = Callable[[tuple[str, ...], dict[str, str], int], RunResult | None]
 type _ScanRun = Callable[[list[str]], RunResult]
@@ -131,7 +129,7 @@ class _Finding:
     template: str | None = field(compare=False)
     raw_file: bool = field(compare=False)
     direct: bool = field(compare=False)
-    raw: dict[str, RecordValue] = field(repr=False)
+    raw: JsonObject = field(repr=False)
 
 
 class _ProofRefusalError(GateError):
@@ -238,7 +236,6 @@ class _PayloadProofs:
     """Carry the declarations and tracked paths that can establish a match as a verified digest."""
     declarations: tuple[_Provenance, ...]
     tracked: set[str]
-    field_declarations: tuple[digest_fields.Declaration, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -267,7 +264,7 @@ def _scan_passes(directory: Path, paths: Mapping[str, bool]) -> Iterable[tuple[s
         yield tuple(stashed)
 
 
-def _pointer_value(value: RecordValue, pointer: tuple[str, ...]) -> RecordValue:
+def _pointer_value(value: JsonValue, pointer: tuple[str, ...]) -> JsonValue:
     for part in pointer:
         if isinstance(value, dict):
             value = value.get(part)
@@ -373,7 +370,7 @@ def _checked_blob(content: bytes | None, payload: _GitPayload) -> str:
         raise _ProofRefusalError("Git blob has no output")
     if len(content) != payload.size:
         raise _ProofRefusalError("Git blob byte count differs from the pinned size")
-    algorithm = "sha1" if len(payload.blob) == 40 else digest_fields.SHA256
+    algorithm = "sha1" if len(payload.blob) == 40 else _SHA256_NAME
     object_hash = hashlib.new(algorithm, usedforsecurity=False)
     object_hash.update(f"blob {payload.size}\0".encode("ascii"))
     object_hash.update(content)
@@ -453,7 +450,7 @@ def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader) -
     if isinstance(payload, _GzipPayload):
         return _gzip_payload_digest(directory / payload.path, payload)
     with (directory / payload).open("rb") as stream:
-        return hashlib.file_digest(stream, digest_fields.SHA256).hexdigest()
+        return hashlib.file_digest(stream, _SHA256_NAME).hexdigest()
 
 
 def _pinned_payloads(
@@ -540,15 +537,15 @@ class _LineCandidates:
             for position in range(floor, len(self.lines[key])):
                 yield key, position
 
-    def _span(self, key: tuple[int, _DigestPattern], position: int) -> digest_fields.Span:
+    def _span(self, key: tuple[int, _DigestPattern], position: int) -> _Span:
         first = self.lines[key][position]
         return first, first + key[1].width
 
-    def spans(self) -> set[digest_fields.Span]:
+    def spans(self) -> set[_Span]:
         """Return each distinct span some row denotes."""
         return {self._span(key, position) for key, position in self._denoted()}
 
-    def counts(self, accepted: Callable[[digest_fields.Span], bool]) -> dict[int, int]:
+    def counts(self, accepted: Callable[[_Span], bool]) -> dict[int, int]:
         """Count each row's spans once every one is accepted, testing each denoted span at most once."""
         rejected: dict[tuple[int, _DigestPattern], int] = {}
         for key, position in self._denoted():
@@ -571,10 +568,8 @@ class _LineCandidates:
         return self
 
 
-def _read_json_record(content: bytes | bytearray) -> RecordValue:
-    decoded = load_json(content.decode("utf-8"))
-    assert is_record_value(decoded)
-    return decoded
+def _read_json_record(content: bytes | bytearray) -> JsonValue:
+    return load_json(content.decode("utf-8"))
 
 
 def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_DigestSpan]:
@@ -743,7 +738,7 @@ def _proven_python_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Itera
             yield span
 
 
-def _raw_attachment_matches(raw: dict[str, RecordValue], path: str) -> bool:
+def _raw_attachment_matches(raw: JsonObject, path: str) -> bool:
     attributes = raw.get(_ATTRIBUTES)
     if not isinstance(attributes, dict):
         return False
@@ -755,7 +750,7 @@ def _raw_attachment_matches(raw: dict[str, RecordValue], path: str) -> bool:
     ))
 
 
-def _direct_generic_match(raw: dict[str, RecordValue], coordinate: _Coordinate) -> bool:
+def _direct_generic_match(raw: JsonObject, coordinate: _Coordinate) -> bool:
     return (
         raw.keys() == _RAW_FINDING_FIELDS
         and raw[_TAGS] == []
@@ -822,14 +817,14 @@ def _decode_report(child: RunResult) -> list[_Finding]:
     return [_parse_finding(row) for row in findings]
 
 
-def _metadata[Metadata](raw: dict[str, RecordValue], name: str, expected: type[Metadata]) -> Metadata:
+def _metadata[Metadata](raw: JsonObject, name: str, expected: type[Metadata]) -> Metadata:
     value = raw[name]
     if not isinstance(value, expected) or type(value) is bool:
         raise ValueError(f"Betterleaks report has invalid {name}")
     return value
 
 
-def _finding_coordinate(raw: dict[str, RecordValue]) -> _Coordinate:
+def _finding_coordinate(raw: JsonObject) -> _Coordinate:
     if not raw.keys() >= {_FILE, _RULE_ID, *_POSITION_FIELDS}:
         raise ValueError(_MISSING_METADATA)
     path, rule = _metadata(raw, _FILE, str), _metadata(raw, _RULE_ID, str)
@@ -839,8 +834,8 @@ def _finding_coordinate(raw: dict[str, RecordValue]) -> _Coordinate:
     return _Coordinate(path, rule, start_line, end_line, start_column, end_column)
 
 
-def _parse_finding[Value](value: Value) -> _Finding:
-    if not is_record_value(value) or not isinstance(value, dict):
+def _parse_finding(value: JsonValue) -> _Finding:
+    if not isinstance(value, dict):
         raise ValueError(_MISSING_METADATA)
     coordinate = _finding_coordinate(value)
     match = value.get(_MATCH)
@@ -928,10 +923,6 @@ def _direct_raw_row(row: _Finding, path: str) -> bool:
     return "\ufffd" not in path and row.raw_file and row.direct
 
 
-def _digest_field_row(row: _Finding, path: str) -> bool:
-    return row.coordinate.rule in _DIGEST_FIELD_RULES and _direct_raw_row(row, path)
-
-
 def _literal_digest_positions(
     content: bytes, start: int, stop: int, *, pattern: _DigestPattern,
 ) -> tuple[int, ...]:
@@ -947,7 +938,7 @@ def _literal_digest_positions(
 
 
 def _hex_pattern(row: _Finding, width: int, widths: frozenset[int]) -> _DigestPattern | None:
-    matched = _DIGEST_FIELD_REDACTION.fullmatch(row.template or "")
+    matched = _DIGEST_REDACTION.fullmatch(row.template or "")
     if matched is None:
         return None
     prefix, suffix = matched[1].encode("ascii"), matched[2].encode("ascii")
@@ -970,74 +961,19 @@ def _hex_candidates(
     return candidates.keep(accepted)
 
 
-def _python_digest_fields(
-    record: _Record, declarations: tuple[digest_fields.Declaration, ...],
-) -> dict[digest_fields.Span, digest_fields.Pointer]:
-    names = {item.pointer[0] for item in declarations}
-    return {
-        (start, end): (name, key)
-        for name, dictionary in _named_dictionaries(record, names).items()
-        for key, (start, end, _) in dictionary.items()
-    }
-
-
-def _record_digest_field_rows(
-    path: str, record: _Record, findings: Sequence[_Finding], indexes: list[int],
-    declarations: tuple[digest_fields.Declaration, ...],
-) -> dict[int, int]:
-    widths = frozenset(digest_fields.HEX_WIDTHS[item.algorithm] for item in declarations)
-    candidates = _hex_candidates(record, findings, indexes, widths, digest_fields.is_lower_hex)
-    if not (spans := candidates.spans()):
-        return {}
-    pointers = (
-        _python_digest_fields(record, declarations) if record.python
-        else digest_fields.structured_fields(path, record.content, spans)
-    )
-    return candidates.counts(
-        lambda span: span in pointers
-        and any(item.matches(pointers[span], record.content[slice(*span)]) for item in declarations),
-    )
-
-
 def _record_rows(
     findings: Sequence[_Finding], rows: Iterable[int], directory: Path, *,
-    path_selected: Callable[[str], bool], row_selected: Callable[[_Finding, str], bool],
+    path_selected: Callable[[str], bool],
 ) -> Iterable[tuple[str, _Record, list[int]]]:
-    """Group the selected rows by path and pair each group with its readable snapshot record."""
+    """Group the direct rows by selected path and pair each group with its readable snapshot record."""
     by_path = defaultdict(list)
     for index in rows:
         path = findings[index].coordinate.path
-        if path_selected(path) and row_selected(findings[index], path):
+        if path_selected(path) and _direct_raw_row(findings[index], path):
             by_path[path].append(index)
     for path, indexes in by_path.items():
         if (record := _read_record(directory / path)) is not None:
             yield path, record, indexes
-
-
-def _digest_field_candidates(
-    findings: Sequence[_Finding], directory: Path,
-    declarations: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> dict[int, int]:
-    return {
-        index: count
-        for path, record, indexes in _record_rows(
-            findings, range(len(findings)), directory,
-            path_selected=declarations.__contains__, row_selected=_digest_field_row,
-        )
-        for index, count in _record_digest_field_rows(
-            path, record, findings, indexes, declarations[path],
-        ).items()
-    }
-
-
-def _verified_digest_field_rows(
-    findings: Sequence[_Finding], directory: Path, run_report: _ReportRun,
-    declarations: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> set[int]:
-    if not declarations:
-        return set()
-    candidates = _digest_field_candidates(findings, directory, declarations)
-    return _replayed_raw_rows(findings, candidates, run_report)
 
 
 def _replayed_raw_rows(
@@ -1086,7 +1022,7 @@ def _tracked_digest_rows(
             record, findings, indexes, _DIGEST_WIDTHS, lambda value: _HEX.fullmatch(value) is not None,
         )
         for _, record, indexes in _record_rows(
-            findings, unverified, files.directory, path_selected=files.regular, row_selected=_direct_raw_row,
+            findings, unverified, files.directory, path_selected=files.regular,
         )
     ]
     digests = files.digests(
@@ -1099,18 +1035,6 @@ def _tracked_digest_rows(
         ).items()
     }
     return _replayed_raw_rows(findings, verified, run_report)
-
-
-def _digest_field_declarations(
-    paths: dict[str, bool], tracked: set[str], declarations: tuple[digest_fields.Declaration, ...],
-) -> dict[str, tuple[digest_fields.Declaration, ...]]:
-    if not declarations:
-        return {}
-    return {
-        path: matches for path, regular in paths.items()
-        if regular and path in tracked
-        and (matches := digest_fields.declarations_for(path, declarations))
-    }
 
 
 def _verified_provenance_rows(
@@ -1162,7 +1086,6 @@ class _VerifiedScan:
     child: RunResult
     unresolved: int
     verified: int
-    declared_digest_fields: tuple[_Coordinate, ...] = ()
     tracked_file_digests: int = 0
 
 
@@ -1212,21 +1135,17 @@ def _scan_verified(
     def run_report(targets: Iterable[str], flags: tuple[str, ...]) -> RunResult:
         return execution.run([*argv, *flags, "--", *targets])
 
-    fields = _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
     safe_child, findings = _verified_scan_findings(directory, paths, run_report)
     if safe_child.execution != COMPLETED:
-        return _VerifiedScan(safe_child, 0, 0, ())
+        return _VerifiedScan(safe_child, 0, 0)
     records = _verified_records(directory, paths, pinned)
-    field_rows = _verified_digest_field_rows(findings, directory, run_report, fields)
     resolved = _verified_provenance_rows(findings, records, run_report)
-    verified = len(resolved)
-    resolved |= field_rows
     files = _TrackedFiles(directory=directory, paths=paths, tracked=proofs.tracked)
     unverified = [index for index in range(len(findings)) if index not in resolved]
     tracked_rows = _tracked_digest_rows(findings, unverified, files, run_report)
     return _VerifiedScan(
-        safe_child, _report_unresolved(findings, resolved | tracked_rows, paths), verified,
-        tuple(sorted(findings[index].coordinate for index in field_rows)), len(tracked_rows),
+        safe_child, _report_unresolved(findings, resolved | tracked_rows, paths), len(resolved),
+        len(tracked_rows),
     )
 
 
@@ -1373,91 +1292,28 @@ def _secrets_provenance(raw: RawTable, path: Path, key: str) -> tuple[_Provenanc
     return tuple(declarations)
 
 
-_DIGEST_FIELD_KEY = "digest_fields"
-
-
-def _digest_field_paths(row: RawTable, path: Path, where: str) -> tuple[str, ...]:
-    field = f"{where}.paths"
-    patterns = string_list(row, "paths", path, field)
-    if not patterns:
-        raise config_error(path, field, "one or more relative record patterns", "empty list")
-    for pattern in patterns:
-        validate_module_path(path, field, pattern)
-    return patterns
-
-
-def _digest_field_pointer(row: RawTable, path: Path, where: str) -> tuple[str, ...]:
-    field = f"{where}.pointer"
-    pointer = string_list(row, _POINTER_FIELD, path, field)
-    if not pointer or pointer == ("**",) or "**" in pointer[1:] or pointer[-1] == "*":
-        raise config_error(
-            path, field, "a named field selector with an optional leading '**'", "invalid selector",
-        )
-    return pointer
-
-
-def _digest_field_declaration[Value](row: Value, path: Path, where: str) -> digest_fields.Declaration:
-    if not isinstance(row, dict):
-        raise config_error(path, where, "a table", type(row).__name__)
-    check_keys(row, ("paths", _POINTER_FIELD, "algorithm", "writer", "reason"), path, where)
-    algorithm, writer, reason = (
-        string(row, field, path, f"{where}.{field}") for field in ("algorithm", "writer", "reason")
-    )
-    if algorithm not in digest_fields.HEX_WIDTHS:
-        raise config_error(path, f"{where}.algorithm", "sha256, sha384 or sha512", repr(algorithm))
-    if writer not in reason:
-        raise config_error(path, f"{where}.reason", "a reason naming the declared writer", "writer missing")
-    return digest_fields.Declaration(
-        _digest_field_paths(row, path, where), _digest_field_pointer(row, path, where),
-        algorithm, writer, reason,
-    )
-
-
-def _digest_field_specs(
-    raw: RawTable, path: Path, key: str,
-) -> tuple[digest_fields.Declaration, ...]:
-    name = f"{key}.{_DIGEST_FIELD_KEY}"
-    rows = raw.get(_DIGEST_FIELD_KEY, [])
-    if not isinstance(rows, list):
-        raise config_error(path, name, "an array of tables", type(rows).__name__)
-    return tuple(
-        _digest_field_declaration(row, path, f"{name}[{index}]")
-        for index, row in enumerate(rows)
-    )
-
-
 @dataclass(frozen=True)
 class _SecretsSpec:
     digests: tuple[_Provenance, ...]
-    digest_fields: tuple[digest_fields.Declaration, ...]
 
 
 def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     for removed in _REMOVED_SECRET_KEYS:
         if removed in raw:
             raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
-    spec = _SecretsSpec(_secrets_provenance(raw, path, key), _digest_field_specs(raw, path, key))
+    spec = _SecretsSpec(_secrets_provenance(raw, path, key))
     return ParsedSpec(spec, "secrets/1", ("static",))
 
 
-def _redacted_locations(coordinates: tuple[_Coordinate, ...]) -> list[dict[str, str | int]]:
-    fields = ("path", "rule", "start_line", "end_line", "start_column", "end_column")
-    return [dict(zip(fields, coordinate, strict=True)) for coordinate in coordinates]
-
-
-def _scanner_measurement(scan: _VerifiedScan, spec: _SecretsSpec) -> SourceMeasurement:
-    measurement: SourceMeasurement = {
+def _scanner_measurement(scan: _VerifiedScan) -> SourceMeasurement:
+    return {
         "verified_sha256_provenance": scan.verified,
         "verified_tracked_file_digests": scan.tracked_file_digests,
     }
-    if spec.digest_fields:
-        measurement["verified_digest_fields"] = len(scan.declared_digest_fields)
-        measurement["digest_field_locations"] = _redacted_locations(scan.declared_digest_fields)
-    return measurement
 
 
 def _verified_secrets_result(
-    context: AdapterContext, start: float, scan: _VerifiedScan, budget: int, spec: _SecretsSpec,
+    context: AdapterContext, start: float, scan: _VerifiedScan, budget: int,
 ) -> CheckResult:
     child = scan.child
     reason = child.error
@@ -1467,7 +1323,7 @@ def _verified_secrets_result(
         context.check, start,
         "pass" if child.execution == COMPLETED and scan.unresolved == 0 else "fail",
         execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
-        budget_seconds=budget, measurement=measurement_payload(_scanner_measurement(scan, spec)),
+        budget_seconds=budget, measurement=measurement_payload(_scanner_measurement(scan)),
     )
 
 
@@ -1520,15 +1376,13 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
             verified = _scan_verified(
                 binary,
                 selected,
-                proofs=_PayloadProofs(
-                    declarations=spec.digests, tracked=tracked, field_declarations=spec.digest_fields
-                ),
+                proofs=_PayloadProofs(declarations=spec.digests, tracked=tracked),
                 execution=_VerifiedScannerExecution(
                     open_parent=parent_fd, run=launch, git_run=partial(_secrets_git_command, root, budget)
                 ),
                 checkout=_ScanCheckout(root=root, directory=scan_dir),
             )
-            return _verified_secrets_result(context, start, verified, budget, spec)
+            return _verified_secrets_result(context, start, verified, budget)
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_result(
@@ -1539,7 +1393,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "secrets",
-    ("sha256_provenance", _DIGEST_FIELD_KEY, *_REMOVED_SECRET_KEYS),
+    ("sha256_provenance", *_REMOVED_SECRET_KEYS),
     _secrets_spec,
     _run_secrets,
     runs_suite=False,

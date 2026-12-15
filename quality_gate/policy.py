@@ -43,7 +43,6 @@ NAMES_KEY = "names"
 API_SHAPE_KEY = "api_shape"
 INPUTS_KEY = "inputs"
 POLICY_NAME = "quality-gate.toml"
-LOCK_NAME = "tools.lock.toml"
 CAPABILITIES_KEY = "capabilities"
 TOP_LEVEL_KEYS = (
     SCHEMA_KEY,
@@ -184,6 +183,11 @@ class Config:
     history: HistorySpec | None = None
     names: NamesPolicy | None = None
     error_root: str | None = None
+
+    @property
+    def inputs(self) -> list[str]:
+        """List the sorted repository-relative files this policy judges the tree by, itself included."""
+        return sorted({POLICY_NAME, *self.input_paths})
 
     def checks_module_contracts(self, identifier: str) -> bool:
         """Identify the configured check responsible for the declared contracts."""
@@ -647,7 +651,7 @@ def optional_string_list(
     return string_list(parent, key, path, full_key)
 
 
-def validate_module_path(path: Path, item: str, value: str) -> None:
+def _validate_module_path(path: Path, item: str, value: str) -> None:
     """Accept a repository-relative module path pattern with the policy's path restrictions."""
     if "\x00" in value or {"", ".", ".."}.intersection(value.split("/")):
         raise config_error(path, item, "a canonical repository-relative path", repr(value))
@@ -660,7 +664,7 @@ def _validate_module_item(
         if value not in modules:
             raise config_error(path, item, "a declared module", f"unknown module {value!r}")
     else:
-        validate_module_path(path, item, value)
+        _validate_module_path(path, item, value)
 
 
 def _module_values(
@@ -687,7 +691,7 @@ def _module_values(
 
 def validate_exact_path(path: Path, item: str, value: str) -> None:
     """Validate a literal repository-relative filename, rejecting glob syntax and escapes."""
-    validate_module_path(path, item, value)
+    _validate_module_path(path, item, value)
     if set(value).intersection("*?[]"):
         raise config_error(path, item, "an exact path without glob syntax", repr(value))
 
@@ -1269,7 +1273,7 @@ def _reasoned_path_patterns(
         raw = read_scalar(path, item, row, POLICY_TABLE)
         check_keys(raw, ("pattern", REASON_FIELD), path, item)
         pattern = string(raw, "pattern", path, f"{item}.pattern")
-        validate_module_path(path, f"{item}.pattern", pattern)
+        _validate_module_path(path, f"{item}.pattern", pattern)
         unique(
             patterns,
             pattern,
@@ -1297,7 +1301,7 @@ def _parse_hygiene(
     key = "hygiene.forbidden_paths"
     forbidden = optional_string_list(hygiene, "forbidden_paths", path, key)
     for index, pattern in enumerate(forbidden):
-        validate_module_path(path, f"{key}[{index}]", pattern)
+        _validate_module_path(path, f"{key}[{index}]", pattern)
     trees = _reasoned_path_patterns(hygiene, path)
     return max_bytes, trees, forbidden
 

@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -31,9 +31,7 @@ from typing import IO, Literal, NamedTuple, TypeVar
 from .gate_inputs import read_input
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
-from .policy import (
-    LOCK_NAME, POLICY_NAME, GateError, RawTable, UnsupportedError, UsageError, describe, string,
-)
+from .policy import GateError, RawTable, UnsupportedError, UsageError, describe, string
 from .runner import (
     make_directories_writable, publication_directory, record_missing_tool, temporary_file,
 )
@@ -89,24 +87,24 @@ class ResolvedTool(NamedTuple):
     payload_sha256: str
 
 
+@dataclass(frozen=True)
+class RunTools:
+    """Keep the pins a run read from its lock once, their digest, and the tools it resolved from them."""
+
+    lock: Path
+    sha256: str
+    pins: Mapping[str, Tool]
+    resolved: dict[str, ResolvedTool] = field(default_factory=dict)
+
+
 _CACHE_OVERRIDE: ContextVar[Path | None] = ContextVar("tool_cache_override", default=None)
-TOOL_RESOLUTIONS: ContextVar[dict[str, ResolvedTool] | None] = ContextVar("tool_resolutions", default=None)
+_RUN_TOOLS: ContextVar[RunTools | None] = ContextVar("run_tools", default=None)
 _TOOLS_OPTION = "qg-tools-dir"
 
 
 def default_lock_path() -> Path:
     """Locate the shipped tool lock relative to the current gate installation."""
-    return Path(__file__).resolve().parent.parent / LOCK_NAME
-
-
-def run_inputs(root: Path, declared: Iterable[str] = ()) -> list[str]:
-    """List the sorted repository-relative inputs of a run: its policy, tool lock and DECLARED files.
-
-    A gate inside ROOT lists the lock it reads there. A gate outside ROOT lists the lock by its name.
-    """
-    lock = default_lock_path()
-    name = lock.relative_to(root).as_posix() if lock.is_relative_to(root) else LOCK_NAME
-    return sorted({POLICY_NAME, name, *declared})
+    return Path(__file__).resolve().parent.parent / "tools.lock.toml"
 
 
 @contextlib.contextmanager
@@ -232,12 +230,20 @@ def _parse_tool[Value](lock: Path, name: str, raw: Value) -> Tool:
 
 def load_tools(lock: Path) -> dict[str, Tool]:
     """Read and validate a tool lock before any archive or executable is used."""
+    return _parse_lock(lock, _read_lock(lock))
+
+
+def _read_lock(lock: Path) -> bytes:
     try:
         raw_lock = read_input(lock.parent, lock.name)
     except UsageError as error:
         raise UsageError(f"{lock}: expected a readable tool lock file, got {error}") from error
     if raw_lock is None:
         raise UsageError(f"{lock}: expected a tool lock file, got missing")
+    return raw_lock
+
+
+def _parse_lock(lock: Path, raw_lock: bytes) -> dict[str, Tool]:
     try:
         document = tomllib.loads(raw_lock.decode("utf-8"))
     except (ValueError, RecursionError) as error:
@@ -256,8 +262,29 @@ def load_tools(lock: Path) -> dict[str, Tool]:
     return tools
 
 
-def _current_tools() -> tuple[Path, dict[str, Tool]]:
-    """Return the active lock and its definitions."""
+@contextlib.contextmanager
+def pinned_tools(lock: Path) -> Iterator[RunTools]:
+    """Resolve every tool of the block from the pins LOCK holds on entry."""
+    raw_lock = _read_lock(lock)
+    run = RunTools(lock, hashlib.sha256(raw_lock).hexdigest(), _parse_lock(lock, raw_lock))
+    token = _RUN_TOOLS.set(run)
+    try:
+        yield run
+    finally:
+        _RUN_TOOLS.reset(token)
+
+
+def resolved_tools() -> dict[str, ResolvedTool]:
+    """Return the current run's resolutions, or an unattached mapping outside a run."""
+    run = _RUN_TOOLS.get()
+    return run.resolved if run is not None else {}
+
+
+def _current_tools() -> tuple[Path, Mapping[str, Tool]]:
+    """Return the current run's lock and pins, or the gate's own outside a run."""
+    run = _RUN_TOOLS.get()
+    if run is not None:
+        return run.lock, run.pins
     lock = default_lock_path()
     return lock, load_tools(lock)
 
@@ -277,7 +304,7 @@ def _payload_mismatch(
 
 
 def tool_payload_digest(_tool: Tool, directory: Path) -> str:
-    """Return the full-tree digest used by the fetcher and trusted runs."""
+    """Return the full-tree digest used by the fetcher and by runs."""
     return payload_digest(directory)
 
 
@@ -312,8 +339,7 @@ def installed_tool(name: str) -> tuple[Tool, Path]:
     _lock, tool = _pinned_tool(name)
     directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
     digest = _verify_tool_payload(tool, directory)
-    if (resolved := TOOL_RESOLUTIONS.get()) is not None:
-        resolved.setdefault(name, ResolvedTool(tool, directory, digest))
+    resolved_tools().setdefault(name, ResolvedTool(tool, directory, digest))
     return tool, directory
 
 

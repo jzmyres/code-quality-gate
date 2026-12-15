@@ -288,8 +288,7 @@ root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targ
 The check reports repository-relative paths.
 Its measurement always has `verified_sha256_provenance` and `verified_tracked_file_digests`, the
 counts of findings verified by a declared payload digest and by the digest of a tracked regular
-file. Both proofs are recomputed, so they apply in every run. `verified_digest_fields` and
-`digest_field_locations` appear only when the candidate policy declares `digest_fields`.
+file. Both proofs are recomputed, so they apply in every run.
 See [Public digests](checks/secrets.md#public-digests).
 
 Detector rules require enforced coverage when `ALARMS` records reviews for that adapter on at least
@@ -535,7 +534,7 @@ The example shows the configured tests result from the `checks` array.
   "revision": "8dbb703...",
   "dirty": false,
   "policy_sha256": "5a3781...",
-  "inputs": ["quality-gate.toml", "ruff.toml", "tools.lock.toml"],
+  "inputs": ["quality-gate.toml", "ruff.toml"],
   "decision": "accepted_with_exceptions",
   "state": "accepted_with_exceptions",
   "classes": {
@@ -581,13 +580,11 @@ Top-level keys:
   CLI error documents can report null for both fields.
 * `policy_sha256` - the policy file's SHA-256, or null.
 * `inputs` - the sorted repository-relative paths this run judged the tree by:
-  the policy file, the tools lock, the exact paths the policy declares in
-  `[inputs]`, and the Ruff configuration file of each lint check (its
-  `ruff_config`, or `ruff.toml` by default, also when that file is absent). A
-  gate inside the repository lists the lock it reads there, such as
-  `code-quality-gate/tools.lock.toml`. A gate outside it lists
-  `tools.lock.toml`. Error documents that loaded no policy list the policy
-  file and the tools lock.
+  the policy file, the exact paths the policy declares in `[inputs]`, and the
+  Ruff configuration file of each lint check (its `ruff_config`, or `ruff.toml`
+  by default, also when that file is absent). The tools lock is part of the
+  gate program, not of the judged tree, so it is not listed. Error documents
+  that loaded no policy list the policy file alone.
 * `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
   `preflight`, `rejected` or `error`.
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
@@ -682,12 +679,13 @@ with `--json`. The field is informational, including for rejected checks.
 
 ### Run identity
 
-The gate captures the identity of the run's `inputs`, the tools lock it reads,
+The gate reads its tools lock once, when the run starts, and resolves every
+tool from those pins. It captures the identity of the run's `inputs`, that lock,
 the resolved tools and the gate program's own files before the checks run and
 again after they finish. An input that is not a regular file, or lies under a
 symlinked parent, is refused (exit 2) without waiting on it or following it.
-A difference in any captured input, tool payload or gate file between the two
-captures makes the decision `error` (exit 2) naming the changed input.
+A difference in any captured input, the tools lock, a tool payload or a gate file between the two
+captures makes the decision `error` (exit 2) naming what changed.
 `inventory` applies the same refusal and comparison, and then prints nothing to
 stdout. The result itself lists
 only the sorted `inputs` paths; the identity captures are not published.

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from unittest import mock
 
@@ -13,8 +14,10 @@ from support import BASE_CONFIG, output, report_text
 from support_inputs import InputsCase, with_inputs
 from support_lint import LINT_CONFIG
 
-from quality_gate import policy
+from quality_gate import checks, policy
+from quality_gate import tools as gate_tools
 from quality_gate.adapters import load_config
+from quality_gate.guidance import Guidance, load_guidance
 from quality_gate.policy import ConfigError
 
 __all__ = ()
@@ -62,7 +65,7 @@ class RemovedOptionTests(InputsCase):
         document = self.parse_json(result)
         self.assertEqual(
             (document["schema"], document["decision"], document["inputs"]),
-            (4, "error", ["quality-gate.toml", "tools.lock.toml"]),
+            (4, "error", ["quality-gate.toml"]),
         )
         self.assertIn("--policy-from", report_text(document, "error"))
 
@@ -144,7 +147,7 @@ class CandidateJudgedTests(InputsCase):
 
 
 class InputsListingTests(InputsCase):
-    def test_inputs_lists_declared_paths_policy_and_lock(self) -> None:
+    def test_inputs_lists_the_policy_and_the_declared_paths(self) -> None:
         self.write_config(with_inputs(BASE_CONFIG, "ruff.toml", "review/baseline.toml"))
         self.add_file("ruff.toml", "line-length = 100\n")
         self.add_file("review/baseline.toml", "floor = 10\n")
@@ -152,13 +155,13 @@ class InputsListingTests(InputsCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["schema"], 4)
         self.assertEqual(document["inputs"], [
-            "quality-gate.toml", "review/baseline.toml", "ruff.toml", "tools.lock.toml",
+            "quality-gate.toml", "review/baseline.toml", "ruff.toml",
         ])
 
-    def test_inputs_without_a_declaration_are_the_policy_and_the_lock(self) -> None:
+    def test_inputs_without_a_declaration_are_the_policy(self) -> None:
         result, document = self.run_json("--full")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document.get("inputs"), ["quality-gate.toml", "tools.lock.toml"])
+        self.assertEqual(document.get("inputs"), ["quality-gate.toml"])
 
     def test_inputs_lists_the_lint_ruff_config(self) -> None:
         self.write_config(with_inputs(LINT_POLICY + 'ruff_config = "pyproject.toml"\n', "ruff.toml"))
@@ -166,7 +169,7 @@ class InputsListingTests(InputsCase):
         self.add_file("pyproject.toml", "[tool.ruff.lint]\nselect = []\n")
         result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
-        expected = ["pyproject.toml", "quality-gate.toml", "ruff.toml", "tools.lock.toml"]
+        expected = ["pyproject.toml", "quality-gate.toml", "ruff.toml"]
         self.assertEqual(document["inputs"], expected)
         refused, error = self.run_json("--only", "unknown-check")
         self.assertEqual(refused.returncode, 2, output(refused))
@@ -175,7 +178,7 @@ class InputsListingTests(InputsCase):
     def test_inputs_lists_the_default_ruff_config_whether_or_not_it_exists(self) -> None:
         self.write_config(LINT_POLICY)
         env = self.default_tool_env()
-        expected = ["quality-gate.toml", "ruff.toml", "tools.lock.toml"]
+        expected = ["quality-gate.toml", "ruff.toml"]
         absent, document = self.run_json("--full", env=env)
         self.assertEqual(absent.returncode, 0, output(absent))
         self.assertEqual(document["inputs"], expected)
@@ -184,20 +187,26 @@ class InputsListingTests(InputsCase):
         self.assertEqual(present.returncode, 1, output(present))
         self.assertEqual(document["inputs"], expected)
 
-    def test_inputs_lists_the_lock_a_gate_inside_the_repository_reads(self) -> None:
+    def test_the_tools_lock_is_not_an_input(self) -> None:
+        """The gate's own lock is not listed, and a candidate path of that name is not inspected."""
         self.add_file(".gitignore", f"__pycache__/\n{NESTED_GATE}/\n")
-        self.add_file("tools.lock.toml", "not a lock\n")
+        (self.repo / "tools.lock.toml").mkdir()
+        self.add_file("tools.lock.toml/notes.py", "VALUE = 1\n")
         nested = self.repo / NESTED_GATE
-        self.fixture_gate().rename(nested)
-        expected = [f"{NESTED_GATE}/tools.lock.toml", "quality-gate.toml"]
-        with mock.patch.object(self, "fixture_runner", return_value=nested / "qg.py"):
-            accepted = self.run_qg_process("check", "--json", "--full")
-            self.write_config("[invalid\n")
-            invalid = self.run_qg_process("check", "--json", "--full")
-        self.assertEqual(accepted.returncode, 0, output(accepted))
-        self.assertEqual(self.parse_json(accepted).get("inputs"), expected)
-        self.assertEqual(invalid.returncode, 2, output(invalid))
-        self.assertEqual(self.parse_json(invalid).get("inputs"), expected)
+        shutil.copytree(self.fixture_gate(), nested)
+        outside = self.fixture_runner()
+        for runner in (outside, nested / "qg.py"):
+            with self.subTest(runner=runner.name), \
+                    mock.patch.object(self, "fixture_runner", return_value=runner):
+                accepted = self.run_qg_process("check", "--json", "--full")
+                self.assertEqual(accepted.returncode, 0, output(accepted))
+                self.assertEqual(self.parse_json(accepted).get("inputs"), ["quality-gate.toml"])
+                listing = self.run_qg_process("inventory")
+                self.assertEqual(listing.returncode, 0, output(listing))
+                for arguments in (("--unknown-option",), ("--only", "unknown-check")):
+                    refused = self.run_qg_process("check", "--json", *arguments)
+                    self.assertEqual(refused.returncode, 2, output(refused))
+                    self.assertEqual(self.parse_json(refused).get("inputs"), ["quality-gate.toml"])
 
 
 class IdentityTests(InputsCase):
@@ -254,6 +263,29 @@ class IdentityTests(InputsCase):
         script = f"open({str(lock)!r}, 'a').write('# changed'); print(1)"
         self.write_config(smoke_running(script))
         self.assert_changed_during_run("effective input tool lock tools.lock.toml")
+
+    def test_every_tool_resolves_from_the_lock_read_at_run_start(self) -> None:
+        lock = self.fixture_gate() / "tools.lock.toml"
+        pin = gate_tools.load_tools(lock)["ruff"]
+        self.write_config(LINT_POLICY)
+        self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
+        resolved: list[gate_tools.Tool] = []
+
+        def repin_before_the_checks(adapters: Iterable[str]) -> Guidance:
+            self.set_tool_version("ruff", "0.0.0")
+            resolved.append(gate_tools._pinned_tool("ruff")[1])
+            return load_guidance(adapters)
+
+        with mock.patch.object(checks, "load_guidance", side_effect=repin_before_the_checks):
+            result, document = self.run_json(env=self.default_tool_env())
+        self.assertEqual(resolved, [pin])
+        self.assertEqual(gate_tools.load_tools(lock)["ruff"].version, "0.0.0")
+        self.assertEqual(self.check_by_id(document, "lint")["outcome"], "pass", output(result))
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(
+            report_text(document, "error"),
+            "effective input tool lock tools.lock.toml changed during the run",
+        )
 
     def test_an_input_changed_during_the_inventory_is_an_error_without_output(self) -> None:
         declared = self.add_file("ruff.toml", "line-length = 100\n")

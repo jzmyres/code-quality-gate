@@ -22,7 +22,7 @@ from support import (
     with_clones,
 )
 
-from quality_gate.digest_fields import RecordValue
+from quality_gate.json_input import JsonObject, JsonValue
 
 __all__ = ()
 
@@ -715,7 +715,7 @@ class SarifLocationTests(unittest.TestCase):
         self.assertIn("duplicate name 'results'", message)
         self.assertIn(str(report), message)
 
-    def location(self, **physical: RecordValue) -> dict[str, RecordValue]:
+    def location(self, **physical: JsonValue) -> JsonObject:
         return {"physicalLocation": physical}
 
     def test_single_line_and_range(self) -> None:
@@ -759,7 +759,7 @@ class SarifLocationTests(unittest.TestCase):
         )
 
     def test_malformed_location_is_unsupported(self) -> None:
-        cases: list[tuple[RecordValue, str]] = [
+        cases: list[tuple[JsonValue, str]] = [
             (None, "has a non-object location"),
             ({}, "missing location data"),
             ({"physicalLocation": "x"}, "missing location data"),

@@ -28,11 +28,11 @@ from .policy import HYGIENE, INVENTORY, Config, GateError, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
+    RunTools,
     command_tools_fetch,
     command_tools_path,
     default_lock_path,
-    load_tools,
-    run_inputs,
+    pinned_tools,
     tool_cache_override,
 )
 from .worklist import command_worklist
@@ -229,9 +229,9 @@ def _reject_nul(raw: list[str]) -> None:
         )
 
 
-def _run_inventory(root: Path, config: Config, list_class: str | None) -> int:
+def _run_inventory(root: Path, config: Config, tools: RunTools, list_class: str | None) -> int:
     """Print the inventory only when the inputs that decided it are valid and stayed unchanged."""
-    identity = RunIdentity.start(root, config, {})
+    identity = RunIdentity.start(root, config, tools)
     listing = io.StringIO()
     with contextlib.redirect_stdout(listing):
         code = command_inventory(root, config, list_class)
@@ -293,6 +293,30 @@ def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) ->
         resolve_scope(root, invocation.scope, args.base, args.diff_base)
 
 
+def _run_gate(
+    root: Path, config: Config, tools: RunTools, args: _Options, scope: CheckScope | None,
+) -> int:
+    commands = {
+        "worklist": partial(command_worklist, root, config, args.check_ids, json_output=args.json),
+        INVENTORY: partial(_run_inventory, root, config, tools, args.list_class),
+        HYGIENE: partial(command_hygiene, root, config),
+        _CHECK_COMMAND: partial(
+            checks.command_check,
+            root,
+            config,
+            tools,
+            options=checks.CheckOptions(
+                json_output=args.json,
+                only_ids=args.only,
+                scope=scope,
+                map_path=args.map_path,
+                progress=args.progress,
+            ),
+        ),
+    }
+    return commands[args.command]()
+
+
 def _main(raw: list[str], args: _Options) -> int:
     root: Path | None = None
     invocation = _Invocation()
@@ -302,36 +326,17 @@ def _main(raw: list[str], args: _Options) -> int:
                 return _run_tools(args)
             if args.command == _SURVEY_COMMAND:
                 assert args.map_path is not None
-                return command_survey(resolve_repo(args.repo), args.map_path, progress=args.progress)
+                with pinned_tools(default_lock_path()):
+                    return command_survey(resolve_repo(args.repo), args.map_path, progress=args.progress)
             with scratch_run():
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)
                 _resolve_check_scope(root, args, invocation)
-                invocation.inputs = run_inputs(root)
                 config = load_config(root)
                 invocation.loaded_digest = config.policy_sha256
-                invocation.inputs = run_inputs(root, config.input_paths)
-                load_tools(default_lock_path())
-                commands = {
-                    "worklist": partial(
-                        command_worklist, root, config, args.check_ids, json_output=args.json,
-                    ),
-                    INVENTORY: partial(_run_inventory, root, config, args.list_class),
-                    HYGIENE: partial(command_hygiene, root, config),
-                    _CHECK_COMMAND: partial(
-                        checks.command_check,
-                        root,
-                        config,
-                        options=checks.CheckOptions(
-                            json_output=args.json,
-                            only_ids=args.only,
-                            scope=invocation.scope,
-                            map_path=args.map_path,
-                            progress=args.progress,
-                        ),
-                    ),
-                }
-                return commands[args.command]()
+                invocation.inputs = config.inputs
+                with pinned_tools(default_lock_path()) as tools:
+                    return _run_gate(root, config, tools, args, invocation.scope)
     except ScratchCleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code

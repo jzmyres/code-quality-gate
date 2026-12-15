@@ -102,7 +102,7 @@ from .runner import (
     make_directories_writable,
     temporary_directory,
 )
-from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path, run_inputs
+from .tools import ResolvedTool, RunTools, default_lock_path, resolved_tools
 from .identity import RunIdentity
 
 RUN_ALLOWANCE_SECONDS = 300
@@ -797,10 +797,9 @@ class _BatchDelivery:
 
 
 def _merge_tool_resolutions(resolutions: dict[str, ResolvedTool] | None) -> None:
-    parent = TOOL_RESOLUTIONS.get()
-    if parent is not None and resolutions is not None:
-        for tool_name, resolution in resolutions.items():
-            parent.setdefault(tool_name, resolution)
+    parent = resolved_tools()
+    for tool_name, resolution in (resolutions or {}).items():
+        parent.setdefault(tool_name, resolution)
 
 
 def _failing_check(unit: _Unit, completed_ids: Collection[str]) -> str:
@@ -822,7 +821,7 @@ def _measure_unit_in_worker(
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
         return _UnitDelivery(None, [], None, _failure_chain(error), failing)
-    return _UnitDelivery(results, output, TOOL_RESOLUTIONS.get())
+    return _UnitDelivery(results, output, resolved_tools())
 
 
 @dataclass(frozen=True)
@@ -1178,7 +1177,7 @@ def _result_document(
     evidence: _ResultEvidence,
     selection: _FinalizeSelection,
 ) -> gate_result.RunDocument:
-    document = gate_result.run_document(root, config.policy_sha256, run_inputs(root, config.input_paths))
+    document = gate_result.run_document(root, config.policy_sha256, config.inputs)
     document.update(gate_result.RunDocument(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
@@ -1707,6 +1706,7 @@ def _publish_check_map(document: gate_result.RunDocument, path: str | None) -> N
 def command_check(
     root: Path,
     config: Config,
+    tools: RunTools,
     *,
     options: CheckOptions = _DEFAULT_CHECK_OPTIONS,
 ) -> int:
@@ -1716,10 +1716,8 @@ def command_check(
     results: list[CheckResult] = []
     notices: list[str] = []
     progress = CheckProgress(enabled=options.progress)
-    resolved_tools: dict[str, ResolvedTool] = {}
-    token = TOOL_RESOLUTIONS.set(resolved_tools)
     try:
-        identity = RunIdentity.start(root, config, resolved_tools)
+        identity = RunIdentity.start(root, config, tools)
         catalog = load_guidance(ADAPTERS)
         code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,
@@ -1730,8 +1728,6 @@ def command_check(
     except GateError:
         progress.end(EXECUTION_ERROR)
         raise
-    finally:
-        TOOL_RESOLUTIONS.reset(token)
     progress.end(document["decision"])
     _publish_check(document, results, notices, json_output=json_output)
     return code

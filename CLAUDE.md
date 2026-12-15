@@ -14,8 +14,9 @@ implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, 
 `adapters.py` assembles the descriptors in registry order, loads policy, and owns the immutable
 language driver table. Imports between modules follow the module contracts in `quality-gate.toml`.
 Checks receive the drivers through their run context. The gate judges the tree it checks using
-that tree's own policy and tool configuration; the result lists them, with the tools lock and the
-paths declared in `[inputs]`, under `inputs`. This repository's own
+that tree's own policy and tool configuration; the result lists them, with the
+paths declared in `[inputs]`, under `inputs`. Every tool of a run resolves from the tools lock read
+at its start. This repository's own
 `quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks`, and `elisp`
 classes with `scope = "tree"`.
 The regular gate and the CI run on push to `main` omit mutation testing. For mutation

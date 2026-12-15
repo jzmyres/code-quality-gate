@@ -17,7 +17,7 @@ from .gate_inputs import read_input
 from .gate_result import RunDocument
 from .policy import POLICY_NAME, Config, UsageError
 from .runner import EXECUTION_ERROR
-from .tools import ResolvedTool, Tool, default_lock_path, run_inputs
+from .tools import ResolvedTool, RunTools, Tool
 
 
 @dataclass(frozen=True)
@@ -87,11 +87,6 @@ def _tool_identity(tools: dict[str, ResolvedTool]) -> dict[str, _ToolIdentity]:
     }
 
 
-def _lock_identity(*, refused: bool) -> dict[str, str | None]:
-    lock = default_lock_path()
-    return {f"tool lock {lock.name}": _input_identity_sha256(lock.parent, lock.name, refused=refused)}
-
-
 def _section_problems[Value](
     old: Mapping[str, Value], new: Mapping[str, Value], what: str,
 ) -> list[str]:
@@ -112,19 +107,15 @@ def _identity_problems(before: _Snapshot, after: _Snapshot) -> list[str]:
 
 
 def _capture(
-    root: Path,
-    config: Config,
-    resolved_tools: dict[str, ResolvedTool],
-    *,
-    refused: bool,
+    root: Path, config: Config, tools: RunTools, *, lock_sha256: str | None, refused: bool,
 ) -> _Snapshot:
     return _Snapshot(
         inputs={
             path: _input_identity_sha256(root, path, refused=refused)
-            for path in run_inputs(root, config.input_paths)
+            for path in config.inputs
         },
-        effective_inputs=_lock_identity(refused=refused),
-        tools=_tool_identity(resolved_tools),
+        effective_inputs={f"tool lock {tools.lock.name}": lock_sha256},
+        tools=_tool_identity(tools.resolved),
         gate_files=_gate_identity(Path(__file__).resolve().parent.parent),
     )
 
@@ -135,17 +126,15 @@ class RunIdentity:
 
     root: Path
     config: Config
-    resolved_tools: dict[str, ResolvedTool]
+    tools: RunTools
     before: _Snapshot
 
     @classmethod
-    def start(
-        cls, root: Path, config: Config, resolved_tools: dict[str, ResolvedTool],
-    ) -> RunIdentity:
-        """Capture the identity before any check runs, with the policy bytes the run decoded."""
-        before = _capture(root, config, {}, refused=False)
+    def start(cls, root: Path, config: Config, tools: RunTools) -> RunIdentity:
+        """Capture the identity before any check runs, with the policy and lock bytes the run decoded."""
+        before = _capture(root, config, tools, lock_sha256=tools.sha256, refused=False)
         before.inputs[POLICY_NAME] = config.policy_sha256
-        return cls(root=root, config=config, resolved_tools=resolved_tools, before=before)
+        return cls(root=root, config=config, tools=tools, before=before)
 
     def changes(self) -> str:
         """Name everything identified that changed during the run, or return an empty string."""
@@ -153,10 +142,12 @@ class RunIdentity:
             self.before,
             tools={
                 name: _ToolIdentity(version=tool.version, payload_sha256=digest)
-                for name, (tool, _, digest) in self.resolved_tools.items()
+                for name, (tool, _, digest) in self.tools.resolved.items()
             },
         )
-        after = _capture(self.root, self.config, self.resolved_tools, refused=True)
+        lock = self.tools.lock
+        lock_sha256 = _input_identity_sha256(lock.parent, lock.name, refused=True)
+        after = _capture(self.root, self.config, self.tools, lock_sha256=lock_sha256, refused=True)
         return "; ".join(_identity_problems(before, after))
 
     def finish(

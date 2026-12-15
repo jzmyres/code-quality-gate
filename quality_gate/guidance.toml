@@ -103,7 +103,7 @@ refused = ["Substituting a different user's or machine's absolute path.", "Obscu
 
 [adapters.secrets]
 principle = "Keep credentials out of tracked content and establish provenance for public values that resemble secrets."
-fixes = ["Remove the credential from tracked content and revoke or rotate it if exposed.", "Supply required credentials through a dedicated secret store or runtime interface.", "For a public digest, prove its provenance from its payload or its trusted writer."]
+fixes = ["Remove the credential from tracked content and revoke or rotate it if exposed.", "Supply required credentials through a dedicated secret store or runtime interface.", "For a public digest, prove its provenance from its tracked payload."]
 refused = ["Encoding, splitting or renaming a credential to conceal it.", "Exempting an unverified value or an entire file."]
 
 [adapters.shape]

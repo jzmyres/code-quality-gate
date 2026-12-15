@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -36,39 +36,22 @@ from support import (
 )
 from support import SECRETS_CHECK as DECLARATION
 
-from quality_gate import adapters, checks, digest_fields, files, runner, secrets, tools
+from quality_gate import adapters, checks, files, runner, secrets, tools
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
+from quality_gate.json_input import JsonObject
 from quality_gate.policy import ConfigError
 
 __all__ = ()
 
 DIGEST_FIELDS = """
-[[rule]]
-pattern = "records/*.json*"
-class = "config"
-reason = "synthetic record fixture"
-
-[[rule]]
-pattern = "records/*.yaml"
-class = "config"
-reason = "synthetic record fixture"
-
 [[checks.secrets.digest_fields]]
-paths = ["records/*.json", "records/*.json.gz", "records/*.yaml", "records/*.toml"]
+paths = ["records/*.json"]
 pointer = ["record", "tokens_sha256"]
 algorithm = "sha256"
 writer = "fixture publisher"
 reason = "The fixture publisher hashes the source bytes."
-
-[[checks.secrets.digest_fields]]
-paths = ["*.py"]
-pointer = ["FIXTURE", "tokens_sha256"]
-algorithm = "sha256"
-writer = "fixture publisher"
-reason = "The fixture publisher pins the source bytes."
 """
-
 
 TRACKED_PAYLOAD = b"synthetic tracked bytes whose digest is public\x00"
 
@@ -127,8 +110,8 @@ def _twin_slot_record(first: str, second: str, fragment: int = TWIN_FRAGMENT_BYT
     return (head + "a" * padding + tail).encode()
 
 
-def _synthetic_row(path: str, match: str, start: int, width: int) -> dict[str, object]:
-    row: dict[str, object] = dict.fromkeys(secrets._RAW_FINDING_FIELDS, "")
+def _synthetic_row(path: str, match: str, start: int, width: int) -> JsonObject:
+    row: JsonObject = dict.fromkeys(secrets._RAW_FINDING_FIELDS, "")
     row.update(
         File=path, RuleID="generic-api-key", Match=match, Secret="REDACTED", Tags=[],
         Attributes={"path": path, "resource": "fs.content", "confidence": "low"},
@@ -140,19 +123,6 @@ def _synthetic_row(path: str, match: str, start: int, width: int) -> dict[str, o
 
 def _gzip_operand(archive: bytes, size: int) -> secrets._GzipPayload:
     return secrets._GzipPayload("pack.gz", hashlib.sha256(archive).hexdigest(), size)
-
-
-def _digest_record_formats(fields: dict[str, str]) -> dict[str, str | bytes]:
-    report = json.dumps({"record": fields}, indent=2)
-    mapping = "".join(f"  {key}: '{value}'\n" for key, value in fields.items())
-    table = "".join(f"{key} = '{value}'\n" for key, value in fields.items())
-    return {
-        "records/digest.json": report,
-        "records/digest.json.gz": gzip.compress(report.encode(), mtime=0),
-        "records/digest.yaml": "unrelated:\n  '1': number\nrecord:\n" + mapping,
-        "records/digest.toml": "[record]\n" + table,
-        "digest.py": "FIXTURE = " + json.dumps(fields, indent=2) + "\n",
-    }
 
 
 class SecretsTests(SharedRepoCase):
@@ -193,221 +163,12 @@ class SecretsTests(SharedRepoCase):
             cls._scanner = tools.tool_binary("betterleaks").resolve()
         return cls._scanner
 
-    def _digest_field_config(self) -> str:
-        return BASE_CONFIG + DECLARATION + DIGEST_FIELDS
-
-    def _add_digest_field_record(self) -> None:
-        digest = hashlib.sha256(b"synthetic digest-field trust fixture").hexdigest()
-        self.add_file("records/digest.json", json.dumps({"record": {"tokens_sha256": digest}}))
-        self.add_file("records/control.yaml", "record: {}\n")
-
-    def test_candidate_digest_fields_exempt_the_finding(self) -> None:
-        binary = self._require_scanner()
-        self.write_config(self._digest_field_config())
-        self._add_digest_field_record()
-        self.commit_all()
-        result, check = self._run_provenance(binary, 0, 0)
-        self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
-        self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
-
-    def test_digest_fields_verify_only_a_whole_canonical_scalar(self) -> None:
-        binary = self._require_scanner()
-        digest = hashlib.sha256(b"synthetic source bytes").hexdigest()
-        self.write_config(self._digest_field_config())
-        for path, content in _digest_record_formats({"tokens_sha256": digest}).items():
-            self.add_file(path, content)
-        self.commit_all()
-        result, check = self._run_provenance(binary, 0, 0)
-        self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 5)
-        self.assertNotIn(digest, result.stdout + result.stderr)
-
-    def test_digest_fields_keep_noncanonical_values_and_provider_tokens(self) -> None:
-        binary = self._require_scanner()
-        digest = hashlib.sha256(b"synthetic controls").hexdigest()
-        self.write_config(self._digest_field_config())
-        values = (digest[:-1], digest.upper(), f"0x{digest}", f"xyz{digest[3:]}", _synthetic_credential())
-        for index, value in enumerate(values):
-            for path, content in _digest_record_formats({"tokens_sha256": value}).items():
-                self.add_file(path.replace("digest", f"digest{index}"), content)
-        self.commit_all()
-        result, check = self._run_provenance(binary, 1, 0)
-        self.assertEqual(report_value(check, "measurement", "digest_field_locations"), [])
-        for index in range(len(values)):
-            for path in _digest_record_formats({}):
-                self.assertIn(path.replace("digest", f"digest{index}"), result.stderr)
-        self.assertEqual(result.stderr.count("RuleID: github-pat"), 5)
-
-    def test_digest_fields_keep_undeclared_keys_and_text(self) -> None:
-        binary = self._require_scanner()
-        digest = hashlib.sha256(b"synthetic same value").hexdigest()
-        self.write_config(self._digest_field_config())
-        for path, content in _digest_record_formats({"tokens_sha256": digest, "api_key": digest}).items():
-            self.add_file(path, content)
-        self.add_file("records/notes.md", f"tokens_sha256: {digest}\n")
-        self.add_file("records/plain.json", json.dumps(f"tokens_sha256: {digest}"))
-        self.commit_all()
-        result, check = self._run_provenance(binary, 1, 0)
-        self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 5)
-        self.assertEqual(result.stderr.count("RuleID: generic-api-key"), 7)
-
-    def test_digest_fields_require_one_attested_raw_occurrence(self) -> None:
-        binary = self._require_scanner()
-        digest = hashlib.sha256(b"synthetic repeated coordinate").hexdigest()
-        self.write_config(self._digest_field_config())
-        duplicate = f'{{"record":{{"tokens_sha256":"{digest}","tokens_sha256":"{digest}"}}}}'
-        self.add_file("records/duplicate.json", duplicate)
-        self.add_file("records/ambiguous.json", json.dumps(
-            {"record": {"tokens_sha256": digest}, "extra": {"tokens_sha256": digest}},
-        ))
-        self.add_file("records/continuation.yaml", f"record:\n  tokens_sha256: {digest}\n    extra text\n")
-        self.commit_all()
-        result, check = self._run_provenance(binary, 1, 0)
-        self.assertEqual(report_value(check, "measurement", "digest_field_locations"), [])
-        for path in ("duplicate.json", "ambiguous.json", "continuation.yaml"):
-            self.assertIn(f"records/{path}", result.stderr)
-
-    def test_digest_fields_classify_only_the_named_generic_rules(self) -> None:
-        path = "record.json"
-        digest = hashlib.sha256(b"synthetic rule witness").hexdigest().encode()
-        content = b'{"tokens_sha256": "' + digest + b'"}'
-        record = secrets._record(content)
-        width = len(content) - 3
-        def span(
-            parsed: secrets._Finding, widths: frozenset[int], accepted: Callable[[bytes], bool],
-        ) -> set[digest_fields.Span]:
-            return secrets._hex_candidates(record, [parsed], [0], widths, accepted).spans()
-
-        row: dict[str, object] = dict.fromkeys(secrets._RAW_FINDING_FIELDS, "")
-        row.update(File=path, Match='tokens_sha256": "REDACTED"', Secret="REDACTED", Tags=[],
-                   Attributes={"path": path, "resource": "fs.content", "confidence": "low"},
-                   StartLine=1, EndLine=1, StartColumn=3, EndColumn=2 + width)
-        for rule in ("generic-api-key", "generic-password", "generic-username", "provider-specific"):
-            with self.subTest(rule=rule):
-                parsed = secrets._parse_finding(dict(row, RuleID=rule, Fingerprint=f"{path}:{rule}:1"))
-                self.assertEqual(secrets._digest_field_row(parsed, path), rule.startswith("generic-"))
-                self.assertTrue(span(parsed, frozenset({64}), digest_fields.is_lower_hex))
-
-        (self.evidence / path).write_bytes(content)
-        finding = dict(row, RuleID="generic-api-key", Fingerprint=f"{path}:generic-api-key:1")
-        for altered in (dict(finding, EndLine=2), dict(finding, Match="REDACTED")):
-            parsed = secrets._parse_finding(altered)
-            self.assertEqual(span(parsed, frozenset({64}), digest_fields.is_lower_hex), set())
-        declaration = digest_fields.Declaration((path,), ("tokens_sha256",), "sha256", "fixture", "fixture")
-        report = runner.RunResult((), "completed", 3, stdout=json.dumps([finding]).encode())
-        replay = mock.Mock(return_value=report)
-        declared: dict[str, tuple[digest_fields.Declaration, ...]] = {path: (declaration,)}
-        findings = [secrets._parse_finding(finding)]
-        self.assertEqual(secrets._verified_digest_field_rows(findings, self.evidence, replay, declared), {0})
-        replay.return_value = replace(report, output_truncated=True)
-        self.assertFalse(secrets._verified_digest_field_rows(findings, self.evidence, replay, declared))
-
-    def test_digest_fields_yaml_keeps_ambiguous_documents_unbound(self) -> None:
-        value = hashlib.sha256(b"synthetic YAML value").hexdigest().encode()
-        field = b"  tokens_sha256: " + value + b"\n"
-        for invalid in (
-            b"record:\n" + field + field,
-            b"record: |\n" + field,
-            b"record:\n  - item\n" + b"  " + field,
-            b"record:\n  - item\n" + field,
-            b"- item\n" + field.lstrip(),
-            b'record: "\n' + field,
-            b"record:\n" + field + b"    continuation\n",
-            b"record:\n" + field + "\u2028".encode(),
-            b'outer:\n- "open\nrecord:\n' + field + b'closing: quote"\n',
-        ):
-            with self.subTest(content=invalid[:20]):
-                start = invalid.index(value)
-                spans = {(start, start + 64)}
-                self.assertEqual(digest_fields._yaml_fields(invalid, spans), {})
-
-    def test_digest_fields_bind_owned_selectors_and_algorithm_widths(self) -> None:
-        fields = digest_fields.Declaration(("reports/*.json",), ("**", "asset", "*_sha384"),
-                                           "sha384", "writer", "The writer hashes bytes.")
-        digest = hashlib.sha384(b"synthetic record asset").hexdigest().encode()
-        self.assertTrue(fields.matches(("records", "0", "asset", "file_sha384"), digest))
-        self.assertFalse(fields.matches(("records", "0", "other", "file_sha384"), digest))
-        self.assertFalse(fields.matches(("asset", "file_sha384"), digest[:-32]))
-        self.assertEqual(digest_fields.declarations_for("reports/a.json", (fields,)), (fields,))
-        self.assertEqual(digest_fields.declarations_for("another/a.json", (fields,)), ())
-        self.assertEqual(digest_fields.declarations_for("reports/a.txt", (fields,)), ())
-
-    def test_digest_fields_require_an_entire_typed_value(self) -> None:
-        digest = b"0b" + b"1" * 62
-        cases = [(b'tokens_sha256: "', True), (b"tokens_sha256: ", False)]
-        for prefix, is_string in cases:
-            suffix = b'"\n' if is_string else b"\n"
-            span = len(prefix), len(prefix) + len(digest)
-            bindings = digest_fields.structured_fields("fixture.yaml", prefix + digest + suffix, {span})
-            self.assertEqual(bindings, {span: ("tokens_sha256",)} if is_string else {})
-
-        encoded = b'{"tokens_sha256": "' + digest + b'"}'
-        start = encoded.index(digest)
-        span = start, start + len(digest)
-        parsed = digest_fields._marked_fields(json.loads, encoded, {span})
-        self.assertEqual(parsed, {span: ("tokens_sha256",)})
-        self.assertEqual(digest_fields._marked_fields(json.loads, encoded, {span, (start + 1, span[1])}), {})
-
-    def test_digest_fields_bind_the_selected_sequence_member(self) -> None:
-        digest = hashlib.sha256(b"synthetic sequence witness").hexdigest().encode()
-        record = b'[{"tokens_sha256": "' + digest + b'"}, {"tokens_sha256": "' + digest + b'"}]'
-        first = record.index(digest)
-        span = first, first + len(digest)
-        bound = digest_fields._marked_fields(json.loads, record, {span})
-        self.assertEqual(bound, {span: ("0", "tokens_sha256")})
-
-    def test_digest_fields_yaml_tracks_scope_and_opaque_sequence_contents(self) -> None:
-        mappings = digest_fields._YamlMappings()
-        self.assertIsNone(mappings.read(0, b"choices:", 0))
-        self.assertTrue(mappings._opaque(b"- sequence", 0))
-        with self.assertRaisesRegex(ValueError, "opaque YAML"):
-            mappings._opaque(b'  "unclosed', 1)
-        self.assertIsNone(mappings._entry(b"- opaque", 0))
-        self.assertIsNone(mappings._entry(b"tokens_sha256: value", 2))
-        self.assertEqual(mappings._mapping_entry(b"record:", 0)[1], b"record")
-        with self.assertRaisesRegex(ValueError, "mix"):
-            mappings._begin_sequence(0)
-        with self.assertRaisesRegex(ValueError, "mapping"):
-            mappings._mapping_entry(b"wrong_indentation:", 2)
-        self.assertEqual(mappings._scalar(5, b'"scalar"', 0, continued=False), (6, 12))
-        self.assertEqual(mappings._scalar(5, b"folded plain", 0, continued=True), (5, 5))
-        self.assertIsNone(mappings.read(8, b"  continuation", 0))
-
-    def test_digest_fields_refuse_invalid_declaration_values(self) -> None:
-        config = self._digest_field_config()
-        for key, original, invalid, message in (
-            ("paths", '["records/*.json", "records/*.json.gz", "records/*.yaml", "records/*.toml"]',
-             "[]", "expected one or more relative record patterns, got empty list"),
-            ("pointer", '["record", "tokens_sha256"]', '["**"]',
-             "expected a named field selector with an optional leading '**', got invalid selector"),
-            ("pointer", '["record", "tokens_sha256"]', '["record", "**", "tokens_sha256"]',
-             "expected a named field selector with an optional leading '**', got invalid selector"),
-            ("pointer", '["record", "tokens_sha256"]', '["record", "*"]',
-             "expected a named field selector with an optional leading '**', got invalid selector"),
-            ("algorithm", '"sha256"', "", "expected a non-empty string, got missing"),
-            ("writer", '"fixture publisher"', "", "expected a non-empty string, got missing"),
-            ("reason", '"The fixture publisher hashes the source bytes."', "",
-             "expected a non-empty string, got missing"),
-            ("algorithm", '"sha256"', '"sha1"', "expected sha256, sha384 or sha512, got 'sha1'"),
-            ("reason", '"The fixture publisher hashes the source bytes."', '"Another owner publishes it."',
-             "expected a reason naming the declared writer, got writer missing"),
-        ):
-            with self.subTest(key=key, invalid=invalid):
-                line = f"{key} = {invalid}" if invalid else ""
-                self.write_config(config.replace(f"{key} = {original}", line, 1))
-                with self.assertRaises(ConfigError) as caught:
-                    load_config(self.repo)
-                self.assertIn(f"checks.secrets.digest_fields[0].{key}: {message}", str(caught.exception))
-
-    def test_digest_fields_require_an_array_of_tables(self) -> None:
-        for value, message in (
-            ("[1]", "digest_fields[0]: expected a table, got int"),
-            ("{}", "digest_fields: expected an array of tables, got dict"),
-        ):
-            with self.subTest(value=value):
-                self.write_config(BASE_CONFIG + DECLARATION + f"digest_fields = {value}\n")
-                with self.assertRaises(ConfigError) as caught:
-                    load_config(self.repo)
-                self.assertIn(f"checks.secrets.{message}", str(caught.exception))
+    def test_a_digest_fields_declaration_is_refused_by_name(self) -> None:
+        self.write_config(BASE_CONFIG + DECLARATION + DIGEST_FIELDS)
+        result, document = self.run_json("--only", "secrets")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(document["decision"], "error")
+        self.assertIn("checks.secrets.digest_fields: unknown key", report_text(document, "error"))
 
     def _check(self) -> tuple[CheckResult, str, str]:
         result, stdout, stderr = self._check_bytes()
@@ -1071,14 +832,14 @@ reason = "synthetic compressed payload"
         assignment = f"DIGESTS = {{{field}}}"
 
         def accepted(
-            record_bytes: bytes, pointer: digest_fields.Pointer = ("DIGESTS", "asset_config.json")
+            record_bytes: bytes, pointer: tuple[str, ...] = ("DIGESTS", "asset_config.json")
         ) -> set[int]:
             record = secrets._record(record_bytes, python=True)
             record.pointers[digest] = [pointer]
             start = record_bytes.index(b"asset_config")
             line = record_bytes.count(b"\n", 0, start) + 1
             column = start - record.starts[line - 1]
-            row = {
+            row: JsonObject = {
                 "RuleID": "generic-api-key", "File": "checksums.py",
                 "StartLine": line, "EndLine": line,
                 "StartColumn": column + 1, "EndColumn": column + len(field) - 1,
@@ -1736,7 +1497,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         self.assertIsNone(secrets._read_gzip_record(path))
 
     def test_gzip_replay_requires_the_same_bounded_identical_row_count(self) -> None:
-        finding = {
+        finding: JsonObject = {
             "File": "report.json.gz", "RuleID": "generic-api-key", "StartLine": 1, "EndLine": 1,
             "StartColumn": 1, "EndColumn": 2, "Tags": [],
         }
@@ -1783,10 +1544,10 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             ),
             checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
         )
-        self.assertEqual(
-            result.child, replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0),
-        )
-        self.assertEqual((result.unresolved, result.verified, result.declared_digest_fields), (0, 0, ()))
+        self.assertEqual(vars(result), {
+            "child": replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0),
+            "unresolved": 0, "verified": 0, "tracked_file_digests": 0,
+        })
         launch.assert_called_once()
 
     def test_structured_report_must_be_complete_and_consistent(self) -> None:
@@ -1916,7 +1677,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         digest = hashlib.sha256(b"example source").hexdigest()
         record_bytes = json.dumps({"tokens_sha256": digest}).encode()
         record = secrets._Record(record_bytes, (0,), {digest: [("tokens_sha256",)]})
-        finding = {
+        finding: JsonObject = {
             "RuleID": "generic-api-key", "File": "report.json", "Secret": "REDACTED",
             "Match": 'tokens_sha256": "REDACTED"', "StartLine": 1, "EndLine": 1,
             "StartColumn": 3, "EndColumn": len(record_bytes) - 1,
@@ -1928,16 +1689,17 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             finding, dict(finding, Secret="incorrect redaction"), finding,
         )]
         self.assertEqual(secrets._verified_finding_rows(observations, records), {0: 1, 2: 1})
-        for changed in (
+        changes: tuple[JsonObject, ...] = (
             {"EndLine": 2}, {"EndColumn": len(record_bytes) + 1}, {"StartColumn": 1},
             {"StartColumn": 4, "EndColumn": len(record_bytes)},
             {"Match": "unrelated"}, {"Match": 123},
             {"Match": 'REDACTEDtokens_sha256": "REDACTED"'},
             {"Secret": "incorrect redaction"}, {"Tags": ["decoded:base64"]},
             {"Attributes": {"path": "report.json", "resource": "fs.archive"}},
-        ):
+        )
+        for changed in changes:
             with self.subTest(changed=changed):
-                parsed = secrets._parse_finding(dict(finding, **changed))
+                parsed = secrets._parse_finding({**finding, **changed})
                 self.assertEqual(secrets._verified_finding_rows([parsed], records), {})
 
     def test_oversized_record_gets_no_verification(self) -> None:

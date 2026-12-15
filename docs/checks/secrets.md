@@ -36,12 +36,12 @@ finding prints every candidate, sorted, after `path candidates:`.
 
 ## Public digests
 
-A value that is provably public does not fail the check, in any run.
+A value that is provably public does not fail the check, in any run. A value
+that is only claimed to be public stays a finding.
 A proof is a digest the gate recomputes from bytes it read. Nobody can choose
 bytes whose SHA-256, SHA-384 or SHA-512 digest equals a given credential, so a
-recomputed match needs no trust. A `digest_fields` declaration is different:
-the candidate policy itself declares the field public, and the gate verifies
-the field location and the whole digest's format without recomputing anything.
+recomputed match needs no trust. The policy has no key that declares a value
+public without such a proof.
 
 Two proofs apply in every run:
 
@@ -50,8 +50,8 @@ Two proofs apply in every run:
   digest, in either letter case, of the captured bytes of a Git-tracked regular
   file. A value that contains a digest, is part of one, has another width, or
   matches the digest of an untracked, ignored or non-regular file remains a
-  finding. The gate locates the value on the reported line in the same way as
-  for `digest_fields` and replays the pinned scanner on that file with
+  finding. The gate locates the value on the reported line as described
+  [below](#sha-256-provenance-policy) and replays the pinned scanner on that file with
   secondary decoding disabled, so a value found only in decoded content
   remains a finding. Hashing runs only when an unverified finding's value is
   64, 96 or 128 hexadecimal characters long. It then hashes the tracked
@@ -64,15 +64,9 @@ Two proofs apply in every run:
   matches. It applies in every run, because the candidate cannot
   choose bytes that match a credential.
 
-`digest_fields` declarations in the candidate policy take effect in every
-run. Use them when a named writer owns a field
-that holds a public digest neither proof covers. The gate verifies the field
-location and the whole digest's format.
-
 The proof boundary is the captured snapshot and, for a historical payload,
 the candidate's Git history. A digest of bytes outside them, such as a
-download or a file that is not tracked, needs a `digest_fields`
-declaration or remains a finding. The tracked-file rule fails safe in two
+download or a file that is not tracked, remains a finding. The tracked-file rule fails safe in two
 further cases. A value stays a finding when the file that holds it is larger
 than 16 MiB, because the gate does not read that file. It also stays a finding
 unless every candidate location it can denote holds a digest of a tracked
@@ -80,15 +74,6 @@ file: every location of the same byte width and redacted match template on
 the reported line at or after the reported start column, or across the whole
 physical line for Python. The gate does not decide which one the scanner
 reported.
-
-```toml
-[[checks.secrets.digest_fields]]
-paths = ["reports/*.json"]
-pointer = ["content_sha256"]
-algorithm = "sha256"
-writer = "report publisher"
-reason = "The report publisher hashes the public input bytes."
-```
 
 See the [SHA-256 provenance policy](#sha-256-provenance-policy)
 for supported formats and proof requirements.
@@ -99,38 +84,7 @@ the published vocabulary prover, run
 
 ## SHA-256 provenance policy
 
-A publisher can declare public content identities by record and field in a
-policy. The declaration makes the writer responsible for that field.
-`digest_fields` declarations in the candidate policy take effect in every
-run.
-
-```toml
-[[checks.secrets.digest_fields]]
-paths = ["reports/*.json", "reports/*.json.gz"]
-pointer = ["summary", "content_sha256"]
-algorithm = "sha256"
-writer = "report publisher"
-reason = "The report publisher hashes the public input bytes for reproducibility."
-```
-
-`paths` uses repository-relative shell-style patterns. Each `pointer` item
-matches one field name or decimal array index. A leading `**` matches any
-number of enclosing fields. A selector must end with a named field pattern.
-The algorithm must be `sha256`, `sha384` or `sha512`. The value must be one
-whole lowercase hexadecimal string of the exact algorithm width.
-
-The gate verifies scanner coordinates against regular tracked files. It
-accepts JSON, single-member gzip JSON, TOML, unambiguous YAML block-mapping
-scalars, and Python literal string values in a named top-level dictionary.
-For Python the pointer begins with the exact assignment name. YAML sequence
-contents, block scalars and ambiguous constructs do not qualify.
-Only direct `generic-api-key`, `generic-password` and `generic-username`
-findings can be classified this way. All format-specific rules run on the
-same original bytes. Ambiguous or transformed matches remain findings.
-Reports include `measurement.verified_digest_fields` and redacted
-`measurement.digest_field_locations`.
-
-A `secrets` adapter can also declare an array of `sha256_provenance` tables. For
+A `secrets` adapter can declare an array of `sha256_provenance` tables. For
 example, this policy is for a JSON record whose first pack records the digest
 of a four-byte payload containing `abc` and a newline.
 
@@ -147,8 +101,7 @@ payload_sha256 = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18
 ```
 
 Choose the payload and independently verify its digest before adding the
-declaration. Whole-value `sha256_provenance` declarations take effect from
-any effective policy. Use exact repository-relative paths to separate regular
+declaration. Use exact repository-relative paths to separate regular
 files. With a string `payload`, the gate hashes the captured working-tree bytes
 of a Git-tracked file.
 
@@ -222,7 +175,7 @@ same byte width and redacted match template. For Python they are every
 location of that shape across the entire physical line. A finding is verified
 only when it has at least one candidate and every candidate verifies: here,
 each identifies a declared lowercase digest string. The same rule applies to
-tracked-file digests and `digest_fields`. A verified finding counts in
+tracked-file digests. A verified finding counts in
 `measurement.verified_sha256_provenance`. For gzip and Python proof
 candidates, the gate reruns the pinned scanner on the same captured file
 with secondary decoding disabled. The replay reads one archive layer for

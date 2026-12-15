@@ -689,7 +689,8 @@ and exit 2. An argument containing NUL is a configuration error.
 ### Run identity
 
 The gate judges the tree it checks using that tree's own policy file and configuration files, and
-runs the tools its own lock pins. Every result lists the policy file, the tools lock and the
+runs the tools its own lock pins. It reads that lock once, when the run starts, and resolves
+every tool from those pins. Every result lists the policy file and the
 configuration files in its top-level `inputs`. Before the checks
 run and again after they finish, the gate captures the identity of those inputs, the lock it
 reads, the resolved tools, and the gate program's own files. An input that is
@@ -1110,7 +1111,7 @@ Notes:
   (also recognized by Ruff). Directives are recognized in comment tokens, so text inside strings does
   not count. Inline and file-wide suppressions each have a threshold of zero.
 * `[inputs] paths` is a list of exact repository-relative paths (no globs) that the result lists
-  in its `inputs`, alongside the policy file, the tools lock and each lint check's Ruff
+  in its `inputs`, alongside the policy file and each lint check's Ruff
   configuration file. The declaration is data only; no check enforces it. Removing a path changes the policy
   file, which is always an input. The lint check passes `--config ruff.toml` explicitly, or
   `--isolated` when that default file is absent, so Ruff cannot discover a

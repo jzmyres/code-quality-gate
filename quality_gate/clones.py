@@ -18,7 +18,6 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
 )
-from .digest_fields import RecordValue, is_record_value
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, format_class_names, read_regular, source_languages
 from .gate_result import (
     NAME_FIELD,
@@ -29,7 +28,7 @@ from .gate_result import (
     evaluate_ratchet,
     ratchet_result,
 )
-from .json_input import load_json
+from .json_input import JsonObject, JsonValue, load_json
 from .policy import (
     DEFAULT_MAX_BYTES,
     RATCHET_BUDGET_SECONDS,
@@ -101,12 +100,9 @@ def _no_completed(report: Path, detail: str) -> UnsupportedError:
     )
 
 
-def _read_report(report: Path) -> RecordValue:
+def _read_report(report: Path) -> JsonValue:
     try:
-        document = load_json(report.read_text(encoding="utf-8"))
-        if is_record_value(document):
-            return document
-        raise ValueError("invalid document value")
+        return load_json(report.read_text(encoding="utf-8"))
     except OSError as error:
         raise _no_completed(report, f"cannot read report: {error}") from error
     except (ValueError, UnicodeDecodeError) as error:
@@ -220,7 +216,7 @@ def _complete_range(location: Location, *, has_end_line: bool) -> bool:
     )
 
 
-def _sarif_run(report_document: RecordValue, report: Path) -> dict[str, RecordValue]:
+def _sarif_run(report_document: JsonValue, report: Path) -> JsonObject:
     if not isinstance(report_document, dict):
         raise _no_completed(report, "expected a JSON object")
     runs = report_document.get("runs")
@@ -232,7 +228,7 @@ def _sarif_run(report_document: RecordValue, report: Path) -> dict[str, RecordVa
     return run
 
 
-def _sarif_results(run: dict[str, RecordValue], report: Path) -> list[RecordValue]:
+def _sarif_results(run: JsonObject, report: Path) -> list[JsonValue]:
     tool = run.get("tool")
     driver = tool.get("driver") if isinstance(tool, dict) else None
     if (
@@ -246,7 +242,7 @@ def _sarif_results(run: dict[str, RecordValue], report: Path) -> list[RecordValu
     return results
 
 
-def _sarif_fingerprint(result: dict[str, RecordValue], where: str, report: Path) -> str:
+def _sarif_fingerprint(result: JsonObject, where: str, report: Path) -> str:
     fingerprints = result.get("partialFingerprints")
     fingerprint = (
         fingerprints.get("jscpdCloneHash/v1")
@@ -262,7 +258,7 @@ def _sarif_fingerprint(result: dict[str, RecordValue], where: str, report: Path)
     return fingerprint
 
 
-def _sarif_location_list(result: dict[str, RecordValue], where: str, report: Path) -> list[RecordValue]:
+def _sarif_location_list(result: JsonObject, where: str, report: Path) -> list[JsonValue]:
     locations = result.get("locations")
     related = result.get("relatedLocations", [])
     if not isinstance(locations, list) or not isinstance(related, list):
@@ -271,7 +267,7 @@ def _sarif_location_list(result: dict[str, RecordValue], where: str, report: Pat
 
 
 def _sarif_locations(
-    locations: list[RecordValue], root: Path, where: str, report: Path,
+    locations: list[JsonValue], root: Path, where: str, report: Path,
     aliases: dict[str, str],
 ) -> tuple[tuple[Location, ...], bool]:
     formatted: list[Location] = []
@@ -310,7 +306,7 @@ def _parse_sarif(report: Path, root: Path, aliases: dict[str, str] | None = None
     return clones
 
 
-def _format_source(raw: RecordValue) -> int | None:
+def _format_source(raw: JsonValue) -> int | None:
     if not isinstance(raw, dict):
         return None
     sources = raw.get("sources")

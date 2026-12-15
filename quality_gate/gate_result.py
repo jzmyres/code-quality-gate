@@ -57,7 +57,6 @@ from .map_rows import board_column_definitions, build_map_rows
 from .policy import (
     HYGIENE,
     INVENTORY,
-    LOCK_NAME,
     POLICY_NAME,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
@@ -1162,7 +1161,7 @@ def error_document(
     """Construct a standard report for failures that prevent check evaluation."""
     return RunDocument(
         schema=RESULT_SCHEMA,
-        inputs=inputs if inputs is not None else [POLICY_NAME, LOCK_NAME],
+        inputs=inputs if inputs is not None else [POLICY_NAME],
         gate_version="unknown: verification did not complete",
         revision=None,
         dirty=None,
