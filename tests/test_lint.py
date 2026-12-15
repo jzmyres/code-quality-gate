@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
-from support_inputs import with_inputs
 from support_lint import LINT_CONFIG, LISP_SOURCE
 
 from quality_gate.adapters import load_config
@@ -227,7 +226,7 @@ class RuffConfigTests(FixtureCase):
         super().setUp()
         self.lint_policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
         self.lint_policy += LINT_CONFIG + 'ruff_config = "pyproject.toml"\n'
-        self.write_config(with_inputs(self.lint_policy, "pyproject.toml"))
+        self.write_config(self.lint_policy)
 
     def test_declared_pyproject_controls_the_pinned_ruff_check(self) -> None:
         from support import report_rows

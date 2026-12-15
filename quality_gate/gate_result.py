@@ -900,7 +900,7 @@ def _consumer_head(root: Path) -> str | None:
     return head.stdout_text.strip() or None
 
 
-def run_document(root: Path, policy_sha256: str | None, inputs: list[str]) -> RunDocument:
+def run_document(root: Path, policy_sha256: str | None) -> RunDocument:
     """Initialize a check or survey report with one sample of the consumer checkout."""
     revision = _consumer_head(root)
     status = run_git(root, ["status", "--porcelain"], "git status")
@@ -911,7 +911,6 @@ def run_document(root: Path, policy_sha256: str | None, inputs: list[str]) -> Ru
         revision=revision,
         dirty=bool(status.stdout_text.strip()),
         policy_sha256=policy_sha256,
-        inputs=inputs,
     )
 
 
@@ -1003,7 +1002,7 @@ def decision(
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
 
 
-RESULT_SCHEMA = 4
+RESULT_SCHEMA = 3
 
 
 class _WorklistChurn(TypedDict):
@@ -1121,7 +1120,6 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     selected: list[str]
     preflight: PreflightReport
     change_cost: dict[str, int | dict[str, str]]
-    inputs: list[str]
 
 
 def add_scope(document: RunDocument, scope: CheckScope) -> None:
@@ -1147,7 +1145,6 @@ def error_document(message: str, policy: PolicyRecord) -> RunDocument:
     """Construct a standard report for failures that prevent check evaluation."""
     return RunDocument(
         schema=RESULT_SCHEMA,
-        inputs=policy.inputs,
         gate_version="unknown: verification did not complete",
         revision=None,
         dirty=None,

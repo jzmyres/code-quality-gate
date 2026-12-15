@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Never
 
 from . import checks, runner
-from .adapters import load_config
+from .adapters import judging_files, load_config
 from .files import (
     CheckScope,
     command_hygiene,
@@ -211,7 +211,7 @@ def _reject_nul(raw: list[str]) -> None:
 
 def _run_inventory(root: Path, config: Config, tools: RunTools, list_class: str | None) -> int:
     """Print the inventory only when the inputs that decided it are valid and stayed unchanged."""
-    identity = RunIdentity.start(root, config, tools)
+    identity = RunIdentity.start(root, config, tools, judging_files(config))
     listing = io.StringIO()
     with contextlib.redirect_stdout(listing):
         code = command_inventory(root, config, list_class)

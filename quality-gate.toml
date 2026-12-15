@@ -14,9 +14,6 @@ min_length = 2
 [api_shape]
 error_root = "quality_gate.policy.GateError"
 
-[inputs]
-paths = ["ruff.toml"]
-
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"

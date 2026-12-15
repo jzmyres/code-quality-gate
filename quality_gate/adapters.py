@@ -552,16 +552,19 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
 def load_config(root: Path, record: policy.PolicyRecord | None = None) -> Config:
     """Read the repository policy once and enforce the standard profile against the candidate inventory.
 
-    RECORD keeps the digest and the inputs as each is established, so they survive a later refusal.
+    RECORD keeps the digest of the bytes read, so it survives a later refusal.
     """
     record = record or policy.PolicyRecord()
-    raw_policy = read_input(root, policy.POLICY_NAME)
+    raw_policy = read_input(root / policy.POLICY_NAME)
     record.sha256 = input_sha256(raw_policy)
     config = policy.load_config(root, raw_policy, adapters=ADAPTERS)
-    lint_configs = [
+    return profile.validate(root, config, LANGUAGE_DRIVERS)
+
+
+def judging_files(config: Config) -> list[str]:
+    """Name the policy file and each lint check's Ruff configuration file, which decide a run's verdict."""
+    ruff_configs = {
         check.spec.ruff_path for check in config.checks.values()
         if isinstance(check.spec, lint.LintSpec)
-    ]
-    config = replace(config, input_paths=(*config.input_paths, *lint_configs))
-    record.inputs = config.inputs
-    return profile.validate(root, config, LANGUAGE_DRIVERS)
+    }
+    return [policy.POLICY_NAME, *sorted(ruff_configs)]

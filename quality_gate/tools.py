@@ -235,7 +235,7 @@ def load_tools(lock: Path) -> dict[str, Tool]:
 
 def _read_lock(lock: Path) -> bytes:
     try:
-        raw_lock = read_input(lock.parent, lock.name)
+        raw_lock = read_input(lock)
     except UsageError as error:
         raise UsageError(f"{lock}: expected a readable tool lock file, got {error}") from error
     if raw_lock is None:

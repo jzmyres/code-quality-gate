@@ -1,14 +1,13 @@
 """Run identity: the inputs, tools and gate files a run judged the tree by.
 
-The identity is captured before any check runs and again afterwards. A checked
-input must be a regular file reached without a symlinked parent, and any input,
-effective input, tool payload or gate file that changes during the run makes
-the decision an error.
+The identity is captured before any check runs and again afterwards. An input
+must be a regular file, and any input, effective input, tool payload or gate
+file that changes during the run makes the decision an error.
 """
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -34,9 +33,9 @@ class _Snapshot:
     gate_files: dict[str, str] = field(default_factory=dict)
 
 
-def _input_identity_sha256(root: Path, relative: str, *, refused: bool) -> str | None:
+def _input_identity_sha256(path: Path, *, refused: bool) -> str | None:
     try:
-        return input_sha256(read_input(root, relative))
+        return input_sha256(read_input(path))
     except UsageError:
         if refused:
             return "refused"
@@ -101,12 +100,12 @@ def _identity_problems(before: _Snapshot, after: _Snapshot) -> list[str]:
 
 
 def _capture(
-    root: Path, config: Config, tools: RunTools, *, lock_sha256: str | None, refused: bool,
+    root: Path, files: Iterable[str], tools: RunTools, *, lock_sha256: str | None, refused: bool,
 ) -> _Snapshot:
     return _Snapshot(
         inputs={
-            path: _input_identity_sha256(root, path, refused=refused)
-            for path in config.inputs
+            name: _input_identity_sha256(root / name, refused=refused)
+            for name in files
         },
         effective_inputs={f"tool lock {tools.lock.name}": lock_sha256},
         tools=_tool_identity(tools.resolved),
@@ -119,16 +118,16 @@ class RunIdentity:
     """Keep the before-run identity and compare it with the after-run capture."""
 
     root: Path
-    config: Config
+    files: list[str]
     tools: RunTools
     before: _Snapshot
 
     @classmethod
-    def start(cls, root: Path, config: Config, tools: RunTools) -> RunIdentity:
-        """Capture the identity before any check runs, with the policy and lock bytes the run decoded."""
-        before = _capture(root, config, tools, lock_sha256=tools.sha256, refused=False)
+    def start(cls, root: Path, config: Config, tools: RunTools, files: list[str]) -> RunIdentity:
+        """Capture FILES before any check runs, with the policy and lock bytes the run decoded."""
+        before = _capture(root, files, tools, lock_sha256=tools.sha256, refused=False)
         before.inputs[POLICY_NAME] = config.policy_sha256
-        return cls(root=root, config=config, tools=tools, before=before)
+        return cls(root=root, files=files, tools=tools, before=before)
 
     def changes(self) -> str:
         """Name everything identified that changed during the run, or return an empty string."""
@@ -139,9 +138,8 @@ class RunIdentity:
                 for name, (tool, _, digest) in self.tools.resolved.items()
             },
         )
-        lock = self.tools.lock
-        lock_sha256 = _input_identity_sha256(lock.parent, lock.name, refused=True)
-        after = _capture(self.root, self.config, self.tools, lock_sha256=lock_sha256, refused=True)
+        lock_sha256 = _input_identity_sha256(self.tools.lock, refused=True)
+        after = _capture(self.root, self.files, self.tools, lock_sha256=lock_sha256, refused=True)
         return "; ".join(_identity_problems(before, after))
 
     def finish(

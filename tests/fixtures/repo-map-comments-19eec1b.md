@@ -1,11 +1,10 @@
 {
-  "schema": 4,
+  "schema": 3,
   "scope": "full",
   "decision": "rejected",
   "state": "rejected",
   "revision": "19eec1b901082e4ccc93c5e0f9721a2211747ad3",
   "policy_sha256": "06ae2a04b2163556884e6c85ee15a0a9b1a9b5df921f573a89d2f12fe0af3f36",
-  "inputs": ["quality-gate.toml"],
   "checks": [
     {
       "id": "inventory",

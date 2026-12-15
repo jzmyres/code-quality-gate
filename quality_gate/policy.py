@@ -41,7 +41,6 @@ _PYTHON_IMPORT_ROOTS_KEY = "python_import_roots"
 RULE_FIELD: Final = "rule"
 NAMES_KEY = "names"
 API_SHAPE_KEY = "api_shape"
-INPUTS_KEY = "inputs"
 POLICY_NAME = "quality-gate.toml"
 CAPABILITIES_KEY = "capabilities"
 TOP_LEVEL_KEYS = (
@@ -56,7 +55,6 @@ TOP_LEVEL_KEYS = (
     NAMES_KEY,
     API_SHAPE_KEY,
     _HISTORY_KEY,
-    INPUTS_KEY,
     MODULES_KEY,
     CAPABILITIES_KEY,
 )
@@ -175,7 +173,6 @@ class Config:
     modules_declared: bool = dataclass_field(default=False, kw_only=True)
     capabilities: dict[str, CapabilityDef]
     policy_sha256: str
-    input_paths: tuple[str, ...] = ()
     module_dirs: tuple[str, ...] | None = None
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     publication_trees: tuple[_PublicationTree, ...] = ()
@@ -183,11 +180,6 @@ class Config:
     history: HistorySpec | None = None
     names: NamesPolicy | None = None
     error_root: str | None = None
-
-    @property
-    def inputs(self) -> list[str]:
-        """List the sorted repository-relative files this policy judges the tree by, itself included."""
-        return sorted({POLICY_NAME, *self.input_paths})
 
     def checks_module_contracts(self, identifier: str) -> bool:
         """Identify the configured check responsible for the declared contracts."""
@@ -1306,17 +1298,6 @@ def _parse_hygiene(
     return max_bytes, trees, forbidden
 
 
-def _parse_inputs(document: dict[str, object], path: Path) -> tuple[str, ...]:
-    inputs = optional_table(document, INPUTS_KEY, path, INPUTS_KEY)
-    if inputs is None:
-        return ()
-    check_keys(inputs, ("paths",), path, INPUTS_KEY)
-    paths = optional_string_list(inputs, "paths", path, "inputs.paths")
-    for index, value in enumerate(paths):
-        validate_exact_path(path, f"inputs.paths[{index}]", value)
-    return paths
-
-
 def _validate_module_directory(path: Path, key: str, directory: object) -> None:
     if not isinstance(directory, str):
         raise config_error(path, key, "a string", repr(directory))
@@ -1504,7 +1485,6 @@ def _config_from_document(
         _parse_checks(raw_checks, root, path, adapters=adapters),
         raw_checks, path, classes,
     )
-    input_paths = _parse_inputs(document, path)
     module_dirs = _parse_module_dirs(document, path)
     required_tables = {
         descriptor.required_policy_table
@@ -1528,7 +1508,6 @@ def _config_from_document(
         history=_parse_history(document, path),
         names=_parse_names(document, path, required_tables),
         error_root=_parse_error_root(document, path, required_tables),
-        input_paths=input_paths,
         module_dirs=module_dirs,
         modules=modules,
         modules_declared=modules_declared,
@@ -1568,9 +1547,8 @@ def read_policy(path: Path) -> _DecodedPolicy:
 
 @dataclass
 class PolicyRecord:
-    """Keep what a run has established about its policy, for a result written before the run completes."""
+    """Keep the digest of the policy bytes a run read, for a result written before the run completes."""
     sha256: str | None = None
-    inputs: list[str] = dataclass_field(default_factory=lambda: [POLICY_NAME])
 
 
 def load_config(

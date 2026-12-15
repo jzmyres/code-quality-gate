@@ -13,8 +13,7 @@ from unittest import mock
 
 import support_gate_delta
 from support import (
-    BASE_CONFIG, FixtureCase, fixture_check, output, report_array, report_rows, report_text,
-    report_value, stub_check_result,
+    fixture_check, output, report_array, report_rows, report_text, report_value, stub_check_result,
 )
 from support_gate_delta import (
     CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
@@ -512,30 +511,3 @@ class GraphReachTests(unittest.TestCase):
         self.assertEqual(reach({**graph, "reader_refusals": ["pkg/c.py"]}).gaps(here.parent, frozenset()), [
             "the module graph check graph has unresolved imports or reader refusals",
         ])
-
-
-class CandidatePreflightTests(FixtureCase):
-    def test_preflight_uses_the_candidate_policy_when_it_weakens_it(self) -> None:
-        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "chars"]') + (
-            '\n[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\nscope = "all"\n'
-        )
-        self.write_config(config)
-        self.commit_all()
-        base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        self.add_file("a.py", "value = 1  # " + chr(27) + "\n")
-        enforced = 'enforcement = "enforced"\nscope = "all"'
-        self.write_config(config.replace(enforced, 'enforcement = "advisory"\nscope = "all"'))
-
-        result, document = self.run_json("--preflight", "--diff-base", base_sha)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual((document["schema"], document["scope"]), (4, "preflight"))
-        self.assertEqual(document["decision"], "preflight")
-        self.assertEqual(self.check_by_id(document, "chars")["enforcement"], "advisory")
-        self.assertEqual(
-            document["preflight"], {
-                "not_covered": [{"id": "smoke", "reason": "runs a test suite"}],
-                "changed_only": [],
-                "widened": [{"id": "chars", "reason": "the policy file quality-gate.toml changed"}],
-                "selected": [],
-            },
-        )

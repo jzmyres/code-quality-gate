@@ -190,7 +190,7 @@ class ResultTests(FixtureCase):
         completed, document = self.run_json("--full")
         self.assertEqual(completed.returncode, 0, output(completed))
         identity = {
-            "schema": 4, "decision": "accepted", "dirty": False,
+            "schema": 3, "decision": "accepted", "dirty": False,
             "revision": self.git("rev-parse", "HEAD").stdout.strip(),
             "policy_sha256": hashlib.sha256(self.config_path.read_bytes()).hexdigest(),
         }
@@ -288,7 +288,7 @@ class ResultTests(FixtureCase):
         result = self.run_qg("check", "--json", "--unknown-option")
         self.assertEqual(result.returncode, 2, output(result))
         document = self.parse_json(result)
-        self.assertEqual(document["schema"], 4)
+        self.assertEqual(document["schema"], 3)
         self.assertEqual(document["decision"], "error")
         self.assertEqual(document["checks"], [])
         self.assertIn("unrecognized arguments", report_text(document, "error"))
@@ -711,7 +711,7 @@ enforcement = "enforced"
             (result.returncode, document["decision"], result.stderr.splitlines()[-1]),
             (0, "accepted", "check: passed (3 checks)"), output(result),
         )
-        sample.assert_called_once_with(self.repo, document["policy_sha256"], document["inputs"])
+        sample.assert_called_once_with(self.repo, document["policy_sha256"])
 
     def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self) -> None:
         self.commit_all()
@@ -809,7 +809,7 @@ enforcement = "enforced"
             status = cli.main(argv)
         self.assertEqual(status, 2, stderr.getvalue())
         document = json.loads(stdout.getvalue())
-        self.assertEqual(document["schema"], 4)
+        self.assertEqual(document["schema"], 3)
         self.assertEqual(document["decision"], "error")
         self.assertTrue(stderr.getvalue().splitlines()[-1].startswith("check: error:"))
         self.assertNotIn("check: passed", stderr.getvalue())
@@ -896,7 +896,7 @@ class FailureCauseTests(FixtureCase):
         self.assertEqual(
             self.check_by_id(document, "crap")["caused_by"], ["tests"]
         )
-        self.assertEqual(document["schema"], 4)
+        self.assertEqual(document["schema"], 3)
 
     def test_a_failing_crap_with_a_passing_suite_is_a_root(self) -> None:
         self.crap_setup()

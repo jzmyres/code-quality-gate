@@ -35,6 +35,7 @@ from .adapters import (
     bounded_graph_report,
     check_descriptor,
     empty_class_selection,
+    judging_files,
     language_drivers,
     measure_change_cost,
     measure_history,
@@ -1177,7 +1178,7 @@ def _result_document(
     evidence: _ResultEvidence,
     selection: _FinalizeSelection,
 ) -> gate_result.RunDocument:
-    document = gate_result.run_document(root, config.policy_sha256, config.inputs)
+    document = gate_result.run_document(root, config.policy_sha256)
     document.update(gate_result.RunDocument(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
@@ -1717,7 +1718,7 @@ def command_check(
     notices: list[str] = []
     progress = CheckProgress(enabled=options.progress)
     try:
-        identity = RunIdentity.start(root, config, tools)
+        identity = RunIdentity.start(root, config, tools, judging_files(config))
         catalog = load_guidance(ADAPTERS)
         code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,

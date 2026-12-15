@@ -18,8 +18,8 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
 * **checks** - checks are declared in policy and run in policy order; adapters measure, the core decides;
 * **tools** - external tools are pinned by version, URL, archive SHA-256 and payload SHA-256,
   and fetched explicitly;
-* **result** - `check --json` writes one machine-readable schema-4 result that separates execution,
-  the adapter’s raw outcome and policy satisfaction, lists the run's `inputs`, and carries diagnostics.
+* **result** - `check --json` writes one machine-readable schema-3 result that separates execution,
+  the adapter’s raw outcome and policy satisfaction, and carries diagnostics.
 
 Test runs and per-function CRAP scores are measured evidence. Each [CRAP check](docs/checks/crap.md)
 uses `adapter = "crap"` and names one language sub-table.
@@ -53,8 +53,7 @@ its path.
 **Policy.** `quality-gate.toml` declares the classes and rules that classify every file, `[code]`
 detection, an optional `[modules]` ownership and interface map, and one `[checks.ID]` table per
 configured check naming its adapter, enforcement and that
-adapter’s keys, including its threshold when applicable. `[inputs]` declares exact paths the
-result lists as the run's inputs. The shape is in
+adapter’s keys, including its threshold when applicable. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
 
 **Tools.** `tools fetch` installs the pinned tools once, and every later run is offline and verifies
@@ -175,7 +174,7 @@ vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` 
 `checks.py` runs every adapter and assembles the
 result, `gate_inputs.py` reads the policy, lock and configuration files without following symlinks,
 `gate_result.py` computes the decision, `identity.py` owns run identity (the policy,
-tools lock and declared inputs captured before and after the checks), and `cli.py` holds the
+tools lock and Ruff configuration captured before and after the checks), and `cli.py` holds the
 argument parser and dispatch. `qg.py` is only the entry point.
 
 Define a new check's `ADAPTER` in its own module and add it to the tuple in `adapters.py`.
@@ -551,8 +550,8 @@ stat refreshes. This guarantee excludes policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
-The result schema is `4`. Its
-top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `inputs`, `decision`, `state`,
+The result schema is `3`. Its
+top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
 `checks`. A `decision = "error"` document also has `error`, a
 `check --only` document has `selected`, and a finalized `check --preflight` document has
 `preflight`.
@@ -690,15 +689,14 @@ and exit 2. An argument containing NUL is a configuration error.
 
 The gate judges the tree it checks using that tree's own policy file and configuration files, and
 runs the tools its own lock pins. It reads that lock once, when the run starts, and resolves
-every tool from those pins. Every result lists the policy file and the
-configuration files in its top-level `inputs`. Before the checks
-run and again after they finish, the gate captures the identity of those inputs, the lock it
-reads, the resolved tools, and the gate program's own files. An input that is
-not a regular file, or lies under a symlinked parent, is refused before the run. An added, removed
-or changed input or gate file during the run makes the decision `error` (exit 2). `inventory`
-refuses the same inputs and changes with exit 2 and an empty stdout. The result fields
-are in [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's
-pinned gate commit travels with the candidate tree it judges.
+every tool from those pins. Before the checks run and again after they finish, the gate captures
+the identity of its inputs (the policy file and each lint check's Ruff configuration file), the
+lock it reads, the resolved tools, and the gate program's own files. An input or lock that is not a
+regular file, or that cannot be read, is refused before the run. An added, removed or changed input
+or gate file during the run makes the decision `error` (exit 2). `inventory` refuses the same inputs
+and changes with exit 2 and an empty stdout. The result fields are in
+[`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's pinned
+gate commit travels with the candidate tree it judges.
 
 Install the local pre-push hook with `make install-hooks`. It sets this repository's
 `core.hooksPath` to `scripts`. For a push to `main`, the hook uses the destination's
@@ -870,7 +868,7 @@ a guidance table for the gate to run.
 * `0` - the command passed, possibly with exceptions;
 * `1` - a check failed or a missing tool made a check unsupported;
 * `2` - missing or invalid configuration, invalid command line, a repository that is not the top
-  level of a git work tree, an unknown inventory class, a malformed tool lock, a declared
+  level of a git work tree, an unknown inventory class, a malformed tool lock, an
   input, tool payload or gate file that changed during the run, a run or
   test temporary directory that cannot be removed, or an invalid outline snapshot or node.
 
@@ -987,9 +985,6 @@ and the allowed keys. The complete shape is:
     adapter = "verification"
     enforcement = "enforced"
     requires = "tests"                    # optional; an earlier test-producing check
-
-    [inputs]                              # optional; exact paths listed in the result's inputs
-    paths = ["ruff.toml", "Makefile"]
 
     [[rule]]
     pattern = "*.py"                      # fnmatch on the repository-relative path
@@ -1110,12 +1105,8 @@ Notes:
   codes, `# ruff: file-ignore[...]`, Flake8's `# flake8: noqa` forms, and isort's `# isort: skip_file`
   (also recognized by Ruff). Directives are recognized in comment tokens, so text inside strings does
   not count. Inline and file-wide suppressions each have a threshold of zero.
-* `[inputs] paths` is a list of exact repository-relative paths (no globs) that the result lists
-  in its `inputs`, alongside the policy file and each lint check's Ruff
-  configuration file. The declaration is data only; no check enforces it. Removing a path changes the policy
-  file, which is always an input. The lint check passes `--config ruff.toml` explicitly, or
-  `--isolated` when that default file is absent, so Ruff cannot discover a
-  different configuration file elsewhere.
+* The lint check passes `--config ruff.toml` explicitly, or `--isolated` when that default file is
+  absent, so Ruff cannot discover a different configuration file elsewhere.
 
 ## Pinned tools and this repository
 
@@ -1156,7 +1147,7 @@ handling, and exercise the write-free `-BI` invocation from a fresh copy of the 
 Tool-use tests prove that a tampered Ruff or coverage install is `unsupported` before it runs
 and that a full run leaves the coverage install unchanged. Contract tests cover result typing,
 diagnostics, the bounded runner’s group kill and output cap, JSON usage errors, removed-input
-refusals, the listed inputs, and run identity.
+refusals, and run identity.
 
 ## Mutation-testing the gate
 
@@ -1302,5 +1293,5 @@ Reproduce the manual self-check locally with the same tools cache. The workflow 
 
 The core gate is deliberately language-agnostic; adapters measure and the core decides. The test and
 CRAP adapters described above are the first ones. The policy contract is fixed
-at policy schema 2 (result schema 4) so later evidence, such as property,
+at policy schema 2 (result schema 3) so later evidence, such as property,
 fuzzing, bounded or proof evidence, arrives as adapters without reworking the core.

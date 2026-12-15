@@ -257,7 +257,7 @@ class MapRowTests(TestCase):
 
     def test_map_unassigned_is_a_footer_not_a_ranked_module(self) -> None:
         document = {
-            "schema": 4, "scope": "targeted", "decision": "error", "state": "error",
+            "schema": 3, "scope": "targeted", "decision": "error", "state": "error",
             "revision": None, "policy_sha256": None,
             "classes": {"code": {"code": True, "checks": [], "description": "Code files"}},
             "checks": [{

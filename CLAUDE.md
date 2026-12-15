@@ -14,9 +14,8 @@ implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, 
 `adapters.py` assembles the descriptors in registry order, loads policy, and owns the immutable
 language driver table. Imports between modules follow the module contracts in `quality-gate.toml`.
 Checks receive the drivers through their run context. The gate judges the tree it checks using
-that tree's own policy and tool configuration; the result lists them, with the
-paths declared in `[inputs]`, under `inputs`. Every tool of a run resolves from the tools lock read
-at its start. This repository's own
+that tree's own policy and tool configuration. Every tool of a run resolves from the tools lock
+read at its start. This repository's own
 `quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks`, and `elisp`
 classes with `scope = "tree"`.
 The regular gate and the CI run on push to `main` omit mutation testing. For mutation
@@ -44,7 +43,7 @@ configuration, never repository coverage files or `COVERAGE_*` overrides; Python
 property accessors, overload declarations are skipped, and each file's outside-function code is a
 `PATH:<module>` subject. Clone evidence is complete only when jscpd's own source count covers every
 selected file and its SARIF has one jscpd run with results. `check --json` writes one machine-readable
-schema-4 result to stdout, listing the run's `inputs`, with execution, raw
+schema-3 result to stdout, with execution, raw
 outcome, satisfaction and diagnostics; human
 lines go to stderr. Start by reading `README.md` and `docs/SCHEMA.md`, then the module
 that owns the concern; tests execute the real command on disposable fixture repositories.

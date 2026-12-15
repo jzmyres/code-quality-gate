@@ -170,7 +170,7 @@ def _survey_document(
     )
     results = [inventory, graph]
     decision = gate_result.decision(results)
-    document = gate_result.run_document(root, config.policy_sha256, config.inputs)
+    document = gate_result.run_document(root, config.policy_sha256)
     document.update(gate_result.RunDocument(
         decision=decision, state=decision, classes={},
         checks=[result.to_json() for result in results],

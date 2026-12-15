@@ -1,4 +1,4 @@
-# Schema reference (policy version 2, result version 4)
+# Schema reference (policy version 2, result version 3)
 
 This is the authoritative contract for the gate's policy and result
 formats. The files in `plans/` are historical records; where they disagree with
@@ -8,8 +8,7 @@ that tree's own policy and tool configuration files.
 Policy version 2 is a breaking change from version 1: policy files declare
 `schema = 2`, and the result
 separates execution, the adapter's raw outcome and policy satisfaction. Result
-documents declare `schema = 4` and list the run's `inputs`. Every check names
-`caused_by`, the root check ids a failure follows from or null for a root
+documents declare `schema = 3`, which adds `caused_by` to every check, naming the root check ids a failure follows from or null for a root
 and for a satisfied entry.
 
 Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
@@ -152,9 +151,6 @@ adapter = "verification"
 enforcement = "enforced"
 requires = "tests"            # optional; defaults to every earlier test-producing check
 
-[inputs]                      # optional; exact paths the result lists as inputs
-paths = ["ruff.toml", "Makefile"]
-
 [[rule]]
 pattern = "*.py"
 class = "python"
@@ -196,10 +192,6 @@ Rules:
   for that check's configured `min_tokens`.
 * Every class named by a rule and every check named by a class must exist.
   Every code class must list at least one check.
-* Optional top-level `[inputs]` has one key, `paths`, a list of exact
-  repository-relative paths (no globs). The declaration is data only: it is
-  listed in the result's `inputs` and takes part in run-identity capture, but
-  no check enforces it.
 
 ### Standard profile
 
@@ -529,12 +521,11 @@ The example shows the configured tests result from the `checks` array.
 
 ```json
 {
-  "schema": 4,
+  "schema": 3,
   "gate_version": "f1d0810...",
   "revision": "8dbb703...",
   "dirty": false,
   "policy_sha256": "5a3781...",
-  "inputs": ["quality-gate.toml", "ruff.toml"],
   "decision": "accepted_with_exceptions",
   "state": "accepted_with_exceptions",
   "classes": {
@@ -573,20 +564,13 @@ The example shows the configured tests result from the `checks` array.
 
 Top-level keys:
 
-* `schema` - `4`.
+* `schema` - `3`.
 * `gate_version` - the gate's own revision, or `unknown: ...`.
 * `repository` - the consumer root's directory basename, when the run captures consumer identity.
 * `revision`, `dirty` - the consumer's HEAD (or null) and worktree state.
   CLI error documents can report null for both fields.
 * `policy_sha256` - the SHA-256 of the policy bytes the run read. It is null when the
   run ended before reading them, or when the policy is missing or refused.
-* `inputs` - the sorted repository-relative paths this run judged the tree by:
-  the policy file, the exact paths the policy declares in `[inputs]`, and the
-  Ruff configuration file of each lint check (its `ruff_config`, or `ruff.toml`
-  by default, also when that file is absent). The tools lock is part of the
-  gate program, not of the judged tree, so it is not listed. An error after the
-  policy was parsed, such as a standard profile refusal, lists the same paths. An
-  earlier error lists the policy file alone.
 * `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
   `preflight`, `rejected` or `error`.
 * `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
@@ -682,15 +666,17 @@ with `--json`. The field is informational, including for rejected checks.
 ### Run identity
 
 The gate reads its tools lock once, when the run starts, and resolves every
-tool from those pins. It captures the identity of the run's `inputs`, that lock,
+tool from those pins. It captures the identity of its inputs, that lock,
 the resolved tools and the gate program's own files before the checks run and
-again after they finish. An input that is not a regular file, or lies under a
-symlinked parent, is refused (exit 2) without waiting on it or following it.
+again after they finish. The inputs are the policy file and the Ruff
+configuration file of each lint check (its `ruff_config`, or `ruff.toml` by
+default, also when that file is absent). An input or lock that is not a regular
+file is refused (exit 2) without waiting on it or following it, and one that
+cannot be read is an error (exit 2).
 A difference in any captured input, the tools lock, a tool payload or a gate file between the two
 captures makes the decision `error` (exit 2) naming what changed.
 `inventory` applies the same refusal and comparison, and then prints nothing to
-stdout. The result itself lists
-only the sorted `inputs` paths; the identity captures are not published.
+stdout. The result does not publish the captures.
 
 Check keys:
 
@@ -1172,7 +1158,7 @@ every enforced check is satisfied and a completed advisory check fails. Consumer
 verification require `scope: full` and a
 `decision` of `accepted` or `accepted_with_exceptions`.
 `error` (exit 2) is invalid policy, usage,
-configuration, a run that exceeds its limit, or a declared input, effective input, tool payload
+configuration, a run that exceeds its limit, or an input, effective input, tool payload
 or gate file that changed during the run.
 
 A budget or signal makes the raw outcome fail, and policy satisfaction then decides
@@ -1502,7 +1488,7 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
 ## Versions and superseded proposals
 
 * Policy: `schema = 2`.
-* Result: `schema = 4`.
+* Result: `schema = 3`.
 * Worklist result: `schema = 1`.
 * Repository map: `schema = "repo-map/3"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
