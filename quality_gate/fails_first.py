@@ -272,12 +272,13 @@ def _owners(rows: list[Definition]) -> _Definitions:
     return definitions
 
 
-def _install_stub(base: Path, path: str, stub: str) -> None:
-    destination = _test_destination(base, path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(destination, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(descriptor, "a", encoding="utf-8") as stream:
-        stream.write(f"\n{stub}")
+def _install_stubs(base: Path, groups: list[_Replay]) -> None:
+    for path, stub in dict.fromkeys(stub for group in groups for stub in group.definitions.stubs):
+        destination = _test_destination(base, path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(destination, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(descriptor, "a", encoding="utf-8") as stream:
+            stream.write(f"\n{stub}")
 
 
 @dataclass(frozen=True)
@@ -287,11 +288,11 @@ class _DefinitionChanges:
     stubs: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def read(cls, base: list[Definition], candidate: list[Definition]) -> _DefinitionChanges:
+    def read(cls, base: list[Definition], candidate: list[Definition], *, stubbed: bool) -> _DefinitionChanges:
         present = {(row.name, row.owner) for row in base}
         stubs = tuple(
             (row.path, row.stub) for row in candidate
-            if row.stub is not None and (row.name, row.owner) not in present
+            if stubbed and row.stub is not None and (row.name, row.owner) not in present
         )
         return cls(_owners(base), _owners(candidate), stubs)
 
@@ -709,20 +710,19 @@ def _replay_changed(
         return
     _checkout(context.root, sha, replay)
     _overlay(context, replay, replay / context.config.path.name)
-    if not evidence.preserving:
-        for path, stub in dict.fromkeys(stub for group in pending for stub in group.definitions.stubs):
-            _install_stub(replay, path, stub)
+    _install_stubs(replay, pending)
     for group in pending:
         evidence.replay(group, replay)
 
 
 def _with_definitions(
-    candidate: Path, base: Path, groups: list[_Replay], sources: set[str],
+    candidate: Path, base: Path, groups: list[_Replay], sources: set[str], *, stubbed: bool,
 ) -> list[_Replay]:
     return [
         replace(group, definitions=_DefinitionChanges.read(
             _source_definitions(base, sources, group.suite),
             _source_definitions(candidate, sources, group.suite),
+            stubbed=stubbed,
         ))
         for group in groups if group.tests
     ]
@@ -778,7 +778,9 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             groups = _discover_changed(context.root, suites.values(), historic, evidence).groups
             if evidence.requires_replay():
                 tests = _classified_test_paths(context, paths, historic_rules, test_classes)
-                groups = _with_definitions(context.root, base, groups, paths - tests)
+                groups = _with_definitions(
+                    context.root, base, groups, paths - tests, stubbed=not evidence.preserving,
+                )
                 _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
     except SourceReadError:
         raise

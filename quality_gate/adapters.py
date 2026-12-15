@@ -240,14 +240,23 @@ def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndex
     return python_lang.measure_shape_facts(sources)
 
 
+_NOT_IMPLEMENTED = 'def {name}(*args, **kwargs):\n    raise NotImplementedError("not implemented")\n'
+
+
+def _python_stub(name: str, scope: str) -> str:
+    if not scope:
+        return _NOT_IMPLEMENTED.format(name=name)
+    stub = "_qg_not_implemented"
+    return f"{_NOT_IMPLEMENTED.format(name=stub)}{scope}.{name} = {stub}\ndel {stub}\n"
+
+
 def _python_suite_definitions(
     _spec: policy.AdapterSpec, root: Path, files: list[str],
 ) -> Iterator[test_results.Definition]:
     for path in files:
         if path.endswith(".py"):
             for name, scope in python_syntax.definition_names(root, path):
-                stub = python_syntax.stub_source(name, scope)
-                yield test_results.Definition(name, f"{path}:{scope}", path, stub)
+                yield test_results.Definition(name, f"{path}:{scope}", path, _python_stub(name, scope))
 
 
 def _elisp_suite_definitions(
