@@ -259,6 +259,9 @@ version = "30.1"
 if form == "(princ emacs-version)":
     print(version)
     raise SystemExit(0)
+if not form.startswith("("):
+    print(json.dumps([["sample.el", [], None]]))
+    raise SystemExit(0)
 
 mode = "compile" if form.startswith("(qg-elisp-lint--compile ") else "checkdoc"
 files = ["sample.el"]

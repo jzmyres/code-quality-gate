@@ -142,6 +142,17 @@ decisions() {
         self.assertIn("example.sh: not measured", result.stderr)
         self.assertIn("#!/bin/sh", result.stderr)
 
+    def test_the_ledger_names_a_script_without_a_trace(self) -> None:
+        self.add_file("example.sh", SIMPLE_SCRIPT).chmod(0o755)
+        self.add_file("idle.sh", "#!/bin/sh\nexit 0\n").chmod(0o755)
+        result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
+        self.assertIn("ledger", document, output(result))
+        self.assertIn({
+            "check": "shell-crap", "rule": "crap", "language": "bash", "status": "measured",
+            "reason": "read by checks.shell-crap, except idle.sh: no Bash trace (#!/bin/sh)",
+            "paths": ["example.sh", "idle.sh"],
+        }, report_rows(document, "ledger"))
+
     def test_failed_required_check_makes_coverage_unsupported(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT.replace("hello\n", "exit 1\n")).chmod(0o755)
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())

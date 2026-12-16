@@ -333,7 +333,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
         None,
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
-        shell_lang.measure_speculative_generality,
         env_surface=shell_lang.measure_env_surface,
         outgoing_edges=_shell_outgoing_edges,
         environment_reads=_shell_environment_reads,

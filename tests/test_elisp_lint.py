@@ -111,6 +111,13 @@ reason = "Dependency fixture"
         result, document = self.run_json(env={"PATH": self.restricted_path("git", "python3")})
         self.assert_missing_tool(result, self.check_by_id(document, "lint"), language="lisp", tool="emacs")
 
+    def test_a_missing_host_tool_is_resolved_by_repeating_the_check(self) -> None:
+        result, _document = self.run_json(env={"PATH": self.restricted_path("git", "python3")})
+        self.assertEqual(
+            [line for line in result.stderr.splitlines() if line.startswith("  Command: ")],
+            ["  Command: python3 -I qg.py check --only lint"],
+        )
+
     def test_missing_emacs_and_invalid_child_reports_fail(self) -> None:
         bin_dir = self.base / "bin"
         bin_dir.mkdir()

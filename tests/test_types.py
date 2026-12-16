@@ -40,11 +40,6 @@ class TypesTests(FixtureCase):
         self.assertTrue(report_value(rows[0], "message"))
         self.assertTrue(report_value(report_rows(check, "findings")[0], "blocking"))
 
-    def test_mypy_reports_a_blocking_syntax_error(self) -> None:
-        self.add_file("a.py", "def number() -> int\n    return 1\n")
-        rows = report_rows(self.failed_types(), "measurement", "diagnostics")
-        self.assertEqual([(row["path"], row["line"], row["rule"]) for row in rows],
-                         [("a.py", 1, "syntax")])
 
     def test_typing_cast_is_a_finding(self) -> None:
         self.add_file("a.py", """import typing
@@ -78,7 +73,7 @@ def inspect(value: object, name: str) -> tuple[object, ...]:
 def computed(value: object, name: str) -> object:
     return getattr(value, name, None)
 """)
-        rows = python_types._escape_diagnostics(self.repo, ["a.py"], [])
+        rows = python_types._escape_diagnostics(self.repo, ["a.py"])
         self.assertEqual([(row.path, row.line, row.rule) for row in rows],
                          [("a.py", 7, "dynamic-attribute")] * 4)
 

@@ -11,7 +11,7 @@ from typing import TypedDict
 
 from . import crap, shell_syntax
 from .adapter_core import (
-    Measurement,
+    Measurement as Subject,
     AdapterContext,
     adapter_selection,
 )
@@ -20,19 +20,20 @@ from .gate_result import (
     measurement_payload,
     CheckResult,
     CrapRecord,
+    Measurement,
     RatchetEvidence,
     finish_crap_ratchet,
     ratchet_error,
     ratchet_result,
     tail_diagnostics,
 )
-from .languages import CrapSpec
+from .languages import BASH, CrapSpec
 from .policy import GateError
 from .runner import mark_step
 
 _TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-9][0-9]*)\t([^\t]*)\t")
 
-type ShellMeasurement = Callable[[str, bytes, dict[str, set[int]]], list[Measurement]]
+type ShellMeasurement = Callable[[str, bytes, dict[str, set[int]]], list[Subject]]
 
 
 def _trace_path(start: bytes, cwd: bytes, command: bytes, source: bytes) -> Path:
@@ -59,7 +60,7 @@ def _executed_lines(root: Path, paths: list[str], trace: Path) -> dict[str, dict
 
 @dataclass
 class _Measurements:
-    records: list[Measurement] = field(default_factory=list)
+    records: list[Subject] = field(default_factory=list)
     unmeasured: dict[str, str] = field(default_factory=dict)
 
 
@@ -109,20 +110,29 @@ def _finish(
     scores = crap.score(measured.records)
     report = dict(crap.report(scores.findings, None))
     report["unmeasured"] = _unmeasured_files(context, measured.unmeasured)
+    result = _verdict(context, start, scores, measurement_payload(report))
+    if measured.unmeasured:
+        result.partial_evidence = {BASH: "; ".join(f"{path}: {why}" for path, why in measured.unmeasured.items())}
+    return result
+
+
+def _verdict(
+    context: AdapterContext, start: float, scores: crap.Scores, measurement: Measurement | None,
+) -> CheckResult:
     if scores.failures:
         for message in scores.failures:
             print(f"{context.prefix}: {message}", file=sys.stderr)
         diagnostics = tail_diagnostics(scores.failures, argv=None, exit_code=1)
         return ratchet_result(context.check, start, "fail", evidence=RatchetEvidence(
-            measurement=measurement_payload(report), diagnostics=diagnostics, reason=diagnostics.output_tail,
+            measurement=measurement, diagnostics=diagnostics, reason=diagnostics.output_tail,
         ))
-    if not measured.records:
+    if not scores.findings:
         result = _unsupported(context, start, "no shell subjects measured by Bash tracing")
-        result.measurement = measurement_payload(report)
+        result.measurement = measurement
         return result
     return finish_crap_ratchet(context.check, context.prefix, start, record=CrapRecord(
         findings=scores.findings,
-        nouns=("shell subjects", "shell subject"), measurement=measurement_payload(report),
+        nouns=("shell subjects", "shell subject"), measurement=measurement,
     ))
 
 

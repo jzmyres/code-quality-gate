@@ -77,8 +77,8 @@ class GuidanceTests(FixtureCase):
             ),
             finding,
             replace(
-                unsatisfied("tool"), outcome="unsupported", reason="missing ruff",
-                measurement={"missing_tools": []},
+                unsatisfied("tool"), outcome="unsupported",
+                reason="ruff is not installed; run 'python3 -I qg.py tools fetch'",
             ),
             replace(unsatisfied("reader"), outcome="unsupported", reason="javascript: no lint reader"),
             replace(
@@ -86,10 +86,10 @@ class GuidanceTests(FixtureCase):
             ),
         ])
         advice = catalog["adapters"]["command"]
-        self.assertEqual(lines[lines.index("first: error: cannot read bad.py: boom"):], [
+        expected = [
             "first: error: cannot read bad.py: boom",
             "  Command: python3 -I qg.py check --only first",
-            "tool: not measured: missing ruff",
+            "tool: not measured: ruff is not installed; run 'python3 -I qg.py tools fetch'",
             "  Command: python3 -I qg.py tools fetch",
             "reader: not measured: javascript: no lint reader",
             "  Command: python3 -I qg.py check --only reader",
@@ -98,7 +98,8 @@ class GuidanceTests(FixtureCase):
             "  Never:", *(f"    - {item}" for item in advice["refused"]),
             "later: not measured: skipped because first failed",
             "  Command: python3 -I qg.py check --only later",
-        ])
+        ]
+        self.assertEqual(lines[-len(expected):], expected)
         self.assertEqual(finding.gap_lines(), [])
         self.assertEqual(
             replace(finding, execution="error", reason="boom").gap_lines(),

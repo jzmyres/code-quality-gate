@@ -9,7 +9,8 @@ Standard profile: required; threshold 0; judges test files; skips files the inve
 
 Add this check; it measures the Python code and test-flagged files its adapter judges. The standard
 profile requires it for Python. It belongs to the `interface` layer and has threshold zero.
-The Python driver runs pinned mypy with `--strict`, reads the mypy JSON output
+The Python driver first reads each file, so one it cannot parse is an `error` that names the file.
+It then runs pinned mypy with `--strict`, reads the mypy JSON output
 in full, and reports each error's path, line, code and message. It passes
 `--explicit-package-bases` and sets `MYPYPATH` to the configured `python_import_roots`, so
 mypy derives module names relative to those roots. Consumers must declare every package

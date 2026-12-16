@@ -19,7 +19,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path, PurePosixPath
 from types import FrameType
 from typing import Final, Literal, TextIO
@@ -1108,7 +1108,7 @@ def _result_document(
             for name, item in config.classes.items()
         },
         checks=[result.to_json() for result in evidence.results],
-        ledger=[entry for result in evidence.results for entry in result.ledger],
+        ledger=list(chain.from_iterable(result.ledger for result in evidence.results)),
     ))
     if selection.preflight is not None:
         document[_PREFLIGHT] = selection.preflight
@@ -1219,6 +1219,12 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
     print(f"{verdict} ({len(results) - omitted} checks)", flush=True)
 
 
+def _error_lines(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
+    """Name the run's error, then each check its configuration stopped with the command to repeat it."""
+    stopped = [result.gap_lines() for result in results if result.configuration_error]
+    return [f"check: error: {document.get(EXECUTION_ERROR)}", *chain.from_iterable(stopped)]
+
+
 def _print_check_report(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
@@ -1228,7 +1234,7 @@ def _print_check_report(
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
     elif decision == EXECUTION_ERROR:
-        print(f"check: error: {document.get(EXECUTION_ERROR)}", file=sys.stderr)
+        print(*_error_lines(document, results), sep="\n", file=sys.stderr)
     elif decision == REJECTED:
         print(
             *_rejection_lines(results, fix_lines(document["guidance"], results)),

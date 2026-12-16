@@ -77,14 +77,12 @@ class Finding:
 @dataclass(frozen=True)
 class Unmeasured:
     """Retain source information for an unavailable measurement."""
-    path: str
+    definition: Definition
     reason: str
-    definition: Definition | None = None
 
     def report(self) -> dict[str, str | int]:
         """Expose the absent evidence and affected definition."""
-        row = self.definition.report() if self.definition else {PATH_FIELD: self.path}
-        return {**row, "reason": self.reason}
+        return {**self.definition.report(), "reason": self.reason}
 
 
 @dataclass
@@ -96,7 +94,7 @@ class Measurement:
 
     def unavailable(self, definition: Definition, reason: str) -> None:
         """Record a definition whose evidence cannot establish its behavior."""
-        self.unmeasured.append(Unmeasured(definition.path, reason, definition))
+        self.unmeasured.append(Unmeasured(definition, reason))
 
     def definition_is_public(self, policy: Policy, definition: Definition) -> bool:
         """Recognize configured entry points whose use may fall outside the measured source tree."""
@@ -115,7 +113,7 @@ class Measurement:
         return {
             "findings": [row.report() for row in sorted(self.findings)],
             "not_measured": [row.report() for row in sorted(
-                self.unmeasured, key=lambda row: (row.path, row.definition.line if row.definition else 0),
+                self.unmeasured, key=lambda row: (row.definition.path, row.definition.line),
             )],
         }
 

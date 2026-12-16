@@ -199,6 +199,8 @@ def _ruff_report(child: RunResult, paths: dict[Path, str]) -> list[Diagnostic]:
 
 def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run pinned Ruff with the consumer's rules and with the gate's floor, and join the diagnostics."""
+    for path in files:
+        read_python(path, root / path)
     mark_step("Ruff lint command")
     paths = {root / path: path for path in files}
     try:

@@ -89,10 +89,13 @@ from .runner import (
     execution_outcome,
     mark_step,
 )
+from .tools import TOOLS_FETCH
 
 PASS = "pass"
 FAIL = "fail"
 ERROR = EXECUTION_ERROR
+_NOT_MEASURED = "not measured"
+_SEVERITY = (ERROR, _NOT_MEASURED, FAIL)
 NOT_APPLICABLE = "not_applicable"
 SCHEMA_FIELD = SCHEMA_KEY
 CHECKS_FIELD = CHECKS_KEY
@@ -334,6 +337,7 @@ class CheckResult:
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
     reader_gaps: tuple[ReaderGap, ...] = ()
+    partial_evidence: Mapping[str, str] = field(default_factory=dict)
     ledger: tuple[LedgerEntry, ...] = ()
 
     def is_satisfied(self) -> bool:
@@ -352,24 +356,29 @@ class CheckResult:
             self.reason or self.diagnostics.error or f"execution {self.execution}, outcome {self.outcome}"
         )
 
-    def _is_broken(self) -> bool:
-        """Tell a judge that could not run apart from one without evidence or with a finding."""
-        return self.outcome == ERROR or self.execution not in (COMPLETED, "not_run")
+    def _standing(self) -> str:
+        """Tell a judge that could not run apart from one without evidence and one with a finding."""
+        if self.outcome == ERROR or self.execution not in (COMPLETED, "not_run"):
+            return ERROR
+        return FAIL if self.outcome == FAIL else _NOT_MEASURED
 
-    def severity(self) -> tuple[bool, bool, bool]:
+    def severity(self) -> tuple[bool, int]:
         """Order failures: roots before consequences, then errors, unmeasured checks and findings."""
-        return self.caused_by is not None, not self._is_broken(), self.outcome == FAIL
+        return self.caused_by is not None, _SEVERITY.index(self._standing())
+
+    def _remedy(self) -> str:
+        """Return the command the cause names, or the one that repeats the check once the cause is gone."""
+        if TOOLS_FETCH in self.cause():
+            return TOOLS_FETCH
+        scope = f"--only {self.id}" if self.kind == "check" else "--full"
+        return f"python3 -I qg.py check {scope}"
 
     def gap_lines(self) -> list[str]:
         """Give a check without a verdict its cause and the one command to resolve it."""
-        broken = self._is_broken()
-        if self.outcome == FAIL and not broken:
+        standing = self._standing()
+        if standing == FAIL:
             return []
-        command = f"check --only {self.id}" if self.kind == "check" else "check --full"
-        if "missing_tools" in (self.measurement or {}):
-            command = "tools fetch"
-        label = ERROR if broken else "not measured"
-        return [f"{self.id}: {label}: {self.cause()}", f"  Command: python3 -I qg.py {command}"]
+        return [f"{self.id}: {standing}: {self.cause()}", f"  Command: {self._remedy()}"]
 
     def is_measured(self) -> bool:
         """Indicate whether the check judged its inputs or had none to judge."""

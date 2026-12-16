@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Literal, TypedDict, TypeGuard
 
 from .elisp_batch import batch_command
+from .elisp_lang import definitions
 from .elisp_tests import (
     BATCH_PREFIX, ELISP_MINIMUM_VERSION, EMACS, lisp_string, ert_temporary_directory,
     validate_report_version, version_reason,
 )
+from .graph_evidence import SourceReadError
 from .json_input import JsonObject, load_json
 from .lint import Diagnostic, LintSpec, LintToolError
 from .run_state import RunState, read_result
@@ -129,6 +131,16 @@ def _batch_diagnostics(
     ]
 
 
+def _require_readable(root: Path, files: list[str], spec: LintSpec) -> None:
+    """Refuse a file Emacs cannot read, which the compiler reports like any other diagnostic."""
+    try:
+        list(definitions(root, files, spec.budget_seconds))
+    except SourceReadError:
+        raise
+    except ValueError as error:
+        raise LintToolError(f"Emacs reader ({EMACS})", files, str(error)) from error
+
+
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run isolated byte compilation and Checkdoc, returning diagnostics with file and line information."""
     mark_step("Emacs lint version check")
@@ -148,6 +160,8 @@ def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
                                    [path],
                                    directory,
                                    emacs_pass=_LintPass(version=version, mode="compile")))
+        if diagnostics:
+            _require_readable(root, files, spec)
         diagnostics.extend(_batch_diagnostics(
                                spec,
                                root,

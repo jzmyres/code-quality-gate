@@ -189,18 +189,16 @@ def _mypy_report(child: RunResult, root: Path) -> list[Diagnostic]:
     return _mypy_json_report(lines, root, errors_expected=child.returncode == 1)
 
 
-def _escape_diagnostics(root: Path, files: list[str], diagnostics: list[Diagnostic]) -> list[Diagnostic]:
-    syntax_errors = {row.path for row in diagnostics if row.rule == "syntax"}
+def _escape_diagnostics(root: Path, files: list[str]) -> list[Diagnostic]:
     rows: list[Diagnostic] = []
     for path in files:
-        if path not in syntax_errors:
-            tree = read_python(path, root / path).tree
-            rows.extend(_TypeEscapes(path, tree).rows)
+        rows.extend(_TypeEscapes(path, read_python(path, root / path).tree).rows)
     return rows
 
 
 def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
     """Run the pinned type checker with repository inputs and return source diagnostics."""
+    escapes = _escape_diagnostics(root, files)
     mark_step("mypy types command")
     try:
         packages = [str(installed_tool(name)[1]) for name in _PACKAGES]
@@ -216,4 +214,4 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
         diagnostics = _mypy_report(child, root)
     except (GateError, OSError, SyntaxError, ValueError) as error:
         raise LintToolError("mypy", files, str(error)) from error
-    return diagnostics + _escape_diagnostics(root, files, diagnostics)
+    return diagnostics + escapes

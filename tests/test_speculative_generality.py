@@ -439,10 +439,13 @@ reason = "Settings read explicitly by the check"
 
     def test_shell_not_measured(self) -> None:
         self.add_file("sample.sh", "sample() { printf '%s' 1; }\n")
-        measurement = report_value(self.measure(0), "measurement")
-        self.assertEqual(report_value(measurement, "findings"), [])
-        self.assertEqual(report_value(measurement, "not_measured"), [
-            {"path": "sample.sh", "reason": "bash: speculative generality not measured"},
+        check = self.measure(1)
+        self.assertEqual(
+            (check["outcome"], check["reason"]), ("unsupported", "bash: no speculative_generality reader"),
+        )
+        self.assertEqual(report_value(check, "measurement", "findings"), [])
+        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
+            {"language": "bash", "driver": "speculative_generality", "paths": ["sample.sh"]},
         ])
 
     def test_unreadable_input_is_a_check_failure(self) -> None:

@@ -26,8 +26,10 @@ from .gate_result import (
     RatchetRecord,
     TimedCheck,
     finish_ratchet,
+    ratchet_error,
     tests_result,
 )
+from .graph_evidence import SourceReadError
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     GateError,
@@ -225,6 +227,8 @@ def _run(context: AdapterContext) -> CheckResult:
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
     try:
         batch = collect(context, spec, selected, driver_for)
+    except SourceReadError as error:
+        return ratchet_error(context.check, start, context.prefix, error)
     except GateError as error:
         return tests_result(str(error), source=source)
     return finish_diagnostics(

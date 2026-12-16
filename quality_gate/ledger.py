@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TypedDict
 
@@ -11,6 +12,9 @@ from .files import (
 )
 from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
 from .runner import COMPLETED
+from .tools import PINNED_TOOL_LANGUAGES, TOOLS_FETCH
+
+_NOT_MEASURED = "not measured"
 
 type _Paths = Mapping[str | None, Sequence[str]]
 
@@ -34,9 +38,14 @@ def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, li
     return partition_languages(inventoried_source_languages(context.root, paths, context.classes))
 
 
-def _selected_languages(context: AdapterContext) -> _Paths:
-    selected, _ = select_files(context.config, context.check, context.files, context.classes)
-    return _partition(context, selected)
+def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> _Paths:
+    """Return what a check reads by language; one bound to a language reads what its policy selects."""
+    files, _ = select_files(context.config, context.check, context.files, context.classes)
+    selected = _partition(context, files)
+    if descriptor.read_languages is None:
+        return selected
+    bound = descriptor.read_languages(context)
+    return {language: paths or selected.get(language, ()) for language, paths in bound.items()}
 
 
 def _unknown_language_reason(paths: list[str]) -> str:
@@ -50,8 +59,8 @@ def _unknown_language_reason(paths: list[str]) -> str:
 class _Gaps:
     """Print each gap in a check's evidence and keep what it means for its language.
 
-    CAUSES names the missing tool or reader that leaves a language unmeasured. PARTIAL names suite
-    evidence an opaque test command does not supply, while the rule's own reader still measured.
+    CAUSES names the missing tool or reader that leaves a language unmeasured. PARTIAL names evidence
+    the suite does not supply, while the rule's own reader still measured.
     """
 
     def __init__(self, context: AdapterContext) -> None:
@@ -70,7 +79,8 @@ class _Gaps:
         """Name each tool that was not found and the language it reads."""
         for tool, language in missing.items():
             self._notice(language, f"missing {tool}")
-            self.causes.setdefault(language, f"missing {tool}")
+            remedy = f"; run '{TOOLS_FETCH}'" if tool in PINNED_TOOL_LANGUAGES else ""
+            self.causes.setdefault(language, f"missing {tool}{remedy}")
         return [_MissingTool(language=language, tool=tool) for tool, language in missing.items()]
 
     def languages(self, descriptor: AdapterDescriptor, read: _Paths) -> None:
@@ -102,48 +112,52 @@ class _Gaps:
             self._notice(gap.language, f"no {gap.driver} reader")
             self._reader(gap.language, gap.driver, ())
             self.partial.setdefault(gap.language, f"no {gap.driver} reader")
+        self.partial.update(result.partial_evidence)
 
 
 def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Gaps) -> tuple[str, str]:
     """Give the status and reason of a language the check read."""
     if language in gaps.causes:
-        return "not measured", gaps.causes[language]
+        return _NOT_MEASURED, gaps.causes[language]
     if result.execution != COMPLETED or result.outcome in (ERROR, "unsupported"):
-        return "not measured", result.cause()
+        return _NOT_MEASURED, result.cause()
     if result.outcome == NOT_APPLICABLE:
         return "excluded", result.cause()
     reason = f"read by checks.{check_id}"
     return "measured", f"{reason}, except {gaps.partial[language]}" if language in gaps.partial else reason
 
 
-def _read_paths(judged: list[str], selected: Sequence[str] | None) -> list[str] | None:
-    """Return the judged code a check read, or None for no code; an empty selection reads the language."""
-    if selected is None:
-        return None
-    return sorted(set(judged).intersection(selected)) or None if selected else sorted(judged)
-
-
-def _excluded(context: AdapterContext, paths: list[str]) -> tuple[str, str]:
-    classes = ", ".join(sorted({context.classes[path] for path in paths}))
-    return "excluded", f"the policy of checks.{context.check.id} leaves out class {classes}"
+def _rows(
+    context: AdapterContext, judged: list[str], read: Sequence[str], verdict: tuple[str, str],
+) -> Mapping[tuple[str, str], list[str]]:
+    """Group a language's judged files into those the check read and those each excluded class holds."""
+    rows: dict[tuple[str, str], list[str]] = defaultdict(list)
+    if not judged:
+        rows[verdict] = []
+    selected = frozenset(read)
+    for path in sorted(judged):
+        reason = f"the policy of checks.{context.check.id} leaves out class {context.classes[path]}"
+        rows[verdict if path in selected else ("excluded", reason)].append(path)
+    return rows
 
 
 def _entries(
     context: AdapterContext, descriptor: AdapterDescriptor, result: CheckResult, read: _Paths, gaps: _Gaps,
 ) -> Iterator[LedgerEntry]:
     """Account for each language with code the adapter judges, whether the policy reads or leaves it out."""
+    rule = descriptor.profile_rule
+    if not rule.required and rule.driver is None:
+        return
     files = judged_code_files(context.config, context.check, context.files, context.classes)
-    code = _partition(context, files)
-    for language in sorted(code.keys() | read.keys(), key=_by_name):
-        judged = code.get(language, [])
-        paths = _read_paths(judged, read.get(language))
-        rows = [] if paths is None else [(_verdict(result, context.check.id, language, gaps), paths)]
-        if left_out := sorted(set(judged).difference(paths or ())):
-            rows.append((_excluded(context, left_out), left_out))
-        for (status, reason), covered in rows:
+    judged = _partition(context, files)
+    bound = {language for language, paths in read.items() if not paths}
+    for language in sorted(judged.keys() | bound, key=_by_name):
+        verdict = _verdict(result, context.check.id, language, gaps)
+        rows = _rows(context, judged.get(language, []), read.get(language, ()), verdict)
+        for (status, reason), paths in rows.items():
             yield LedgerEntry(
                 check=context.check.id, rule=descriptor.name, language=language, status=status,
-                reason=reason, paths=covered,
+                reason=reason, paths=paths,
             )
 
 
@@ -156,7 +170,7 @@ def _unmeasured(context: AdapterContext, entries: Sequence[LedgerEntry]) -> list
             f"{context.prefix}: ledger {entry['rule']}/{label}: {entry['status']} ({entry['reason']})",
             file=sys.stderr,
         )
-        if entry["status"] == "not measured":
+        if entry["status"] == _NOT_MEASURED:
             causes.append(f"{label}: {entry['reason']}")
     return causes
 
@@ -182,12 +196,11 @@ def record(
     """Attach and print a check's ledger rows; a check with an unmeasured language does not pass."""
     gaps = _Gaps(context)
     _add_measurement(result, "missing_tools", gaps.tools(missing))
-    read = (descriptor.read_languages or _selected_languages)(context)
+    read = _read_paths(context, descriptor)
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
-    if descriptor.profile_rule.required or descriptor.profile_rule.driver is not None:
-        result.ledger = tuple(_entries(context, descriptor, result, read, gaps))
+    result.ledger = tuple(_entries(context, descriptor, result, read, gaps))
     causes = _unmeasured(context, result.ledger)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

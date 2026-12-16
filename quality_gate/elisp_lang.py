@@ -24,7 +24,9 @@ from .comments import (
     shebang_words,
 )
 from .elisp_rules import DEFAULT_RULES
-from .graph_evidence import DependencyEvidence, FunctionEvidence, FunctionSite, Provider, ReaderRefusal
+from .graph_evidence import (
+    DependencyEvidence, FunctionEvidence, FunctionSite, Provider, ReaderRefusal, SourceReadError,
+)
 from .json_input import array, load_json, optional_field
 from .json_input import field as json_field
 from .languages import (
@@ -277,7 +279,7 @@ def _form_reports(report_bytes: bytes, files: list[str]) -> _FormReports:
 def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
     rows, error = reports[path]
     if error is not None:
-        raise ValueError(error)
+        raise SourceReadError(f"{path}: {error}")
     assert rows is not None
     return rows
 
@@ -997,7 +999,7 @@ def _elisp_variant_file(
 ) -> Iterator[Owner | LiteralUse | TableReader]:
     rows, error = report
     if error is not None:
-        raise ValueError(f"{path}: {error}")
+        raise SourceReadError(f"{path}: {error}")
     for row in rows or ():
         yield from _elisp_variant_shape(path, row)
 
@@ -1112,7 +1114,7 @@ def _elisp_shape_index(
             )
             return path, index, parsed_references
         case [str(path), _, _, _, str(error), _, _]:
-            raise ValueError(f"{path}: {error}")
+            raise SourceReadError(f"{path}: {error}")
     raise ValueError("invalid Emacs function shape file report")
 
 

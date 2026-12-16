@@ -520,6 +520,7 @@ adapter = "compat_shims"
 
 [checks.speculative_generality]
 adapter = "speculative_generality"
+classes = ["python", "entry", "test", "elisp", "elisp-suite"]
 
 [checks.env_surface]
 adapter = "env_surface"

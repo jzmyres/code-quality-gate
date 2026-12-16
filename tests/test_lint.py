@@ -193,6 +193,13 @@ _label(enabled=_Ticket(enabled=True).enabled)
         result, document = self.run_json("--only", "lint", tools_dir=self.base / "missing-ruff")
         self.assert_missing_tool(result, self.check_by_id(document, "lint"), language="python", tool="ruff")
 
+    def test_a_missing_pinned_tool_is_resolved_by_the_one_fetch_command(self) -> None:
+        result, _document = self.run_json("--only", "lint", tools_dir=self.base / "missing-ruff")
+        self.assertEqual(
+            [line for line in result.stderr.splitlines() if line.startswith("  Command: ")],
+            ["  Command: python3 -I qg.py tools fetch"],
+        )
+
     def test_missing_and_failing_ruff_name_the_tool_and_file(self) -> None:
         from support import report_text
 

@@ -1,8 +1,6 @@
 """Exercise check selection, adapter execution and result assembly."""
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import unittest
 from dataclasses import replace
@@ -205,29 +203,6 @@ reason = "Test inputs without a detected language"
             "paths": [*extra_paths, "tests/one.example", "tests/two.example"],
         }, report_array(check, "measurement", "missing_readers"))
 
-    def test_judged_code_is_found_whatever_the_policy_selects(self) -> None:
-        from quality_gate import adapters
-        from quality_gate.files import judged_code_files, select_files, validate_inventory
-
-        self.write_config(BASE_CONFIG + LINT_CONFIG + """classes = ["python"]
-
-[classes.shell]
-code = true
-description = "Shell source"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell source"
-""")
-        self.add_file("b.sh", "#!/bin/bash\nexit 0\n")
-        config = adapters.load_config(self.repo)
-        paths, classes, violations = validate_inventory(self.repo, config)
-        self.assertEqual(violations, [])
-        check = config.checks["lint"]
-        self.assertEqual(select_files(config, check, paths, classes)[0], ["a.py"])
-        self.assertEqual(judged_code_files(config, check, paths, classes), ["a.py", "b.sh"])
-
     def test_a_missing_reader_for_a_code_language_fails_and_names_rule_and_language(self) -> None:
         from quality_gate import checks
 
@@ -342,28 +317,3 @@ class ModuleDirectoryCheckTests(FixtureCase):
             "a.py: code file outside declared module directories ('src')",
             report_text(inventory, "reason"),
         )
-
-
-class MissingToolGapTests(unittest.TestCase):
-    def test_missing_tool_gaps_include_the_language_and_executable(self) -> None:
-        from support import fixture_context, stub_check_result
-
-        from quality_gate import adapters, ledger
-
-        context = fixture_context(prefix="check: sample")
-        result = stub_check_result(context.check, 60)
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            ledger.record(
-                context, adapters.ADAPTERS["command"], result, {"python3.12": "python", "shfmt": "bash"},
-            )
-        self.assertEqual((result.outcome, result.satisfied), ("unsupported", False))
-        self.assertEqual(result.reason, "missing python3.12; missing shfmt")
-        self.assertEqual(report_rows({"measurement": result.measurement}, "measurement", "missing_tools"), [
-            {"language": "python", "tool": "python3.12"},
-            {"language": "bash", "tool": "shfmt"},
-        ])
-        self.assertEqual(stderr.getvalue().splitlines(), [
-            "check: sample: python: not measured (missing python3.12)",
-            "check: sample: bash: not measured (missing shfmt)",
-        ])

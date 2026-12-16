@@ -207,6 +207,12 @@ adapter = "module_graph"
 [checks.module-depth]
 adapter = "module_depth"
 
+[checks.lint]
+adapter = "lint"
+
+[checks.types]
+adapter = "types"
+
 [modules.pkg]
 files = ["pkg/*.py"]
 entry_points = ["pkg/good.py"]
@@ -216,10 +222,11 @@ allowed_dependencies = []
         self.commit_all("base")
         self.add_file("pkg/bad.py", "def broken(:\n")
         self.git("add", "pkg/bad.py")
-        result, report = self.run_json("--only", "comments", "module-graph", "module-depth")
+        checks = ("comments", "module-graph", "module-depth", "lint", "types")
+        result, report = self.run_json("--only", *checks, env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         self.assertNotIn("Traceback", result.stderr)
-        for check_id in ("comments", "module-graph", "module-depth"):
+        for check_id in checks:
             with self.subTest(check=check_id):
                 check = self.check_by_id(report, check_id)
                 self.assertEqual(check["outcome"], "error", output(result))
@@ -262,3 +269,26 @@ adapter = "module_graph"
                 ]
                 self.assertEqual(entry["status"], "not measured", entry)
                 self.assertIn("bad.sh", entry["reason"], entry)
+
+    def test_one_unreadable_lisp_file_is_the_same_error_in_every_check(self) -> None:
+        checks = ("module-graph", "comments", "lint", "test-only", "variant-dispatch")
+        tables = "".join(
+            f'\n[checks.{check}]\nadapter = "{check.replace("-", "_")}"\n' for check in checks
+        )
+        self.write_config(BASE_CONFIG + """
+[[rule]]
+pattern = "*.el"
+class = "python"
+reason = "Lisp source"
+""" + tables + 'scope = "tree"\n')
+        self.commit_all("base")
+        self.add_file("bad.el", "(defun broken (\n")
+        self.git("add", "bad.el")
+        for check_id in checks:
+            with self.subTest(check=check_id):
+                result, report = self.run_json("--only", check_id, env=self.default_tool_env())
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertNotIn("Traceback", result.stderr)
+                check = self.check_by_id(report, check_id)
+                self.assertEqual(check["outcome"], "error", output(result))
+                self.assertIn("cannot read bad.el", report_text(check, "reason"))

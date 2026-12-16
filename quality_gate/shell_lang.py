@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from types import NoneType
 
-from . import comments, compat_shims, crap, speculative_generality
+from . import comments, compat_shims, crap
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
@@ -1177,15 +1177,6 @@ def _external_shell_target(root: Path, name: str) -> bool:
         return True
     command = shutil.which(str(root / name) if "/" in name else name)
     return command is not None and not Path(command).resolve().is_relative_to(root)
-
-
-def measure_speculative_generality(
-    _context: speculative_generality.Source, files: list[str], result: speculative_generality.Measurement,
-) -> None:
-    """Record shell inputs whose generality cannot be measured by the driver."""
-    result.unmeasured.extend(
-        speculative_generality.Unmeasured(path, "bash: speculative generality not measured") for path in files
-    )
 
 
 def _variant_shell_text(word: JsonObject, fields: _ShellFields) -> str | None:

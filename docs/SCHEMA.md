@@ -263,19 +263,19 @@ measurement field for these gaps. The field is absent when there are no reader g
 
 Each run records one ledger of what was measured. It has a row for every check with a
 required rule or a language driver and every language with code of the kinds that check
-judges. The runner prints each row as
+judges, and one more for each class the policy leaves out. The runner prints each row as
 `{prefix}: ledger {rule}/{language}: {status} ({reason})` on stderr and adds it to the
 top-level `ledger` array with `check`, `rule` (the adapter), `language` (null for code
 without a detected language), `status`, `reason` and `paths`. The statuses are:
 
-* `measured` - the check read the language. The reason also names suite evidence that an
-  opaque test command does not supply, such as `no test assertions reader`.
+* `measured` - the check read the language. The reason also names the evidence the suite did
+  not supply, such as `no test assertions reader` or a shell script without a Bash trace.
 * `not measured` - the language has no reader, its tool is missing, or the check could not
   run. The reason names the driver, the tool or the failure. A check with such a row never
   passes: a `pass` or `not_applicable` outcome becomes `unsupported` with `satisfied = false`
   and the rows' causes as its `reason`.
 * `excluded` - the policy leaves the code out of this check, or the check reports
-  `not_applicable`. The reason names the classes left out.
+  `not_applicable`. The reason names the class left out.
 
 The only exclusion is the policy's own scope: the check's `classes` key, its language table
 or its module ownership. The gate never excludes a language because it has no reader. A
@@ -283,10 +283,6 @@ policy that selects shell files for `lint`, for example, fails until `lint` read
 `[checks.lint].classes` leaves the shell class out. Each consumer adds that narrowing, at
 its pin bump, to every check that selects a language it has no reader for. Checks skipped
 because inventory failed have no rows, since no language was detected.
-
-File-level `measurement.not_measured` rows use `path` and `reason` when a
-driver reports that it has no measurement for a file, such as Bash speculative
-generality.
 
 A source file its reader cannot read, decode or parse is an `error` in every check and
 every language: the check exits 1 and names the file and the reason in `reason` and
@@ -606,7 +602,8 @@ Top-level keys:
   `refused` array, regardless of the check’s outcome. The printed guidance and the
   final `check: failed` line list failures by severity: errors, then checks that were not
   measured, then findings; a consequence follows every root. A finding prints its adapter's
-  principle, fixes and refusals. Every other failure prints its cause and one `Command:`.
+  principle, fixes and refusals. Every other failure prints its cause and one `Command:`, which
+  is the command the cause names or else the one that repeats the check once the cause is gone.
   Finding lines and finding JSON name the `kind` and `subject`.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.

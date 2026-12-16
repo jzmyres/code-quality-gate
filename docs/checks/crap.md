@@ -177,8 +177,8 @@ comments are excluded. Cyclomatic complexity starts at 1.
 | `&&`, `||` | One per operator. |
 
 A selected file with no Bash trace is reported as `not measured` with its shebang if
-present, including scripts run under `sh` or `dash`. Only files with trace evidence
-are scored. Within a traced file, a function whose statement lines never ran has
+present, including scripts run under `sh` or `dash`, and the ledger row for Bash names it. Only
+files with trace evidence are scored. Within a traced file, a function whose statement lines never ran has
 zero coverage. A check with no measured subjects is `unsupported`.
 The [shared CRAP scorer](#scoring) reports `cc`, `statements` and `executed`.
 The metric version is `shell-xtrace/1`.

@@ -209,6 +209,7 @@ class SurfaceOwnerTests(FixtureCase):
             {"path": "second.el", "start_line": 2, "end_line": 2},
         ])
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
+        self.assertIn("ledger", report)
         self.assertIn({
             "check": "surface-owner", "rule": "surface_owner", "language": "bash", "status": "excluded",
             "reason": "the policy of checks.surface-owner leaves out class shell", "paths": ["example.sh"],
