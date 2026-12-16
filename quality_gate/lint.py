@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -57,6 +57,64 @@ class LintSpec:
 _RUFF_PROJECT = "pyproject.toml"
 _DEFAULT_RUFF_CONFIG = "ruff.toml"
 _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", _RUFF_PROJECT)
+RUFF_FLOOR = ("E", "F", "W")
+
+
+def _strings[Value](value: Iterable[Value]) -> tuple[str, ...]:
+    return tuple(item for item in value if isinstance(item, str))
+
+
+def _list(settings: RawTable, key: str) -> tuple[str, ...]:
+    value = settings.get(key)
+    return _strings(value) if isinstance(value, list) else ()
+
+
+def _table(settings: RawTable, key: str) -> RawTable:
+    value = settings.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _lint_settings(settings: RawTable) -> RawTable:
+    return _table(settings, "lint")
+
+
+def _patterns(settings: RawTable, key: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    return tuple(
+        (pattern, _strings(codes))
+        for pattern, codes in _table(settings, key).items()
+        if isinstance(codes, list)
+    )
+
+
+def ruff_settings(content: bytes, name: str) -> RawTable:
+    """Decode a Ruff configuration document, or its [tool.ruff] table for pyproject.toml."""
+    document = policy.decode_policy(content, name).document
+    if name != _RUFF_PROJECT:
+        return document
+    match document:
+        case {"tool": {"ruff": dict(settings)}}:
+            return settings
+        case _:
+            raise GateError(f"{name}: expected a [tool.ruff] table")
+
+
+def ruff_selects(settings: RawTable) -> tuple[str, ...]:
+    """Name the gate-owned Ruff floor plus the consumer's selected rule groups, without repetition."""
+    lint = _lint_settings(settings)
+    selected = [*RUFF_FLOOR, *_list(lint, "select"), *_list(lint, "extend-select")]
+    return tuple(dict.fromkeys(selected))
+
+
+def ruff_config_ignores(settings: RawTable) -> tuple[str, ...]:
+    """Name each consumer Ruff ignore entry that would suppress a selected rule."""
+    lint = _lint_settings(settings)
+    fragments: list[str] = []
+    for key in ("ignore", "extend-ignore"):
+        fragments.extend(f"{key}:{code}" for code in _list(lint, key))
+    for key in ("per-file-ignores", "extend-per-file-ignores"):
+        for pattern, codes in _patterns(lint, key):
+            fragments.extend(f"{key}:{pattern}:{code}" for code in codes)
+    return tuple(dict.fromkeys(fragments))
 
 
 def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
@@ -71,22 +129,11 @@ def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
     return name
 
 
-def _ruff_settings(content: bytes, name: str) -> RawTable:
-    document = policy.decode_policy(content, name).document
-    if name != _RUFF_PROJECT:
-        return document
-    match document:
-        case {"tool": {"ruff": dict(settings)}}:
-            return settings
-        case _:
-            raise GateError(f"{name}: expected a [tool.ruff] table")
-
-
 def _validate_ruff_config(context: AdapterContext, name: str) -> None:
     content = read_regular(context.root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
-    if "extend" in _ruff_settings(content, name):
+    if "extend" in ruff_settings(content, name):
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
 
 

@@ -855,6 +855,65 @@ class VerificationTests(FixtureCase):
 
 
 
+    def test_ruff_config_ignores_are_counted_as_verification_findings(self) -> None:
+        text = verification_config().replace(
+            'checks = ["tests", "verification"]', 'checks = ["tests", "lint", "verification"]',
+        ).replace(
+            "[checks.verification]",
+            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n\n[checks.verification]',
+            1,
+        )
+        self.write_config(text)
+        self.add_test()
+        self.add_file(
+            "ruff.toml",
+            "[lint]\n"
+            'ignore = ["E501", 1, "F401", "E501"]\n'
+            'extend-ignore = "F401"\n'
+            'per-file-ignores = { "a.py" = ["F821", 2], "b.py" = "W291" }\n'
+            'extend-per-file-ignores = { "c.py" = ["D103"] }\n',
+        )
+
+        def config_ignores(check: dict[str, object]) -> dict[str, object]:
+            return {
+                report_text(row, "subject"): row["value"]
+                for row in report_rows(check, "findings")
+                if ":config-ignore:" in report_text(row, "subject")
+            }
+
+        result, _document, check = self.run_verification("--only", "verification")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(
+            config_ignores(check),
+            {
+                "exclusions:ruff.toml:config-ignore:ignore:E501": 1,
+                "exclusions:ruff.toml:config-ignore:ignore:F401": 1,
+                "exclusions:ruff.toml:config-ignore:per-file-ignores:a.py:F821": 1,
+                "exclusions:ruff.toml:config-ignore:extend-per-file-ignores:c.py:D103": 1,
+            },
+            output(result),
+        )
+        (self.repo / "ruff.toml").unlink()
+        result, _document, check = self.run_verification("--only", "verification")
+        self.assertEqual(config_ignores(check), {}, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
+        self.write_config(text.replace(
+            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n',
+            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\nruff_config = "pyproject.toml"\n',
+        ))
+        self.add_file("pyproject.toml", '[tool.ruff.lint]\nignore = ["E501"]\n')
+        result, _document, check = self.run_verification("--only", "verification")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(
+            config_ignores(check),
+            {"exclusions:pyproject.toml:config-ignore:ignore:E501": 1},
+            output(result),
+        )
+        self.add_file("pyproject.toml", "[tool.ruff]\nlint = 1\n")
+        result, _document, check = self.run_verification("--only", "verification")
+        self.assertEqual(config_ignores(check), {}, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
+
     def test_no_test_producer_leaves_the_counts_unmeasured(self) -> None:
         text = """\
 schema = 2

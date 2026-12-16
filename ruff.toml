@@ -15,6 +15,3 @@ extend-ignore-names = [
 
 [lint.pylint]
 max-args = 5
-
-[lint.per-file-ignores]
-"quality_gate/cli.py" = ["D103"]

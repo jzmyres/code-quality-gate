@@ -335,7 +335,12 @@ in order for absolute imports and then search the importing file's directory. A 
 starts from the package containing the importing file under its most specific configured root.
 When no configured root contains the file, relative imports resolve from the file's own directory.
 Python mutation uses names relative to the same roots to associate test imports with changed
-production functions. This setting controls static analysis. Test imports at run time use the
+production functions. The types check passes the same roots to mypy as
+`--explicit-package-bases` with `MYPYPATH` set to those directories, so mypy derives
+module names relative to the roots. Declare every package base a types-checked file
+imports through, including test directories that provide top-level modules (for example
+`tests` when tests import sibling helpers by name); an undeclared base surfaces as an
+import error or a duplicate-module blocker. This setting controls static analysis. Test imports at run time use the
 suite's own setup.
 
 A package initializer has its package's dotted name and its explicit `.__init__` import name.

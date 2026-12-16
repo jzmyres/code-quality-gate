@@ -10,7 +10,8 @@ from typing import Protocol, runtime_checkable
 
 from . import module_graph, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap
-from .files import read_utf8, select_files, source_languages
+from .files import read_input, read_utf8, select_files, source_languages
+from .lint import LintSpec, ruff_config_ignores, ruff_settings
 from .gate_result import (
     PASS,
     CheckResult,
@@ -235,6 +236,24 @@ class _CrapExclusions:
         return findings
 
 
+def _config_ignore_findings(root: Path, config: Config) -> list[Finding]:
+    """Count each Ruff config ignore of every lint check in the loaded policy."""
+    findings: list[Finding] = []
+    names = {
+        check.spec.ruff_path for check in config.checks.values()
+        if isinstance(check.spec, LintSpec)
+    }
+    for name in sorted(names):
+        content = read_input(root, name)
+        if content is None:
+            continue
+        for fragment in ruff_config_ignores(ruff_settings(content, name)):
+            findings.append(Finding(
+                f"exclusions:{name}:config-ignore:{fragment}", 1, name, kind="exclusion",
+            ))
+    return findings
+
+
 def _measure_verification(
     root: Path,
     files: Mapping[str, SuppressionsReader],
@@ -318,6 +337,7 @@ def _verification_findings(
     assert counts is not None
     mark_step("verification analysis")
     findings = _measure_verification(context.root, files, counts, no_cover)
+    findings.extend(_config_ignore_findings(context.root, context.config))
     mark_step("verification test sources")
     for identifier, sources in _suite_sources(context).items():
         test_check = context.config.checks[identifier]

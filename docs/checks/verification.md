@@ -73,4 +73,11 @@ includes the first directive and its line. Exclusion locations are numbered at
 each `\n` after universal-newline decoding, as Git and the tokenizer number
 them, so other Unicode line separators do not shift a later line.
 
+For each Ruff configuration file named by a lint check in the loaded policy, verification
+also records `exclusions:FILE:config-ignore:FRAGMENT` with value 1 for each consumer
+ignore entry in `ignore`, `extend-ignore`, `per-file-ignores`, or
+`extend-per-file-ignores`. The fragment is `<key>:<code>` for a global list entry and
+`<key>:<pattern>:<code>` for a per-file entry, naming the entry that would suppress a
+selected rule. An absent config contributes no findings.
+
 Every verification metric has threshold 0. Inline and file-wide directives are measured separately.

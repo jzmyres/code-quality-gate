@@ -17,7 +17,13 @@ config file and reads the Ruff JSON output in full. The default is the repositor
 `ruff.toml`. Without that file Ruff runs with its built-in settings (`--isolated`). Set
 `ruff_config` to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select
 the config file. An explicitly selected file must exist, be
-regular and self-contained, and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs
+regular and self-contained, and `pyproject.toml` must contain `[tool.ruff]`. The gate always
+selects its Ruff floor (`E`, `F`, `W`): it passes `--select` for the floor and each consumer
+`select`/`extend-select` entry on the Ruff command line, deduplicated, with `--isolated` when
+no config file is present. Consumer `ignore`/`extend-ignore` entries therefore do not suppress
+a selected floor rule. Consumer `per-file-ignores`/`extend-per-file-ignores` entries still
+suppress diagnostics for matching files; verification counts each such config ignore entry,
+and each global ignore entry, as a finding (see `verification`). For Emacs Lisp it runs
 the batch byte compiler and Checkdoc with the configured `load_path`. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
 errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
@@ -39,24 +45,22 @@ The gate's Ruff configuration requires parameter and return annotations (`ANN`, 
 `ANN401`), rejects Boolean positional parameters and arguments (`FBT`), limits function
 definitions to five arguments (`PLR0913`), and requires contract docstrings on public modules,
 classes, methods and functions (`D100`–`D103`). Boolean flags in overloads and dataclass
-constructors are keyword-only. The sole per-file ignore is `D103` for `quality_gate/cli.py`,
-where the argparse entry point delegates to the command dispatcher and argparse supplies
-the command help.
+constructors are keyword-only.
 
 ## Policy
 
 * The shipped Ruff configuration enables `FBT`, `PLR0913` with a five-argument limit and
-  `D100`–`D103`. The argparse boundary in `quality_gate/cli.py` has a per-file `D103`
-  ignore. Overloads and dataclass constructors follow the regular keyword-only Boolean rule.
+  `D100`–`D103`. Overloads and dataclass constructors follow the regular keyword-only Boolean rule.
 * `lint` is a `detail` check with threshold 0 and metric version `lint/1`.
   It selects files from the classes listing it
   and uses the language registry. Python runs pinned Ruff with an explicit
-  config path and JSON output. `ruff_config` optionally selects a root-level
+  config path and JSON output, always selecting the gate floor (`E`, `F`, `W`) together
+  with the consumer's `select`/`extend-select` entries. `ruff_config` optionally selects a root-level
   `ruff.toml`, `.ruff.toml`, or `pyproject.toml`. When Python inputs are
   selected, the selected filename must name
   a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. An explicit
   config must be self-contained and cannot use `extend`. Omitting `ruff_config`
-  uses `ruff.toml`, or Ruff's built-in settings when that file is absent. Emacs Lisp runs batch byte compilation and Checkdoc.
+  uses `ruff.toml`, or Ruff's isolated built-in settings with only the gate floor when that file is absent. Emacs Lisp runs batch byte compilation and Checkdoc.
   The optional `load_path` lists repository-relative directories in lookup
   order. The optional `budget_seconds` is a positive integer. The defaults
   are an empty load path and 900 seconds.

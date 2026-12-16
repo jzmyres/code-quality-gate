@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import itertools
+import os
 import re
 from os.path import abspath
 from pathlib import Path
@@ -27,7 +28,9 @@ _BOOTSTRAP = (
     "del sys.argv[1:5]\n"
     "runpy.run_module('mypy', run_name='__main__')\n"
 )
-_BLOCKER = re.compile(r"(.+):([1-9][0-9]*): error: (.+)  \[([\w-]+)\]")
+_BLOCKER = re.compile(r"(.+?)(?::([1-9][0-9]*))?: (error|note): (.+?)(?:  \[([\w-]+)\])?")
+_BLOCKER_LINE = 1
+_BLOCKER_RULE = "blocker"
 _MYPY_REPORTS = frozenset((COMPLETED, code) for code in (0, 1, 2))
 _ESCAPE_NAMES = {
     "builtins": ("getattr", "hasattr"),
@@ -121,21 +124,40 @@ def _literal_attribute(node: ast.Call) -> bool:
             return False
 
 
+def _blocker_line(position: int | None) -> int:
+    return position if position is not None and position > 0 else _BLOCKER_LINE
+
+
+def _blocker_rule(code: str | None) -> str:
+    return code or _BLOCKER_RULE
+
+
 def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
     row = mapping(load_json(line), "mypy diagnostic")
     label = "invalid mypy diagnostic"
     filename = field(row.get("file"), str, label)
-    position = field(row.get(LINE_FIELD), int, label)
     message = field(row.get("message"), str, label)
     if row.get("severity") == "note":
         return None
-    rule = field(row.get(DIAGNOSTIC_CODE_FIELD), str, label)
-    valid = (
-        row.get("severity") == EXECUTION_ERROR, filename, type(position) is int, position > 0, message, rule,
-    )
-    if not all(valid):
+    if row.get("severity") != EXECUTION_ERROR:
         raise ValueError(label)
-    return Diagnostic(Path(abspath(root / filename)).relative_to(root).as_posix(), position, rule, message)
+    position = row.get(LINE_FIELD)
+    code = row.get(DIAGNOSTIC_CODE_FIELD)
+    path = Path(abspath(root / filename)).relative_to(root).as_posix()
+    return Diagnostic(
+        path,
+        _blocker_line(position if type(position) is int else None),
+        _blocker_rule(code if isinstance(code, str) else None),
+        message,
+    )
+
+
+def _blocker_diagnostic(blocker: re.Match[str], root: Path) -> Diagnostic:
+    filename, position, _severity, message, code = blocker.groups()
+    path = Path(abspath(root / filename)).relative_to(root).as_posix()
+    return Diagnostic(
+        path, _blocker_line(int(position) if position is not None else None), _blocker_rule(code), message,
+    )
 
 
 def _mypy_blockers(lines: list[str], root: Path, stderr: str) -> list[Diagnostic]:
@@ -146,9 +168,11 @@ def _mypy_blockers(lines: list[str], root: Path, stderr: str) -> list[Diagnostic
         blocker = _BLOCKER.fullmatch(line)
         if blocker is None:
             raise ValueError(f"invalid mypy blocker diagnostic: {line!r}")
-        filename, position, message, rule = blocker.groups()
-        path = Path(abspath(root / filename)).relative_to(root)
-        rows.append(Diagnostic(path.as_posix(), int(position), rule, message))
+        if blocker.group(3) == "note":
+            continue
+        rows.append(_blocker_diagnostic(blocker, root))
+    if not rows:
+        raise ValueError(f"exit 2 without diagnostics: {stderr.strip()}")
     return rows
 
 
@@ -187,10 +211,14 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
     mark_step("mypy types command")
     try:
         packages = [str(installed_tool(name)[1]) for name in _PACKAGES]
+        environment = os.environ.copy()
+        environment["MYPYPATH"] = os.pathsep.join(str(root / item) for item in spec.python_import_roots)
         child = run(
             ["python3", "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
-             "--cache-dir=/dev/null", "--output=json", "--no-error-summary", "--", *files],
-            cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
+             "--cache-dir=/dev/null", "--explicit-package-bases", "--output=json", "--no-error-summary",
+             "--", *files],
+            cwd=root, env=environment,
+            limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
         )
         diagnostics = _mypy_report(child, root)
     except (GateError, OSError, SyntaxError, ValueError) as error:

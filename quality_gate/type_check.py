@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -24,8 +24,9 @@ from .policy import GateError, ParsedSpec, RawTable
 
 @dataclass(frozen=True)
 class TypesSpec:
-    """Set the time allowance for the pinned type checker process."""
+    """Set the time allowance and import roots for the pinned type checker process."""
     budget_seconds: int
+    python_import_roots: tuple[str, ...] = policy.DEFAULT_PYTHON_IMPORT_ROOTS
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -36,6 +37,7 @@ def _run(context: AdapterContext) -> CheckResult:
     spec, start, selected, _ = adapter_selection(context)
     if not isinstance(spec, TypesSpec):
         raise GateError(f"{context.check.id}: expected a types specification")
+    spec = replace(spec, python_import_roots=context.config.python_import_roots)
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
     try:
         sources = source_languages(context.root, selected, context.classes)
