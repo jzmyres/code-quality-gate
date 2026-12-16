@@ -190,7 +190,9 @@ dataset fails the check, naming the worker and the data directory.
 In `check --preflight` the gate passes the adapter the changed paths and every module that
 transitively imports one through the `module_graph` edges. The adapter intersects them with the
 test-flagged Python files (`test = true` classes) among the reached files. It hands the
-resulting paths to the runner and reports them in `preflight.selected`.
+resulting paths to the runner and reports them in `preflight.selected`. A test check whose runner
+has no file selection, such as the Emacs Lisp runner, runs whole and is recorded in
+`preflight.widened` with its reason.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
 discovery would load: the file under the command's `-s` start directory whose base name matches its
 `-p` pattern and whose stem is a Python identifier, the module name discovery requires, so

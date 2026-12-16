@@ -88,6 +88,7 @@ from .policy import (
     INVENTORY,
     UsageError,
     policy_order,
+    suite_language,
 )
 from .policy import (
     GateError as GateError,
@@ -150,6 +151,8 @@ def _empty_class_result(context: AdapterContext, descriptor: AdapterDescriptor) 
     if empty is None:
         return None
     names, detail = empty
+    if context.changed_only:
+        detail = None
     reason = f"0 files (no files selected, classes: {format_class_names(names)})"
     if detail:
         reason = f"{reason}. {detail}"
@@ -199,8 +202,8 @@ _GATE_CHECKOUT: Final = Path(__file__).parents[1]
 
 @dataclass(frozen=True, kw_only=True)
 class _ChangedOnly:
-    """Narrow a preflight to the changed paths: file-local checks measure only them, and suite checks
-    run only the tests that reach them through the module graph."""
+    """Narrow a preflight to the changed paths: file-local and suite-evidence checks measure only
+    them, and suite checks run only the tests that reach them through the module graph."""
     checks: tuple[str, ...]
     paths: frozenset[str]
     root: Path = Path()
@@ -248,6 +251,7 @@ class _ChangedOnly:
             return descriptor.run(context)
         selected = gate_result.PreflightSelected(id=context.check.id, files=outcome.files)
         self.report["selected"].append(selected)
+        outcome.result.test_selection = frozenset(outcome.files)
         return outcome.result
 
 
@@ -403,6 +407,7 @@ def _adapter_runner(
         inventory_files=workspace.files,
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
+        changed_only=check.id in narrowing.checks,
     )
     with runner.missing_tools(interpreter_language) as missing:
         result = _measure_adapter(context, narrowing.descriptor(check.id, descriptor))
@@ -1330,16 +1335,6 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
     return needed_order(config, [config.checks[name] for name in only_ids])
 
 
-def _preflight_gap(descriptor: AdapterDescriptor, uncovered: list[str]) -> str | None:
-    if descriptor.needs_suite_evidence:
-        return "requires suite evidence"
-    if descriptor.runs_suite and descriptor.run_selection is None:
-        return "runs a test suite"
-    if uncovered:
-        return f"requires uncovered check {', '.join(uncovered)}"
-    return None
-
-
 def _relative_path(root: Path, path: Path) -> str | None:
     if not path.is_relative_to(root) or path == root:
         return None
@@ -1378,38 +1373,44 @@ def _graph_order_gap(graph: str, suite: str, order: list[str]) -> list[str]:
     return []
 
 
-def _suite_plan(root: Path, config: Config, covered: list[str], narrowed: _ChangedOnly) -> _ChangedOnly:
-    """Name the covered suite checks with the static reasons each runs whole, and the graph check that
+def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedOnly:
+    """Name the suite checks with the static reasons each runs whole, and the graph check that
     selects their tests."""
     checks = config.checks
-    graph = next(
-        (check_id for check_id in covered if check_descriptor(checks[check_id]).read_only_graph), "",
-    )
+    graph = ""
+    for check_id, check in checks.items():
+        if check_descriptor(check).read_only_graph:
+            graph = check_id
+            break
     inputs = _changed_input_reasons(root, _shared_inputs(config), narrowed.paths)
-    suites = {
-        check_id: (*inputs, *_graph_order_gap(graph, check_id, list(checks)))
-        for check_id in covered if check_descriptor(checks[check_id]).runs_suite
-    }
+    suites: dict[str, tuple[str, ...]] = {}
+    for check_id, check in checks.items():
+        if suite_language(check) is None:
+            continue
+        reasons = [*inputs, *_graph_order_gap(graph, check_id, list(checks))]
+        if check_descriptor(check).run_selection is None:
+            reasons.append("the suite runner has no file selection")
+        suites[check_id] = tuple(reasons)
     return replace(narrowed, root=root, suites=suites, graph=graph)
 
 
 def _changed_only_plan(
-    root: Path, config: Config, covered: list[str], scope: CheckScope,
+    root: Path, config: Config, scope: CheckScope,
 ) -> tuple[_ChangedOnly, list[gate_result.PreflightWidened]]:
-    """Choose the covered file-local checks a preflight measures on the changed paths only."""
+    """Choose the file-local and suite-evidence checks a preflight measures on the changed paths only."""
     changed = scope.changed
     assert changed is not None
-    shared = _shared_inputs(config)
+    shared = _changed_input_reasons(root, _shared_inputs(config), changed)
     narrowed: list[str] = []
     widened: list[gate_result.PreflightWidened] = []
-    for check_id in covered:
-        check = config.checks[check_id]
-        if not check_descriptor(check).file_local:
-            continue
-        reasons = _changed_input_reasons(root, shared, changed)
-        if reasons:
-            widened.append(gate_result.PreflightWidened(id=check_id, reason="; ".join(reasons)))
-        else:
+    for check_id, check in config.checks.items():
+        descriptor = check_descriptor(check)
+        if descriptor.file_local:
+            if shared:
+                widened.append(gate_result.PreflightWidened(id=check_id, reason="; ".join(shared)))
+            else:
+                narrowed.append(check_id)
+        elif descriptor.needs_suite_evidence:
             narrowed.append(check_id)
     return _ChangedOnly(checks=tuple(narrowed), paths=changed), widened
 
@@ -1417,26 +1418,17 @@ def _changed_only_plan(
 def _preflight_plan(
     root: Path, config: Config, scope: CheckScope,
 ) -> tuple[list[str], gate_result.PreflightReport, _ChangedOnly]:
-    """Split the policy's checks into those a preflight runs and those it names as not covered."""
-    closures = _requirement_closures(config)
-    covered: list[str] = []
-    not_covered: list[gate_result.PreflightUncovered] = []
-    for check_id, check in config.checks.items():
-        uncovered = [row["id"] for row in not_covered if row["id"] in closures[check_id]]
-        reason = _preflight_gap(check_descriptor(check), uncovered)
-        if reason is None:
-            covered.append(check_id)
-        else:
-            not_covered.append(gate_result.PreflightUncovered(id=check_id, reason=reason))
-    changed_only, widened = _changed_only_plan(root, config, covered, scope)
+    """Run every configured check, narrowing file-local and suite-evidence checks to changed paths
+    and each suite to the tests that reach them."""
+    selected = list(config.checks)
+    changed_only, widened = _changed_only_plan(root, config, scope)
     report = gate_result.PreflightReport(
-        not_covered=not_covered,
         changed_only=list(changed_only.checks),
         widened=widened,
         selected=[],
     )
     changed_only = replace(changed_only, order=tuple(config.checks), report=report)
-    return covered, report, _suite_plan(root, config, covered, changed_only)
+    return selected, report, _suite_plan(root, config, changed_only)
 
 
 def _run_builtins(

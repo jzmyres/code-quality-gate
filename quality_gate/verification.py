@@ -133,17 +133,19 @@ def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[
 
 def _not_run_findings(
     context: AdapterContext, test_check: CheckDef, sources: frozenset[str],
+    selection: frozenset[str] | None,
 ) -> list[Finding]:
     """Name each suite file that no executed test, dependency edge or suite declaration accounts for."""
     spec = test_check.spec
     assert isinstance(spec, _DeclaredSuite)
     files = _suite_files(context, test_check)
+    candidates = files if selection is None else [path for path in files if path in selection]
     seeds = sources.intersection(context.inventory_files)
     declared = set(spec.declared_paths).intersection(context.inventory_files)
     reached = _reached(context, sorted(seeds.union(files).union(declared)), seeds.union(declared))
     return [
         Finding(f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run")
-        for path in files if path not in reached
+        for path in candidates if path not in reached
     ]
 
 
@@ -343,7 +345,8 @@ def _verification_findings(
         test_check = context.config.checks[identifier]
         suite_files = _suite_files(context, test_check)
         if sources is not None and _missing_suite_evidence(sources, suite_files) is None:
-            findings.extend(_not_run_findings(context, test_check, sources))
+            result = context.prior[identifier]
+            findings.extend(_not_run_findings(context, test_check, sources, result.test_selection))
     findings.sort(key=lambda item: item.subject)
     return findings
 

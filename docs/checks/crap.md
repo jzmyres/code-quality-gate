@@ -18,7 +18,8 @@ reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 `requires` names an earlier `tests` check that can supply coverage for the named language.
 An unknown, later or incompatible reference is a configuration error. If the suite fails, CRAP
 reports `unsupported` with `coverage unreliable: CHECK did not pass`.
-The finite `threshold` defaults to 6.
+The finite `threshold` defaults to 6. In `check --preflight`, CRAP consumes the suite run the
+preflight already selects and judges only the changed files.
 
 ## Scoring
 

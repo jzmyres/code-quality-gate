@@ -317,7 +317,7 @@ imports in the file remain measurable. Reader refusals and unresolved Python dyn
 produce a contract finding when `[modules]` is declared. Inventory or policy failure can
 prevent extraction.
 
-A preflight selects the tests of a covered suite check from the first `module_graph` check's
+A preflight selects the tests of each suite check from the first `module_graph` check's
 measured `modules` and `edges` in the same run, so that check must come before the suite check in
 policy order. A failed extraction, an unresolved import or a reader refusal makes the suite run whole.
 

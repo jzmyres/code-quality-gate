@@ -15,7 +15,9 @@ The requirement applies to languages with a suppression reader.
   `verification` check. A configuration error names both checks if the order
   is wrong. Full runs and `--only verification` run those prerequisites first.
 
-The `verification` adapter measures verification loss. For each earlier
+The `verification` adapter measures verification loss. In `check --preflight` it consumes the suite
+run the preflight already selects and judges only the changed files and selected test files.
+For each earlier
 test-producing check it records `tests:CHECK:skipped`, the skipped count, with
 the original `ran` and `skipped` counts in `measurement`. A missing or
 unmatched summary leaves the counts unmeasured and makes verification

@@ -332,6 +332,7 @@ class CheckResult:
     report_fields: _CheckReportFields = field(default_factory=_CheckReportFields)
     excluded_lines: dict[str, tuple[int, ...]] | None = None
     test_sources: frozenset[str] | None = None
+    test_selection: frozenset[str] | None = None
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
     reports_function_measurements: bool = False
@@ -608,6 +609,7 @@ class _CheckFields(TypedDict, total=False):
     report_fields: _CheckReportFields
     excluded_lines: dict[str, tuple[int, ...]] | None
     test_sources: frozenset[str] | None
+    test_selection: frozenset[str] | None
     resolved_base: str | None
 
 
@@ -826,6 +828,7 @@ class _TestFailureFields(TypedDict, total=False):
     findings: Sequence[ResultFinding]
     tests_ran: int | None
     tests_skipped: int | None
+    test_sources: frozenset[str] | None
     configuration_error: bool
     evidence_path: Path | None
 
@@ -1107,12 +1110,6 @@ class _ClassReport(TypedDict):
     description: str
 
 
-class PreflightUncovered(TypedDict):
-    """Name one configured check a preflight run did not run and why."""
-    id: str
-    reason: str
-
-
 class PreflightWidened(TypedDict):
     """Name one file-local or suite check a preflight run measured whole and why."""
     id: str
@@ -1126,8 +1123,7 @@ class PreflightSelected(TypedDict):
 
 
 class PreflightReport(TypedDict):
-    """List in policy order the checks a preflight left out, narrowed, widened or ran on selected tests."""
-    not_covered: list[PreflightUncovered]
+    """List in policy order the checks a preflight narrowed, widened or ran on selected tests."""
     changed_only: list[str]
     widened: list[PreflightWidened]
     selected: list[PreflightSelected]

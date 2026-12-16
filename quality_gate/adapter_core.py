@@ -127,6 +127,7 @@ class AdapterDescriptor:
     requires_suite_coverage: str | None = None
     suite_coverage_runners: Mapping[str, str] = field(default_factory=dict)
     requires_tests: bool = False
+    suite_evidence: bool = False
     budget: Callable[[AdapterSpec], int] | None = None
     parser_validates_keys: bool = False
     no_tests_hint: str = ""
@@ -164,7 +165,7 @@ class AdapterDescriptor:
     @property
     def needs_suite_evidence(self) -> bool:
         """Report whether the adapter consumes suite evidence: test outcomes or another adapter's result."""
-        return self.requires_tests or self.requires_adapter is not None
+        return self.requires_tests or self.requires_adapter is not None or self.suite_evidence
 
     @property
     def needs_suite(self) -> bool:
@@ -357,6 +358,7 @@ class AdapterContext:
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
+    changed_only: bool = field(default=False, kw_only=True)
 
     @property
     def test_paths(self) -> frozenset[str]:

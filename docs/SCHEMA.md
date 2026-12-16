@@ -617,13 +617,11 @@ Top-level keys:
   Finding lines and finding JSON name the `kind` and `subject`.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.
-* `preflight` - present only on a finalized `check --preflight` result. It has four keys, each in policy order. `not_covered` lists one `{id, reason}`
-  object per configured check the run did not run, or `[]`. The reason is `runs a test suite`,
-  `requires suite evidence`, or `requires uncovered check A, B` naming the checks in its
-  requirement closure that did not run. A check skipped because inventory failed keeps its own
-  check row and is not listed. `changed_only` lists the ids of the file-local checks measured on
-  the changed paths alone, or `[]`. `widened` lists one `{id, reason}` object per file-local check
-  that ran on every file, or `[]`. Its reason joins with `; ` one clause per cause:
+* `preflight` - present only on a finalized `check --preflight` result. It has three keys, each in
+  policy order. `changed_only` lists the ids of the file-local and suite-evidence checks measured on
+  the changed paths alone, with suite-evidence checks judging the selected tests, or `[]`. `widened`
+  lists one `{id, reason}` object per file-local check that ran on every file, or `[]`. Its reason
+  joins with `; ` one clause per cause:
   `the policy file PATH changed`, `the tool lock PATH changed`, `the gate source PATH changed`,
   or `the gate checkout PATH changed`. Both keys describe the plan. A check that an inventory
   failure skipped reports that in its own check row. `widened` also lists each suite check that a
@@ -635,9 +633,10 @@ Top-level keys:
   `the module graph check ID has unresolved imports or reader refusals`, or one
   `changed path PATH no longer exists` or `changed path PATH is not a module in the graph` clause
   per changed path outside the graph. Otherwise it is the suite adapter's own reason, such as
-  `the suite command COMMAND (KIND) cannot select files`. `selected` lists one `{id, files}`
-  object per suite check that ran on selected files, or `[]`: the sorted file paths handed to its
-  runner. The test count is the check result's own.
+  `the suite command COMMAND (KIND) cannot select files`, or
+  `the suite runner has no file selection` when its runner has no selection mechanism. `selected`
+  lists one `{id, files}` object per suite check that ran on selected files, or `[]`: the sorted
+  file paths handed to its runner. The test count is the check result's own.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification,
   `partial` for `--only`, and `preflight` for `--preflight`.

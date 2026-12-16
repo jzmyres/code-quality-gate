@@ -496,21 +496,18 @@ scope reference for diagnostics. The
 suite runner uses the policy's configured arguments in both cases. An unknown or repeated check id
 is a usage error. `--full` excludes `--only` and `--base`.
 
-`make preflight DIFF_BASE=<sha>` runs a quick subset of the gate that can fail fast and never passes
-a change by itself.
+`make preflight DIFF_BASE=<sha>` runs the gate on changed files and never passes a change by
+itself.
 
-`check --preflight --diff-base REV` runs inventory and hygiene, then every configured check that
-needs no test suite, in policy order, and reports `scope: preflight`. A check needs a suite when its
-adapter runs one or requires test or suite evidence, or when any check it requires needs one. A
-`tests` check with a Python runner is the exception: a preflight runs its suite on selected files, as
-described below.
+`check --preflight --diff-base REV` runs inventory and hygiene, then every configured check in
+policy order, including every check that runs a test suite or consumes suite evidence, and
+reports `scope: preflight`.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
 `--base`, `--full` or `--only`. Each conflict names both flags
 before any check runs. A preflight
-never decides `accepted`. Its result has `preflight.not_covered`, one
-`{id, reason}` per check its plan leaves out, in policy order, with the reason `runs a test suite`,
-`requires suite evidence` or `requires uncovered check A, B`. A check skipped because inventory
+never decides `accepted`. Its result has `preflight.changed_only`, `preflight.widened` and
+`preflight.selected`, in policy order. A check skipped because inventory
 failed is reported in its own check row instead. Its passing summary line starts with
 `check: preflight passed`.
 
@@ -520,6 +517,10 @@ changed files, and the result lists it in `preflight.changed_only`.
 It measures every file and records `{id, reason}` in `preflight.widened` when the changed paths
 include the policy, tool lock, gate source or gate checkout. The reason names each path.
 These fields describe the plan. If inventory failed, the check's own row records the skip.
+
+The suite-evidence checks `fails-first`, each CRAP check, `test-cost` and `verification` consume
+the suite run the preflight already selects. They judge only the changed files and the selected
+tests, and the result lists each in `preflight.changed_only`.
 
 A preflight runs a `tests` check with a Python runner only on the files that reach the change. It selects the
 files the check selects that are changed paths or that transitively import a changed path through
@@ -535,9 +536,10 @@ discovered no test in the selected files, no test runs, the check passes, and it
 `{id, reason}` in `preflight.widened`, when the policy has no `module_graph` check that the preflight
 runs or orders it after the suite check, the graph was not extracted or has an unresolved import or
 a reader refusal, a changed path is not a module in the graph or no longer exists, a changed path is
-the policy file, the tool lock, a gate source file or in the gate checkout, or the command built for
-the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, or a package
-`__init__.py` at or below its start directory on the way to a selected file defines `load_tests`.
+the policy file, the tool lock, a gate source file or in the gate checkout, the command built for
+the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, a package
+`__init__.py` at or below its start directory on the way to a selected file defines `load_tests`, or
+the suite runner has no file selection, as the Emacs Lisp runner does.
 A preflight never refuses to run a suite. A selected failing test rejects
 the preflight as it rejects the full run.
 
@@ -678,8 +680,8 @@ its limit, when the run directory cannot be removed, or when a test check cannot
 suite directory, `rejected` (exit 1) when
 inventory, hygiene or any check is not satisfied,
 `partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and
-checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and the
-checks it ran, and `accepted` (exit 0) otherwise. With `--json`,
+checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and every
+configured check, and `accepted` (exit 0) otherwise. With `--json`,
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.
 

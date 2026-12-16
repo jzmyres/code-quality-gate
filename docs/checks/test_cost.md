@@ -11,7 +11,8 @@ Pytest includes the setup and teardown work done in that node's protocol. Unitte
 per-case setup, teardown and cleanup when they run inside the case. ERT needs
 `current-cpu-time` and a waited-child CPU counter.
 
-Declare a `test_cost` check after the suite checks it consumes.
+Declare a `test_cost` check after the suite checks it consumes. In `check --preflight`, test-cost
+reads the selected suite run and judges only the changed files and selected tests.
 
 ```toml
 [checks.test-cost]

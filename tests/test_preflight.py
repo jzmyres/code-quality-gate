@@ -13,12 +13,13 @@ from unittest import mock
 
 import support_gate_delta
 from support import (
-    _FixtureSources, cycle_traversal, fixture_check, fixture_context, output, report_array, report_rows,
-    report_text, report_value, stub_check_result,
+    _FixtureSources, cycle_traversal, fixture_check, fixture_context, output, report_array, report_object,
+    report_rows, report_text, report_value, stub_check_result,
 )
 from support_gate_delta import (
     CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
 )
+from support_elisp_tests import MODULE as ELISP_MODULE, SUITE as ELISP_SUITE, config as elisp_config
 
 from quality_gate import adapter_core, adapters, checks, graph_evidence, languages, module_graph
 from quality_gate import variant_dispatch, verification
@@ -28,7 +29,7 @@ from quality_gate.graph_evidence import (
 
 __all__ = ()
 
-COVERED = ["inventory", "hygiene", "chars", "tests"]
+COVERED = ["inventory", "hygiene", "lint", "chars", "tests"]
 NO_GRAPH = "the policy has no module graph check that a preflight runs"
 ESCAPE = chr(27)
 FILE_LOCAL = {
@@ -84,22 +85,103 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
             ["pkg/b.py:U+001B"],
         )
 
-    def test_preflight_names_every_check_it_did_not_run(self) -> None:
+    def test_preflight_runs_every_configured_check(self) -> None:
         policy = CONFIG
         self.write_config(policy + CRAP)
         self.delta.verify_base()
         result, document = self._preflight()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual([row["id"] for row in report_rows(document, "checks")], COVERED)
+        self.assertEqual([row["id"] for row in report_rows(document, "checks")], [*COVERED, "crap"])
         self.assertEqual(document["preflight"], {
-            "not_covered": [
-                {"id": "lint", "reason": "runs a test suite"},
-                {"id": "crap", "reason": "requires suite evidence"},
-            ],
-            "changed_only": ["chars"],
+            "changed_only": ["chars", "crap"],
             "widened": [{"id": "tests", "reason": NO_GRAPH}],
             "selected": [],
         })
+
+    def test_preflight_verification_judges_changed_files_and_selected_tests(self) -> None:
+        policy = suite_policy() + (
+            '\n[checks.verification]\nadapter = "verification"\nrequires = "tests"\n'
+        )
+        self.delta.seed_suite_selection(policy)
+        self.add_file("pkg/c.py", "value = 3\nother = 4\n")
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        self.assertIn("verification", report_array(document, "preflight", "changed_only"))
+        check = self.check_by_id(document, "verification")
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertNotIn(
+            "tests:tests:not-run:tests/test_through.py",
+            [row["subject"] for row in report_rows(check, "findings")],
+        )
+
+    def test_preflight_rejects_a_new_test_that_passes_on_the_base(self) -> None:
+        policy = suite_policy() + '\n[checks.fails-first]\nadapter = "fails_first"\n'
+        self.delta.seed_suite_selection(policy)
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        self.add_file("pkg/c.py", "value = 3\nother = 4\n")
+        test_source = self.read_file("tests/test_cases.py").replace(
+            "        self.assertEqual(c.value, 3)\n",
+            "        self.assertEqual(c.value, 3)\n\n"
+            "    def test_new(self):\n        self.assertEqual(c.value, 3)\n",
+        )
+        self.add_file("tests/test_cases.py", test_source)
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertIn("fails-first", report_array(document, "preflight", "changed_only"))
+        check = self.check_by_id(document, "fails-first")
+        self.assertEqual(check["outcome"], "fail", output(result))
+        self.assertEqual(
+            [(row["subject"], row["status"]) for row in report_rows(check, "findings")],
+            [("test_cases.Example.test_new", "passed_on_base")],
+        )
+
+    def test_preflight_rejects_a_changed_function_over_the_crap_limit(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        self.add_file(
+            "pkg/a.py",
+            "value = 1\n\ndef branch(first, second):\n"
+            "    if first and second:\n        return 1\n    return 0\n",
+        )
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertIn("crap", report_array(document, "preflight", "changed_only"))
+        check = self.check_by_id(document, "crap")
+        self.assertEqual(check["outcome"], "fail", output(result))
+        self.assertIn("pkg/a.py:branch", [row["subject"] for row in report_rows(check, "findings")])
+
+    def test_preflight_rejects_a_new_test_over_the_test_cost_limit(self) -> None:
+        policy = suite_policy() + """
+[checks.test-cost]
+adapter = "test_cost"
+max_test_cost_medians = 100.0
+max_changed_test_cost_medians = 1.0
+reasons.max_test_cost_medians = "allow the selected suite"
+reasons.max_changed_test_cost_medians = "hold a new test to the selected suite median"
+"""
+        self.delta.seed_suite_selection(policy)
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        test_source = self.read_file("tests/test_cases.py") + (
+            "\n    def test_slow(self):\n"
+            "        import time\n"
+            "        deadline = time.process_time() + 0.12\n"
+            "        while time.process_time() < deadline:\n"
+            "            pass\n"
+            "        self.assertTrue(True)\n"
+        )
+        self.add_file("tests/test_cases.py", test_source)
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertIn("test-cost", report_array(document, "preflight", "changed_only"))
+        check = self.check_by_id(document, "test-cost")
+        self.assertEqual(check["outcome"], "fail", output(result))
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "findings") if row["blocking"]],
+            ["tests:test_cases.Example.test_slow"],
+        )
 
     def test_preflight_without_diff_base_is_a_usage_error(self) -> None:
         self.delta.verify_base()
@@ -314,9 +396,7 @@ reason = "Shell sources"
                     {"id": "tests", "files": ["tests/test_through.py"]},
                 ])
                 self.assertEqual(report_value(document, "preflight", "widened"), [])
-                self.assertEqual(report_value(document, "preflight", "not_covered"), [
-                    {"id": "lint", "reason": "runs a test suite"},
-                ])
+                self.assertNotIn("not_covered", report_object(document, "preflight"))
 
     def test_preflight_selection_is_empty_when_no_test_imports_the_change(self) -> None:
         self.delta.seed_suite_selection(suite_policy())
@@ -401,6 +481,35 @@ reason = "Shell sources"
                 widened, = [row for row in rows if row["id"] == "tests"]
                 self.assertIn(reason, report_text(widened, "reason"))
 
+    def test_preflight_runs_a_suite_without_selection_whole(self) -> None:
+        for relative in (
+            "pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py",
+        ):
+            (self.repo / relative).unlink()
+        policy = elisp_config().replace(
+            "[checks.legacy-tests]",
+            '[checks.graph]\nadapter = "module_graph"\nclasses = ["module", "suite"]\n\n'
+            "[checks.legacy-tests]",
+            1,
+        )
+        self.write_config(policy)
+        self.add_file("src/core.el", ELISP_MODULE)
+        self.add_file("tests/suite.el", ELISP_SUITE)
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("src/core.el", ELISP_MODULE + "\n")
+        result, document = self.run_json("--preflight", "--diff-base", base)
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        tests = self.check_by_id(document, "legacy-tests")
+        self.assertEqual(tests["outcome"], "pass", output(result))
+        self.assertEqual(report_value(tests, "measurement", "tests"), 2)
+        self.assertEqual(report_value(document, "preflight", "selected"), [])
+        widened = {
+            row["id"]: report_text(row, "reason")
+            for row in report_rows(document, "preflight", "widened")
+        }
+        self.assertIn("the suite runner has no file selection", widened["legacy-tests"])
+
     def test_preflight_selected_failure_is_rejected(self) -> None:
         self.delta.seed_suite_selection(suite_policy())
         self.add_file("pkg/a.py", "value = 2\n")
@@ -456,7 +565,7 @@ def _caught(document: dict[str, object], check_id: str, *terms: str) -> bool:
     rows = report_rows(check, "findings")
     blocking = [_finding_text(row) for row in rows if row["blocking"]]
     texts = blocking if rows else [report_text(check, "reason")]
-    return check["outcome"] == "fail" and any(all(term in text for term in terms) for text in texts)
+    return not check["satisfied"] and any(all(term in text for term in terms) for text in texts)
 
 
 class DeltaCasePreflightTests(support_gate_delta.GateDeltaCase):

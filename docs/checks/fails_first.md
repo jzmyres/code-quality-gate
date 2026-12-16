@@ -8,6 +8,9 @@ Standard profile: required; threshold 0; judges test files; skips files the inve
     adapter = "fails_first"
     preserving_subjects = ["refactor ("]
 
+In `check --preflight`, fails-first consumes the suite run the preflight already selects and judges
+only the changed files and selected tests.
+
 The test classes are the classes with `test = true` in `[classes.NAME]`; the policy must
 declare at least one.
 

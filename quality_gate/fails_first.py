@@ -871,6 +871,7 @@ ADAPTER = AdapterDescriptor(
     _fails_first_spec,
     _run,
     runs_suite=True,
+    suite_evidence=True,
     judges_tests=True,
     judges_non_code=False,
     measures="tree",

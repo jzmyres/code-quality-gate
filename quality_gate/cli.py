@@ -91,7 +91,8 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
     check.add_argument("--full", action="store_true", help="run full verification")
     check.add_argument(
-        "--preflight", action="store_true", help="run the checks that need no test suite against --diff-base",
+        "--preflight", action="store_true",
+        help="run every configured check on the changed scope against --diff-base",
     )
     check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
     check.add_argument(

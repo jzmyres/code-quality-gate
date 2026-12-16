@@ -524,7 +524,9 @@ def _zero_tests_reason(counts: _Counts) -> str | None:
 def no_selected_test(source: TimedCheck) -> CheckResult:
     """Pass a file selection that holds no test, since no test file imports the change."""
     return tests_result(
-        "no test file imports the change: no test ran", evidence=TestEvidence(outcome=PASS), source=source,
+        "no test file imports the change: no test ran",
+        evidence=TestEvidence(outcome=PASS, measurement={TESTS_FIELD: 0}),
+        source=source, tests_ran=0, tests_skipped=0, test_sources=frozenset(),
     )
 
 
