@@ -29,6 +29,7 @@ from .gate_result import (
     FAIL,
     LINE_FIELD,
     budget_detail,
+    cannot_read,
     check_result,
     configuration_error,
     measurement_payload,
@@ -1150,9 +1151,10 @@ def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[LocatedDiag
 
 
 def _report_graph_diagnostics(
-    context: AdapterContext, graph: Extraction, rows: Iterable[LocatedDiagnostic],
+    context: AdapterContext, graph: Extraction, contracts: _ModuleContracts | None,
 ) -> None:
     """Emit reader diagnostics once for each cached complete graph."""
+    rows = graph.evidence.diagnostics() if contracts is None else graph.evidence.unresolved
     cache = context.graph_cache
     if cache is None or id(graph) not in cache.diagnosed:
         _print_graph_diagnostics(context, rows)
@@ -1365,13 +1367,22 @@ class _GraphRun:
     ) -> CheckResult:
         context = self.context
         contracts = self.contracts
-        rows = graph.evidence.diagnostics() if contracts is None else graph.evidence.unresolved
-        _report_graph_diagnostics(context, graph, rows)
+        _report_graph_diagnostics(context, graph, contracts)
         has_contract_findings = contracts is not None and contracts.findings
         message = None if has_contract_findings else f"{len(graph.modules)} modules measured"
         result = finish_ratchet(context.check, context.prefix, self.start, message, record=record)
         if contracts is not None:
             contracts.record(result)
+        whole_file = graph.evidence.whole_file_refusals
+        if whole_file:
+            reason = "; ".join(f"{row['file']}:{row['line']}: {row['message']}" for row in whole_file)
+            message = cannot_read(reason)
+            result.outcome = EXECUTION_ERROR
+            result.execution = EXECUTION_ERROR
+            result.satisfied = False
+            result.reason = message
+            result.diagnostics = tail_diagnostics([message], argv=None, exit_code=1)
+            print(f"{context.prefix}: {message}", file=sys.stderr)
         reason = "full run"
         selection = CheckSelection(dict.fromkeys(source_kinds, reason), {}, reason)
         result.report_fields["selection"] = selection.report()

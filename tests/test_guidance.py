@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Iterable
 from unittest import mock
@@ -52,11 +53,74 @@ class GuidanceTests(FixtureCase):
 
         catalog = run_guidance(load_guidance(ADAPTERS), ("inventory", "command", "command"))
         self.assertEqual(list(catalog["adapters"]), ["inventory", "command"])
+        from dataclasses import replace
+
         failures = [
-            stub_check_result(fixture_check("smoke"), 1, satisfied=False),
+            replace(stub_check_result(fixture_check("smoke"), 1, satisfied=False), outcome="fail"),
             stub_check_result(fixture_check("other"), 1),
         ]
         self.assertEqual(fix_lines(catalog, failures), lines[lines.index("Fix order:"):-1])
+
+    def test_operational_failures_rank_first_with_cause_and_one_command(self) -> None:
+        from dataclasses import replace
+
+        from quality_gate.guidance import fix_lines, load_guidance, run_guidance
+
+        catalog = load_guidance(ADAPTERS)
+        banned = re.compile(
+            r"baseline|threshold|suppress|exclud|\bskip|test.only|only to satisfy", re.IGNORECASE,
+        )
+        texts = [*catalog["general"]["order"], *catalog["general"]["principles"]]
+        for advice in catalog["adapters"].values():
+            texts.append(advice["principle"])
+            texts.extend(advice["fixes"])
+        self.assertEqual([text for text in texts if banned.search(text)], [])
+        fail = replace(
+            stub_check_result(fixture_check("zfail"), 1, satisfied=False), outcome="fail",
+        )
+        error = replace(
+            stub_check_result(fixture_check("aerror"), 1, satisfied=False),
+            outcome="error", execution="error", reason="cannot read bad.py: boom",
+        )
+        unmeasured = replace(
+            stub_check_result(fixture_check("munmeasured"), 1, satisfied=False),
+            outcome="unsupported", reason="no lint reader for javascript",
+        )
+        lines = fix_lines(run_guidance(catalog, ("command",)), [fail, unmeasured, error])
+        positions = {
+            name: next(i for i, line in enumerate(lines) if line.startswith(f"{name}:"))
+            for name in ("zfail", "aerror", "munmeasured")
+        }
+        self.assertLess(positions["aerror"], positions["munmeasured"])
+        self.assertLess(positions["munmeasured"], positions["zfail"])
+        self.assertIn("aerror: error: cannot read bad.py: boom", lines)
+        self.assertIn("munmeasured: not measured: no lint reader for javascript", lines)
+        commands = [line for line in lines if line.startswith("  Command:")]
+        self.assertEqual(len(commands), 2, lines)
+        self.assertEqual(lines[positions["aerror"] + 1], commands[0])
+        self.assertEqual(lines[positions["munmeasured"] + 1], commands[1])
+        self.assertIn(
+            "zfail: Make the command verify a real guarantee and reliably signal success or failure.",
+            lines,
+        )
+        fail_block = lines[positions["zfail"]:]
+        self.assertTrue(any(line.startswith("  1. ") for line in fail_block), fail_block)
+        self.assertFalse(any(line.startswith("  Command:") for line in fail_block), fail_block)
+
+    def test_finding_lines_and_json_name_kind_and_subject(self) -> None:
+        from quality_gate.ratchet import Finding, FindingResult, _format_failure
+
+        finding = Finding(subject="pkg/mod.py", value=3.0, location="pkg/mod.py:7", kind="occurrence")
+        self.assertEqual(
+            _format_failure("check", finding, 0.0, None),
+            "check: occurrence: pkg/mod.py: value 3 exceeds threshold 0 at pkg/mod.py:7",
+        )
+        row = FindingResult(
+            subject="pkg/mod.py", value=3.0, threshold=0.0, blocking=True,
+            location="pkg/mod.py:7", kind="occurrence",
+        ).to_json()
+        self.assertEqual(row["kind"], "occurrence")
+        self.assertEqual(row["subject"], "pkg/mod.py")
 
     def assert_report_guidance(self, document: dict[str, object]) -> dict[str, object]:
         """Check that guidance covers every adapter represented in the report."""

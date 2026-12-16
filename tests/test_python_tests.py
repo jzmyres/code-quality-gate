@@ -486,7 +486,11 @@ class PythonTestsTests(FixtureCase):
         assert_tests_pass(self, result, document, 2, assertions_unmeasured=True)
         self.assertEqual(
             [line for line in result.stderr.splitlines() if "assertion" in line],
-            ["check: tests: python: not measured (no test assertions reader)"],
+            [
+                "check: tests: python: not measured (no test assertions reader)",
+                "check: tests: ledger suite_translation/python: not measured "
+                "(no test assertions reader or evidence for python)",
+            ],
         )
 
     def test_a_lost_summary_names_the_capture_limit(self) -> None:
@@ -599,7 +603,7 @@ class PackageOrigin(unittest.TestCase):
             {key: value for key, value in finding.items() if key != "measurement"} for finding in findings
         ], [{
             "subject": test_id, "value": 1, "threshold": 0, "blocking": True,
-            "location": "unittest", "locations": None,
+            "location": "unittest", "locations": None, "kind": "metric",
         } for test_id, _, _ in failures])
         for finding, (_, outcome, text) in zip(findings, failures, strict=True):
             measurement = report_object(finding, "measurement")

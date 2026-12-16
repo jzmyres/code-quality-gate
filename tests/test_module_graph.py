@@ -1174,7 +1174,8 @@ reason = "Suite files"
     def test_module_graph_syntax_error(self) -> None:
         self.configure_graph()
         self.add_file("broken.py", "def :\n")
-        check = self.graph(0)
+        check = self.graph(1)
+        self.assertEqual(check["outcome"], "error")
         refusal, = report_rows(check, "measurement", "reader_refusals")
         self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.py", 1, "reader"))
         self.assertIn("invalid syntax", report_text(refusal, "message"))
@@ -1503,7 +1504,8 @@ reason = "Shell option lookalike measured by the graph"
         self.configure_graph(shell=True)
         self.add_file("broken.sh", "if then\n")
         failure = runner.RunResult((), "completed", 1, stderr=b"1:1: if must be followed by a statement")
-        check = self.shell_graph(0, {"broken.sh": failure})
+        check = self.shell_graph(1, {"broken.sh": failure})
+        self.assertEqual(check["outcome"], "error")
         refusal, = report_rows(check, "measurement", "reader_refusals")
         self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.sh", 1, "reader"))
         self.assertIn("if must be followed by a statement", report_text(refusal, "message"))
@@ -2959,16 +2961,18 @@ reason = "Python source"
         for name, rows, measurement in expected:
             location = ", ".join(f"{row['source']}:{row['line']}" for row in rows)
             findings.append({
-                "subject": name, "value": 1, "threshold": 0,
+                "subject": name, "kind": "metric", "value": 1, "threshold": 0,
                 "blocking": True,
                 "location": location, "locations": locations(rows), "measurement": measurement,
             })
-            diagnostics.append(f"check: module-graph: {name}: value 1 exceeds threshold 0 at {location}")
+            diagnostics.append(
+                f"check: module-graph: metric: {name}: value 1 exceeds threshold 0 at {location}"
+            )
         self.assertEqual([row for row in report_rows(check, "findings")
                           if "rule" not in report_object(row, "measurement")], findings)
         finding_lines = [
             line for line in result.stderr.splitlines()
-            if line.startswith("check: module-graph:") and '["' not in line
+            if line.startswith("check: module-graph:") and '["' not in line and ": ledger " not in line
         ]
         self.assertEqual(finding_lines, diagnostics)
 
@@ -3533,9 +3537,9 @@ reason = "Extensionless executable link"
         self.add_file("broken.el", "(provide 'broken)\n(")
         self.add_file("broken.py", "import (\n")
         result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "module-graph")
-        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(check["outcome"], "error")
         self.assertEqual(check["metric_version"], "module-graph/4")
         refusals = report_rows(check, "measurement", "reader_refusals")
         self.assertEqual([(row["file"], row["line"], row["stage"]) for row in refusals], [

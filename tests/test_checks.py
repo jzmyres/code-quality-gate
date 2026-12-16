@@ -6,13 +6,33 @@ import io
 import json
 import unittest
 from dataclasses import replace
+from typing import TYPE_CHECKING
 from unittest import mock
+
+if TYPE_CHECKING:
+    from quality_gate.languages import Language
 
 from support import report_array, report_rows, report_text
 from support import BASE_CONFIG, FixtureCase, output, report_object, report_strings
 from support_lint import LINT_CONFIG
 
 __all__ = ()
+
+
+def _ledger_rows(document: object, check_id: str) -> list[object]:
+    return [
+        row for row in report_array(document, "ledger")
+        if isinstance(row, dict) and row.get("check") == check_id
+    ]
+
+
+def _mocked_lint_drivers() -> tuple[dict[str, Language], mock.Mock]:
+    from quality_gate import adapters, languages
+
+    reader = mock.Mock(return_value=[])
+    drivers: dict[str, Language] = dict(adapters.language_drivers())
+    drivers[languages.PYTHON] = replace(drivers[languages.PYTHON], lint=reader)
+    return drivers, reader
 
 
 class LanguageEvidenceTests(FixtureCase):
@@ -46,6 +66,8 @@ adapter = "module_depth"
 
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "module-depth")
+        self.assertEqual(check["outcome"], "error", output(result))
+        self.assertEqual(check["satisfied"], False, output(result))
         measurement = report_object(check["measurement"])
         self.assertEqual(measurement.get("missing_readers", []), [
             {"language": "javascript", "driver": "shape_facts", "paths": ["b.js"]},
@@ -53,6 +75,23 @@ adapter = "module_depth"
         notice = "check: module-depth: javascript: not measured (no shape_facts reader)"
         self.assertEqual(result.stderr.splitlines().count(notice), 1, result.stderr)
         self.assertNotIn("javascript: module depth not measured", result.stderr)
+        ledger = _ledger_rows(document, "module-depth")
+        self.assertEqual(ledger, [
+            {
+                "check": "module-depth", "adapter": "module_depth", "rule": "shape_facts",
+                "driver": "shape_facts", "language": "javascript", "status": "not measured",
+                "reason": "cannot read b.js: javascript: shape facts not measured", "paths": ["b.js"],
+            },
+            {
+                "check": "module-depth", "adapter": "module_depth", "rule": "shape_facts",
+                "driver": "shape_facts", "language": "python", "status": "measured",
+                "reason": "shape_facts reader measured 1 selected files", "paths": ["a.py"],
+            },
+        ], result.stderr)
+        self.assertIn(
+            "check: module-depth: ledger shape_facts/javascript: not measured "
+            "(cannot read b.js: javascript: shape facts not measured)", result.stderr.splitlines(),
+        )
 
     def test_fails_first_reads_the_configured_test_runner_language(self) -> None:
         from support import fixture_context
@@ -92,7 +131,7 @@ reason = "Shell input to the Python tests"
     def test_a_selected_language_without_the_driver_is_reported_not_measured(self) -> None:
         from support_python_tests import tests_config
 
-        from quality_gate import adapters, checks, languages
+        from quality_gate import checks
 
         (self.repo / "a.py").unlink()
         self.write_config(tests_config().replace('["*.py"]', '["*.py", "*.sh", "*.example"]')
@@ -118,9 +157,7 @@ reason = "Test inputs without a detected language"
         self.add_file("tests/two.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("tests/one.example", "first input\n")
         self.add_file("tests/two.example", "second input\n")
-        reader = mock.Mock(return_value=[])
-        drivers = dict(adapters.language_drivers())
-        drivers[languages.PYTHON] = replace(drivers[languages.PYTHON], lint=reader)
+        drivers, reader = _mocked_lint_drivers()
         with mock.patch.object(checks, "language_drivers", return_value=drivers):
             result, document = self.run_json(
                 "--only", "lint", "tests", "source-chars", env=self.default_tool_env(),
@@ -129,9 +166,33 @@ reason = "Test inputs without a detected language"
         notice = "bash: not measured (no lint reader)"
         lines = result.stderr.splitlines()
         self.assertEqual(lines.count(f"check: lint: {notice}"), 1, result.stderr)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         reader.assert_called_once()
         check = self.check_by_id(document, "lint")
+        self.assertEqual(check["outcome"], "unsupported", output(result))
+        self.assertEqual(check["satisfied"], False, output(result))
+        ledger = _ledger_rows(document, "lint")
+        self.assertEqual(ledger, [
+            {
+                "check": "lint", "adapter": "lint", "rule": "lint", "driver": "lint",
+                "language": "bash", "status": "excluded",
+                "reason": "no lint reader for bash; excluded: known language without a lint lint driver",
+                "paths": ["tests/one.sh", "tests/two.sh"],
+            },
+            {
+                "check": "lint", "adapter": "lint", "rule": "lint", "driver": "lint",
+                "language": "python", "status": "measured",
+                "reason": "lint reader measured 1 selected files",
+                "paths": ["tests/test_example.py"],
+            },
+            {
+                "check": "lint", "adapter": "lint", "rule": "lint", "driver": "lint",
+                "language": None, "status": "not measured",
+                "reason": "no lint reader for unknown language files "
+                          "(2 files: tests/one.example, tests/two.example)",
+                "paths": ["tests/one.example", "tests/two.example"],
+            },
+        ], result.stderr)
         unknown_notice = "check: lint: unknown language: not measured"
         expected = f"{unknown_notice} (2 files: tests/one.example, tests/two.example)"
         self.assertEqual(lines.count(expected), 1, result.stderr)
@@ -153,7 +214,7 @@ reason = "Test inputs without a detected language"
         with mock.patch.object(checks, "language_drivers", return_value=drivers):
             result, document = self.run_json("--only", "lint", env=self.default_tool_env())
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         self.assertIn(
             f"{unknown_notice} (12 files: {', '.join(extra_paths)} and 2 more)",
             result.stderr.splitlines(),
@@ -164,6 +225,45 @@ reason = "Test inputs without a detected language"
             "driver": "lint",
             "paths": [*extra_paths, "tests/one.example", "tests/two.example"],
         }, report_array(check, "measurement", "missing_readers"))
+
+    def test_a_missing_reader_for_a_code_language_fails_and_names_rule_and_language(self) -> None:
+        from quality_gate import checks
+
+        self.write_config(BASE_CONFIG + LINT_CONFIG + """
+[classes.javascript]
+code = true
+description = "JavaScript source"
+
+[[rule]]
+pattern = "*.js"
+class = "javascript"
+reason = "JavaScript source"
+""")
+        self.add_file("b.js", "function example() {}\n")
+        drivers, _reader = _mocked_lint_drivers()
+        with mock.patch.object(checks, "language_drivers", return_value=drivers):
+            result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+
+        check = self.check_by_id(document, "lint")
+        self.assertEqual(
+            (result.returncode, check["outcome"], check["satisfied"]),
+            (1, "unsupported", False),
+            output(result),
+        )
+        self.assertIn(
+            "check: lint: javascript: not measured (no lint reader)", result.stderr.splitlines(),
+        )
+        ledger = _ledger_rows(document, "lint")
+        self.assertIn({
+            "check": "lint", "adapter": "lint", "rule": "lint", "driver": "lint",
+            "language": "javascript", "status": "not measured",
+            "reason": "no lint reader for javascript", "paths": ["b.js"],
+        }, ledger, result.stderr)
+        self.assertIn({
+            "check": "lint", "adapter": "lint", "rule": "lint", "driver": "lint",
+            "language": "python", "status": "measured",
+            "reason": "lint reader measured 1 selected files", "paths": ["a.py"],
+        }, ledger, result.stderr)
 
 
 class CheckProgressTests(FixtureCase):

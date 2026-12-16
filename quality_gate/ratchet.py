@@ -94,6 +94,7 @@ class FindingResult:
         """Serialize the finding's evidence and omit fields that do not apply."""
         result: dict[str, object] = {
             "subject": self.subject,
+            "kind": self.kind,
             "value": self.value,
             "threshold": self.threshold,
             "blocking": self.blocking,
@@ -169,7 +170,7 @@ def _format_failure(
         detail = _occurrence_detail(finding, threshold)
     else:
         detail = _metric_detail(finding, threshold, descriptor)
-    return f"{prefix}: {label}: {detail} at {finding.location}"
+    return f"{prefix}: {finding.kind}: {label}: {detail} at {finding.location}"
 
 
 def _require_finite(value: float, message: str) -> None:

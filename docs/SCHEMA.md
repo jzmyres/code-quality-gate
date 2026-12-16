@@ -258,16 +258,37 @@ paths. For more than 10 files, the printed line lists the first 10 in path order
 ends the list with `and <n> more`. An adapter that finds while measuring that it could
 not read a language's evidence names the language and driver in its result, and the
 runner reports it in the same form with empty `paths`. The runner is the sole
-reporter of missing language readers, and `measurement.missing_readers` is the only result
-field for these gaps. The field is absent when there are no reader gaps.
+reporter of missing language readers, and `measurement.missing_readers` is the only
+measurement field for these gaps. The field is absent when there are no reader gaps.
+
+Every run also records one ledger of what was measured, per required rule and detected
+language. The runner prints `{prefix}: ledger {rule}/{language}: {status} ({reason})`
+on stderr for each entry and adds the entries to the top-level `ledger` array. Each entry
+has `check`, `adapter`, `rule`, `driver`, `language` (or null for unknown-language files),
+`status`, `reason`, and `paths`. `status` is `measured`, `excluded`, or `not measured`,
+with a reason naming the driver or reader, the missing tool, the unreadable file, or the
+applied exclusion. A known language without the rule's driver is `excluded` with its reason
+printed; an unknown or unregistered language without the driver is `not measured`, unless
+policy classifies every such file into a class the rule supports, which the ledger records
+as `excluded` with the classification named. A text
+check (`judges_non_code`) measures unknown-language files as text instead. A `pass` or
+`not_applicable` result with any `not measured` entry naming paths becomes `unsupported`
+with `satisfied = false` and the entries' reasons joined as its reason, so missing
+evidence for a measured source is never a pass. A `not measured` entry without paths (a
+reader gap with aggregate evidence still measured) stays visible in the ledger without
+changing the verdict.
 File-level `measurement.not_measured` rows use `path` and `reason` when a
 driver reports that it has no measurement for a file, such as Bash speculative
 generality.
 
-When a Python-reading check cannot read, decode, or parse a selected source file,
-it reports an `error` outcome and exits 1 with `cannot read <path>: <reason>` in
-`diagnostics.error`. `module-graph` and `module-depth` retain their recorded reader
-refusals and partial measurements. `secrets` withholds digest proof for content
+When a check's reader cannot read, decode, or parse a selected source file in any
+language, it reports an `error` outcome and exits 1 with `cannot read <path>: <reason>` in
+`diagnostics.error`. The outcome is the same for graph and non-graph checks and for every
+language. `module-graph` and `module-depth` retain their recorded reader
+refusals and partial measurements. A refusal that refused the whole file (`whole_file` in
+its `reader_refusals` row) makes graph checks report `error` as well; a form-level refusal
+that still extracted the rest of the file, such as an Emacs Lisp form outside the extractor,
+stays recorded evidence and does not by itself change the graph outcome. `secrets` withholds digest proof for content
 it cannot parse and continues scanning it.
 
 Each [check document](checks/) states its standard profile rule.
@@ -572,10 +593,19 @@ Top-level keys:
   `code` flag, an array of configured check IDs in policy order, and a string `description`.
   Preflight error documents can omit the table.
 * `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
+* `ledger` - one entry per check, required rule, and detected language (see
+  [missing readers](#standard-profile)): `check`, `adapter`, `rule`,
+  `driver`, `language`, `status` (`measured`, `excluded`, or `not measured`), `reason`,
+  and `paths`.
 * `guidance` - required except when `decision` is `error`, when it may be absent.
   `general` contains the bundled `order`, `principles`, and `refused` arrays of strings.
   `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
-  `refused` array, regardless of the check’s outcome.
+  `refused` array, regardless of the check’s outcome. Printed fix guidance ranks failures
+  most severe first (`error` and configuration errors, then `unsupported` and not-run
+  checks, then `fail` findings). A `fail` entry carries the adapter's principle, fixes,
+  and refused remedies; every other unsatisfied entry carries its cause and exactly one
+  resolving `Command:` line. Finding lines and finding JSON name each finding's `kind`
+  and `subject`.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.
 * `preflight` - present only on a finalized `check --preflight` result. It has four keys, each in policy order. `not_covered` lists one `{id, reason}`
@@ -984,7 +1014,7 @@ The module graph reports these fields in `measurement` when extraction is availa
 | `modules` | Sorted repository-relative measured paths. |
 | `edges` | One row per resolved occurrence with `source`, `target`, one-based `line`, and `kind`. A `sourcer-call` also has one-based `target_line`. A re-routed Python import also has `via`, the re-exporting files in traversal order. Sorted by source, target, line and kind, with identical rows retained. |
 | `unresolved` | Rows with `file`, one-based `line`, `kind`, `operand`, `reason`, `message`, and `possible_targets`. A missing shell operand is null. `extraction_finding` is true for unresolved Python dynamic imports and is omitted for ordinary diagnostics. Rows are sorted by file and line, in occurrence order within a line. |
-| `reader_refusals` | Located reader refusals with `file`, `line`, `message`, `kind = "reader-error"`, and the reader's `stage`. |
+| `reader_refusals` | Located reader refusals with `file`, `line`, `message`, `kind = "reader-error"`, and the reader's `stage`; `whole_file` is present and true when the reader refused the whole file. |
 | `providers` | Accepted one-argument `provide` occurrences with `file`, `line`, and `feature`, in file and reader order. Accepted declarations with subfeatures still participate in lookup. |
 | `python_import_roots` | Non-default effective roots in policy order, or an empty array for the implicit root. |
 | `outside_extractor` | The located `file`, `line`, and `message` projection of unresolved rows and refusals. Omitted when empty. |

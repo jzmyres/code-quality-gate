@@ -113,7 +113,7 @@ adapter = "module_depth"
             "a/defs.py": "def shared():\n    pass\n",
             "b/user.py": "from a.defs import shared\nshared()\n",
             "b/bad.py": "def broken(:",
-        }, diagnostics=("module b not measured: b/bad.py:1:",))
+        }, diagnostics=("module b not measured: b/bad.py:1:",), outcome="error")
         self.assertEqual(report_rows(check, "measurement", "modules"), [
             {
                 "module": "a", "interface": 1, "definitions": 1, "values": 0, "lines": 2, "files": 1,
@@ -146,7 +146,7 @@ adapter = "module_depth"
         ])
 
         files["b/unread.js"] = "function unread() {}\n"
-        check = self._measure(files, verifier_is_test=True)
+        check = self._measure(files, verifier_is_test=True, outcome="error")
         producer_row, consumer_row = report_rows(check, "measurement", "modules")
         self.assertEqual(producer_row, producer)
         self.assertIsNone(consumer_row["interface"])
@@ -179,7 +179,7 @@ allowed_dependencies = ["a"]
             "b/user.py": "from a.defs import shared\nshared()\n",
         }
         with mock.patch.object(checks, "language_drivers", return_value=registry):
-            check = self._measure(files)
+            check = self._measure(files, outcome="error")
         rows = report_rows(check, "measurement", "modules")
         self.assertEqual([(row["interface"], row["parts"]) for row in rows], [(None, None), (None, None)])
 
@@ -268,8 +268,8 @@ allowed_dependencies = ["lib"]
         caller = "from a.defs import *\n" + "".join(f"{name}()\n" for name in names)
         check = self._measure({
             "a/defs.py": source, "b/user.py": caller, "b/unread.js": "function unread() {}\n",
-        })
-        self.assertEqual(check["reason"], "no limits set; measurement only")
+        }, outcome="error")
+        self.assertIn("cannot read b/unread.js", str(check["reason"]))
         rows = report_rows(check, "measurement", "modules")
         self.assertEqual(rows[0]["interface"], len(names))
         self.assertEqual(rows[1], {
@@ -360,7 +360,7 @@ allowed_dependencies = ["lib"]
             "a/bad.el": "(provide 'bad)\n(defun broken (\n",
             "b/user.py": "from a.one import one\none()\n",
         }
-        check = self._measure(files, diagnostics=("module a not measured: a/bad.el:",))
+        check = self._measure(files, diagnostics=("module a not measured: a/bad.el:",), outcome="pass")
         usable, refused = report_rows(check, "measurement", "modules")
         self.assertEqual(usable, {
             "module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1,
@@ -381,7 +381,7 @@ allowed_dependencies = ["lib"]
             check = self._measure({
                 "a/unreadable.py": "def missing():\n    pass\n",
                 "b/usable.py": "def usable():\n    pass\n",
-            }, diagnostics=("module a not measured: a/unreadable.py: source read failed",))
+            }, diagnostics=("module a not measured: a/unreadable.py: source read failed",), outcome="error")
         measured, refused = report_rows(check, "measurement", "modules")
         self.assertEqual(measured, {
             "module": "b", "interface": 0, "definitions": 1, "lines": 2, "files": 1,
@@ -415,7 +415,7 @@ allowed_dependencies = ["lib"]
         with mock.patch.object(checks, "language_drivers", return_value=registry):
             check = self._measure(files, diagnostics=(
                 "module a not measured: a/odd.py: refused by the test reader",
-            ))
+            ), outcome="error")
         rows = report_rows(check, "measurement", "modules")
         self.assertEqual({row["module"]: (row["files"], row["interface"]) for row in rows}, {
             "a": (None, None), "b": (1, 0),

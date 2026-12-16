@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import unittest
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_text
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_text
 
 __all__ = ()
 
@@ -66,6 +66,24 @@ class _ParseCalls(ast.NodeVisitor):
     def __init__(self) -> None:
         self.function = "<module>"
         self.calls: list[str] = []
+        self.modules: set[str] = {"ast"}
+        self.parse_names: set[str] = set()
+        self.only_ast_names: set[str] = set()
+
+    def collect_aliases(self, tree: ast.AST) -> None:
+        """Record every local name bound to the ast module, its parse or its only-AST flag."""
+        for node in ast.walk(tree):
+            match node:
+                case ast.Import(names=aliases):
+                    for alias in aliases:
+                        if alias.name == "ast":
+                            self.modules.add(alias.asname or alias.name)
+                case ast.ImportFrom(module="ast", names=aliases):
+                    for alias in aliases:
+                        if alias.name == "parse":
+                            self.parse_names.add(alias.asname or alias.name)
+                        elif alias.name == "PyCF_ONLY_AST":
+                            self.only_ast_names.add(alias.asname or alias.name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         enclosing, self.function = self.function, node.name
@@ -74,19 +92,55 @@ class _ParseCalls(ast.NodeVisitor):
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
+    def _is_parse_call(self, func: ast.expr) -> bool:
+        match func:
+            case ast.Attribute(value=ast.Name(id=name), attr="parse") if name in self.modules:
+                return True
+            case ast.Name(id=name) if name in self.parse_names:
+                return True
+        return False
+
+    def _uses_only_ast(self, node: ast.Call) -> bool:
+        candidates = [*node.args, *(keyword.value for keyword in node.keywords)]
+        for candidate in candidates:
+            for child in ast.walk(candidate):
+                match child:
+                    case ast.Attribute(value=ast.Name(id=name), attr="PyCF_ONLY_AST") if name in self.modules:
+                        return True
+                    case ast.Name(id=name) if name in self.only_ast_names:
+                        return True
+        return False
+
     def visit_Call(self, node: ast.Call) -> None:
         match node.func:
-            case ast.Attribute(value=ast.Name(id="ast"), attr="parse"):
+            case ast.Name(id="compile") if self._uses_only_ast(node):
+                self.calls.append(self.function)
+            case func if self._is_parse_call(func):
                 self.calls.append(self.function)
         self.generic_visit(node)
 
 
 class ParseBoundaryTests(unittest.TestCase):
+    def test_non_python_source_read_error_is_a_read_error(self) -> None:
+        from quality_gate.gate_result import configuration_error
+        from quality_gate.graph_evidence import SourceReadError
+        from support import fixture_check
+
+        result = configuration_error(
+            fixture_check("fixture"), 0.0, "check: fixture",
+            SourceReadError("bad.sh: broken shell", python=False),
+        )
+        self.assertEqual(result.outcome, "error")
+        self.assertEqual(result.diagnostics.error, "cannot read bad.sh: broken shell")
+        self.assertFalse(result.configuration_error)
+
     def test_only_the_reader_and_fragments_call_ast_parse(self) -> None:
         sites: list[tuple[str, str]] = []
         for path in sorted((GATE / "quality_gate").glob("*.py")):
             visitor = _ParseCalls()
-            visitor.visit(ast.parse(path.read_bytes(), filename=str(path)))
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+            visitor.collect_aliases(tree)
+            visitor.visit(tree)
             sites.extend((path.name, function) for function in visitor.calls)
         self.assertCountEqual(sites, [("python_syntax.py", "read_python"), *_FRAGMENTS])
 
@@ -141,3 +195,75 @@ class PythonReadTests(FixtureCase):
         check = self.check_by_id(report, "types")
         self.assertEqual(check["outcome"], "error")
         self.assertRegex(report_text(check, "diagnostics", "error"), r"^cannot read (a\.py|b\.py): ")
+
+    def test_one_unreadable_python_file_is_the_same_error_in_graph_and_non_graph_checks(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[checks.comments]
+adapter = "comments"
+enforcement = "enforced"
+
+[checks.module-graph]
+adapter = "module_graph"
+enforcement = "enforced"
+
+[checks.module-depth]
+adapter = "module_depth"
+enforcement = "enforced"
+
+[modules.pkg]
+files = ["pkg/*.py"]
+entry_points = ["pkg/good.py"]
+allowed_dependencies = []
+""")
+        self.add_file("pkg/good.py", "VALUE = 1\n")
+        self.commit_all("base")
+        self.add_file("pkg/bad.py", "def broken(:\n")
+        self.git("add", "pkg/bad.py")
+        result, report = self.run_json("--only", "comments", "module-graph", "module-depth")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertNotIn("Traceback", result.stderr)
+        for check_id in ("comments", "module-graph", "module-depth"):
+            with self.subTest(check=check_id):
+                check = self.check_by_id(report, check_id)
+                self.assertEqual(check["outcome"], "error", output(result))
+                self.assertEqual(check["satisfied"], False, output(result))
+                entry, = [
+                    row for row in report_array(report, "ledger")
+                    if isinstance(row, dict) and row.get("check") == check_id
+                    and row.get("language") == "python"
+                ]
+                self.assertEqual(entry["status"], "not measured", entry)
+                self.assertIn("cannot read pkg/bad.py", entry["reason"], entry)
+
+    def test_one_unreadable_shell_file_is_the_same_error_in_graph_and_non_graph_checks(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[[rule]]
+pattern = "*.sh"
+class = "python"
+reason = "Shell source"
+
+[checks.comments]
+adapter = "comments"
+enforcement = "enforced"
+
+[checks.module-graph]
+adapter = "module_graph"
+enforcement = "enforced"
+""")
+        self.commit_all("base")
+        self.add_file("bad.sh", b"if true; then\n\xff\n")
+        self.git("add", "bad.sh")
+        result, report = self.run_json("--only", "comments", "module-graph", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertNotIn("Traceback", result.stderr)
+        for check_id in ("comments", "module-graph"):
+            with self.subTest(check=check_id):
+                check = self.check_by_id(report, check_id)
+                self.assertEqual(check["outcome"], "error", output(result))
+                entry, = [
+                    row for row in report_array(report, "ledger")
+                    if isinstance(row, dict) and row.get("check") == check_id
+                    and row.get("language") == "bash"
+                ]
+                self.assertEqual(entry["status"], "not measured", entry)
+                self.assertIn("bad.sh", entry["reason"], entry)

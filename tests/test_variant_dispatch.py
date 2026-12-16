@@ -1146,7 +1146,11 @@ class ShellDispatchTests(VariantCase):
 
     def test_shell_reader_failure_is_a_check_error(self) -> None:
         self.add_file("run.sh", 'case "$kind" in alpha) :;;')
-        self.assert_check_error("run.sh: shfmt parse failed")
+        result, document, check = self.run_variant()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("run.sh: shfmt parse failed", report_text(check, "diagnostics", "error"))
 
 
 class GroupTests(VariantCase):

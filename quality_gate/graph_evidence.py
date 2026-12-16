@@ -61,6 +61,7 @@ class ReaderRefusal(LocatedDiagnostic):
 
     kind: str
     stage: str
+    whole_file: NotRequired[bool]
 
 
 class SourceReadError(GateError, ValueError):
@@ -77,7 +78,8 @@ class SourceReadError(GateError, ValueError):
     def refusal(self, source: str) -> ReaderRefusal:
         """Record this failure at the source location available to the reader."""
         return ReaderRefusal(
-            file=source, line=self.line, kind="reader-error", stage=self.stage, message=str(self),
+            file=source, line=self.line, kind="reader-error", stage=self.stage,
+            message=str(self), whole_file=True,
         )
 
 
@@ -152,6 +154,11 @@ class DependencyEvidence:
     def diagnostics(self) -> list[LocatedDiagnostic]:
         """Render unresolved dependencies and reader refusals as human-readable messages."""
         return _outside_diagnostics([*self.unresolved, *self.reader_refusals])
+
+    @property
+    def whole_file_refusals(self) -> list[ReaderRefusal]:
+        """Collect the refusals that withheld a whole file from measurement."""
+        return [row for row in self.reader_refusals if row.get("whole_file")]
 
     def report(self) -> _DependencyReport:
         """Serialize source resolution facts that remain available after incomplete extraction."""

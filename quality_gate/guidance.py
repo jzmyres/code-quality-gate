@@ -1,9 +1,9 @@
 """Validate the gate's fix guidance against its adapter registry."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import NamedTuple, Protocol, TypedDict
 
 from .json_input import JsonObject, array, field, mapping
 from .policy import (
@@ -17,7 +17,7 @@ from .policy import (
     string,
     string_list,
 )
-from .runner import EXECUTION_ERROR
+from .runner import EXECUTION_ERROR, Diagnostics
 
 _GUIDANCE_PATH = Path(__file__).with_suffix(".toml")
 _GENERAL = "general"
@@ -122,6 +122,11 @@ def run_guidance(catalog: Guidance, adapters: Iterable[str]) -> Guidance:
 class _Check(Protocol):
     id: str
     adapter: str
+    outcome: str
+    execution: str
+    reason: str | None
+    configuration_error: bool
+    diagnostics: Diagnostics
 
     def is_satisfied(self) -> bool:
         ...
@@ -131,6 +136,60 @@ def _refusal_lines(items: Iterable[str], indent: str = "") -> list[str]:
     return [f"{indent}Never:", *(f"{indent}  - {item}" for item in items)]
 
 
+class _Outcome(NamedTuple):
+    """Carry one outcome's failure rank, printed label and whether it is a finding."""
+
+    rank: int
+    label: str
+    finding: bool
+
+
+_OUTCOMES: dict[str, _Outcome] = {
+    EXECUTION_ERROR: _Outcome(rank=0, label=EXECUTION_ERROR, finding=False),
+    "unsupported": _Outcome(rank=1, label="not measured", finding=False),
+    "fail": _Outcome(rank=2, label="fail", finding=True),
+}
+
+
+def severity(check: _Check) -> int:
+    """Rank an unsatisfied check so operational errors precede unmeasured checks and findings."""
+    if check.configuration_error:
+        return 0
+    if check.execution == "not_run":
+        return _OUTCOMES["unsupported"].rank
+    entry = _OUTCOMES.get(check.outcome)
+    return entry.rank if entry is not None else 3
+
+
+_RESOLVE = (
+    "fix the cause above (repair, remove, or reclassify the input, or install the missing "
+    "reader or tool), then run: python3 -I qg.py check --full"
+)
+
+
+def _unmeasured_lines(_guidance: Guidance, check: _Check, entry: _Outcome | None) -> list[str]:
+    """Name one check that could not measure, its cause, and the one command that resolves it."""
+    label = entry.label if entry is not None else check.outcome
+    cause = check.reason or check.diagnostics.error or f"execution {check.execution}, outcome {check.outcome}"
+    return [f"{check.id}: {label}: {cause}", f"  Command: {_RESOLVE}"]
+
+
+def _finding_lines(guidance: Guidance, check: _Check, _entry: _Outcome | None) -> list[str]:
+    """Give the fix guidance for one check that measured a genuine finding."""
+    advice = guidance["adapters"][check.adapter]
+    return [
+        f"{check.id}: {advice['principle']}",
+        *[f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1)],
+        *_refusal_lines(advice["refused"], "  "),
+    ]
+
+
+_LINES_BY_FINDING: dict[bool, Callable[[Guidance, _Check, _Outcome | None], list[str]]] = {
+    True: _finding_lines,
+    False: _unmeasured_lines,
+}
+
+
 def fix_lines(guidance: Guidance, failures: Iterable[_Check]) -> list[str]:
     """Format the general fix order and guidance for each unsatisfied check."""
     general = guidance["general"]
@@ -138,13 +197,10 @@ def fix_lines(guidance: Guidance, failures: Iterable[_Check]) -> list[str]:
         "Fix order:", *general["order"], "Principles:", *general["principles"],
         *_refusal_lines(general["refused"]),
     ]
-    for check in failures:
-        if check.is_satisfied():
-            continue
-        advice = guidance["adapters"][check.adapter]
-        lines.append(f"{check.id}: {advice['principle']}")
-        lines.extend(f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1))
-        lines.extend(_refusal_lines(advice["refused"], "  "))
+    unsatisfied = [check for check in failures if not check.is_satisfied()]
+    for check in sorted(unsatisfied, key=severity):
+        entry = _OUTCOMES.get(check.outcome)
+        lines.extend(_LINES_BY_FINDING[entry is not None and entry.finding](guidance, check, entry))
     return lines
 
 

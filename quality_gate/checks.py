@@ -22,11 +22,11 @@ from functools import partial
 from itertools import groupby
 from pathlib import Path, PurePosixPath
 from types import FrameType
-from typing import Final, Literal, TextIO, TypedDict
+from typing import Final, Literal, NamedTuple, TextIO, TypedDict
 
 from . import gate_result as gate_result
 from . import runner
-from .adapter_core import AdapterContext
+from .adapter_core import AdapterContext, ProfileRule
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
@@ -71,8 +71,10 @@ from .files import (
 )
 from .gate_result import (
     KIND_FIELD,
+    LedgerEntry,
     NOT_APPLICABLE,
     PATH_FIELD,
+    cannot_read,
     check_result,
     check_unsatisfied,
     measurement_payload,
@@ -82,7 +84,7 @@ from .gate_result import (
     CheckResult as CheckResult,
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
-from .guidance import Guidance, fix_lines, load_guidance, run_guidance
+from .guidance import Guidance, fix_lines, load_guidance, run_guidance, severity
 from .identity import RunIdentity
 from .json_input import array, mapping
 from .json_input import field as json_field
@@ -353,6 +355,11 @@ class _ResultEvidence:
     decision: str
     results: list[CheckResult]
 
+    @property
+    def ledger(self) -> list[LedgerEntry]:
+        """Collect every check's ledger rows in result order."""
+        return [entry for result in self.results for entry in result.ledger]
+
 
 @dataclass(frozen=True, kw_only=True)
 class _FinalizeSelection:
@@ -408,6 +415,14 @@ class _MissingReader(TypedDict):
     paths: list[str]
 
 
+class _ReaderEvidence(NamedTuple):
+    """Carry the selected paths and reader gaps one check measured into its ledger."""
+
+    paths_by_language: Mapping[str | None, Sequence[str]]
+    missing_readers: Sequence[_MissingReader]
+    missing_tools: Mapping[str, str]
+
+
 def _unknown_language_reason(paths: list[str]) -> str:
     limit = 10
     preview = ", ".join(paths[:limit])
@@ -416,13 +431,14 @@ def _unknown_language_reason(paths: list[str]) -> str:
     return f"{len(paths)} files: {preview}"
 
 
-def _report_missing_readers(context: AdapterContext, descriptor: AdapterDescriptor) -> list[_MissingReader]:
+def _report_missing_readers(
+    context: AdapterContext, descriptor: AdapterDescriptor,
+    paths_by_language: Mapping[str | None, Sequence[str]],
+) -> list[_MissingReader]:
     rule = descriptor.profile_rule
     driver = rule.driver
     if driver is None:
         return []
-    read_languages = descriptor.read_languages or _selected_languages
-    paths_by_language = read_languages(context)
     missing: list[_MissingReader] = []
     for name in sorted(paths_by_language, key=lambda name: (name is None, str(name))):
         paths = list(paths_by_language[name])
@@ -450,6 +466,283 @@ def _report_source_gaps(context: AdapterContext, descriptor: AdapterDescriptor) 
     return [
         _MissingReader(language=gap.language, driver=gap.driver, paths=list(gap.paths)) for gap in gaps
     ]
+
+
+def _result_cause(result: CheckResult) -> str:
+    """Name why a result carries no verdict, for ledger and guidance text."""
+    return (
+        result.reason or result.diagnostics.error
+        or f"execution {result.execution}, outcome {result.outcome}"
+    )
+
+
+def _has_refusals(result: CheckResult) -> bool:
+    """Report whether a graph measurement recorded any reader refusal."""
+    rows = (result.measurement or {}).get("reader_refusals")
+    return isinstance(rows, list) and bool(rows)
+
+
+def _refusal_reasons(result: CheckResult, paths: list[str], *, whole_file_only: bool = True) -> list[str]:
+    """Collect reader refusal messages for the given paths from a graph measurement."""
+    rows = array((result.measurement or {}).get("reader_refusals", []), "reader_refusals")
+    wanted = set(paths)
+    return [
+        cannot_read(str(mapping(row, "reader_refusals").get("message")))
+        for row in rows
+        if mapping(row, "reader_refusals").get("file") in wanted
+        and (mapping(row, "reader_refusals").get("whole_file") or not whole_file_only)
+    ]
+
+
+class _LedgerVerdict(NamedTuple):
+    """Carry one language's ledger status and its reason."""
+
+    status: str
+    reason: str
+
+
+def _ledger_entry(
+    context: AdapterContext, descriptor: AdapterDescriptor, *, language: str | None,
+    verdict: _LedgerVerdict, paths: list[str],
+) -> LedgerEntry:
+    """Build one ledger row naming the check, its driver rule and the language it judged."""
+    driver = descriptor.profile_rule.driver or descriptor.name
+    return LedgerEntry(
+        check=context.check.id, adapter=descriptor.name, rule=driver, driver=driver,
+        language=language, status=verdict.status, reason=verdict.reason, paths=list(paths),
+    )
+
+
+def _policy_class(
+    context: AdapterContext, rule: ProfileRule, paths: list[str],
+) -> str | None:
+    """Name the supported classes every path was classified into, when policy covers them all."""
+    names: set[str] = set()
+    for path in paths:
+        name = context.classes.get(path)
+        if (
+            name is None or name not in context.language_drivers
+            or not rule.supports(name, context.language_drivers)
+        ):
+            return None
+        names.add(name)
+    return ", ".join(sorted(names)) if names else None
+
+
+def _is_unregistered_language(
+    context: AdapterContext, descriptor: AdapterDescriptor, language: str | None,
+) -> bool:
+    """Report whether this language has no registered reader and the rule judges code only."""
+    rule = descriptor.profile_rule
+    return (
+        rule.driver is not None and not descriptor.judges_non_code
+        and (language is None or language not in context.language_drivers)
+    )
+
+
+def _unregistered_detail(driver: str, language: str | None, paths: list[str]) -> str:
+    """Name the missing reader for an unregistered language and its files."""
+    return (
+        f"no {driver} reader for unknown language files ({_unknown_language_reason(paths)})"
+        if language is None else f"no {driver} reader for {language}"
+    )
+
+
+type _LedgerDraft = tuple[_LedgerVerdict, list[str]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _LedgerFacts:
+    """Hold one result's reader evidence while its ledger verdicts are decided."""
+
+    context: AdapterContext
+    descriptor: AdapterDescriptor
+    result: CheckResult
+    evidence: _ReaderEvidence
+
+    @property
+    def driver(self) -> str:
+        """Name the driver rule this ledger records."""
+        return self.descriptor.profile_rule.driver or self.descriptor.name
+
+    @property
+    def languages(self) -> Mapping[str | None, Sequence[str]]:
+        """Name the languages the rule read, or the single unknown row a driverless rule records."""
+        if self.descriptor.profile_rule.driver:
+            return self.evidence.paths_by_language
+        return {None: []}
+
+    @property
+    def gaps(self) -> dict[str | None, _MissingReader]:
+        """Index the first missing-reader gap reported for each language."""
+        gaps: dict[str | None, _MissingReader] = {}
+        for gap in self.evidence.missing_readers:
+            gaps.setdefault(gap["language"], gap)
+        return gaps
+
+    @property
+    def tool_by_language(self) -> dict[str, str]:
+        """Index each missing tool by the language it could not judge."""
+        return {language: tool for tool, language in self.evidence.missing_tools.items()}
+
+    def entry(self, language: str | None, paths: list[str]) -> LedgerEntry:
+        """Build the ledger row for one language."""
+        verdict, entry_paths = self.verdict(language, paths)
+        return _ledger_entry(
+            self.context, self.descriptor, language=language, verdict=verdict, paths=entry_paths,
+        )
+
+    def verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft:
+        """Decide one language's status by the first tier that names missing evidence."""
+        tiers = (
+            self._tool_verdict, self._known_verdict, self._unregistered_verdict,
+            self._refusal_verdict, self._gap_verdict, self._partial_refusals_verdict,
+            self._not_applicable_verdict, self._failed_verdict, self._repository_verdict,
+        )
+        for tier in tiers:
+            if (draft := tier(language, paths)) is not None:
+                return draft
+        return _LedgerVerdict("measured", f"{self.driver} reader measured {len(paths)} selected files"), paths
+
+    def uncovered(self, entries: list[LedgerEntry]) -> list[LedgerEntry]:
+        """Append not-measured rows for reader gaps no selected language covered."""
+        covered = {entry["language"] for entry in entries}
+        return [
+            _ledger_entry(
+                self.context, self.descriptor, language=language,
+                verdict=_LedgerVerdict(
+                    "not measured",
+                    f"no {gap['driver']} reader or evidence for {language or 'unknown'}",
+                ),
+                paths=list(gap["paths"]),
+            )
+            for language, gap in self.gaps.items() if language not in covered
+        ]
+
+    def fallback(self) -> LedgerEntry:
+        """Record the single unknown row for a rule that selected no language."""
+        status = "excluded" if self.result.outcome == NOT_APPLICABLE else "measured"
+        if self.result.execution != COMPLETED or self.result.outcome in (EXECUTION_ERROR, "unsupported"):
+            status = "not measured"
+        return _ledger_entry(
+            self.context, self.descriptor, language=None,
+            verdict=_LedgerVerdict(status, _result_cause(self.result)), paths=[],
+        )
+
+    def _tool_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Name a missing tool for this language, when one was reported."""
+        if language is None or language not in self.tool_by_language:
+            return None
+        tool = self.tool_by_language[language]
+        reason = (
+            f"missing {tool} tool for {language}: install the tool, "
+            f"then rerun check {self.context.check.id}"
+        )
+        return _LedgerVerdict("not measured", reason), paths
+
+    def _known_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Exclude a registered language this rule has no driver for."""
+        known = (
+            language is not None and language in self.context.language_drivers
+            and not self.descriptor.profile_rule.supports(language, self.context.language_drivers)
+        )
+        if not known:
+            return None
+        reason = (
+            f"no {self.driver} reader for {language}; excluded: known language without "
+            f"a {self.descriptor.name} {self.driver} driver"
+        )
+        return _LedgerVerdict("excluded", reason), paths
+
+    def _unregistered_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Decide an unregistered language from refusals, policy class, or the missing reader."""
+        if not _is_unregistered_language(self.context, self.descriptor, language):
+            return None
+        if refusals := _refusal_reasons(self.result, paths, whole_file_only=False):
+            return _LedgerVerdict("not measured", refusals[0]), paths
+        classified = _policy_class(self.context, self.descriptor.profile_rule, paths)
+        detail = _unregistered_detail(self.driver, language, paths)
+        if classified is not None:
+            reason = f"{detail}; excluded: classified as {classified} by policy"
+            return _LedgerVerdict("excluded", reason), paths
+        return _LedgerVerdict("not measured", detail), paths
+
+    def _refusal_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Name a whole-file refusal for this language, when the measurement recorded one."""
+        refusals = _refusal_reasons(self.result, paths)
+        return (_LedgerVerdict("not measured", refusals[0]), paths) if refusals else None
+
+    def _gap_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Name a reported reader gap for this language, when code evidence is missing."""
+        if language not in self.gaps or self.descriptor.judges_non_code:
+            return None
+        gap = self.gaps[language]
+        reason = f"no {gap['driver']} reader or evidence for {language or 'unknown'}"
+        return _LedgerVerdict("not measured", reason), list(gap["paths"])
+
+    def _partial_refusals_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Measure a language whose refusals withheld only part of its files."""
+        if not _has_refusals(self.result):
+            return None
+        return _LedgerVerdict("measured", f"{self.driver} reader measured {len(paths)} selected files"), paths
+
+    def _not_applicable_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Exclude a language the check itself declared not applicable."""
+        if self.result.outcome != NOT_APPLICABLE:
+            return None
+        label = language or "unknown"
+        reason = self.result.reason or f"{self.context.check.id} not applicable to {label} files"
+        return _LedgerVerdict("excluded", reason), paths
+
+    def _failed_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Name why an errored or unsupported result measured nothing."""
+        if self.result.execution == COMPLETED and self.result.outcome not in (EXECUTION_ERROR, "unsupported"):
+            return None
+        return _LedgerVerdict("not measured", _result_cause(self.result)), paths
+
+    def _repository_verdict(self, language: str | None, paths: list[str]) -> _LedgerDraft | None:
+        """Measure a repository-wide rule that completed without a language reader."""
+        if not self.descriptor.profile_rule.repository_wide:
+            return None
+        reason = f"repository-wide {self.descriptor.name} measurement completed"
+        return _LedgerVerdict("measured", reason), paths
+
+
+def _ledger_entries(
+    context: AdapterContext, descriptor: AdapterDescriptor, result: CheckResult,
+    evidence: _ReaderEvidence,
+) -> list[LedgerEntry]:
+    """Record measured, excluded and not measured for every language a required rule read."""
+    facts = _LedgerFacts(context=context, descriptor=descriptor, result=result, evidence=evidence)
+    languages = facts.languages
+    entries = [
+        facts.entry(language, list(languages[language]))
+        for language in sorted(languages, key=lambda name: (name is None, str(name)))
+    ]
+    entries.extend(facts.uncovered(entries))
+    if not entries:
+        entries.append(facts.fallback())
+    return entries
+
+def _record_ledger(
+    context: AdapterContext, descriptor: AdapterDescriptor, result: CheckResult,
+    entries: list[LedgerEntry],
+) -> None:
+    """Print the ledger rows and turn a passing verdict with unmeasured evidence unsupported."""
+    result.ledger = tuple(entries)
+    reasons: dict[str, None] = {}
+    for entry in entries:
+        label = entry["language"] or "unknown"
+        print(
+            f"{context.prefix}: ledger {entry['rule']}/{label}: {entry['status']} ({entry['reason']})",
+            file=sys.stderr,
+        )
+        if (entry["status"], bool(entry["paths"])) == ("not measured", True):
+            reasons[entry["reason"]] = None
+    if reasons and result.outcome in ("pass", NOT_APPLICABLE):
+        result.outcome = "unsupported"
+        result.satisfied = False
+        result.reason = "; ".join(reasons)
 
 
 class _MissingTool(TypedDict):
@@ -498,13 +791,24 @@ def _adapter_runner(
     with runner.missing_tools(interpreter_language) as missing:
         result = _measure_adapter(context, narrowing.descriptor(check.id, descriptor))
     _apply_missing_tools(context, result, missing)
+    paths_by_language: Mapping[str | None, Sequence[str]] = {}
+    if descriptor.profile_rule.driver is not None:
+        read_languages = descriptor.read_languages or _selected_languages
+        paths_by_language = read_languages(context)
     missing_readers = [
-        *_report_missing_readers(context, descriptor), *_report_source_gaps(context, descriptor),
-        *_report_reader_gaps(context, result),
+        *_report_missing_readers(context, descriptor, paths_by_language),
+        *_report_source_gaps(context, descriptor), *_report_reader_gaps(context, result),
     ]
     if missing_readers:
         evidence = measurement_payload({"missing_readers": missing_readers})
         result.measurement = {**(result.measurement or {}), **evidence}
+    _record_ledger(
+        context, descriptor, result,
+        _ledger_entries(context, descriptor, result, _ReaderEvidence(
+            paths_by_language=paths_by_language, missing_readers=missing_readers,
+            missing_tools=missing,
+        )),
+    )
     result.reports_function_measurements = descriptor.reports_function_measurements
     result.coverage_scored_functions = descriptor.coverage_scored_functions
     return result
@@ -1161,6 +1465,7 @@ def _rejection_lines(
             roots.append(name)
         else:
             consequences.append(f"{name} because {', '.join(caused_by)}")
+    roots.sort(key=lambda name: severity(by_id[name]))
     lines = []
     if consequences:
         lines.append(f"check: consequences ({'; '.join(consequences)})")
@@ -1193,6 +1498,7 @@ def _result_document(
             for name, item in config.classes.items()
         },
         checks=[result.to_json() for result in evidence.results],
+        ledger=evidence.ledger,
     ))
     if selection.preflight is not None:
         document[_PREFLIGHT] = selection.preflight

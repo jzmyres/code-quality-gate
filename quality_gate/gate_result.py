@@ -82,6 +82,7 @@ from .ratchet import (
 )
 from .runner import (
     COMPLETED,
+    EXECUTION_ERROR,
     EXECUTION_OUTCOMES,
     DiagnosticReport,
     Diagnostics,
@@ -91,6 +92,7 @@ from .runner import (
 
 PASS = "pass"
 FAIL = "fail"
+ERROR = EXECUTION_ERROR
 NOT_APPLICABLE = "not_applicable"
 SCHEMA_FIELD = SCHEMA_KEY
 CHECKS_FIELD = CHECKS_KEY
@@ -287,6 +289,19 @@ class ReaderGap(NamedTuple):
     driver: str
 
 
+class LedgerEntry(TypedDict):
+    """Record whether one check measured one detected language, and why not when it did not."""
+
+    check: str
+    adapter: str
+    rule: str
+    driver: str
+    language: str | None
+    status: str
+    reason: str
+    paths: list[str]
+
+
 @dataclass
 class CheckResult:
     """Retain an adapter's execution, raw outcome and evidence for later decision assembly."""
@@ -321,6 +336,7 @@ class CheckResult:
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
     reader_gaps: tuple[ReaderGap, ...] = ()
+    ledger: tuple[LedgerEntry, ...] = ()
 
     def is_satisfied(self) -> bool:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""
@@ -709,8 +725,18 @@ def finish_crap_ratchet(
     return result
 
 
-def _python_source_refused(error: Exception) -> bool:
-    return isinstance(error, SourceReadError) and error.python
+def _source_refused(error: Exception) -> bool:
+    return isinstance(error, SourceReadError)
+
+
+def cannot_read(message: str) -> str:
+    """Name a read failure once, without doubling an existing cannot-read prefix."""
+    return f"cannot read {message.removeprefix('cannot read ')}"
+
+
+def _read_message(error: Exception) -> str:
+    text = str(error)
+    return cannot_read(text) if _source_refused(error) else text
 
 
 def ratchet_error(
@@ -720,7 +746,7 @@ def ratchet_error(
     error: Exception,
 ) -> CheckResult:
     """Publish a failed measurement with the underlying error as its reason."""
-    message = f"cannot read {error}" if _python_source_refused(error) else str(error)
+    message = _read_message(error)
     print(f"{prefix}: {message}", file=sys.stderr)
     return ratchet_result(
         check,
@@ -737,7 +763,7 @@ def configuration_error(
 ) -> CheckResult:
     """The check could not measure because its configuration or input is unusable."""
     result = ratchet_error(check, start, prefix, error)
-    result.configuration_error = not _python_source_refused(error)
+    result.configuration_error = not _source_refused(error)
     return result
 
 
@@ -1093,6 +1119,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     selected: list[str]
     preflight: PreflightReport
     change_cost: dict[str, int | dict[str, str]]
+    ledger: list[LedgerEntry]
 
 
 def add_scope(document: RunDocument, scope: CheckScope) -> None:
