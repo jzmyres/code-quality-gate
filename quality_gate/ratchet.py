@@ -86,8 +86,6 @@ class FindingResult:
     blocking: bool = field(kw_only=True)
     location: str
     accepted: bool = field(default=False, kw_only=True)
-    expired: bool = field(default=False, kw_only=True)
-    error: str | None = None
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
@@ -104,10 +102,6 @@ class FindingResult:
         }
         if self.accepted:
             result["accepted"] = True
-        if self.expired:
-            result["expired"] = True
-        if self.error is not None:
-            result["error"] = self.error
         if self.measurement is not None:
             result["measurement"] = self.measurement
         result["locations"] = (
@@ -225,21 +219,18 @@ class RatchetCriteria:
 
 
 def _verdict(
-    finding: Finding, threshold: float, prefix: str,
-    descriptor: _RatchetDescriptor | None, policy_threshold: float,
+    finding: Finding, policy_threshold: float, prefix: str,
+    descriptor: _RatchetDescriptor | None,
 ) -> _Verdict:
+    threshold = finding.threshold if finding.threshold is not None else policy_threshold
     outside = finding.value > threshold
-    accepted = (
-        not outside and finding.threshold is not None
-        and finding.threshold > policy_threshold and finding.value > policy_threshold
-    )
     result = FindingResult(
         subject=finding.subject,
         value=finding.value,
         threshold=threshold,
         blocking=outside,
         location=finding.location,
-        accepted=accepted,
+        accepted=policy_threshold < finding.value <= threshold,
         measurement=finding.measurement,
         locations=finding.locations,
         kind=finding.kind,
@@ -264,8 +255,7 @@ def _evaluate_all(
                 f"{prefix}: duplicate measured subject {finding.subject!r}"
             )
         measured[finding.subject] = finding.value
-        effective = finding.threshold if finding.threshold is not None else threshold
-        verdict = _verdict(finding, effective, prefix, descriptor, threshold)
+        verdict = _verdict(finding, threshold, prefix, descriptor)
         results.append(verdict.result)
         if verdict.failure is not None:
             failures.append(verdict.failure)

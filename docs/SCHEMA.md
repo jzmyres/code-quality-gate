@@ -502,16 +502,16 @@ Each layer has the following fields.
 | `name` | Fixed layer name. |
 | `checks` | Configured check IDs in this layer. |
 | `findings` | Count of measured debt findings by check ID. A completed opaque check failure counts as one finding. |
-| `accepted` | Count of measured findings covered by an accepted ceiling by check ID. |
+| `accepted` | Count of measured findings covered by an accepted ceiling, by check ID. |
 | `unmeasured` | Layered check IDs whose findings were unavailable, including checks omitted by a partial run. |
 | `debt` | Sum of the finding counts. |
 | `failing` | Check IDs with findings that failed the gate in this run. |
 
-A finding is debt when it blocks. A non-blocking finding covered by an accepted
-ceiling is recorded in `accepted` and contributes no debt. An expired or breached
-accepted bound still blocks and counts as debt. The worklist reports debt findings
-and never reports an accepted finding; the repository map uses the layer ledger's
-debt counts and gives accepted findings no debt reason and no ranked item.
+A finding is debt when its kind is `blocking`, by the rule under
+[Repository map](#repository-map). The ledger, the worklist and the map all apply this rule.
+A finding whose subject has its own ceiling above the check's threshold is accepted while its value is
+above the threshold and within that ceiling. An accepted finding does not block, so it adds no debt,
+no worklist entry and no ranked map item. A value above its ceiling blocks and is debt.
 
 `active_layer` names the first layer whose `debt` is positive, or null when none is recorded.
 By default, `worklist` reports findings in the active layer. Pass explicit check IDs to select
@@ -837,7 +837,7 @@ A row naming a worker that saved no `.coverage.WORKER_ID` dataset in the data di
 the check with a reason naming the worker and the directory.
 
 A numeric finding has `subject`, `value`, `threshold`, `blocking`, `location` and `locations`.
-An accepted finding also carries `accepted = true`; an expired accepted bound carries `expired = true`.
+`threshold` is the subject's own ceiling when it has one. An accepted finding also has `accepted: true`.
 `locations` is an array of objects with `path`, `start_line` and `end_line`, or null when source
 locations are incomplete.
 
@@ -1209,12 +1209,8 @@ the report covers those checks.
 | Field | Meaning |
 | --- | --- |
 | `schema` | Worklist result version, `1`. |
-| `findings` | Debt findings in check and measurement order, each carrying its `check` ID. |
+| `findings` | [Debt](#fixed-debt-burn-down-order) findings in check and measurement order, each carrying its `check` ID. |
 | `active_layer`, `layers` | [Layer ledger](#fixed-debt-burn-down-order), present on the default selection. |
-
-Accepted findings covered by an unexpired ceiling are recorded in the ledger's
-`accepted` counts instead of appearing as `findings`.
-
 
 ## History measurement
 
@@ -1316,11 +1312,9 @@ The recorded layer ledger identifies omitted checks. An empty evidence array rep
 recorded rows, with availability indicated by the corresponding check and overlay.
 Adapter descriptors declare the measurement fields read by the map.
 
-A finding with `blocking: true` has kind `blocking`; so does an expired accepted bound.
-For raw findings without a `blocking` flag, a check’s `fail` outcome gives its findings
-kind `blocking`. A finding marked `accepted: true` without expiry keeps kind `measurement`
-until its ceiling is breached or expired. Remaining findings have kind `measurement`.
-
+A finding with `blocking: true` has kind `blocking`. For raw findings without a `blocking`
+flag, a check’s `fail` outcome gives its findings kind `blocking`.
+Remaining findings have kind `measurement`.
 
 | Node | Field | Contents |
 | --- | --- | --- |
@@ -1334,7 +1328,7 @@ until its ceiling is breached or expired. Remaining findings have kind `measurem
 | Module | `interface` | Required report-only object with `status: "measured"`, integer `entry_files`, and integer `files` from `measurement.module_interfaces`. The counts satisfy `0 <= entry_files <= files`. Derived modules, including all survey modules, report `status: "not measured"` with reason `no declared entry points` when module ownership is not declared. If the graph check did not run, a check map reports the run's reason. Older saved results with declared ownership and no width measurement report `no interface width in the saved result`. |
 | Module | `public_definitions` | Required report-only object with `status: "measured"`, `names` and an integer `count` when every function row in the module has a `public` flag. `names` is the sorted list of the module's unique public definition names, each the definition's name within its file: the CRAP subject with its `PATH:` prefix removed, the same form in Python and Emacs Lisp. Several rows for one definition, such as one function measured by two checks, contribute one name. `count` is always `len(names)`. A module with no function rows reports empty `names` and zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. Survey names source definitions by the language's public-name rule and reports `not measured` when a source has no public-name rule or the definitions could not be read. |
 | Module, folder, or file | `finding_counts` | Counts keyed by `blocking` and `measurement`. A finding contributes once per distinct file, folder, and module it touches, including the `unassigned` bucket. |
-| Module, folder, file, or function | `headroom` | Object with integer `at` and `near` counts and `untested`. Every finding present on the node counts, whatever its kind; a finding without a numeric `value` and `threshold` counts in neither. `at` counts findings whose value equals their threshold. `near` counts findings within 20% of the threshold on the allowed side: `0.8 * threshold <= value < threshold` for `max`, and `threshold < value <= threshold / 0.8` for `min`. A finding's direction is `min` when its saved record carries `direction: "min"`; an absent direction means `max` and any other value is a projection error. A folder, file or module counts each distinct finding once, as `finding_counts` does. `untested` counts the node's functions whose measured `coverage` is 0. A function counts itself, and a folder, file or module sums over its functions. Each scored subject is a function, including `PATH:<module>`. A node with no function of measured coverage reports `untested` as `{"status": "not measured", "reason": ...}`, never 0. |
+| Module, folder, file, or function | `headroom` | Object with integer `at` and `near` counts and `untested`. Every finding present on the node counts, whatever its kind; a finding without a numeric `value` and `threshold` counts in neither. `at` counts findings whose value equals their threshold. `near` counts findings within 20% of the threshold on the allowed side: `0.8 * threshold <= value < threshold`. A folder, file or module counts each distinct finding once, as `finding_counts` does. `untested` counts the node's functions whose measured `coverage` is 0. A function counts itself, and a folder, file or module sums over its functions. Each scored subject is a function, including `PATH:<module>`. A node with no function of measured coverage reports `untested` as `{"status": "not measured", "reason": ...}`, never 0. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | Module | `tree` | File and folder children in name order. A chain of folders with only one folder child is collapsed into a single entry. |
 | Folder or file tree entry | `kind` | `folder` or `file`. |
@@ -1388,15 +1382,13 @@ fields from the result.
 Each check entry gives the check ID in `check`, the sum of its reason counts in
 `count`, a `reasons` array, and up to five ranked `top_items`. Each reason has
 `kind`, `count`, and `reason`. Kinds are `blocking`, `not measured`, and `check failure`.
-A check that fails without findings or could not measure can have a count of zero.
+For a check in a layer, the `blocking` or `check failure` count is the ledger's finding count.
+A check that could not measure, or an unlayered check that fails without findings, can have a count of zero.
 For unavailable measurements the reason preserves the gate's diagnostic, which can
 name required inputs such as `--diff-base`.
 
 Ranked items give `check`, `subject`, `churn`, `value`, `churn_x_value` and `location`. They cover
-blocking debt findings with numeric values and file churn, sorted by descending churn × value.
-A minimum floor (direction `min`) retains its slack treatment and is not ranked.
-An accepted finding covered by an unexpired ceiling is not ranked. Legacy bound
-evidence ranks only max-direction findings whose bound is above their threshold.
+blocking findings with numeric values and file churn, sorted by descending churn × value.
 Items whose value or churn is unavailable appear in the check’s reason counts. For older
 results, windowed churn supports ranking for paths in the saved history.
 

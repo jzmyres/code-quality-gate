@@ -432,58 +432,19 @@ def _configured_layers(config: Config) -> dict[str, str]:
     return {check.id: check.layer for check in config.checks.values() if check.layer is not None}
 
 
-def _finding_accepted[Value](finding: Mapping[str, Value]) -> bool:
-    return finding.get("accepted") is True and finding.get("expired") is not True
-
-
-def _debt_mapping[Value](finding: Mapping[str, Value], outcome: str) -> bool:
-    if _finding_accepted(finding):
-        return False
-    if finding.get(runner.EXECUTION_ERROR) is not None:
-        return True
-    blocking = finding.get(_BLOCKING)
-    if isinstance(blocking, bool):
-        return blocking
-    return outcome == FAIL
-
-
-def _debt_finding(finding: ResultFinding, outcome: str) -> bool:
-    if not isinstance(finding, FindingResult):
-        return _debt_mapping(finding, outcome)
-    if finding.accepted and not finding.expired:
-        return False
-    return finding.error is not None or finding.blocking
-
-
-def _accepted_finding(finding: ResultFinding, result: CheckResult) -> bool:
-    if _debt_finding(finding, result.outcome):
-        return False
-    if isinstance(finding, FindingResult):
-        if finding.expired:
-            return False
-        if finding.accepted:
-            return True
-        value: object = finding.value
-    else:
-        if finding.get("expired") is True:
-            return False
-        if _finding_accepted(finding):
-            return True
-        value = finding.get("value")
-    threshold = result.threshold
-    return (
-        not isinstance(value, bool) and isinstance(value, (int, float))
-        and not isinstance(threshold, bool) and isinstance(threshold, (int, float))
-        and value > threshold
-    )
-
-
 def remaining_findings(result: CheckResult) -> list[FindingDocument]:
     """Count measured debt in a result without treating failed execution as a pass."""
-    remaining = [item for item in result.findings if _debt_finding(item, result.outcome)]
+    remaining = [
+        finding for finding in map(_finding_json, result.findings)
+        if _finding_kind(finding, result.outcome) == _BLOCKING
+    ]
     if not remaining and (result.execution, result.outcome) == (COMPLETED, FAIL):
         return [{SUBJECT_FIELD: "check", "message": result.reason}]
-    return [_finding_json(item) for item in remaining]
+    return remaining
+
+
+def _accepted_count(result: CheckResult) -> int:
+    return sum(isinstance(item, FindingResult) and item.accepted for item in result.findings)
 
 
 class _LayerDebtReport(TypedDict):
@@ -598,17 +559,11 @@ def _layer_row(
 def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[_LayerDebt, ...]:
     """Report current measured debt by policy layer."""
     assigned = _configured_layers(config)
-    found: dict[str, int] = {}
-    accepted: dict[str, int] = {}
-    for result in results:
-        if not result.is_measured():
-            continue
-        found[result.id] = len(remaining_findings(result))
-        accepted[result.id] = sum(
-            1 for finding in result.findings if _accepted_finding(finding, result)
-        )
+    measured = [result for result in results if result.is_measured()]
+    found = {result.id: len(remaining_findings(result)) for result in measured}
     counts = _LayerCounts(
-        assigned=assigned, findings=found, accepted=accepted,
+        assigned=assigned, findings=found,
+        accepted={result.id: _accepted_count(result) for result in measured},
         unmeasured=assigned.keys() - found.keys(), failing=_failed_with_findings(results),
     )
     return tuple(_layer_row(name, counts=counts) for name in LAYER_ORDER)
@@ -1534,7 +1489,11 @@ def _worklist_location_file(location: str) -> str:
 
 
 def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
-    return _BLOCKING if _debt_mapping(finding, outcome) else _MEASUREMENT
+    if finding.get(_BLOCKING) is True:
+        return _BLOCKING
+    if _BLOCKING not in finding and outcome == FAIL:
+        return _BLOCKING
+    return _MEASUREMENT
 
 
 def _file_functions(file: MapFile) -> dict[tuple[int, int, str], _FunctionNode]:
@@ -1557,21 +1516,11 @@ def _map_findings(check: _MapCheck) -> list[_MapFinding]:
 
 
 def _rankable_finding[Value](finding: Mapping[str, Value], kind: str) -> bool:
-    if kind != _BLOCKING or finding.get("direction", "max") != "max":
+    if not isinstance(finding.get(SUBJECT_FIELD), str) or type(finding.get("value")) not in (int, float):
         return False
-    subject = finding.get(SUBJECT_FIELD)
-    value = finding.get("value")
-    if not isinstance(subject, str) or isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    if finding.get(runner.EXECUTION_ERROR) is not None:
-        return False
-    threshold = finding.get("threshold")
-    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
-        return True
-    bound = finding.get("bound")
-    if not isinstance(bound, bool) and isinstance(bound, (int, float)):
-        return bound > threshold
-    return value > threshold
+    if kind == _BLOCKING:
+        return runner.EXECUTION_ERROR not in finding
+    return False
 
 
 def _ranked_path[Value](finding: Mapping[str, Value], locations: list[_LocationRange]) -> str | None:
@@ -2253,8 +2202,15 @@ def _plan_failed_check(identifier: str, check: _MapCheck | None, layer: JsonObje
     return identifier in failing or (check is not None and not check["satisfied"])
 
 
+def _plan_debt(identifier: str, counts: dict[str, int], layer: JsonObject) -> int:
+    """Read a check's debt from the layer ledger, or from its findings when the ledger has no count."""
+    ledger = mapping(layer.get("findings", {}), "layers.findings")
+    return _map_integer(ledger, identifier) if identifier in ledger else counts[_BLOCKING]
+
+
 def _plan_status_reason(
-    identifier: str, check: _MapCheck | None, *, required: bool, unexplained_failure: bool,
+    identifier: str, check: _MapCheck | None, *,
+    required: bool, unexplained_failure: bool, debt: int,
 ) -> PlanReason | None:
     if not required:
         return None
@@ -2264,31 +2220,21 @@ def _plan_status_reason(
     if _measurement_failed(check):
         return PlanReason(kind="not measured", count=0, reason=_check_reason(check))
     if unexplained_failure:
-        return PlanReason(kind="check failure", count=0, reason=_check_reason(check))
+        return PlanReason(kind="check failure", count=debt, reason=_check_reason(check))
     return None
-
-
-def _plan_blocking_count(
-    identifier: str, counts: dict[str, int], layer: JsonObject,
-) -> int:
-    ledger = layer.get("findings")
-    if isinstance(ledger, dict):
-        count = ledger.get(identifier, 0)
-        if type(count) is int and count >= 0:
-            return count
-    return counts[_BLOCKING]
 
 
 def _plan_reasons(
     identifier: str, check: _MapCheck | None, counts: dict[str, int], layer: JsonObject,
 ) -> list[PlanReason]:
-    blocking = _plan_blocking_count(identifier, counts, layer)
-    reasons = [PlanReason(kind=_BLOCKING, count=blocking, reason="blocking findings")] if blocking else []
+    blocking = counts[_BLOCKING]
+    debt = _plan_debt(identifier, counts, layer)
+    reasons = [PlanReason(kind=_BLOCKING, count=debt, reason="blocking findings")] if blocking else []
     failed = _plan_failed_check(identifier, check, layer)
     unmeasured = _map_list(layer.get("unmeasured", []), str, "layers.unmeasured")
     status = _plan_status_reason(
         identifier, check, required=bool(reasons) or failed or identifier in unmeasured,
-        unexplained_failure=failed and not blocking,
+        unexplained_failure=failed and not blocking, debt=debt,
     )
     if status is not None:
         reasons.append(status)
