@@ -157,11 +157,14 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends python3 perl make git ca-certificates emacs-nox
       - name: Assert runtime versions
+        env:
+          EXPECTED_EMACS: "30.1"
+          EXPECTED_PYTHON: "3.13"
         run: |
           emacs --version
           python3 --version
-          emacs -Q --batch --eval '(unless (equal emacs-version (getenv "EMACS_VERSION")) (kill-emacs 1))'
-          python3 -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
+          emacs -Q --batch --eval '(unless (equal emacs-version (getenv "EXPECTED_EMACS")) (kill-emacs 1))'
+          python3 -c 'import os, sys; expected = os.environ["EXPECTED_PYTHON"]; actual = ".".join(map(str, sys.version_info[:len(expected.split("."))])); assert actual == expected, (expected, actual)'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Create unprivileged user
         run: |

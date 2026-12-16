@@ -41,7 +41,7 @@ def workflow_script() -> str:
     return report_text(step, "run").replace("runuser -u gate -- ", "")
 
 
-class ResolveChangeStepTests(FixtureCase):
+class JudgedChangeCase(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.script = workflow_script()
@@ -98,6 +98,8 @@ class ResolveChangeStepTests(FixtureCase):
                 return line.split("=", 1)[1]
         return None
 
+
+class ResolveChangeStepTests(JudgedChangeCase):
     def test_a_push_uses_the_first_parent(self) -> None:
         self.git("branch", "topic")
         first_parent = self.commit({"pkg/first.py": "VALUE = 1\n"}, "first parent")
@@ -170,38 +172,24 @@ class WorkflowTrustTests(unittest.TestCase):
 
     def test_both_jobs_share_setup_and_only_a_manual_run_mutates(self) -> None:
         jobs = report_object(load_workflow(WORKFLOW), "jobs")
-        shared = {
+        check, mutation = (
+            {
+                report_text(step.get("name", "checkout")): (step.get("uses"), step.get("run"))
+                for step in report_rows(jobs, job, "steps")
+            }
+            for job in ("check", "mutation")
+        )
+        for name in (
             "Assert runtime versions",
+            "checkout",
             "Create unprivileged user",
             "Restore pinned tools",
             "Set checkout and cache permissions",
             "Fetch pinned tools",
-        }
-        for job_name in ("check", "mutation"):
-            with self.subTest(job=job_name):
-                steps = report_rows(report_object(jobs, job_name), "steps")
-                by_name = {report_text(step.get("name", "")): step for step in steps}
-                self.assertTrue(shared.issubset(by_name))
-                self.assertIn(
-                    "emacs --version",
-                    report_text(by_name["Assert runtime versions"], "run"),
-                )
-                self.assertIn(
-                    "python3 --version",
-                    report_text(by_name["Assert runtime versions"], "run"),
-                )
-                self.assertTrue(report_text(by_name[""], "uses").startswith("actions/checkout@"))
-                self.assertTrue(
-                    report_text(by_name["Restore pinned tools"], "uses").startswith("actions/cache@"),
-                )
-                self.assertIn(
-                    "chown -R gate:gate",
-                    report_text(by_name["Set checkout and cache permissions"], "run"),
-                )
-                self.assertEqual(
-                    report_text(by_name["Fetch pinned tools"], "run"),
-                    'runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch',
-                )
+        ):
+            with self.subTest(step=name):
+                self.assertIn(name, check)
+                self.assertEqual(mutation.get(name), check[name])
         self.assertEqual(
             report_object(jobs, "mutation").get("if"),
             "github.event_name == 'workflow_dispatch'",
@@ -251,7 +239,7 @@ def _tracked_full_entries() -> dict[str, str]:
     return entries
 
 
-class FullVerificationEntryTests(FixtureCase):
+class FullVerificationEntryTests(JudgedChangeCase):
     def test_tracked_discovery_preserves_git_diagnostics(self) -> None:
         diagnostic = "fatal: injected workflow discovery failure"
         child = runner.RunResult(("git",), "completed", 128, stderr=diagnostic.encode())
@@ -261,6 +249,7 @@ class FullVerificationEntryTests(FixtureCase):
 
     def _capture_invocation(
         self, entry: str, recipe: str, *make_args: str, base_checkout: bool = False,
+        judged: str = "fixture-event-base",
     ) -> list[dict[str, object]]:
         gate = self.base / "python3"
         gate.write_text(
@@ -286,7 +275,7 @@ class FullVerificationEntryTests(FixtureCase):
             command = ["/bin/bash", "-eu", "-c", wrapper + recipe]
         environment = self.env({
             "PATH": os.pathsep.join([str(self.base), os.environ["PATH"]]),
-            "JUDGED_COMMIT": "fixture-event-base",
+            "JUDGED_COMMIT": judged,
             "GITHUB_WORKSPACE": str(self.repo),
         })
         for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "BASE_CHECKOUT"):
@@ -327,18 +316,22 @@ class FullVerificationEntryTests(FixtureCase):
         )
         steps = {report_text(step, "name"): step for step in workflow_steps if "name" in step}
         self.assertNotIn("BEFORE", report_object(steps[STEP], "env"))
-        self.assertIn("Run the full check", steps)
-        full = steps["Run the full check"]
-        self.assertNotIn("if", full)
-        script = report_text(full, "run")
-        self.assertIn('make -k check DIFF_BASE="$JUDGED_COMMIT"', script)
-        for event in ("push", "workflow_dispatch"):
+        full = [(step.get("name"), step.get("if")) for step in workflow_steps
+                if _MAKE_CHECK.search(report_text(step.get("run", "")))]
+        self.assertEqual(full, [("Run the full check", None)])
+        parent = self.commit({"pkg/first.py": "VALUE = 1\n"}, "first")
+        tip = self.commit({"pkg/second.py": "VALUE = 2\n"}, "second")
+        for event, expected in (("push", parent), ("workflow_dispatch", self.base_commit)):
             with self.subTest(event=event):
-                [invocation] = self._capture_invocation("Run the full check", script, base_checkout=False)
+                resolved, judged = self.run_step(event=event, sha=tip)
+                self.assertEqual(resolved.returncode, 0, resolved.stderr)
+                [invocation] = self._capture_invocation(
+                    "Run the full check", report_text(steps["Run the full check"], "run"), judged=str(judged),
+                )
                 self.assertEqual(
                     invocation["argv"],
                     [
-                        "-I", "qg.py", "check", "--full", "--diff-base", "fixture-event-base",
+                        "-I", "qg.py", "check", "--full", "--diff-base", expected,
                         "--json", "--map", "/dev/null",
                     ],
                 )
