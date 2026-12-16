@@ -56,6 +56,8 @@ class LanguageRegistryTests(unittest.TestCase):
         shell = self.drivers["bash"]
         self.assertIsNotNone(shell.crap)
         self.assertIsNone(shell.suite)
+        with self.assertRaisesRegex(ValueError, "'suite_translation' is not a measurement"):
+            language_measurement(self.drivers, "suite_translation", "bash")
         self.assertIsNone(shell.names)
         self.assertEqual(
             self.drivers.keys(),
@@ -195,6 +197,8 @@ class LanguageRegistryTests(unittest.TestCase):
         measure = shell_driver.measure.keywords["measure"]
         self.assertIs(measure.func, shell_lang.measure_coverage)
         self.assertIs(measure.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
+        with self.assertRaisesRegex(ValueError, "'suite_translation' is not a measurement"):
+            language_measurement(self.drivers, "suite_translation", "lisp")
         row: elisp_tests._ErtResult = {
             "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
             "duration_seconds": 0.25, "file": "tests/suite.el", "worker_pid": 123, "started_at": 1.0,
