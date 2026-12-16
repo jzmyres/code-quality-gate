@@ -203,6 +203,7 @@ buffer whose symbol shorthands were being read, when applicable."
                      (unwind-protect
                          (funcall read-shorthands)
                        (setq shorthand-source-buffer nil))))))
+            (access-file (expand-file-name path) "Opening input file")
             (load-with-code-conversion
              (expand-file-name path) path nil t
              (lambda (buffer _filename)
