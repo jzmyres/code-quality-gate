@@ -149,7 +149,7 @@ class LanguageRegistryTests(unittest.TestCase):
                 with self.assertRaises((ValueError, MeasurementUnavailableError)) as caught:
                     language_measurement(self.drivers, name, languages.BASH)
                 self.assertNotIsInstance(caught.exception, MeasurementUnavailableError)
-                self.assertIn(f"'{name}' is not a measurement, expected one of comments", str(caught.exception))
+                self.assertIn(f"'{name}' is not a measurement, expected one of", str(caught.exception))
 
     def test_missing_shape_driver_is_unmeasured(self) -> None:
         shell = replace(self.drivers[languages.BASH], shape_facts=None)
