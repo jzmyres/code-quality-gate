@@ -254,14 +254,14 @@ class RuffConfigTests(FixtureCase):
             for row in report_rows(check, "measurement", "diagnostics")
         ]
 
-    def test_gate_floor_overrides_consumer_ignores_and_honours_extend_select(self) -> None:
+    def test_gate_floor_overrides_consumer_ignores_and_keeps_consumer_rules(self) -> None:
         self.add_file("pyproject.toml", """
 [tool.ruff.lint]
 select = ["ANN001", "E"]
 extend-select = ["ANN201"]
-ignore = ["E501"]
+ignore = ["E501", "ANN201"]
 extend-ignore = ["F401"]
-per-file-ignores = { "b.py" = ["F821"] }
+per-file-ignores = { "b.py" = ["F821", "ANN001"] }
 """)
         self.add_file(
             "a.py",
@@ -270,16 +270,43 @@ per-file-ignores = { "b.py" = ["F821"] }
             "    return person\n"
             f"VALUE = '{'x' * 100}'\n",
         )
-        self.add_file("b.py", "missing_name()\n")
+        self.add_file("b.py", "missing_name()\ndef greet(person):\n    return person\n")
         self.assertEqual(
             self.lint_diagnostics(),
-            [("a.py", 1, "F401"), ("a.py", 2, "ANN001"), ("a.py", 2, "ANN201"), ("a.py", 4, "E501")],
+            [("a.py", 1, "F401"), ("a.py", 2, "ANN001"), ("a.py", 4, "E501"), ("b.py", 1, "F821")],
         )
 
-    def test_gate_floor_applies_when_the_config_selects_nothing(self) -> None:
+    def test_no_config_setting_hides_a_floor_rule(self) -> None:
+        cases = {
+            "top-level ignore": 'ignore = ["F401"]\n',
+            "top-level per-file ignore": 'per-file-ignores = { "a.py" = ["F401"] }\n',
+            "lint per-file ignore": 'lint.per-file-ignores = { "*" = ["ALL"] }\n',
+            "forced exclusion": 'force-exclude = true\nexclude = ["a.py"]\n',
+            "forced lint exclusion": 'force-exclude = true\nlint.exclude = ["a.py"]\n',
+            "fix": "fix = true\n",
+            "fix only": "fix-only = true\n",
+        }
+        source = "import os\n"
+        for name, settings in cases.items():
+            with self.subTest(setting=name):
+                self.add_file("pyproject.toml", f'[tool.ruff]\nlint.select = ["F821"]\n{settings}')
+                self.add_file("a.py", source)
+                self.assertEqual(self.lint_diagnostics(), [("a.py", 1, "F401")])
+                self.assertEqual((self.repo / "a.py").read_text(encoding="utf-8"), source)
+
+    def test_gate_floor_adds_to_the_rules_ruff_selects_by_default(self) -> None:
         self.add_file("pyproject.toml", "[tool.ruff]\nline-length = 88\n")
         self.add_file("a.py", "import os\n" f"VALUE = '{'x' * 100}'\n")
-        self.assertEqual(self.lint_diagnostics(), [("a.py", 1, "F401"), ("a.py", 2, "E501")])
+        self.assertEqual(
+            self.lint_diagnostics(), [("a.py", 1, "F401"), ("a.py", 1, "I001"), ("a.py", 2, "E501")],
+        )
+
+    def test_a_diagnostic_of_both_the_config_and_the_floor_is_reported_once_per_occurrence(self) -> None:
+        self.add_file("pyproject.toml", '[tool.ruff.lint]\nselect = ["E741"]\n')
+        self.add_file("a.py", "import os\nl, l = 1, 2\n")
+        self.assertEqual(
+            self.lint_diagnostics(), [("a.py", 1, "F401"), ("a.py", 2, "E741"), ("a.py", 2, "E741")],
+        )
 
     def test_gate_floor_applies_without_a_config(self) -> None:
         self.write_config(
@@ -288,39 +315,61 @@ per-file-ignores = { "b.py" = ["F821"] }
         self.add_file("a.py", f"VALUE = '{'x' * 100}'\n")
         self.assertEqual(self.lint_diagnostics(), [("a.py", 1, "E501")])
 
-    def test_a_non_regular_default_ruff_config_is_refused_by_the_lint_driver(self) -> None:
-        from quality_gate.lint import LintSpec, LintToolError
-        from quality_gate.python_lang import measure_lint
+    def test_only_a_regular_self_contained_ruff_config_is_valid(self) -> None:
+        def refusal(name: str) -> str:
+            from quality_gate.lint import validate_ruff_config
 
-        outside = self.base / "outside.toml"
-        outside.write_text('[lint]\nselect = ["F401"]\n', encoding="utf-8")
-        config_path = self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
-        config_path.unlink()
-        config_path.symlink_to(outside)
-        self.add_file("a.py", "import os\n")
-        with self.assertRaisesRegex(LintToolError, "ruff.toml: Ruff config must be a regular file"):
-            measure_lint(self.repo, ["a.py"], LintSpec((), 900))
+            try:
+                validate_ruff_config(self.repo, name)
+            except Exception as error:
+                return str(error)
+            return "accepted"
 
-    def test_ruff_settings_name_the_floor_selects_and_config_ignores(self) -> None:
+        self.add_file("ruff.toml", '[lint]\nignore = ["F401"]\nper-file-ignores = { "a.py" = ["E501"] }\n')
+        (self.repo / "linked.toml").symlink_to(self.repo / "ruff.toml")
+        self.assertEqual(refusal("ruff.toml"), "accepted")
+        self.assertEqual(refusal("linked.toml"), "linked.toml: Ruff config must be a regular file")
+
+    def test_ruff_config_ignores_name_every_entry_once(self) -> None:
         try:
-            from quality_gate.lint import ruff_config_ignores, ruff_selects, ruff_settings
+            from quality_gate.lint import ruff_config_ignores, ruff_settings
 
-            settings = ruff_settings(
-                b'[lint]\nselect = ["ANN001", "E"]\nextend-select = ["D", "ANN001"]\n'
-                b'ignore = ["E501", "E501", 1]\nextend-ignore = ["F401"]\n'
+            ignores = ruff_config_ignores(ruff_settings(
+                b'ignore = ["W291"]\n[lint]\nignore = ["E501", "E501", 1]\nextend-ignore = ["F401"]\n'
                 b'per-file-ignores = { "tests/**" = ["S101", 2] }\n'
-                b'extend-per-file-ignores = { "b.py" = "F821" }\n',
+                b'extend-per-file-ignores = { "b.py" = "F821", "c.py" = ["D103"] }\n',
                 "ruff.toml",
-            )
-            selects = ruff_selects(settings)
-            ignores = ruff_config_ignores(settings)
+            ))
         except Exception as error:
-            self.fail(f"ruff settings helpers failed: {error!r}")
-        self.assertEqual(selects, ("E", "F", "W", "ANN001", "D"))
+            self.fail(f"Ruff ignore entries were not read: {error!r}")
         self.assertEqual(
             ignores,
-            ("ignore:E501", "extend-ignore:F401", "per-file-ignores:tests/**:S101"),
+            (
+                "ignore:W291", "ignore:E501", "extend-ignore:F401", "per-file-ignores:tests/**:S101",
+                "extend-per-file-ignores:c.py:D103",
+            ),
         )
+
+    def test_the_default_config_must_keep_its_ignores_in_reach_of_the_gate(self) -> None:
+        from support import report_text
+
+        self.write_config(
+            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+        )
+        self.add_file("other.toml", '[lint]\nignore = ["F401"]\n')
+        self.add_file("a.py", "import os\n")
+        per_file = 'extend-per-file-ignores = { "a.py" = ["F401"] }\n'
+        cases = (
+            ('extend = "other.toml"\n', "extend is unsupported"),
+            (per_file, "extend-per-file-ignores is unsupported; use per-file-ignores"),
+            (f"[lint]\n{per_file}", "extend-per-file-ignores is unsupported; use per-file-ignores"),
+        )
+        for content, reason in cases:
+            with self.subTest(content=content):
+                self.add_file("ruff.toml", content)
+                result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertIn(reason, report_text(self.check_by_id(document, "lint"), "reason"))
 
     def test_config_path_must_name_a_supported_root_file(self) -> None:
         for invalid in ("../ruff.toml", "settings/ruff.toml", "/ruff.toml", "lint.toml"):
@@ -345,7 +394,7 @@ per-file-ignores = { "b.py" = ["F821"] }
             with self.subTest(content=content):
                 if content is not None:
                     self.add_file("pyproject.toml", content)
-                result, document = self.run_json("--only", "lint")
+                result, document = self.run_json("--only", "lint", env=self.default_tool_env())
                 self.assertEqual(result.returncode, 1, output(result))
                 check = self.check_by_id(document, "lint")
                 self.assertIn("pyproject.toml", report_text(check, "reason"))

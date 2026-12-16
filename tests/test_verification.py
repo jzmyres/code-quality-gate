@@ -909,6 +909,19 @@ class VerificationTests(FixtureCase):
             {"exclusions:pyproject.toml:config-ignore:ignore:E501": 1},
             output(result),
         )
+        self.add_file(
+            "pyproject.toml",
+            '[tool.ruff]\nignore = ["E501"]\nper-file-ignores = { "a.py" = ["F401"] }\n',
+        )
+        result, _document, check = self.run_verification("--only", "verification")
+        self.assertEqual(
+            config_ignores(check),
+            {
+                "exclusions:pyproject.toml:config-ignore:ignore:E501": 1,
+                "exclusions:pyproject.toml:config-ignore:per-file-ignores:a.py:F401": 1,
+            },
+            output(result),
+        )
         self.add_file("pyproject.toml", "[tool.ruff]\nlint = 1\n")
         result, _document, check = self.run_verification("--only", "verification")
         self.assertEqual(config_ignores(check), {}, output(result))

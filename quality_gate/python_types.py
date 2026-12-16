@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .env_surface import PythonImports
 from .gate_result import LINE_FIELD
-from .json_input import field, load_json, mapping
+from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
 from .python_syntax import read_python
@@ -124,12 +124,12 @@ def _literal_attribute(node: ast.Call) -> bool:
             return False
 
 
-def _blocker_line(position: int | None) -> int:
-    return position if position is not None and position > 0 else _BLOCKER_LINE
+def _blocker_line(position: JsonValue) -> int:
+    return position if type(position) is int and position > 0 else _BLOCKER_LINE
 
 
-def _blocker_rule(code: str | None) -> str:
-    return code or _BLOCKER_RULE
+def _blocker_rule(code: JsonValue) -> str:
+    return code if isinstance(code, str) and code else _BLOCKER_RULE
 
 
 def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
@@ -139,25 +139,18 @@ def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
     message = field(row.get("message"), str, label)
     if row.get("severity") == "note":
         return None
-    if row.get("severity") != EXECUTION_ERROR:
+    if not all((row.get("severity") == EXECUTION_ERROR, filename, message)):
         raise ValueError(label)
-    position = row.get(LINE_FIELD)
-    code = row.get(DIAGNOSTIC_CODE_FIELD)
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
     return Diagnostic(
-        path,
-        _blocker_line(position if type(position) is int else None),
-        _blocker_rule(code if isinstance(code, str) else None),
-        message,
+        path, _blocker_line(row.get(LINE_FIELD)), _blocker_rule(row.get(DIAGNOSTIC_CODE_FIELD)), message,
     )
 
 
 def _blocker_diagnostic(blocker: re.Match[str], root: Path) -> Diagnostic:
     filename, position, _severity, message, code = blocker.groups()
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
-    return Diagnostic(
-        path, _blocker_line(int(position) if position is not None else None), _blocker_rule(code), message,
-    )
+    return Diagnostic(path, _blocker_line(int(position or 0)), _blocker_rule(code), message)
 
 
 def _mypy_blockers(lines: list[str], root: Path, stderr: str) -> list[Diagnostic]:

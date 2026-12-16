@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -57,7 +57,7 @@ class LintSpec:
 _RUFF_PROJECT = "pyproject.toml"
 _DEFAULT_RUFF_CONFIG = "ruff.toml"
 _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", _RUFF_PROJECT)
-RUFF_FLOOR = ("E", "F", "W")
+_EXTEND_PER_FILE = "extend-per-file-ignores"
 
 
 def _strings[Value](value: Iterable[Value]) -> tuple[str, ...]:
@@ -74,16 +74,17 @@ def _table(settings: RawTable, key: str) -> RawTable:
     return value if isinstance(value, dict) else {}
 
 
-def _lint_settings(settings: RawTable) -> RawTable:
-    return _table(settings, "lint")
-
-
 def _patterns(settings: RawTable, key: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     return tuple(
         (pattern, _strings(codes))
         for pattern, codes in _table(settings, key).items()
         if isinstance(codes, list)
     )
+
+
+def _rule_tables(settings: RawTable) -> tuple[RawTable, RawTable]:
+    """Return both tables where Ruff reads rule settings: its top level and its lint table."""
+    return settings, _table(settings, "lint")
 
 
 def ruff_settings(content: bytes, name: str) -> RawTable:
@@ -98,23 +99,22 @@ def ruff_settings(content: bytes, name: str) -> RawTable:
             raise GateError(f"{name}: expected a [tool.ruff] table")
 
 
-def ruff_selects(settings: RawTable) -> tuple[str, ...]:
-    """Name the gate-owned Ruff floor plus the consumer's selected rule groups, without repetition."""
-    lint = _lint_settings(settings)
-    selected = [*RUFF_FLOOR, *_list(lint, "select"), *_list(lint, "extend-select")]
-    return tuple(dict.fromkeys(selected))
+def _ignore_entries(table: RawTable) -> list[str]:
+    """Name the global and then the per-file rule ignores of one Ruff rule table."""
+    everywhere = [f"{key}:{code}" for key in ("ignore", "extend-ignore") for code in _list(table, key)]
+    return everywhere + [
+        f"{key}:{pattern}:{code}"
+        for key in ("per-file-ignores", _EXTEND_PER_FILE)
+        for pattern, codes in _patterns(table, key)
+        for code in codes
+    ]
 
 
 def ruff_config_ignores(settings: RawTable) -> tuple[str, ...]:
-    """Name each consumer Ruff ignore entry that would suppress a selected rule."""
-    lint = _lint_settings(settings)
-    fragments: list[str] = []
-    for key in ("ignore", "extend-ignore"):
-        fragments.extend(f"{key}:{code}" for code in _list(lint, key))
-    for key in ("per-file-ignores", "extend-per-file-ignores"):
-        for pattern, codes in _patterns(lint, key):
-            fragments.extend(f"{key}:{pattern}:{code}" for code in codes)
-    return tuple(dict.fromkeys(fragments))
+    """Name each rule ignore entry in a consumer's Ruff settings once."""
+    return tuple(dict.fromkeys(
+        entry for table in _rule_tables(settings) for entry in _ignore_entries(table)
+    ))
 
 
 def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
@@ -129,12 +129,16 @@ def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
     return name
 
 
-def _validate_ruff_config(context: AdapterContext, name: str) -> None:
-    content = read_regular(context.root, name)
+def validate_ruff_config(root: Path, name: str) -> None:
+    """Refuse a Ruff config that is not one regular file or whose ignores no Ruff option can override."""
+    content = read_regular(root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
-    if "extend" in ruff_settings(content, name):
+    settings = ruff_settings(content, name)
+    if "extend" in settings:
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
+    if any(_EXTEND_PER_FILE in table for table in _rule_tables(settings)):
+        raise GateError(f"{name}: {_EXTEND_PER_FILE} is unsupported; use per-file-ignores")
 
 
 @dataclass(frozen=True, order=True)
@@ -167,15 +171,16 @@ class _DiagnosticBatch(NamedTuple):
 
 
 def collect[Spec](
-    root: Path, spec: Spec, sources: Mapping[str, str | None],
+    context: AdapterContext, spec: Spec, selected: list[str],
     driver_for: Callable[[str | None], DiagnosticDriver[Spec]],
 ) -> _DiagnosticBatch:
-    """Collect diagnostics."""
+    """Run the driver of each language among the selected files."""
     diagnostics: list[Diagnostic] = []
+    sources = source_languages(context.root, selected, context.classes)
     for language, paths in partition_languages(sources).items():
         driver = optional_driver(driver_for, language)
         if driver is not None:
-            diagnostics.extend(driver(root, paths, spec))
+            diagnostics.extend(driver(context.root, paths, spec))
     return _DiagnosticBatch(sorted(diagnostics))
 
 
@@ -219,10 +224,7 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, LintSpec)
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
     try:
-        sources = source_languages(context.root, selected, context.classes)
-        if spec.ruff_config is not None and "python" in sources.values():
-            _validate_ruff_config(context, spec.ruff_config)
-        batch = collect(context.root, spec, sources, driver_for)
+        batch = collect(context, spec, selected, driver_for)
     except GateError as error:
         return tests_result(str(error), source=source)
     return finish_diagnostics(

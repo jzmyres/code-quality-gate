@@ -16,15 +16,15 @@ uses the language registry to gather diagnostics. For Python it runs pinned Ruff
 config file and reads the Ruff JSON output in full. The default is the repository-root
 `ruff.toml`. Without that file Ruff runs with its built-in settings (`--isolated`). Set
 `ruff_config` to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select
-the config file. An explicitly selected file must exist, be
-regular and self-contained, and `pyproject.toml` must contain `[tool.ruff]`. The gate always
-selects its Ruff floor (`E`, `F`, `W`): it passes `--select` for the floor and each consumer
-`select`/`extend-select` entry on the Ruff command line, deduplicated, with `--isolated` when
-no config file is present. Consumer `ignore`/`extend-ignore` entries therefore do not suppress
-a selected floor rule. Consumer `per-file-ignores`/`extend-per-file-ignores` entries still
-suppress diagnostics for matching files; verification counts each such config ignore entry,
-and each global ignore entry, as a finding (see `verification`). For Emacs Lisp it runs
-the batch byte compiler and Checkdoc with the configured `load_path`. It reads the Emacs
+the config file. An explicitly selected file must exist, and `pyproject.toml` must contain
+`[tool.ruff]`. The config file must be regular and self-contained: lint refuses `extend` and
+`extend-per-file-ignores` (write `per-file-ignores` instead), whose ignores the gate could not
+override. Ruff runs twice and lint joins the diagnostics: once with the consumer's rules, and once
+with the gate's floor (`E`, `F`, `W`), which no ignore, exclusion or fix setting in the config
+can hide. Other settings, such as `line-length`, apply to both runs. Verification counts each
+ignore entry of the config as a finding (see `verification`). For Emacs Lisp it runs
+the batch byte compiler and Checkdoc with the configured `load_path`, and directory-local
+variables (`.dir-locals.el`) have no effect. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
 errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
 selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
@@ -54,13 +54,14 @@ constructors are keyword-only.
 * `lint` is a `detail` check with threshold 0 and metric version `lint/1`.
   It selects files from the classes listing it
   and uses the language registry. Python runs pinned Ruff with an explicit
-  config path and JSON output, always selecting the gate floor (`E`, `F`, `W`) together
-  with the consumer's `select`/`extend-select` entries. `ruff_config` optionally selects a root-level
+  config path and JSON output, and adds the gate floor (`E`, `F`, `W`) to the rules the
+  consumer selects. `ruff_config` optionally selects a root-level
   `ruff.toml`, `.ruff.toml`, or `pyproject.toml`. When Python inputs are
   selected, the selected filename must name
-  a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. An explicit
-  config must be self-contained and cannot use `extend`. Omitting `ruff_config`
-  uses `ruff.toml`, or Ruff's isolated built-in settings with only the gate floor when that file is absent. Emacs Lisp runs batch byte compilation and Checkdoc.
+  a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. The
+  config must be self-contained and cannot use `extend` or `extend-per-file-ignores`. Omitting
+  `ruff_config` uses `ruff.toml`, or Ruff's built-in settings when that file is absent. Emacs
+  Lisp runs batch byte compilation and Checkdoc without directory-local variables.
   The optional `load_path` lists repository-relative directories in lookup
   order. The optional `budget_seconds` is a positive integer. The defaults
   are an empty load path and 900 seconds.

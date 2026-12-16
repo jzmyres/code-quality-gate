@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import FixtureCase, output, report_rows, report_text
-from support_lint import CLEAN_MODULE, config
+from support_lint import CLEAN_MODULE, LISP_SOURCE, config
 
 from quality_gate.elisp_batch import batch_command
 
@@ -81,6 +81,18 @@ reason = "Dependency fixture"
         self.assertEqual(report_rows(self.check_lint(0), "measurement", "diagnostics"), [])
         self.assertEqual(list(self.repo.rglob("*.elc")), [])
         self.assertEqual(self.git("status", "--short").stdout, "")
+
+    def test_directory_local_variables_hide_no_diagnostic(self) -> None:
+        self.add_file("src/lint-sample.el", LISP_SOURCE.replace('\n  "Return the fixture value"', ""))
+        self.add_file("src/.dir-locals.el", (
+            "((nil . ((byte-compile-warnings . nil)\n"
+            "         (checkdoc-force-docstrings-flag . nil))))\n"
+        ))
+        rows = report_rows(self.check_lint(1), "measurement", "diagnostics")
+        self.assertEqual(
+            [row["rule"] for row in rows if row["path"] == "src/lint-sample.el"],
+            ["byte-compile", "checkdoc"],
+        )
 
     def test_each_file_compiles_in_its_own_emacs(self) -> None:
         first = CLEAN_MODULE.replace("(defun", "(defmacro fixture-macro () 42)\n\n(defun")

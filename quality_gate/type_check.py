@@ -15,7 +15,6 @@ from .adapter_core import (
     language_measurement,
     spec_budget,
 )
-from .files import source_languages
 from .gate_result import CheckResult, TimedCheck, ratchet_error, tests_result
 from .graph_evidence import SourceReadError
 from .lint import DiagnosticDriver, collect, finish_diagnostics
@@ -40,8 +39,7 @@ def _run(context: AdapterContext) -> CheckResult:
     spec = replace(spec, python_import_roots=context.config.python_import_roots)
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
     try:
-        sources = source_languages(context.root, selected, context.classes)
-        batch = collect(context.root, spec, sources, driver_for)
+        batch = collect(context, spec, selected, driver_for)
     except SourceReadError as error:
         return ratchet_error(context.check, start, context.prefix, error)
     except GateError as error:

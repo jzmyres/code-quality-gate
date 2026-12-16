@@ -42,7 +42,7 @@ from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
-from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_regular, read_utf8, select_files
+from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8, select_files
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, load_json
 from .languages import (
@@ -74,7 +74,7 @@ from .languages import (
     is_test_path,
     is_vocabulary_literal,
 )
-from .lint import RUFF_FLOOR, Diagnostic, LintSpec, LintToolError, ruff_selects, ruff_settings
+from .lint import Diagnostic, LintSpec, LintToolError, validate_ruff_config
 from .module_graph import (
     Edge,
     ElispGraphRows,
@@ -168,22 +168,22 @@ def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
     raise ValueError("invalid Ruff diagnostic")
 
 
-def _ruff_arguments(root: Path, spec: LintSpec) -> tuple[str, ...]:
-    """Select the check's Ruff configuration with the gate-owned floor always selected."""
+_RUFF_FLOOR = (
+    "--select=E,F,W", "--config=lint.per-file-ignores={}", "--no-force-exclude", "--no-preview",
+)
+
+
+def _ruff_config(root: Path, spec: LintSpec) -> tuple[str, ...]:
+    """Select the check's Ruff configuration, or Ruff's built-in settings when the default file is absent."""
     if spec.ruff_config is None and not os.path.lexists(root / spec.ruff_path):
-        return ("--isolated", *(f"--select={code}" for code in RUFF_FLOOR))
-    content = read_regular(root, spec.ruff_path)
-    if content is None:
-        raise ValueError(f"{spec.ruff_path}: Ruff config must be a regular file")
-    selects = ruff_selects(ruff_settings(content, spec.ruff_path))
-    return ("--config", spec.ruff_path, *(f"--select={code}" for code in selects))
+        return ("--isolated",)
+    validate_ruff_config(root, spec.ruff_path)
+    return ("--config", spec.ruff_path)
 
 
-def _run_ruff(root: Path, files: list[str], spec: LintSpec) -> RunResult:
-    binary = tool_binary("ruff")
-    child = run([str(binary), "check", "--no-cache", *_ruff_arguments(root, spec),
-                 "--output-format", "json", "--", *files],
-                cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None))
+def _run_ruff(root: Path, files: list[str], command: tuple[str, ...], budget_seconds: int) -> RunResult:
+    child = run([*command, "--output-format", "json", "--", *files],
+                cwd=root, limits=RunLimits(budget_seconds=budget_seconds, capture_limit=None))
     if child.execution != COMPLETED or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
@@ -199,13 +199,21 @@ def _ruff_report(child: RunResult, paths: dict[Path, str]) -> list[Diagnostic]:
 
 
 def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
-    """Run pinned Ruff over the selected Python files and reject incomplete diagnostics."""
+    """Run pinned Ruff with the consumer's rules and with the gate's floor, and join the diagnostics."""
     mark_step("Ruff lint command")
+    paths = {root / path: path for path in files}
     try:
-        child = _run_ruff(root, files, spec)
-        return _ruff_report(child, {root / path: path for path in files})
+        command = (
+            str(tool_binary("ruff")), "check", "--no-cache", "--no-fix", "--no-fix-only",
+            *_ruff_config(root, spec),
+        )
+        configured, floor = (
+            Counter(_ruff_report(_run_ruff(root, files, command + rules, spec.budget_seconds), paths))
+            for rules in ((), _RUFF_FLOOR)
+        )
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error
+    return list((configured | floor).elements())
 
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef

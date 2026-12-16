@@ -29,6 +29,7 @@
 The gate normally calls this once per file in a fresh batch Emacs.
 It owns the OUTPUT directory and reads RESULT as JSON."
   (let ((byte-compile-error-on-warn t)
+        (enable-dir-local-variables nil)
         (create-lockfiles nil)
         (byte-compile-dest-file-function
          (lambda (file)
@@ -49,6 +50,7 @@ It owns the OUTPUT directory and reads RESULT as JSON."
   "Run checkdoc on FILES and write RESULT with every issue.
 The gate calls this in batch Emacs and reads RESULT as JSON."
   (let ((create-lockfiles nil)
+        (enable-dir-local-variables nil)
         (issues nil)
         (current-file nil))
     (let ((collect (lambda (position text)
