@@ -14,30 +14,47 @@ import shlex
 import stat
 import sys
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePath, PurePosixPath
-from typing import NotRequired, TypedDict
+from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
+    HYGIENE,
     STANDALONE_BUILTINS,
+    Allowance,
     CheckDef,
     ClassDef,
     Config,
     ConfigError,
     GateError,
     PolicyAdapter,
+    RawTable,
     Rule,
     UnsupportedError,
     UsageError,
     evidence_languages,
+    ordered_allowances,
+    ruff_rule_tables,
+    ruff_settings,
 )
 from .runner import RunLimits, RunResult, execution_outcome
 from .runner import run as run
 
 type DriverRegistry = Mapping[str, object]
+
+
+@runtime_checkable
+class _RuffSpec(Protocol):
+    """Expose the Ruff configuration path a lint check owns."""
+
+    @property
+    def ruff_path(self) -> str:
+        ...
+
+
 
 PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
@@ -972,6 +989,96 @@ def read_input(root: Path, relative: str) -> bytes | None:
     return content
 
 
+def _ruff_path(check: CheckDef) -> str | None:
+    spec = check.spec
+    return spec.ruff_path if isinstance(spec, _RuffSpec) else None
+
+
+def _ruff_strings[Item](value: Item) -> tuple[str, ...]:
+    return tuple(item for item in value if isinstance(item, str)) if isinstance(value, list) else ()
+
+
+def _ruff_list(settings: RawTable, key: str) -> tuple[str, ...]:
+    return _ruff_strings(settings.get(key))
+
+
+def _ruff_patterns(settings: RawTable, key: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    table = settings.get(key)
+    return tuple(
+        (pattern, _ruff_strings(codes))
+        for pattern, codes in (table if isinstance(table, dict) else {}).items()
+        if isinstance(codes, list)
+    )
+
+
+def _ruff_global_allowances(
+    settings: RawTable, name: str, prefix: str, key: str, owner: str,
+) -> tuple[Allowance, ...]:
+    return tuple(
+        Allowance(
+            "ruff-ignore", key, f"{name}:{prefix}{field}:{code}", owner, (name,),
+        )
+        for field in ("ignore", "extend-ignore")
+        for code in _ruff_list(settings, field)
+    )
+
+
+def _ruff_per_file_allowances(
+    settings: RawTable, name: str, prefix: str, key: str, owner: str,
+) -> tuple[Allowance, ...]:
+    return tuple(
+        Allowance(
+            "ruff-per-file-ignore", key, f"{name}:{prefix}{field}:{pattern}:{code}", owner, (name,),
+        )
+        for field in ("per-file-ignores", "extend-per-file-ignores")
+        for pattern, codes in _ruff_patterns(settings, field)
+        for code in codes
+    )
+
+
+def _ruff_config_allowances(
+    settings: RawTable, name: str, key: str, owner: str,
+) -> tuple[Allowance, ...]:
+    """List every Ruff ignore allowance in its top-level and lint tables."""
+    top, lint_table = ruff_rule_tables(settings)
+    return (
+        *_ruff_global_allowances(top, name, "", key, owner),
+        *_ruff_per_file_allowances(top, name, "", key, owner),
+        *_ruff_global_allowances(lint_table, name, "lint.", key, owner),
+        *_ruff_per_file_allowances(lint_table, name, "lint.", key, owner),
+    )
+
+
+def _ruff_check_allowances(root: Path, check: CheckDef) -> tuple[Allowance, ...]:
+    name = _ruff_path(check)
+    if name is None:
+        return ()
+    content = read_input(root, name)
+    if content is None:
+        return ()
+    try:
+        settings = ruff_settings(content, name)
+    except GateError:
+        return ()
+    return _ruff_config_allowances(settings, name, f"checks.{check.id}.ruff_config", check.id)
+
+
+def _all_allowances(root: Path, config: Config) -> tuple[Allowance, ...]:
+    """List every policy and Ruff configuration allowance entry."""
+    rows = [*config.owner_allowances(HYGIENE)]
+    for check in config.checks.values():
+        rows.extend(check_allowances(root, config, check))
+    return ordered_allowances(rows)
+
+
+def check_allowances(root: Path, config: Config, check: CheckDef) -> tuple[Allowance, ...]:
+    """List the allowances owned by one configured check or built-in."""
+    return ordered_allowances((
+        *config.owner_allowances(check.id),
+        *_ruff_check_allowances(root, check),
+    ))
+
+
 def input_sha256(content: bytes | None) -> str | None:
     """Digest the bytes read_input returned, or return None for an absent input."""
     if content is None:
@@ -1080,6 +1187,15 @@ def source_language(
 def _selected_link_source(path: Path) -> _SourceClassification:
     language = _shebang_language(_shebang_line(path), path) if path.is_file() else None
     return _SourceClassification(language, code=_is_programming_language(language))
+
+
+@dataclass(frozen=True, order=True)
+class DynamicEvaluation:
+    """Locate one dynamic evaluation construct that static readers cannot inspect."""
+
+    path: str
+    line: int
+    construct: str
 
 
 class InventoryClasses(dict[str, str]):
@@ -1401,6 +1517,18 @@ def _inventory_kind(
     return "summary"
 
 
+def _allowance_lines(allowances: Sequence[Allowance]) -> list[str]:
+    return [
+        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in allowances
+    ]
+
+
+def _allowance_result_lines(root: Path, config: Config, list_class: str | None) -> tuple[str, ...]:
+    if list_class is not None:
+        return ()
+    return tuple(_allowance_lines(_all_allowances(root, config)))
+
+
 def _inventory_outcome(
     files: list[str],
     classes: dict[str, str],
@@ -1452,6 +1580,7 @@ def command_inventory(
             status, stream, lines = _inventory_outcome(
                 files, classes, violations, config, list_class
             )
+            lines = (*lines, *_allowance_result_lines(root, config, list_class))
     for line in lines:
         print(line, file=getattr(sys, stream))
     return status

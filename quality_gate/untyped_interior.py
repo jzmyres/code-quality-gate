@@ -89,13 +89,17 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Require both policy lists and validate exact paths and dotted call targets."""
     boundary = string_list(raw, "boundary", path, f"{key}.boundary")
     sources = string_list(raw, "sources", path, f"{key}.sources")
+    allowances = []
     for index, filename in enumerate(boundary):
         validate_exact_path(path, f"{key}.boundary[{index}]", filename)
+        allowances.append(policy.Allowance(
+            "untyped-boundary", f"{key}.boundary", filename, paths=(filename,),
+        ))
     for index, source in enumerate(sources):
         _validate_source(path, f"{key}.sources[{index}]", source)
     return ParsedSpec(
         _Policy(frozenset(boundary), frozenset(sources)), f"{_FAMILY}/1", ("static",),
-        threshold=0,
+        threshold=0, allowances=tuple(allowances),
     )
 
 

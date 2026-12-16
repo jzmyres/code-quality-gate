@@ -66,6 +66,10 @@ allow = [
 ]
 ```
 
+Each `allow` name or prefix and `allow_computed_python = true` is recorded as an excluded
+allowance row in the ledger with its policy key and stable id. The inventory lists the same
+allowance ids.
+
 The Python AST driver reads `.py` files and Python shebang scripts. The Emacs
 reader handles `.el` files in batch mode. Shell sources use the inventory language
 and the shared pinned shfmt JSON parser. A selected file without a driver or

@@ -18,7 +18,7 @@ from .adapter_core import (
 from .files import MAKE as MAKE
 from .files import TOML as TOML
 from .files import YAML as YAML
-from .files import source_languages
+from .files import DynamicEvaluation, source_languages
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
@@ -73,6 +73,7 @@ class CrapSpec:
 
 
 type SourceDriver = Callable[[Path, str], Iterable[Hashable]]
+type DynamicEvaluations = Callable[[Path, list[str]], list[DynamicEvaluation]]
 type _CommentDriver[Row] = comments.CommentDriver[comments.CommentSource, Row]
 type _ShimDriver = comments.CommentDriver[compat_shims.Source, compat_shims.Finding]
 type _GeneralityDriver = Callable[
@@ -161,6 +162,7 @@ class Language:
     module_initializer: str | None = field(default=None, metadata=_FACT)
     surfaces: SurfaceDriver | None = None
     suppressions: SuppressionsReader | None = None
+    dynamic_evaluations: DynamicEvaluations | None = None
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
     profile: bool = field(default=True, kw_only=True, metadata=_FACT)
 

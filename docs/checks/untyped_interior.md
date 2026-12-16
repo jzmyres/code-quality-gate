@@ -25,6 +25,9 @@ visible constructors or type annotations. Each diagnostic names the file, line,
 expression and policy key. Emacs Lisp and shell have no reader: a policy that selects them is
 refused when it loads until the check's `classes` key leaves them out.
 
+Each `boundary` path is recorded as an excluded allowance row in the ledger with its policy
+key and stable id; `inventory` lists the same id.
+
 The check belongs to the `interface` layer and has a fixed threshold of zero.
 
 ## Untyped data boundaries

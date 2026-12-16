@@ -1175,7 +1175,7 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
         print(message, file=sys.stderr)
     if hygiene.ok:
         print(hygiene.summary)
-    return _builtin_result(
+    result = _builtin_result(
         HYGIENE,
         messages=hygiene.messages,
         argv=hygiene.argv,
@@ -1183,6 +1183,9 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
             ok=hygiene.ok, duration_seconds=time.monotonic() - hygiene_start, execution=hygiene.execution
         ),
     )
+    result.ledger = ledger.allowance_rows(HYGIENE, HYGIENE, config.owner_allowances(HYGIENE))
+    ledger.unmeasured(f"check: {HYGIENE}", result.ledger)
+    return result
 
 DECISION_MESSAGES = {
     "accepted": "check: passed",

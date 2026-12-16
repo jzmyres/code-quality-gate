@@ -264,28 +264,45 @@ runner reports it in the same form with empty `paths`. The runner is the sole
 reporter of missing language readers, and `measurement.missing_readers` is the only
 measurement field for these gaps. The field is absent when there are no reader gaps.
 
-Each run records one ledger of what was measured. It has a row for every check with a
-required rule or a language driver and every language with code of the kinds that check
-judges, and one more for each class the policy leaves out. The runner prints each row as
-`{prefix}: ledger {rule}/{language}: {status} ({reason})` on stderr and adds it to the
-top-level `ledger` array with `check`, `rule` (the adapter), `language` (null for code
-without a detected language), `status`, `reason` and `paths`. The statuses are:
+Each run records one ledger of what was measured, not measured or excluded. It has a row for
+every check with a required rule or a language driver and every language with code of the kinds
+that check judges, one more for each class the policy leaves out, one for each allowance entry
+the check owns, and one for each dynamic evaluation in the files the check reads. The runner
+prints each row as `{prefix}: ledger {rule}/{subject}: {status} ({reason})` on stderr, where
+`subject` is the language, or the allowance subject, and adds it to the top-level `ledger`
+array with `check`, `rule` (the adapter), `language` (null for code without a detected
+language and for allowances), `status`, `reason` and `paths`. Allowance rows also carry `id`,
+`kind`, `key` (the policy key) and `subject`; dynamic evaluation rows carry `kind` and
+`subject` (`FILE:LINE`). The statuses are:
 
 * `measured` - the check read the language. The reason also names the evidence the suite did
   not supply, such as `no test assertions reader` or a shell script without a Bash trace.
-* `not measured` - the language has no reader, its tool is missing, or the check could not
-  run. The reason names the driver, the tool or the failure. A check with such a row never
+* `not measured` - the language has no reader, its tool is missing, the check could not run, or
+  the reader found dynamic evaluation of data. The reason names the driver, the tool, the
+  failure or the dynamic construct with its file and line. A check with such a row never
   passes: a `pass` or `not_applicable` outcome becomes `unsupported` with `satisfied = false`
-  and the rows' causes as its `reason`.
-* `excluded` - the policy leaves the code out of this check, or the check reports
-  `not_applicable`. The reason names the class left out.
+  and the rows' causes as its `reason`. Dynamic evaluation is Python `eval` and `exec`, Bash
+  `eval` and a `bash -c` or `sh -c` command word that is not literal, and Emacs Lisp `eval`.
+* `excluded` - the policy leaves the code out of this check, the check reports
+  `not_applicable`, or an allowance entry applies. The reason names the class left out or the
+  policy allowance key and subject.
 
-The only exclusion is the policy's own scope: the check's `classes` key, its language table
-or its module ownership. The gate never excludes a language because it has no reader. A
-policy that selects shell files for `names`, for example, is refused at load until `names`
-reads Bash or `[checks.names].classes` leaves the shell class out. Code in a language that no
-required per-file rule reads cannot be left out this way. Each consumer adds that
-narrowing, at its pin bump, to every check that selects a language it has no reader for.
+Every policy allowance entry is an excluded row: an untyped-interior `boundary` path, an
+`env_surface` `allow` name or prefix and its `allow_computed_python` setting, a
+`speculative_generality` `public_entry_points` entry, a module or capability `entry_points`
+path, a module `allowed_dependencies` target, a `hygiene.publication_trees` pattern, and each
+Ruff `ignore`, `extend-ignore`, `per-file-ignores` or `extend-per-file-ignores` entry of a lint
+check's configuration. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
+entry order, working directory and checkout. `inventory` prints the same entries as
+`allowance <id> <kind> <key> <subject>` lines in sorted id order; adding one entry adds one id.
+Allowances are permitted and counted only in the ledger. The gate never excludes a language
+because it has no reader and adds no allowance for dynamic evaluation.
+
+Class narrowing is the policy's own scope: the check's `classes` key, its language table or its
+module ownership. A policy that selects shell files for `names`, for example, is refused at load
+until `names` reads Bash or `[checks.names].classes` leaves the shell class out. Code in a
+language that no required per-file rule reads cannot be left out this way. Each consumer adds
+that narrowing, at its pin bump, to every check that selects a language it has no reader for.
 Checks skipped because inventory failed have no rows, since no language was detected.
 
 A source file its reader cannot read, decode or parse is an `error` in every check and
@@ -604,7 +621,7 @@ Top-level keys:
   `code` flag, an array of configured check IDs in policy order, and a string `description`.
   Preflight error documents can omit the table.
 * `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
-* `ledger` - one row per check and language, described under
+* `ledger` - rows per check and language, per policy allowance and per dynamic evaluation, described under
   [missing readers](#standard-profile).
 * `guidance` - required except when `decision` is `error`, when it may be absent.
   `general` contains the bundled `order`, `principles`, and `refused` arrays of strings.

@@ -345,26 +345,6 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
         self.assertEqual(refusal("ruff.toml"), "accepted")
         self.assertEqual(refusal("linked.toml"), "linked.toml: Ruff config must be a regular file")
 
-    def test_ruff_config_ignores_name_every_entry_once(self) -> None:
-        try:
-            from quality_gate.lint import ruff_config_ignores, ruff_settings
-
-            ignores = ruff_config_ignores(ruff_settings(
-                b'ignore = ["W291"]\n[lint]\nignore = ["E501", "E501", 1]\nextend-ignore = ["F401"]\n'
-                b'per-file-ignores = { "tests/**" = ["S101", 2] }\n'
-                b'extend-per-file-ignores = { "b.py" = "F821", "c.py" = ["D103"] }\n',
-                "ruff.toml",
-            ))
-        except Exception as error:
-            self.fail(f"Ruff ignore entries were not read: {error!r}")
-        self.assertEqual(
-            ignores,
-            (
-                "ignore:W291", "ignore:E501", "extend-ignore:F401", "per-file-ignores:tests/**:S101",
-                "extend-per-file-ignores:c.py:D103",
-            ),
-        )
-
     def test_the_default_config_must_keep_its_ignores_in_reach_of_the_gate(self) -> None:
         from support import report_text
 

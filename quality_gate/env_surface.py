@@ -557,6 +557,11 @@ class _AllowEntry:
             return name.startswith(self.prefix)
         return name == self.name
 
+    @property
+    def subject(self) -> str:
+        """Name the selector this allowlist entry matches."""
+        return f"name={self.name}" if self.name is not None else f"prefix={self.prefix}"
+
 
 @dataclass(frozen=True)
 class _EnvSurfaceSpec:
@@ -586,6 +591,19 @@ def _env_allow_entry[Value](raw: Value, path: Path, key: str) -> _AllowEntry:
     )
 
 
+def _env_allowances(
+    allowed: tuple[_AllowEntry, ...], *, computed: bool, key: str,
+) -> tuple[policy.Allowance, ...]:
+    allowances = [
+        policy.Allowance("env-allow", f"{key}.allow", entry.subject) for entry in allowed
+    ]
+    if computed:
+        allowances.append(policy.Allowance(
+            "env-computed", f"{key}.allow_computed_python", "allow_computed_python=true",
+        ))
+    return tuple(allowances)
+
+
 def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Parse an allowlist, defaulting to no allowed names."""
     entries = raw.get("allow", [])
@@ -598,7 +616,10 @@ def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
     computed = raw.get("allow_computed_python", False)
     if not isinstance(computed, bool):
         raise config_error(path, f"{key}.allow_computed_python", "a boolean", describe(computed))
-    return ParsedSpec(_EnvSurfaceSpec(allowed, computed), "env-surface/1", ("static",), threshold=0)
+    return ParsedSpec(
+        _EnvSurfaceSpec(allowed, computed), "env-surface/1", ("static",), threshold=0,
+        allowances=_env_allowances(allowed, computed=computed, key=key),
+    )
 
 
 def _env_occurrence(row: EnvironmentFinding) -> static_findings.Occurrence:

@@ -92,6 +92,30 @@ class Rule:
 
 
 @dataclass(frozen=True)
+class Allowance:
+    """Identify one policy allowance entry by its kind, policy key and subject."""
+
+    kind: str
+    key: str
+    subject: str
+    owner: str = ""
+    paths: tuple[str, ...] = ()
+
+    @property
+    def id(self) -> str:
+        """Hash the kind, policy key and subject into a stable identifier."""
+        return hashlib.sha256(f"{self.kind}\0{self.key}\0{self.subject}".encode()).hexdigest()
+
+
+def ordered_allowances(rows: Iterable[Allowance]) -> tuple[Allowance, ...]:
+    """Order allowance entries by their stable identifier without duplicates."""
+    return tuple(sorted(
+        set(rows),
+        key=lambda row: (row.id, row.kind, row.key, row.subject, row.owner, row.paths),
+    ))
+
+
+@dataclass(frozen=True)
 class ClassDef:
     """Associate an inventory class with its code and test classification."""
     name: str
@@ -115,6 +139,7 @@ class CheckDef:
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
     classes: tuple[str, ...] | None = None
+    allowances: tuple[Allowance, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -171,6 +196,7 @@ class Config:
     modules_declared: bool = dataclass_field(default=False, kw_only=True)
     capabilities: dict[str, CapabilityDef]
     policy_sha256: str
+    allowances: tuple[Allowance, ...] = ()
     module_dirs: tuple[str, ...] | None = None
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     publication_trees: tuple[_PublicationTree, ...] = ()
@@ -178,6 +204,19 @@ class Config:
     history: HistorySpec | None = None
     names: NamesPolicy | None = None
     error_root: str | None = None
+
+    def policy_allowances(self) -> tuple[Allowance, ...]:
+        """List every allowance declared by the policy file."""
+        return ordered_allowances((
+            *self.allowances,
+            *(item for check in self.checks.values() for item in check.allowances),
+        ))
+
+    def owner_allowances(self, owner: str) -> tuple[Allowance, ...]:
+        """List the policy allowances owned by one check or built-in."""
+        return ordered_allowances(
+            item for item in self.policy_allowances() if item.owner == owner
+        )
 
     def checks_module_contracts(self, identifier: str) -> bool:
         """Identify the configured check responsible for the declared contracts."""
@@ -196,6 +235,7 @@ class ParsedSpec:
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
     descriptor: PolicyAdapter | None = None
+    allowances: tuple[Allowance, ...] = ()
 
 
 def zero_ceiling_spec(
@@ -1194,7 +1234,46 @@ def _complete_check(
         diff_reference=parts.diff_reference,
         suite_coverage=parts.suite_coverage,
         descriptor=descriptor,
+        allowances=tuple(
+            replace(allowance, owner=check.id) for allowance in parts.allowances
+        ),
     )
+
+
+def _publication_allowances(publication_trees: tuple[_PublicationTree, ...]) -> tuple[Allowance, ...]:
+    return tuple(
+        Allowance("publication-path", "hygiene.publication_trees", tree.pattern, HYGIENE)
+        for tree in publication_trees
+    )
+
+
+def _policy_allowances(
+    modules: Mapping[str, ModuleDef],
+    capabilities: Mapping[str, CapabilityDef],
+    publication_trees: tuple[_PublicationTree, ...],
+) -> tuple[Allowance, ...]:
+    """List module, capability and hygiene allowances declared by the policy file."""
+    rows: list[Allowance] = []
+    for name, module in modules.items():
+        rows.extend(
+            Allowance("public-entry-point", f"modules.{name}.entry_points", path, "module-graph", (path,))
+            for path in module.entry_points
+        )
+        rows.extend(
+            Allowance(
+                "dependency-allowance", f"modules.{name}.allowed_dependencies", target, "module-graph",
+            )
+            for target in module.allowed_dependencies
+        )
+    for name, capability in capabilities.items():
+        rows.extend(
+            Allowance(
+                "public-entry-point", f"capabilities.{name}.entry_points", path, "module-graph",
+                (path,),
+            )
+            for path in capability.entry_points
+        )
+    return (*rows, *_publication_allowances(publication_trees))
 
 
 def _validate_declaration_order(checks: dict[str, CheckDef], path: Path) -> None:
@@ -1549,11 +1628,13 @@ def _config_from_document(
         if (descriptor := check.descriptor) is not None and descriptor.required_policy_table is not None
     }
 
+    capabilities = _parse_capabilities(document, path, modules)
     return Config(
         path=path,
         root=root,
         schema=schema,
         policy_sha256=decoded.sha256,
+        allowances=_policy_allowances(modules, capabilities, publication_trees),
         classes=classes,
         rules=rules,
         max_bytes=max_bytes,
@@ -1566,9 +1647,34 @@ def _config_from_document(
         module_dirs=module_dirs,
         modules=modules,
         modules_declared=modules_declared,
-        capabilities=_parse_capabilities(document, path, modules),
+        capabilities=capabilities,
         python_import_roots=_parse_python_import_roots(document, path),
     )
+
+
+_RUFF_PROJECT = "pyproject.toml"
+
+
+def _ruff_table(settings: RawTable, key: str) -> RawTable:
+    value = settings.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def ruff_rule_tables(settings: RawTable) -> tuple[RawTable, RawTable]:
+    """Return the two tables where Ruff reads rule settings: its top level and its lint table."""
+    return settings, _ruff_table(settings, "lint")
+
+
+def ruff_settings(content: bytes, name: str) -> RawTable:
+    """Decode a Ruff configuration document, or its [tool.ruff] table for pyproject.toml."""
+    document = decode_policy(content, name).document
+    if name != _RUFF_PROJECT:
+        return document
+    match document:
+        case {"tool": {"ruff": dict(settings)}}:
+            return settings
+        case _:
+            raise GateError(f"{name}: expected a [tool.ruff] table")
 
 
 @dataclass(frozen=True)

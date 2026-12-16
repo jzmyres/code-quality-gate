@@ -275,7 +275,11 @@ The CLI reports the worker count and the check pool once on stderr at startup:
     python3 -I qg.py --repo /path/to/repo inventory
     python3 -I qg.py inventory --list python
 
-The first form prints a summary such as `inventory: 42 files match 7 rules`. `--list CLASS` prints the
+The first form prints a summary such as `inventory: 42 files match 7 rules`, followed by one line
+`allowance <id> <kind> <key> <subject>` for every policy allowance entry and every Ruff configuration
+ignore entry. Each stable `id` is the SHA-256 of the kind, the policy key and the subject, in sorted
+order, so two checkouts or working directories list the same ids for the same tree and one added
+entry adds one id. `--list CLASS` prints the
 files of one class, one per line, and prints nothing for a known but empty class. It exits 2 for an
 unknown class, so a Makefile can use it as the single source of file lists:
 
@@ -556,7 +560,7 @@ subprocesses, Git-configured external helpers, partial-clone lazy fetching, and 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`. Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
-`checks`. A `decision = "error"` document also has `error`, a
+`checks`, `ledger`. A `decision = "error"` document also has `error`, a
 `check --only` document has `selected`, and a finalized `check --preflight` document has
 `preflight`.
 
@@ -569,6 +573,13 @@ checks, in that order. Each check has `id`,
 a non-passing adapter verdict, null otherwise); a measuring check may also carry a `measurement`
 object (for example `{"tests": 12}`). Any adapter can report its measured tool identity as
 `tool`, an object with string `name` and `version` fields; it is absent when no identity is reported.
+
+The top-level `ledger` array records what each check measured, not measured or excluded. Besides the
+per-check language rows, every policy allowance entry appears as an `excluded` row with its `id`,
+`kind`, `key`, `subject` and `paths`; inventory prints the same ids. Dynamic evaluation of data is a
+`not measured` row naming its file and line: Python `eval` and `exec`, Bash `eval` and a non-literal
+`bash -c` or `sh -c` argument, and Emacs Lisp `eval`. A check with a `not measured` row never passes.
+Allowances remain permitted; the ledger makes them visible and countable instead of rejecting them.
 
 With `[modules]`, `module-graph` reports ownership, extraction and interface findings in `findings`.
 A `module-interface` finding includes the file edge with its line and kind, both module owners,

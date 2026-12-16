@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -56,67 +56,9 @@ class LintSpec:
         return self.ruff_config or _DEFAULT_RUFF_CONFIG
 
 
-_RUFF_PROJECT = "pyproject.toml"
 _DEFAULT_RUFF_CONFIG = "ruff.toml"
-_RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", _RUFF_PROJECT)
+_RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", "pyproject.toml")
 _EXTEND_PER_FILE = "extend-per-file-ignores"
-
-
-def _strings[Value](value: Iterable[Value]) -> tuple[str, ...]:
-    return tuple(item for item in value if isinstance(item, str))
-
-
-def _list(settings: RawTable, key: str) -> tuple[str, ...]:
-    value = settings.get(key)
-    return _strings(value) if isinstance(value, list) else ()
-
-
-def _table(settings: RawTable, key: str) -> RawTable:
-    value = settings.get(key)
-    return value if isinstance(value, dict) else {}
-
-
-def _patterns(settings: RawTable, key: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    return tuple(
-        (pattern, _strings(codes))
-        for pattern, codes in _table(settings, key).items()
-        if isinstance(codes, list)
-    )
-
-
-def _rule_tables(settings: RawTable) -> tuple[RawTable, RawTable]:
-    """Return both tables where Ruff reads rule settings: its top level and its lint table."""
-    return settings, _table(settings, "lint")
-
-
-def ruff_settings(content: bytes, name: str) -> RawTable:
-    """Decode a Ruff configuration document, or its [tool.ruff] table for pyproject.toml."""
-    document = policy.decode_policy(content, name).document
-    if name != _RUFF_PROJECT:
-        return document
-    match document:
-        case {"tool": {"ruff": dict(settings)}}:
-            return settings
-        case _:
-            raise GateError(f"{name}: expected a [tool.ruff] table")
-
-
-def _ignore_entries(table: RawTable) -> list[str]:
-    """Name the global and then the per-file rule ignores of one Ruff rule table."""
-    everywhere = [f"{key}:{code}" for key in ("ignore", "extend-ignore") for code in _list(table, key)]
-    return everywhere + [
-        f"{key}:{pattern}:{code}"
-        for key in ("per-file-ignores", _EXTEND_PER_FILE)
-        for pattern, codes in _patterns(table, key)
-        for code in codes
-    ]
-
-
-def ruff_config_ignores(settings: RawTable) -> tuple[str, ...]:
-    """Name each rule ignore entry in a consumer's Ruff settings once."""
-    return tuple(dict.fromkeys(
-        entry for table in _rule_tables(settings) for entry in _ignore_entries(table)
-    ))
 
 
 def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
@@ -136,10 +78,10 @@ def validate_ruff_config(root: Path, name: str) -> None:
     content = read_regular(root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
-    settings = ruff_settings(content, name)
+    settings = policy.ruff_settings(content, name)
     if "extend" in settings:
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
-    if any(_EXTEND_PER_FILE in table for table in _rule_tables(settings)):
+    if any(_EXTEND_PER_FILE in table for table in policy.ruff_rule_tables(settings)):
         raise GateError(f"{name}: {_EXTEND_PER_FILE} is unsupported; use per-file-ignores")
 
 

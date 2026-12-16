@@ -3,21 +3,26 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from itertools import filterfalse
+from pathlib import Path
 from typing import TypedDict
 
-from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths
+from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
 from .files import (
-    InventoryClasses, inventoried_source_languages, partition_languages, selection_classes,
+    DynamicEvaluation, InventoryClasses, check_allowances, inventoried_source_languages,
+    partition_languages, selection_classes,
 )
 from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
-from .policy import TOOLS_FETCH
+from .policy import TOOLS_FETCH, Allowance, GateError
 from .runner import COMPLETED
 from .tools import PINNED_TOOL_LANGUAGES
 
 _NOT_MEASURED = "not measured"
+_EXCLUDED = "excluded"
+_DYNAMIC_EVALUATIONS = "dynamic_evaluations"
+_DYNAMIC_KIND = "dynamic-evaluation"
 
 type _Paths = Mapping[str | None, Sequence[str]]
 
@@ -161,18 +166,78 @@ def _entries(
         yield from _rows(context, language, judged[language], read.get(language, ()), verdict)
 
 
-def _unmeasured(context: AdapterContext, entries: Sequence[LedgerEntry]) -> list[str]:
+def _ledger_label(entry: LedgerEntry) -> str:
+    if entry.get("kind") not in (None, _DYNAMIC_KIND):
+        return entry.get("subject") or entry["language"] or "unknown"
+    return entry["language"] or "unknown"
+
+
+def unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
     """Print the ledger rows and name the cause of each language that was not measured."""
     causes = []
     for entry in entries:
-        label = entry["language"] or "unknown"
+        label = _ledger_label(entry)
         print(
-            f"{context.prefix}: ledger {entry['rule']}/{label}: {entry['status']} ({entry['reason']})",
+            f"{prefix}: ledger {entry['rule']}/{label}: {entry['status']} ({entry['reason']})",
             file=sys.stderr,
         )
         if entry["status"] == _NOT_MEASURED:
             causes.append(f"{label}: {entry['reason']}")
     return causes
+
+
+def allowance_rows(
+    check_id: str, rule: str, allowances: Sequence[Allowance],
+) -> tuple[LedgerEntry, ...]:
+    """Record every policy allowance as an excluded ledger row."""
+    return tuple(
+        LedgerEntry(
+            check=check_id, rule=rule, language=None, status=_EXCLUDED,
+            reason=f"policy allowance {row.key}: {row.subject}", paths=list(row.paths),
+            id=row.id, kind=row.kind, key=row.key, subject=row.subject,
+        ) for row in allowances
+    )
+
+
+def _dynamic_entry(
+    check_id: str, rule: str, language: str, site: DynamicEvaluation,
+) -> LedgerEntry:
+    return LedgerEntry(
+        check=check_id, rule=rule, language=language, status=_NOT_MEASURED,
+        reason=f"{site.path}:{site.line}: dynamic evaluation {site.construct} not measured",
+        paths=[site.path], kind=_DYNAMIC_KIND, subject=f"{site.path}:{site.line}",
+    )
+
+
+type _DynamicReader = Callable[[Path, list[str]], list[DynamicEvaluation]]
+
+
+def _dynamic_language_entries(
+    context: AdapterContext, language: str | None, reader: _DynamicReader, paths: list[str],
+) -> list[LedgerEntry]:
+    try:
+        sites = reader(context.root, paths)
+    except (GateError, OSError, SyntaxError, ValueError, RecursionError) as error:
+        print(
+            f"{context.prefix}: {language or 'unknown'}: dynamic evaluation not measured ({error})",
+            file=sys.stderr,
+        )
+        return []
+    return [
+        _dynamic_entry(context.check.id, context.check.adapter, str(language), site)
+        for site in sites
+    ]
+
+
+def _dynamic_entries(context: AdapterContext, read: _Paths) -> list[LedgerEntry]:
+    rows: list[LedgerEntry] = []
+    for language in sorted(read, key=_by_name):
+        reader: _DynamicReader | None = declared_reader(
+            context.language_drivers, _DYNAMIC_EVALUATIONS, language,
+        )
+        if reader is not None:
+            rows.extend(_dynamic_language_entries(context, language, reader, list(read[language])))
+    return sorted(rows, key=lambda row: (row["paths"][0], row["subject"], row["language"] or ""))
 
 
 def _add_measurement(
@@ -200,7 +265,12 @@ def record(
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
-    result.ledger = tuple(_entries(context, descriptor, result, read, gaps))
-    causes = _unmeasured(context, result.ledger)
+    entries = [*_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read)]
+    entries.extend(allowance_rows(
+        context.check.id, context.check.adapter,
+        check_allowances(context.root, context.config, context.check),
+    ))
+    result.ledger = tuple(entries)
+    causes = unmeasured(context.prefix, result.ledger)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

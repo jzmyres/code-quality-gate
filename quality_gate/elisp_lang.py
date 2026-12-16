@@ -53,6 +53,7 @@ from .languages import (
     source_mutation,
     namespace_reaches,
 )
+from .files import DynamicEvaluation, read_utf8
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS, RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
@@ -306,6 +307,37 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
         raise _source_read_error(path, error)
     assert rows is not None
     return rows
+
+
+_ELISP_EVAL = re.compile(r"\(\s*eval(?=[\s)])")
+_ELISP_TOKEN = re.compile(r';[^\n]*|"(?:\\[\s\S]|[^"\\])*"|\?(?:\\[\s\S]|[^\s()])')
+
+
+def _mask_elisp(text: str) -> str:
+    return _ELISP_TOKEN.sub(
+        lambda token: "".join("\n" if char == "\n" else " " for char in token.group()),
+        text,
+    )
+
+
+def _elisp_dynamic_file(root: Path, path: str) -> list[DynamicEvaluation]:
+    text = read_utf8(root, path)
+    if _ELISP_EVAL.search(text) is None:
+        return []
+    code = _mask_elisp(text)
+    return [
+        DynamicEvaluation(path, code.count("\n", 0, match.start()) + 1, "eval")
+        for match in _ELISP_EVAL.finditer(code)
+        if code[:match.start()].rstrip()[-1:] not in {"'", "`"}
+    ]
+
+
+def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
+    """Find Emacs Lisp eval forms whose data is read dynamically."""
+    rows: list[DynamicEvaluation] = []
+    for path in sorted(set(files)):
+        rows.extend(_elisp_dynamic_file(root, path))
+    return sorted(rows)
 
 
 def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[str, str, str | None]]:

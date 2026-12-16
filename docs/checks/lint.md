@@ -20,8 +20,9 @@ the config file. An explicitly selected file must exist, and `pyproject.toml` mu
 `extend-per-file-ignores` (write `per-file-ignores` instead), whose ignores the gate could not
 override. Ruff runs twice and lint joins the diagnostics: once with the consumer's rules, and once
 with the gate's floor (`E`, `F`, `W`), which no ignore, exclusion or fix setting in the config
-can hide. Other settings, such as `line-length`, apply to both runs. Verification counts each
-ignore entry of the config as a finding (see `verification`). For Emacs Lisp it runs
+can hide. Other settings, such as `line-length`, apply to both runs. Each ignore entry of the
+config is an excluded allowance row in the ledger, with its policy key and stable id; it is not a
+finding. For Emacs Lisp it runs
 the batch byte compiler and Checkdoc with the configured `load_path`, and directory-local
 variables (`.dir-locals.el`) have no effect. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as

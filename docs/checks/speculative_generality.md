@@ -50,7 +50,9 @@ public_entry_points = ["pkg/cli.py:main", "lisp/tool.el:tool-run"]
 settings_files = ["lisp/site-settings.el"]
 ```
 
-The `public_entry_points` and `settings_files` keys are optional.
+Each `public_entry_points` entry is recorded as an excluded allowance row in the ledger with
+its policy key and stable id; `inventory` lists the same id. The `public_entry_points` and
+`settings_files` keys are optional.
 Each `public_entry_points` entry uses an exact repository-relative path and
 a definition name. Use dotted names for Python methods and nested
 definitions. Listed subjects appear in `measurement.not_measured` with

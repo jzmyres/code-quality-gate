@@ -40,7 +40,7 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8
+from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, DynamicEvaluation, read_utf8
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, load_json
 from .languages import (
@@ -139,6 +139,43 @@ def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
         if file_ignore is not None:
             matches.append(file_ignore)
     return sorted(matches, key=lambda match: match.start())
+
+
+_EVAL_CALLS = frozenset({builtins.eval.__name__, builtins.exec.__name__})
+_BUILTIN_MODULE_NAMES = frozenset({builtins.__name__, "__builtins__"})
+_EVAL_CALL_HINT = re.compile(rb"\b(?:eval|exec)\s*\(")
+
+
+def _dynamic_target(function: ast.expr) -> str | None:
+    match function:
+        case ast.Name(id=name) if name in _EVAL_CALLS:
+            return name
+        case ast.Attribute(attr=name, value=ast.Name(id=module)) if (
+            name in _EVAL_CALLS and module in _BUILTIN_MODULE_NAMES
+        ):
+            return f"{module}.{name}"
+    return None
+
+
+def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
+    content = source.read_bytes()
+    if _EVAL_CALL_HINT.search(content) is None:
+        return []
+    tree = read_python(path, content).tree
+    rows = [
+        DynamicEvaluation(path, node.lineno, target)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and (target := _dynamic_target(node.func)) is not None
+    ]
+    return sorted(rows)
+
+
+def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
+    """Find Python eval and exec calls that read code dynamically."""
+    rows: list[DynamicEvaluation] = []
+    for path in sorted(set(files)):
+        rows.extend(_python_dynamic_file(root / path, path))
+    return sorted(rows)
 
 
 def measure_suppressions(

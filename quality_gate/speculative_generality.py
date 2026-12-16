@@ -186,14 +186,21 @@ def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | No
 def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     public = optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
     settings = optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
+    allowances = []
     for entry in public:
         filename, separator, definition = entry.rpartition(":")
         if not separator or not definition.strip():
             raise config_error(path, f"{key}.public_entry_points", "'path:definition'", repr(entry))
         validate_exact_path(path, f"{key}.public_entry_points", filename)
+        allowances.append(policy.Allowance(
+            "public-entry-point", f"{key}.public_entry_points", entry, paths=(filename,),
+        ))
     for filename in settings:
         validate_exact_path(path, f"{key}.settings_files", filename)
-    return ParsedSpec(Policy(public, settings), "speculative-generality/1", ("static",), threshold=0)
+    return ParsedSpec(
+        Policy(public, settings), "speculative-generality/1", ("static",), threshold=0,
+        allowances=tuple(allowances),
+    )
 
 
 def _run_speculative_generality(context: AdapterContext) -> CheckResult:

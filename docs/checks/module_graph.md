@@ -342,6 +342,10 @@ entry_points = []
 allowed_dependencies = ["application"]
 ```
 
+Every module and capability `entry_points` path and every module `allowed_dependencies` target is
+recorded as an excluded allowance row in the ledger with its policy key and stable id; `inventory`
+lists the same ids.
+
 Entry points must be present, uniquely owned code files of the declaring module. The residual
 module uses the same entry point, dependency and capability rules as other modules.
 Capability entry points are validated during the same ownership pass, including in a single-module

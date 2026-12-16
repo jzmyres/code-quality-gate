@@ -3,6 +3,7 @@
 import contextlib
 import doctest
 import json
+import runpy
 import sys
 from collections.abc import Generator
 from pathlib import Path
@@ -1675,13 +1676,15 @@ literal""", str(value))
         from quality_gate.suite_probe import _import_from
 
         sources = (
-            ("from math import (pi, qg_missing as alias)", "qg_missing"),
-            ("raise ImportError('cannot load', name='math')", None),
+            ("from math import (pi, qg_missing as alias)\n", "qg_missing"),
+            ("raise ImportError('cannot load', name='math')\n", None),
         )
+        path = self.base / "import_fixture.py"
         for source, name in sources:
             with self.subTest(source=source):
+                path.write_text(source, encoding="utf-8")
                 try:
-                    exec(source, {})
+                    runpy.run_path(str(path), run_name="__main__")
                 except ImportError as error:
                     frame = error.__traceback__
                     assert frame is not None
