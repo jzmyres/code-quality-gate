@@ -15,6 +15,7 @@ import os
 import resource
 import shlex
 import struct
+import subprocess
 import sys
 import time
 import unittest
@@ -53,7 +54,6 @@ from .graph_evidence import SourceReadError
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind
 from .runner import (
-    ChildProcess,
     ProcessMode,
     ProcessOptions,
     ProcessSupervisor,
@@ -1183,10 +1183,12 @@ def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int
         raise _worker_failure(path, ids, positions, records, str(error)) from error
 
 
-def _spawn_worker(processes: ProcessSupervisor, argv: list[str], log: Path) -> ChildProcess:
+def _spawn_worker(
+    processes: ProcessSupervisor, argv: list[str], log: Path,
+) -> subprocess.Popen[bytes]:
     try:
         with log.open("wb") as output:
-            return processes.start(argv, options=ProcessOptions(stdout=output, stderr=output))
+            return processes.start(argv, options=ProcessOptions(stdout=output, stderr=subprocess.STDOUT))
     except OSError as error:
         raise ValueError(f"shard worker {shlex.join(argv)}: expected to start, got {error}") from error
 

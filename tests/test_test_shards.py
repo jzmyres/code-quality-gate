@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Never
 __all__ = ()
 
 if TYPE_CHECKING:
-    from quality_gate.runner import ChildProcess, ProcessOptions, ProcessSupervisor
+    from quality_gate.runner import ProcessOptions, ProcessSupervisor
 
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
@@ -1042,13 +1042,13 @@ class Releasing(unittest.TestCase):
             shards._read_worker(0, path, ["case.a"], [[0]])
 
     def test_shards_failed_worker_launch_stops_earlier_worker(self) -> None:
-        real_start: Callable[..., ChildProcess] = runner.ProcessSupervisor.start
-        started: list[ChildProcess] = []
+        real_start: Callable[..., subprocess.Popen[bytes]] = runner.ProcessSupervisor.start
+        started: list[subprocess.Popen[bytes]] = []
 
         def start(
             self: ProcessSupervisor, argv: list[str], *,
             options: ProcessOptions | None = None,
-        ) -> ChildProcess:
+        ) -> subprocess.Popen[bytes]:
             if started:
                 raise FileNotFoundError("second interpreter missing")
             child = real_start(self, argv, options=options)

@@ -561,21 +561,16 @@ class _MutationHarness:
 
 def _run_child(
     command: list[str], root: Path, timeout: float, env: dict[str, str] | None = None,
-) -> tuple[int | None, str]:
-    """Return one supervised child's exit status, or None on a timeout, and its output tail."""
+) -> tuple[int, str]:
+    """Return one supervised child's exit status and output tail within its deadline."""
     from quality_gate import runner
 
     with (
         tempfile.TemporaryFile() as output,
         runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes,
     ):
-        options = runner.ProcessOptions(cwd=root, env=env, stdout=output, stderr=output)
-        child = processes.start(command, options=options)
-        returncode = child.wait(timeout=timeout)
-        if child.cleanup_error is not None:
-            raise OSError(f"cleanup failed: {child.cleanup_error}")
-        if child.timed_out:
-            return None, ""
+        options = runner.ProcessOptions(cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT)
+        returncode = processes.start(command, options=options).wait(timeout=timeout)
         size = output.seek(0, os.SEEK_END)
         output.seek(max(0, size - 5000))
         return returncode, output.read().decode("utf-8", errors="replace")
@@ -615,10 +610,10 @@ def _run_suite(
     }
     try:
         returncode, tail = _run_child(command, root, timeout, env)
+    except subprocess.TimeoutExpired:
+        return "timed out", {}, f"suite exceeded {timeout:g} seconds"
     except OSError as error:
         return "error", {}, f"cannot execute suite: {error}"
-    if returncode is None:
-        return "timed out", {}, f"suite exceeded {timeout:g} seconds"
     try:
         raw: object = json.loads(result_path.read_text(encoding="utf-8"))
         fields = (
@@ -773,10 +768,10 @@ def _import_check(root: Path, module: str, timeout: float) -> str | None:
     code = f"import sys; sys.path.insert(0, {str(root)!r}); import {dotted}"
     try:
         returncode, tail = _run_child([sys.executable, "-I", "-c", code], root, timeout)
+    except subprocess.TimeoutExpired:
+        return f"module {dotted} import exceeded {timeout:g} seconds"
     except OSError as error:
         return f"cannot import module {dotted}: {error}"
-    if returncode is None:
-        return f"module {dotted} import exceeded {timeout:g} seconds"
     if returncode != 0:
         return f"module {dotted} failed to import: {tail.strip()}"
     return None

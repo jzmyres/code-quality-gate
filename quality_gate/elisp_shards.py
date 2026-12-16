@@ -17,7 +17,6 @@ if not __package__:
     sys.modules[__package__] = support
 
 from .runner import (
-    ChildProcess,
     ProcessMode,
     ProcessOptions,
     ProcessSupervisor,
@@ -70,7 +69,7 @@ def _write_status(workdir: Path, status: int | str) -> None:
 def _launch(
     processes: ProcessSupervisor, shards: _ShardCommands, index: int, workers: int,
     only: str | None = None,
-) -> ChildProcess | None:
+) -> subprocess.Popen[bytes] | None:
     workdir = shards.workdir(index)
     workdir.mkdir()
     try:
@@ -99,7 +98,7 @@ def selected_worker_count(path: Path, limit: int) -> int | None:
     return workers
 
 
-def _record_exits(shards: _ShardCommands, pending: dict[int, ChildProcess]) -> None:
+def _record_exits(shards: _ShardCommands, pending: dict[int, subprocess.Popen[bytes]]) -> None:
     for index, process in list(pending.items()):
         status = process.poll()
         if status is not None:
@@ -108,8 +107,8 @@ def _record_exits(shards: _ShardCommands, pending: dict[int, ChildProcess]) -> N
 
 
 def _launch_followers(
-    processes: ProcessSupervisor, shards: _ShardCommands, pending: dict[int, ChildProcess],
-    workers: int,
+    processes: ProcessSupervisor, shards: _ShardCommands,
+    pending: dict[int, subprocess.Popen[bytes]], workers: int,
 ) -> None:
     for index in range(1, workers):
         child = _launch(processes, shards, index, workers)

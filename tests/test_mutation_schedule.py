@@ -1,9 +1,10 @@
 """Verify the checked mutation schedule and the separate manual decision harness."""
 from __future__ import annotations
 
-import os
+import json
 import re
-import signal
+import subprocess
+import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,6 @@ from unittest import mock
 import mutate_gate
 from support import BASE_CONFIG, GATE, stub_check_result
 
-from quality_gate import runner
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import adapter_for, load_config
 from quality_gate.files import select_files
@@ -81,6 +81,17 @@ class MutationScheduleTests(unittest.TestCase):
                     ["github.event_name == 'workflow_dispatch'"],
                 )
 
+    def run_harness(self, body: str) -> object:
+        """Run BODY in a process that can be interrupted, and read the JSON it prints."""
+        paths = f"import sys; sys.path[:0] = [{str(GATE)!r}, {str(GATE / 'tests')!r}]\n"
+        program = f"{paths}import json, os, pathlib\nimport mutate_gate\n{body}"
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        document: object = json.loads(result.stdout)
+        return document
+
     def test_an_interrupted_mutation_suite_is_stopped_and_reaped(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -94,29 +105,33 @@ class MutationScheduleTests(unittest.TestCase):
                 "        time.sleep(30)\n",
                 encoding="utf-8",
             )
-            driver = Path(mutate_gate.__file__).resolve()
-            settings = mutate_gate._SuiteInvocation(timeout=20, driver=driver)
-            with self.assertRaises(KeyboardInterrupt):
-                mutate_gate._run_suite(root, "tests", root, settings=settings)
-            suite = int((root / "pid").read_text(encoding="utf-8"))
-            self.addCleanup(runner._signal_group, suite, signal.SIGKILL)
-            with self.assertRaises(ProcessLookupError, msg="the suite outlived the interruption"):
-                os.kill(suite, 0)
+            seen = self.run_harness(
+                f"root = pathlib.Path({str(root)!r})\n"
+                "driver = pathlib.Path(mutate_gate.__file__)\n"
+                "settings = mutate_gate._SuiteInvocation(timeout=20, driver=driver)\n"
+                "try:\n"
+                "    mutate_gate._run_suite(root, 'tests', root, settings=settings)\n"
+                "except KeyboardInterrupt:\n"
+                "    alive = os.path.exists('/proc/' + (root / 'pid').read_text())\n"
+                "    print(json.dumps('running' if alive else 'stopped'))\n"
+            )
+            self.assertEqual(seen, "stopped")
 
     def test_an_import_probe_that_times_out_leaves_no_process_behind(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "slow.py").write_text(
-                "import os, pathlib, subprocess, time\n"
+                "import pathlib, subprocess, time\n"
                 "child = subprocess.Popen(['sleep', '30'])\n"
-                f"pathlib.Path({str(root / 'group')!r}).write_text(str(os.getpgid(child.pid)))\n"
                 f"pathlib.Path({str(root / 'pid')!r}).write_text(str(child.pid))\n"
                 "time.sleep(30)\n",
                 encoding="utf-8",
             )
-            message = mutate_gate._import_check(root, "slow.py", 2)
-            self.assertEqual(message, "module slow import exceeded 2 seconds")
-            child, group = (int((root / name).read_text(encoding="utf-8")) for name in ("pid", "group"))
-            self.addCleanup(runner._kill_adopted, {child})
-            survived = runner._proc_group_member(f"/proc/{child}/stat", group)
-            self.assertFalse(survived, "the probe's child outlived the timeout")
+            seen = self.run_harness(
+                "from quality_gate import runner\n"
+                f"root = pathlib.Path({str(root)!r})\n"
+                "message = mutate_gate._import_check(root, 'slow.py', 2)\n"
+                "fields = runner._proc_fields('/proc/' + (root / 'pid').read_text() + '/stat')\n"
+                "print(json.dumps([message, fields is not None and fields[0] != 'Z']))\n"
+            )
+            self.assertEqual(seen, ["module slow import exceeded 2 seconds", False])

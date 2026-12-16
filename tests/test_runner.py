@@ -5,6 +5,7 @@ import ast
 import contextlib
 import importlib
 import io
+import json
 import multiprocessing
 import os
 import selectors
@@ -12,24 +13,22 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import AbstractContextManager
-from typing import IO, TYPE_CHECKING, NoReturn
+from typing import IO, NoReturn
 from unittest import mock
 
-from support import GATE
+from support import GATE, FixtureCase
 from support_runner import _detached_child_program, _kill_and_reap, _run_detached, write_siblings
 
 from quality_gate.runner import _Worker
-
-if TYPE_CHECKING:
-    from quality_gate.runner import ChildProcess, ProcessSupervisor
 
 __all__ = ()
 
@@ -1129,187 +1128,111 @@ class WorkerEntryTests(unittest.TestCase):
         self.assertFalse(delivered.poll(0))
 
 
-class SupervisedProcessTests(unittest.TestCase):
-    @contextlib.contextmanager
-    def _supervision(self) -> Iterator[None]:
-        try:
-            yield
-        except (AttributeError, NotImplementedError) as error:
-            self.fail(f"runner supervision is not implemented: {error}")
+_SCENARIO = """import json, os, signal, subprocess, sys
+sys.path.insert(0, {gate!r})
+from quality_gate import runner
 
-    def assert_reaped(self, pid: int) -> None:
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
+def present(*children):
+    return [os.path.exists(f"/proc/{{child.pid}}") for child in children]
+
+"""
+
+
+class SupervisedProcessTests(FixtureCase):
+    """Run each scenario in a process of its own, which supervises real workers and reports JSON."""
+
+    def scenario(self, body: str, expected: object) -> str:
+        script = self.base / "scenario.py"
+        program = _SCENARIO.format(gate=str(GATE)) + textwrap.dedent(body)
+        script.write_text(program, encoding="utf-8")
+        result = subprocess.run(
+            [*self.python_prefix(), str(script)], capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), expected)
+        return result.stderr
+
+    def test_an_interrupted_batch_stops_and_reaps_every_worker_before_the_caller_sees_it(self) -> None:
+        for mode, shared in (("inherited", True), ("independent", False)):
+            with self.subTest(mode=mode):
+                self.scenario(f"""
+                    unrelated = None
+                    try:
+                        with runner.supervised_processes(runner.ProcessMode({mode!r})) as processes:
+                            unrelated = subprocess.Popen(["sleep", "30"])
+                            workers = [processes.start(["sleep", "30"]) for _ in range(3)]
+                            shared = [os.getpgid(child.pid) == os.getpgrp() for child in workers]
+                            os.kill(os.getpid(), signal.SIGINT)
+                    except KeyboardInterrupt as error:
+                        seen = [type(error).__name__, present(*workers), present(unrelated), shared]
+                    unrelated.kill()
+                    print(json.dumps(seen))
+                """, ["KeyboardInterrupt", [False] * 3, [True], [shared] * 3])
+
+    def test_a_cleanup_problem_is_visible_and_keeps_the_interruption(self) -> None:
+        body = """
+            kill = subprocess.Popen.kill
+            def denied(process):
+                kill(process)
+                raise PermissionError("fixture denies the signal")
+            subprocess.Popen.kill = denied
             try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.01)
-        self.fail(f"process {pid} was not stopped and reaped")
-
-    def start_sleeping(self, processes: ProcessSupervisor) -> ChildProcess:
-        return processes.start([sys.executable, "-I", "-c", "import time; time.sleep(30)"])
-
-    def test_an_interrupted_batch_stops_reaps_workers_and_keeps_unrelated_alive(self) -> None:
-        with self._supervision():
-            unrelated = subprocess.Popen(["sleep", "30"])
-            self.addCleanup(_kill_and_reap, unrelated)
-            with self.assertRaises(KeyboardInterrupt) as caught:
                 with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
-                    children = [self.start_sleeping(processes) for _ in range(3)]
-                    self.assertEqual({os.getpgid(child.pid) for child in children}, {os.getpgrp()})
-                    raise KeyboardInterrupt("batch interrupted")
-            self.assertEqual(str(caught.exception), "batch interrupted")
-            self.assertIsNone(unrelated.poll())
-            for child in children:
-                self.assert_reaped(child.pid)
-
-    def test_cleanup_failure_keeps_the_interruption_and_is_visible(self) -> None:
-        with self._supervision():
-            captured = io.StringIO()
-            stop: Callable[[ChildProcess], str | None] = runner._stop_child
-
-            def stop_with_failure(child: ChildProcess) -> str | None:
-                self.assertIsNone(stop(child))
-                return f"child {child.pid}: {runner.CLEANUP_ERROR}"
-
-            with (
-                mock.patch.object(runner, "_stop_child", stop_with_failure),
-                contextlib.redirect_stderr(captured),
-            ):
-                with self.assertRaises(KeyboardInterrupt) as caught:
-                    with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
-                        child = self.start_sleeping(processes)
-                        pid = child.pid
-                        raise KeyboardInterrupt("primary interruption")
-            error = caught.exception
-            self.assertEqual(str(error), "primary interruption")
-            self.assertEqual(error.__notes__, [f"child {pid}: {runner.CLEANUP_ERROR}"])
-            self.assertIn(runner.CLEANUP_ERROR, captured.getvalue())
-            self.assert_reaped(pid)
-
-    def test_cleanup_failure_without_an_interruption_raises_usage_error(self) -> None:
-        with self._supervision():
-            with mock.patch.object(runner, "_stop_child", return_value=runner.CLEANUP_ERROR):
-                with self.assertRaises(runner.UsageError) as raised:
-                    with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
-                        processes.start(["true"]).wait()
-            self.assertIn(runner.CLEANUP_ERROR, str(raised.exception))
-
-    def test_poll_wait_and_status_of_an_inherited_child(self) -> None:
-        with self._supervision():
-            process = mock.Mock(pid=101)
-            process.poll.return_value = None
-            child = runner.ChildProcess(process, runner.ProcessMode.INHERITED)
-            self.assertIsNone(child.poll())
-            self.assertFalse(child.settled)
-            process.poll.return_value = 0
-            self.assertEqual(child.poll(), 0)
-            self.assertTrue(child.settled)
-            with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
-                live = processes.start([sys.executable, "-I", "-c", "import time; time.sleep(0.2)"])
-                self.assertEqual(live.pid, live.process.pid)
-                self.assertIsNone(live.poll())
-                self.assertEqual(live.wait(timeout=5), 0)
-                self.assertEqual(live.poll(), 0)
-
-    def test_inherited_wait_timeout_propagates_without_killing(self) -> None:
-        with self._supervision():
-            with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
-                child = self.start_sleeping(processes)
-                pid = child.pid
-                with self.assertRaises(subprocess.TimeoutExpired):
-                    child.wait(timeout=0.05)
-                self.assertIsNone(child.poll())
-            self.assert_reaped(pid)
-
-    def test_independent_wait_timeout_kills_and_reaps_its_group(self) -> None:
-        with self._supervision():
-            with tempfile.TemporaryDirectory() as directory:
-                marker = Path(directory) / "descendant"
-                code = (
-                    "import pathlib, subprocess, sys, time\n"
-                    "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(30)'])\n"
-                    f"pathlib.Path({str(marker)!r}).write_text(str(child.pid))\n"
-                    "time.sleep(30)\n"
-                )
-                with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes:
-                    child = processes.start([sys.executable, "-I", "-c", code])
-                    deadline = time.monotonic() + 5.0
-                    while not marker.exists() and time.monotonic() < deadline:
-                        time.sleep(0.01)
-                    self.assertTrue(marker.exists())
-                    descendant = int(marker.read_text(encoding="utf-8"))
-                    self.assertEqual(os.getpgid(child.pid), child.pid)
-                    self.assertNotEqual(child.pid, os.getpgrp())
-                    self.assertEqual(os.getpgid(descendant), child.pid)
-                    status = child.wait(timeout=0.1)
-                self.assertTrue(child.timed_out)
-                self.assertIsNone(child.cleanup_error)
-                self.assertEqual(status, -signal.SIGKILL)
-                self.assert_reaped(child.pid)
-                self.assertFalse(runner._group_alive(child.pid))
-
-    def test_independent_normal_exit_cleans_surviving_group_members(self) -> None:
-        with self._supervision():
-            with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes:
-                child = processes.start(["sh", "-c", "sleep 30 &"])
-                self.assertEqual(child.wait(timeout=5), 0)
-                self.assertTrue(runner._group_alive(child.pid))
-            self.assert_reaped(child.pid)
-            self.assertFalse(runner._group_alive(child.pid))
-
-    def test_a_failed_launch_stops_previously_started_children(self) -> None:
-        with self._supervision():
-            with self.assertRaises(FileNotFoundError):
-                with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
-                    first = self.start_sleeping(processes)
-                    pid = first.pid
-                    processes.start(["/no/such/runner-command"])
-            self.assert_reaped(pid)
-
-    def test_cleanup_keeps_another_supervised_worker_alive(self) -> None:
-        with self._supervision():
-            with runner.supervised_processes(runner.ProcessMode.INHERITED) as outer:
-                with runner.supervised_processes(runner.ProcessMode.INHERITED) as inner:
-                    stopped = self.start_sleeping(inner)
-                    worker = self.start_sleeping(outer)
-                self.assert_reaped(stopped.pid)
-                self.assertIsNone(worker.poll())
-            self.assert_reaped(worker.pid)
-
-    def test_a_child_starts_with_the_signal_mask_of_its_caller(self) -> None:
-        program = "import signal; print(*map(int, signal.pthread_sigmask(signal.SIG_BLOCK, [])))"
-        expected = {int(number) for number in signal.pthread_sigmask(signal.SIG_BLOCK, [])}
-        with self._supervision(), tempfile.TemporaryFile() as stream:
-            with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
-                options = runner.ProcessOptions(stdout=stream)
-                child = processes.start([sys.executable, "-I", "-c", program], options=options)
-                self.assertEqual(child.wait(timeout=20), 0)
-            stream.seek(0)
-            self.assertEqual({int(number) for number in stream.read().split()}, expected)
+                    processes.start(["sleep", "30"])
+                    INTERRUPT
+            except BaseException as error:
+                seen = [type(error).__name__, str(error), *getattr(error, "__notes__", [])]
+            print(json.dumps([part.replace(str(processes.children[0].pid), "PID") for part in seen]))
+        """
+        problem = "cannot stop child PID: PermissionError: fixture denies the signal"
+        errors = self.scenario(
+            body.replace("INTERRUPT", 'raise KeyboardInterrupt("original")'),
+            ["KeyboardInterrupt", "original", problem],
+        )
+        self.assertIn("fixture denies the signal", errors)
+        self.scenario(body.replace("INTERRUPT", "pass"), ["UsageError", problem])
 
     def test_an_interruption_during_a_launch_cannot_lose_the_child(self) -> None:
-        launch = subprocess.Popen
-        started: list[int] = []
+        self.scenario("""
+            launch = subprocess.Popen
+            started = []
+            def interrupted_launch(*args, **options):
+                started.append(launch(*args, **options))
+                os.kill(os.getpid(), signal.SIGINT)
+                return started[0]
+            subprocess.Popen = interrupted_launch
+            try:
+                with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                    processes.start(["sleep", "30"])
+            except KeyboardInterrupt:
+                print(json.dumps(present(*started)))
+        """, [False])
 
-        def interrupted_launch(
-            argv: list[str], *, preexec_fn: Callable[[], object], start_new_session: bool, **_routing: object,
-        ) -> subprocess.Popen[bytes]:
-            process = launch(argv, preexec_fn=preexec_fn, start_new_session=start_new_session)
-            started.append(process.pid)
-            signal.raise_signal(signal.SIGINT)
-            return process
+    def test_a_child_starts_with_the_signal_mask_of_its_caller(self) -> None:
+        self.scenario("""
+            signal.pthread_sigmask(signal.SIG_SETMASK, [signal.SIGUSR1])
+            mask = "import signal; print(list(map(int, signal.pthread_sigmask(signal.SIG_BLOCK, []))))"
+            with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                processes.start([sys.executable, "-I", "-c", mask]).wait()
+        """, [signal.SIGUSR1])
 
-        with self._supervision():
-            with (
-                self.assertRaises(KeyboardInterrupt),
-                runner.supervised_processes(runner.ProcessMode.INHERITED) as processes,
-                mock.patch.object(runner.subprocess, "Popen", interrupted_launch),
-            ):
-                self.start_sleeping(processes)
-            self.assertEqual(len(started), 1)
-            self.assert_reaped(started[0])
+    def test_a_supervisor_stops_only_the_children_it_started(self) -> None:
+        self.scenario("""
+            with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as outer:
+                with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as inner:
+                    stopped = inner.start(["sleep", "30"])
+                    other = outer.start(["sleep", "30"])
+                seen = present(stopped, other)
+            print(json.dumps([*seen, *present(other)]))
+        """, [False, True, False])
+
+    def test_an_independent_child_that_exits_leaves_no_group_behind(self) -> None:
+        self.scenario("""
+            with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes:
+                child = processes.start(["sh", "-c", "sleep 30 &"])
+                seen = [child.wait(timeout=20), runner._group_alive(child.pid)]
+            print(json.dumps([*seen, runner._group_alive(child.pid)]))
+        """, [0, True, False])
 
     def test_only_the_runner_launches_processes(self) -> None:
         launchers = {
@@ -1321,100 +1244,18 @@ class SupervisedProcessTests(unittest.TestCase):
         sources = {*(GATE / "quality_gate").glob("*.py"), GATE / "qg.py", GATE / "tests" / "mutate_gate.py"}
         for path in sorted(sources - {GATE / "quality_gate" / "runner.py"}):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                    module, names = node.value.id, [node.attr]
-                elif isinstance(node, ast.ImportFrom):
-                    module, names = node.module or "", [alias.name for alias in node.names]
-                else:
-                    continue
+                match node:
+                    case ast.Call(func=ast.Attribute(value=ast.Name(id=module), attr=name)):
+                        names = [name]
+                    case ast.ImportFrom(module=str(module)):
+                        names = [alias.name for alias in node.names]
+                    case _:
+                        continue
                 offenders.extend(
                     f"{path.relative_to(GATE)}:{node.lineno}: {module}.{name}"
                     for name in names if name.startswith(launchers.get(module, ()))
                 )
         self.assertEqual(offenders, [])
-
-    def test_inherited_stop_helpers_report_stop_and_wait_failures(self) -> None:
-        with self._supervision():
-            process = mock.Mock(pid=777)
-            process.poll.return_value = 0
-            child = runner.ChildProcess(process, runner.ProcessMode.INHERITED)
-            self.assertIsNone(runner._stop_inherited(child))
-            process.kill.assert_not_called()
-
-            process = mock.Mock(pid=778)
-            process.poll.return_value = None
-            process.kill.side_effect = ProcessLookupError
-            process.wait.return_value = 0
-            self.assertIsNone(runner._stop_inherited(
-                runner.ChildProcess(process, runner.ProcessMode.INHERITED)
-            ))
-
-            process = mock.Mock(pid=779)
-            process.poll.return_value = None
-            process.kill.side_effect = PermissionError("denied")
-            process.wait.return_value = 0
-            failure = runner._stop_inherited(runner.ChildProcess(process, runner.ProcessMode.INHERITED))
-            assert failure is not None
-            self.assertIn("cannot stop child 779", failure)
-
-            process = mock.Mock(pid=780)
-            process.poll.return_value = None
-            process.wait.side_effect = _timeout()
-            failure = runner._stop_inherited(runner.ChildProcess(process, runner.ProcessMode.INHERITED))
-            assert failure is not None
-            self.assertIn("cleanup did not confirm child 780", failure)
-
-            process = mock.Mock(pid=781)
-            process.poll.return_value = None
-            process.wait.side_effect = OSError("wait failed")
-            failure = runner._stop_inherited(runner.ChildProcess(process, runner.ProcessMode.INHERITED))
-            assert failure is not None
-            self.assertIn("cannot wait for child 781", failure)
-
-    def test_independent_stop_helpers_report_reap_and_kill_failures(self) -> None:
-        with self._supervision():
-            settled = runner.ChildProcess(mock.Mock(pid=782), runner.ProcessMode.INDEPENDENT)
-            settled.settled = settled.group_checked = True
-            self.assertIsNone(runner._stop_independent(settled))
-
-            process = mock.Mock(pid=783)
-            child = runner.ChildProcess(process, runner.ProcessMode.INDEPENDENT)
-            child.settled = True
-            with mock.patch.object(runner, "_reap", return_value="reap failure") as reap:
-                self.assertEqual(runner._stop_independent(child), "reap failure")
-            reap.assert_called_once_with(process)
-            self.assertTrue(child.group_checked)
-
-            process = mock.Mock(pid=784)
-            child = runner.ChildProcess(process, runner.ProcessMode.INDEPENDENT)
-            with mock.patch.object(runner, "_kill_and_wait", return_value="kill failure") as kill:
-                self.assertEqual(runner._stop_independent(child), "kill failure")
-            kill.assert_called_once_with(process)
-            self.assertTrue(child.settled)
-            self.assertTrue(child.group_checked)
-
-            inherited = runner.ChildProcess(mock.Mock(pid=785), runner.ProcessMode.INHERITED)
-            with mock.patch.object(runner, "_stop_inherited", return_value="inherited failure"):
-                self.assertEqual(runner._stop_child(inherited), "inherited failure")
-            independent = runner.ChildProcess(mock.Mock(pid=786), runner.ProcessMode.INDEPENDENT)
-            with mock.patch.object(runner, "_stop_independent", return_value="independent failure"):
-                self.assertEqual(runner._stop_child(independent), "independent failure")
-
-    def test_independent_timeout_without_a_recorded_returncode_waits_for_the_child(self) -> None:
-        with self._supervision():
-            process = mock.Mock(pid=787)
-            process.returncode = None
-            process.wait.side_effect = [_timeout(), 0]
-            child = runner.ChildProcess(process, runner.ProcessMode.INDEPENDENT)
-            child.cleanup_error = "prior cleanup failure"
-            with mock.patch.object(runner, "_kill_and_wait", return_value="cleanup failed") as kill:
-                status = child.wait(timeout=1)
-            kill.assert_called_once_with(process)
-            self.assertEqual(status, 0)
-            self.assertTrue(child.timed_out)
-            self.assertTrue(child.settled)
-            self.assertTrue(child.group_checked)
-            self.assertEqual(child.cleanup_error, "prior cleanup failure; cleanup failed")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 """The one bounded subprocess runner.
 
-Every subprocess the gate starts (repository helpers, command checks and
+Every subprocess the gate starts goes through this module.  Test workers and
+mutation children belong to 'supervised_processes', which stops and reaps them
+when their block ends.  Everything else (repository helpers, command checks and
 test runs) goes through 'run': the child starts in its own process group, the whole group is
 terminated at the budget (SIGTERM, then SIGKILL after a grace period) and
 reaped, and output is captured up to a fixed byte limit.  Bytes beyond the
@@ -1051,71 +1053,39 @@ class ProcessOptions:
     stderr: int | IO[bytes] | None = None
 
 
-@dataclass
-class ChildProcess:
-    """A started child whose lifecycle the active supervisor owns."""
+def _stop_inherited(process: subprocess.Popen[bytes]) -> str | None:
+    """Kill and reap one child of the caller's own group, or say why that is unconfirmed."""
+    try:
+        process.kill()
+        process.wait(timeout=CLEANUP_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"cannot stop child {process.pid}: {type(error).__name__}: {error}"
+    return None
 
-    process: subprocess.Popen[bytes]
-    mode: ProcessMode
-    timed_out: bool = False
-    settled: bool = False
-    group_checked: bool = False
-    cleanup_error: str | None = None
 
-    @property
-    def pid(self) -> int:
-        """Return the child's process identifier."""
-        return self.process.pid
-
-    def poll(self) -> int | None:
-        """Report and remember an exit without blocking."""
-        status = self.process.poll()
-        if status is not None:
-            self.settled = True
-        return status
-
-    def wait(self, timeout: float | None = None) -> int:
-        """Wait for the child, applying the mode's timeout cleanup to an independent child."""
-        if timeout is None or self.mode is ProcessMode.INHERITED:
-            return self._wait(timeout)
-        try:
-            return self._wait(timeout)
-        except subprocess.TimeoutExpired:
-            return self._expire()
-
-    def _wait(self, timeout: float | None) -> int:
-        status = self.process.wait(timeout=timeout)
-        self.settled = True
-        return status
-
-    def _expire(self) -> int:
-        self.timed_out = True
-        self.cleanup_error = _combine_cleanup(
-            self.cleanup_error, _kill_and_wait(self.process),
-        )
-        self.settled = self.group_checked = True
-        status = self.process.returncode
-        return status if status is not None else self.process.wait()
+def _stop_independent(process: subprocess.Popen[bytes]) -> str | None:
+    """Kill and reap one child and its group, or say why that is unconfirmed."""
+    return _kill_and_wait(process) if process.poll() is None else _reap(process)
 
 
 class ProcessSupervisor:
-    """Start, track, stop and reap children for one execution mode."""
+    """Start children in one execution mode, then stop and reap exactly those."""
 
     def __init__(self, mode: ProcessMode) -> None:
         self.mode = mode
-        self.children: list[ChildProcess] = []
+        self.children: list[subprocess.Popen[bytes]] = []
 
     def start(
         self, argv: Sequence[str], *, options: ProcessOptions | None = None,
-    ) -> ChildProcess:
-        """Launch one child in the supervisor's explicit execution mode.
+    ) -> subprocess.Popen[bytes]:
+        """Launch one child in the supervisor's execution mode.
 
         Signals wait until the child is recorded, so an interruption cannot lose it.
         The child itself starts with the caller's signal mask.
         """
         routing = ProcessOptions() if options is None else options
         with _blocked_worker_signals() as caller_mask:
-            process = subprocess.Popen(
+            child = subprocess.Popen(
                 argv,
                 cwd=routing.cwd,
                 env=routing.env,
@@ -1125,64 +1095,18 @@ class ProcessSupervisor:
                 start_new_session=self.mode is ProcessMode.INDEPENDENT,
                 preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, caller_mask),
             )
-            child = ChildProcess(process, self.mode)
             self.children.append(child)
-            return child
+        return child
 
     def close(self) -> str | None:
-        """Stop and reap every child this supervisor started, reporting any cleanup failure."""
-        return _combine_cleanup(*[_stop_child(child) for child in self.children])
-
-
-def _kill_inherited(process: subprocess.Popen[bytes]) -> str | None:
-    try:
-        process.kill()
-    except ProcessLookupError:
-        return None
-    except OSError as error:
-        return f"cannot stop child {process.pid}: {type(error).__name__}: {error}"
-    return None
-
-
-def _wait_inherited(child: ChildProcess) -> str | None:
-    try:
-        child.process.wait(timeout=CLEANUP_SECONDS)
-    except subprocess.TimeoutExpired:
-        return f"cleanup did not confirm child {child.pid} stopped within {CLEANUP_SECONDS:g} s"
-    except OSError as error:
-        return f"cannot wait for child {child.pid}: {type(error).__name__}: {error}"
-    return None
-
-
-def _stop_inherited(child: ChildProcess) -> str | None:
-    if child.settled or child.poll() is not None:
-        return None
-    failure = _kill_inherited(child.process)
-    child.settled = True
-    return _combine_cleanup(failure, _wait_inherited(child))
-
-
-def _stop_independent(child: ChildProcess) -> str | None:
-    if child.settled and child.group_checked:
-        return None
-    if child.settled:
-        failure = _reap(child.process)
-        child.group_checked = True
-        return failure
-    failure = _kill_and_wait(child.process)
-    child.settled = child.group_checked = True
-    return failure
-
-
-def _stop_child(child: ChildProcess) -> str | None:
-    if child.mode is ProcessMode.INDEPENDENT:
-        return _stop_independent(child)
-    return _stop_inherited(child)
+        """Stop and reap every child, or say why that is unconfirmed."""
+        stop = _stop_independent if self.mode is ProcessMode.INDEPENDENT else _stop_inherited
+        return _combine_cleanup(*[stop(child) for child in self.children])
 
 
 @contextlib.contextmanager
 def supervised_processes(mode: ProcessMode) -> Iterator[ProcessSupervisor]:
-    """Own children launched inside the block through stopping and reaping."""
+    """Own the children launched inside the block until each is stopped and reaped."""
     supervisor = ProcessSupervisor(mode)
     try:
         yield supervisor
@@ -1190,11 +1114,10 @@ def supervised_processes(mode: ProcessMode) -> Iterator[ProcessSupervisor]:
         with _blocked_worker_signals():
             detail = supervisor.close()
         if detail is not None:
-            if (error := sys.exception()) is not None:
-                error.add_note(detail)
-                print(detail, file=sys.stderr, flush=True)
-            else:
+            if (error := sys.exception()) is None:
                 raise UsageError(detail)
+            error.add_note(detail)
+            print(detail, file=sys.stderr, flush=True)
 
 
 @dataclass
