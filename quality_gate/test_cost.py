@@ -127,7 +127,7 @@ class _SuiteCosts:
     def collect(self, prior: CheckResult) -> None:
         for row in reported_test_rows(prior):
             self._observe(row["id"], _case_timing(row))
-        if not self.measured and (prior.tests_ran, prior.tests_skipped) != (0, 0):
+        if not self.measured and (self.unmeasured or prior.test_selection is None):
             self.reason = f"{self.name}: {_cpu_reason(prior)}"
 
     def _observe(self, name: str, cost: _Timing | None) -> None:

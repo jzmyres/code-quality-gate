@@ -32,6 +32,28 @@ __all__ = ()
 COVERED = ["inventory", "hygiene", "lint", "chars", "tests"]
 NO_GRAPH = "the policy has no module graph check that a preflight runs"
 ESCAPE = chr(27)
+VERIFICATION = '\n[checks.verification]\nadapter = "verification"\nrequires = "tests"\n'
+COMMAND_SUITE = r"""
+[checks.command-tests]
+adapter = "command"
+run = ["python3", "-c", "print('Ran 2 tests in 1s')"]
+tests_pattern = '^Ran (\d+) tests? in'
+"""
+SHELL_CRAP = """
+[classes.shell]
+code = true
+description = "Shell scripts the suite starts"
+
+[[rule]]
+pattern = "*.sh"
+class = "shell"
+reason = "Shell scripts"
+
+[checks.shell-crap]
+adapter = "crap"
+requires = "tests"
+[checks.shell-crap.bash]
+"""
 FILE_LOCAL = {
     "comments": ("", "# note\n"),
     "names": ('\n[names]\nbanned = ["x"]\nmin_length = 1\n', "x = 2\n"),
@@ -99,10 +121,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         })
 
     def test_preflight_verification_judges_changed_files_and_selected_tests(self) -> None:
-        policy = suite_policy() + (
-            '\n[checks.verification]\nadapter = "verification"\nrequires = "tests"\n'
-        )
-        self.delta.seed_suite_selection(policy)
+        self.delta.seed_suite_selection(suite_policy() + VERIFICATION)
         self.add_file("pkg/c.py", "value = 3\nother = 4\n")
         result, document = self._preflight()
         self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
@@ -182,6 +201,95 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
             [row["subject"] for row in report_rows(check, "findings") if row["blocking"]],
             ["tests:test_cases.Example.test_slow"],
         )
+
+    def _outcomes(self, document: dict[str, object], *names: str) -> dict[str, object]:
+        rows = {str(row["id"]): row["outcome"] for row in report_rows(document, "checks")}
+        return {name: rows.get(name) for name in names}
+
+    def test_preflight_crap_has_nothing_to_judge_in_a_test_only_change(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + CRAP + VERIFICATION)
+        self.add_file("tests/test_cases.py", self.read_file("tests/test_cases.py") + "\n# note\n")
+        result, document = self._preflight()
+        self.assertEqual(
+            self._outcomes(document, "crap", "verification"),
+            {"crap": "not_applicable", "verification": "pass"}, output(result),
+        )
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+
+    def test_preflight_rejects_a_crap_check_that_selects_no_file_of_the_repository(self) -> None:
+        crap = CRAP.replace('requires = "tests"', 'requires = "tests"\nclasses = ["void"]')
+        void = '\n[classes.void]\ncode = true\ndescription = "Holds no file"\n'
+        self.delta.seed_suite_selection(suite_policy() + void + crap)
+        self.add_file("pkg/c.py", "value = 3\nother = 4\n")
+        result, document = self._preflight()
+        self.assertEqual(self._outcomes(document, "crap"), {"crap": "fail"}, output(result))
+        self.assertIn("zero inputs is not a pass", report_text(self.check_by_id(document, "crap"), "reason"))
+
+    def test_preflight_scores_a_change_no_test_executes_as_unexecuted(self) -> None:
+        branch = suite_policy().replace(
+            "[checks.tests.python]", '[checks.tests.python]\ncoverage = "branch"',
+        )
+        empty: list[str] = []
+        for name, policy, selected in (
+            ("no test file", suite_policy(), empty),
+            ("no test file, branch coverage", branch, empty),
+            ("a file without tests", suite_policy(), ["tests/helper.py"]),
+        ):
+            with self.subTest(selection=name):
+                for relative in selected:
+                    self.add_file(relative, "import pkg.d\n")
+                self.delta.seed_suite_selection(policy + CRAP)
+                self.add_file("pkg/d.py", "value = 5\n")
+                result, document = self._preflight()
+                self.assertEqual(
+                    self._outcomes(document, "tests", "crap"), {"tests": "pass", "crap": "pass"}, output(result),
+                )
+                self.assertEqual(
+                    report_value(document, "preflight", "selected"), [{"id": "tests", "files": selected}],
+                )
+                self.add_file("pkg/d.py", "def unexecuted():\n    return 5\n")
+                result, document = self._preflight()
+                self.assertEqual(self._outcomes(document, "crap"), {"crap": "fail"}, output(result))
+                rows = report_rows(self.check_by_id(document, "crap"), "findings")
+                self.assertEqual([row["subject"] for row in rows if row["blocking"]], ["pkg/d.py:unexecuted"])
+
+    def test_preflight_test_cost_has_nothing_to_judge_when_no_test_runs(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + """
+[checks.test-cost]
+adapter = "test_cost"
+max_test_cost_medians = 100.0
+reasons.max_test_cost_medians = "allow the selected suite"
+""")
+        self.add_file("pkg/d.py", "value = 5\n")
+        result, document = self._preflight()
+        self.assertEqual(self._outcomes(document, "test-cost"), {"test-cost": "pass"}, output(result))
+
+    def test_preflight_leaves_a_script_no_selected_test_starts_unmeasured(self) -> None:
+        policy = (suite_policy() + SHELL_CRAP).replace(
+            'classes = ["source", "test"]', 'classes = ["source", "test", "shell"]',
+        )
+        self.add_file("run.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
+        self.add_file("tests/test_shell.py", (
+            "import subprocess\nimport unittest\n\n\nclass Shell(unittest.TestCase):\n"
+            "    def test_run(self):\n        subprocess.run(['./run.sh'], check=True)\n"
+        ))
+        self.delta.seed_suite_selection(policy)
+        self.add_file("run.sh", "#!/bin/bash\ntrue\ntrue\n").chmod(0o755)
+        result, document = self._preflight()
+        self.assertEqual(self._outcomes(document, "shell-crap"), {"shell-crap": "pass"}, output(result))
+        self.assertEqual(
+            report_value(self.check_by_id(document, "shell-crap"), "measurement", "unmeasured"),
+            [{"path": "run.sh", "reason": "no Bash trace (#!/bin/bash)"}],
+        )
+
+    def test_preflight_lists_a_command_suite_as_widened(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + COMMAND_SUITE)
+        self.add_file("pkg/c.py", "value = 3\nother = 4\n")
+        result, document = self._preflight()
+        self.assertEqual(self._outcomes(document, "command-tests"), {"command-tests": "pass"}, output(result))
+        self.assertEqual(report_value(document, "preflight", "widened"), [
+            {"id": "command-tests", "reason": "the suite runner has no file selection"},
+        ])
 
     def test_preflight_without_diff_base_is_a_usage_error(self) -> None:
         self.delta.verify_base()

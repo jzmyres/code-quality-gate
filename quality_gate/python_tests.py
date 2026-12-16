@@ -29,6 +29,7 @@ from .coverage_tool import (
     coverage_tool_name,
     registry_dir,
     write_coverage_config,
+    write_unexecuted_coverage,
 )
 from .files import MeasurementUnavailableError, inventoried_source_languages, select_files
 from .gate_result import TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
@@ -701,6 +702,30 @@ def run_alone(context: AdapterContext, name: str) -> CheckResult:
     )
 
 
+def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResult:
+    """Pass a selection without test files, recording evidence that no line of REACHED was executed."""
+    check, spec = context.check, context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    status = _PythonTestStatus(check=check, spec=spec, start=time.monotonic(), prefix=context.prefix)
+    coverage = _needs_coverage(context)
+    setup = _tests_setup(
+        context.root, context.evidence_dir, status=status,
+        trace_shell=_traces_shell(context), coverage=coverage,
+    )
+    if isinstance(setup, CheckResult):
+        return setup
+    source = TimedCheck(check=check, spec=spec, start=status.start, prefix=context.prefix)
+    result = test_results.no_selected_test(source)
+    if coverage:
+        data_dir, _ = setup
+        settings = coverage_config_text(context.root, spec.coverage)
+        combined = context.evidence_dir / "combined" / ".coverage"
+        write_unexecuted_coverage(combined, settings, [str(context.root / path) for path in sorted(reached)])
+        result.evidence_path = combined
+        result.adapter_data = test_results.CoverageEvidence(combined, coverage_config_path(data_dir), settings)
+    return result
+
+
 def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedRun | str:
     """Run the suite on the check's files among REACHED, or name why its command cannot select files."""
     spec = context.check.spec
@@ -720,8 +745,7 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     if reason is not None:
         return f"the suite command {' '.join(spec.run)!r} {reason}"
     if not chosen:
-        source = TimedCheck(check=context.check, spec=spec, start=time.monotonic(), prefix=context.prefix)
-        return SelectedRun(result=test_results.no_selected_test(source), files=chosen)
+        return SelectedRun(result=_run_no_test(context, reached), files=chosen)
     return SelectedRun(result=run_python_tests(context, selection=("--files", *chosen)), files=chosen)
 
 
@@ -734,6 +758,10 @@ def _needs_coverage(context: AdapterContext) -> bool:
     )
     kinds = inventoried_source_languages(context.root, selected, context.classes)
     return languages.PYTHON in kinds.values()
+
+
+def _traces_shell(context: AdapterContext) -> bool:
+    return languages.BASH in policy.scored_languages(context.config, context.check)
 
 
 def _run_suite(
@@ -762,7 +790,7 @@ def _run_suite(
     if shards:
         sampler.worker_argument = b"--worker"
     coverage = _needs_coverage(context)
-    trace_shell = languages.BASH in policy.scored_languages(context.config, check)
+    trace_shell = _traces_shell(context)
     setup = _tests_setup(
                 root,
                 evidence_dir,

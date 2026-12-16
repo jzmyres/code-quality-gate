@@ -127,7 +127,7 @@ def _verdict(
         return ratchet_result(context.check, start, "fail", evidence=RatchetEvidence(
             measurement=measurement, diagnostics=diagnostics, reason=diagnostics.output_tail,
         ))
-    if not scores.findings:
+    if not scores.findings and not context.changed_only:
         result = _unsupported(context, start, "no shell subjects measured by Bash tracing")
         result.measurement = measurement
         return result

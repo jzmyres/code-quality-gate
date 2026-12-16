@@ -88,7 +88,6 @@ from .policy import (
     INVENTORY,
     UsageError,
     policy_order,
-    suite_language,
 )
 from .policy import (
     GateError as GateError,
@@ -151,8 +150,6 @@ def _empty_class_result(context: AdapterContext, descriptor: AdapterDescriptor) 
     if empty is None:
         return None
     names, detail = empty
-    if context.changed_only:
-        detail = None
     reason = f"0 files (no files selected, classes: {format_class_names(names)})"
     if detail:
         reason = f"{reason}. {detail}"
@@ -1385,7 +1382,7 @@ def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedO
     inputs = _changed_input_reasons(root, _shared_inputs(config), narrowed.paths)
     suites: dict[str, tuple[str, ...]] = {}
     for check_id, check in checks.items():
-        if suite_language(check) is None:
+        if "tests" not in check.evidence:
             continue
         reasons = [*inputs, *_graph_order_gap(graph, check_id, list(checks))]
         if check_descriptor(check).run_selection is None:

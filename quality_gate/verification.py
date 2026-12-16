@@ -14,6 +14,7 @@ from .files import partition_languages, read_input, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .lint import LintSpec, ruff_config_ignores, ruff_settings
 from .gate_result import (
+    NOT_APPLICABLE,
     PASS,
     CheckResult,
     RatchetEvidence,
@@ -204,6 +205,8 @@ class _CrapExclusions:
         return exclusions
 
     def _add(self, identifier: str, result: CheckResult) -> None:
+        if result.outcome == NOT_APPLICABLE:
+            return
         if result.excluded_lines is None:
             raise GateError(
                 f"no-cover exclusions unreliable: {identifier} reported no "

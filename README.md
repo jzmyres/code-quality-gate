@@ -520,7 +520,9 @@ These fields describe the plan. If inventory failed, the check's own row records
 
 The suite-evidence checks `fails-first`, each CRAP check, `test-cost` and `verification` consume
 the suite run the preflight already selects. They judge only the changed files and the selected
-tests, and the result lists each in `preflight.changed_only`.
+tests, and the result lists each in `preflight.changed_only`. A CRAP check whose files did not
+change is not applicable. When no test runs, changed Python code scores as unexecuted, and test-cost
+has nothing to judge. A changed script that no selected test starts is reported as not measured.
 
 A preflight runs a `tests` check with a Python runner only on the files that reach the change. It selects the
 files the check selects that are changed paths or that transitively import a changed path through
@@ -539,7 +541,8 @@ a reader refusal, a changed path is not a module in the graph or no longer exist
 the policy file, the tool lock, a gate source file or in the gate checkout, the command built for
 the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, a package
 `__init__.py` at or below its start directory on the way to a selected file defines `load_tests`, or
-the suite runner has no file selection, as the Emacs Lisp runner does.
+the suite runner has no file selection: the Emacs Lisp runner, or a `command` check with
+`tests_pattern`.
 A preflight never refuses to run a suite. A selected failing test rejects
 the preflight as it rejects the full run.
 

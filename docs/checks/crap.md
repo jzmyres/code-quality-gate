@@ -19,7 +19,9 @@ reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 An unknown, later or incompatible reference is a configuration error. If the suite fails, CRAP
 reports `unsupported` with `coverage unreliable: CHECK did not pass`.
 The finite `threshold` defaults to 6. In `check --preflight`, CRAP consumes the suite run the
-preflight already selects and judges only the changed files.
+preflight already selects and judges only the changed files. Changed Python code that no selected
+test executes scores as unexecuted, as it does in a full run. A changed shell script that no selected
+test starts is not measured.
 
 ## Scoring
 

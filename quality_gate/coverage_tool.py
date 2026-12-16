@@ -271,6 +271,20 @@ def _check_combinable_datasets(data_dir: Path, combined_file: Path) -> None:
             ) from error
 
 
+def write_unexecuted_coverage(combined_file: Path, settings: str, files: list[str]) -> None:
+    """Write the dataset of a run that executed no line of the absolute paths FILES."""
+    coverage = import_coverage()
+    combined_file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dataset = coverage.CoverageData(str(combined_file))
+        record = dataset.add_arcs if coverage_mode(settings) is CoverageMode.BRANCH else dataset.add_lines
+        record({})
+        dataset.touch_files(files)
+        dataset.close()
+    except (coverage.CoverageException, OSError) as error:
+        raise GateError(f"cannot write coverage data at {combined_file}: {error}") from error
+
+
 def combine_coverage(
     data_dir: Path,
     combined_file: Path,

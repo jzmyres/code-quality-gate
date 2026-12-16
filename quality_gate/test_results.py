@@ -833,7 +833,7 @@ def finish_python(
         context, start, child, translator=report_tools.translator, report_files=report_files,
     )
     if isinstance(verdict, CheckResult):
-        return verdict
+        return _with_coverage(verdict, start, temporary_reason, None, report_tools.collect_coverage)
     records, error = verdict
     failure_findings = _findings(_failures(records or []), report_files.driver)
     error = _unittest_report_error(report, child, failure_findings, error, driver=report_files.driver)
