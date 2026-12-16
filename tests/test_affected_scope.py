@@ -13,7 +13,7 @@ from typing import Unpack
 from unittest import mock
 
 import support_gate_delta
-from support_gate_delta import CONFIG, RUFF_CONFIG, _strings, _text
+from support_gate_delta import CONFIG, EXPECTED_CASES, RUFF_CONFIG, _strings, _text
 from support import fixture_mapping
 from support import report_array, report_rows, report_text, report_value
 from support import (
@@ -87,6 +87,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         affected = {
             row["subject"]: row for row in report_rows(self.check_by_id(report, "crap"), "findings")
         }
+        self.assertIn("pkg/a.py:branch", affected)
         self.assertTrue(affected["pkg/a.py:branch"]["blocking"])
 
     def test_owner_case_new_clone_with_untouched_peer(self) -> None:
@@ -440,3 +441,35 @@ reasons.commits = "include the commits in the fixture history"
         finding, = report_rows(self.check_by_id(report, "variants"), "findings")
         self.assertCountEqual([row["path"] for row in report_rows(finding, "measurement", "owners")],
                               ["pkg/b.py", "pkg/new.py"])
+
+
+def _inert_delta() -> mock.Mock:
+    """A gate delta fixture that changes nothing and whose targeted and full reports agree on no evidence."""
+    report: dict[str, object] = {
+        "policy_sha256": "candidate", "changed_paths": mock.ANY, "widening_reasons": [],
+        "checks": [
+            {"id": name, "outcome": "pass", "satisfied": True, "reason": "", "findings": [],
+             "diagnostics": {"argv": mock.ANY, "output_tail": "ruff "}}
+            for name in ("inventory", "lint", "chars", "tests", "crap", "shape", "clones")
+        ],
+    }
+    delta = mock.Mock(spec=support_gate_delta.GateDeltaFixture, revision="base", policy_sha256="base")
+    delta.run_gate.return_value = (subprocess.CompletedProcess([], 1, "", ""), report)
+    delta.verify_base.return_value = report
+    delta.compare_rejected_candidate.return_value = report
+    delta.assert_graph_rebind.return_value = []
+    return delta
+
+
+class OwnerCaseEvidenceTests(unittest.TestCase):
+    def test_every_owner_case_fails_without_its_scenario(self) -> None:
+        prefix = "test_owner_case_"
+        failures: dict[str, int] = {}
+        with mock.patch.object(support_gate_delta, "GateDeltaFixture", return_value=_inert_delta()):
+            for method in unittest.TestLoader().getTestCaseNames(GateDeltaTests):
+                if method.startswith(prefix):
+                    result = unittest.TestResult()
+                    unittest.TestSuite([GateDeltaTests(method)]).run(result)
+                    self.assertEqual(result.errors, [], method)
+                    failures[method.removeprefix(prefix).replace("_", "-")] = len(result.failures)
+        self.assertEqual(failures, dict.fromkeys(EXPECTED_CASES, 1))
