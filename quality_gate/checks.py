@@ -1058,6 +1058,13 @@ def _dispatch_batch(
     _apply_deliveries(dispatch, batch, collected, results, progress)
 
 
+def _pinned_diff_base(root: Path, selection: _PolicySelection) -> DiffBaseOverride:
+    """Resolve what the selected checks compare with, before any of them can move a reference."""
+    judged = selection.base_override or resolve_diff_base(root)
+    judged.pin(root, (check.diff_reference for check in selection.selected_checks if check.diff_reference))
+    return judged
+
+
 def _prepare_dispatch(
     directory: Path,
     *,
@@ -1065,9 +1072,6 @@ def _prepare_dispatch(
     selection: _PolicySelection,
     results: list[CheckResult],
 ) -> _ConfiguredDispatch:
-    base_override = selection.base_override
-    if base_override is None:
-        base_override = resolve_diff_base(workspace.root)
     graph_cache = _policy_graph_cache(
         workspace.root,
         inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
@@ -1075,7 +1079,8 @@ def _prepare_dispatch(
     return _ConfiguredDispatch(
         directory, workspace,
         _DispatchDependencies(
-            diff=base_override, graph_cache=graph_cache, changed_only=selection.changed_only or _NO_NARROWING,
+            diff=_pinned_diff_base(workspace.root, selection), graph_cache=graph_cache,
+            changed_only=selection.changed_only or _NO_NARROWING,
         ),
         {result.id: result for result in results if result.id == INVENTORY},
         _requirement_closures(workspace.config),
@@ -1571,17 +1576,6 @@ def _check_output(*, json_output: bool) -> contextlib.AbstractContextManager[Tex
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
 
 
-def _check_diff_reference(check: CheckDef | None) -> str | None:
-    return check.diff_reference if check is not None else None
-
-
-def _policy_diff_references(config: Config, selected: list[str] | None) -> Iterable[str]:
-    identifiers = config.checks if selected is None else selected
-    for identifier in identifiers:
-        if base := _check_diff_reference(config.checks.get(identifier)):
-            yield base
-
-
 def _attach_run_measurements(
     root: Path,
     document: gate_result.RunDocument,
@@ -1613,7 +1607,6 @@ def _run_check_engine(
         selected, preflight, changed_only = _preflight_plan(root, config, scope)
     else:
         selected = _selected_check_ids(config, selection.only_ids)
-    scope.judged.pin(root, _policy_diff_references(config, selected))
     with _check_output(json_output=selection.json_output):
         finalize_selection = _FinalizeSelection(
             selected=selected, scope=scope,

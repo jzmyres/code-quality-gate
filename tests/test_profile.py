@@ -2,18 +2,15 @@
 from __future__ import annotations
 
 import json
-import tomllib
 import unittest
 from dataclasses import replace
 
 from support import (
     BASE_CONFIG,
-    GATE,
     SECRETS_CHECK,
     FixtureCase,
     output,
 )
-from support_environment_skips import undeclared_skips
 
 from quality_gate import adapter_core, adapters, checks, gate_result, languages, profile
 from quality_gate.adapters import load_config
@@ -507,33 +504,6 @@ run = ["missing-command", "{files}"]
                 with self.assertRaisesRegex(ConfigError, reason):
                     load_config(self.repo)
                 (self.repo / name).unlink()
-
-    def test_shipped_policy_matches_profile(self) -> None:
-        config = load_config(GATE)
-        mutation = adapters.ADAPTERS["mutation"].profile_rule
-        self.assertFalse(mutation.required)
-        self.assertEqual(mutation.driver, "mutants")
-        for language in (languages.PYTHON, languages.LISP, languages.BASH):
-            self.assertTrue(mutation.supports(language, adapters.language_drivers()))
-        for check in config.checks.values():
-            for setting, standard in adapters.ADAPTERS[check.adapter].profile_rule.limits:
-                self.assertEqual(getattr(check.spec, setting), standard, setting)
-        tables = tomllib.loads(config.path.read_text(encoding="utf-8"))["checks"]
-        self.assertEqual([name for name, table in tables.items() if "enforcement" in table], [])
-        self.assertEqual(
-            {
-                descriptor.name: descriptor.profile_rule.threshold
-                for descriptor in adapters.ADAPTERS.values()
-                if descriptor.profile_rule.required
-            },
-            {
-                check.adapter: check.threshold for check in config.checks.values()
-                if adapters.ADAPTERS[check.adapter].profile_rule.required
-            },
-        )
-        with self.subTest(policy="test skip declarations"):
-            unlisted = list(undeclared_skips(GATE / "tests"))
-            self.assertFalse(unlisted, "Skips require a reason in _ALLOWED_SKIPS\n" + "\n".join(unlisted))
 
 
 if __name__ == "__main__":

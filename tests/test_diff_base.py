@@ -1,9 +1,11 @@
 """One gate run resolves --diff-base once and shares that commit."""
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +15,7 @@ from support import (
     FixtureCase,
     _add_check_to_class,
     output,
+    report_rows,
     report_text,
 )
 
@@ -159,7 +162,9 @@ class OneResolutionTests(FixtureCase):
                 self.assertEqual(document["scope"], "full")
                 self.assertIn("cannot be combined", report_text(document, "error"))
 
-    def test_policy_diff_base_is_pinned_before_dispatch(self) -> None:
+    @contextlib.contextmanager
+    def judged_branch_moves_during_the_run(self) -> Iterator[None]:
+        """Judge against a branch that moves to HEAD when the first check that reads it starts."""
         self.git("branch", "judged", self.base_commit)
         self.write_config(combined_config().replace('base = "HEAD"', 'base = "judged"'))
         dispatch = checks._run_selected_check
@@ -175,6 +180,10 @@ class OneResolutionTests(FixtureCase):
             return dispatch(check, directory, prior, workspace=workspace, dependencies=dependencies)
 
         with mock.patch.object(checks, "_run_selected_check", side_effect=move_reference):
+            yield
+
+    def test_policy_diff_base_is_pinned_before_dispatch(self) -> None:
+        with self.judged_branch_moves_during_the_run():
             result, document = self.run_all()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["policy_diff_bases"], {"judged": self.base_commit})
@@ -182,6 +191,13 @@ class OneResolutionTests(FixtureCase):
             {"commit": self.base_commit, "source": "base"},
             {"commit": self.base_commit, "source": "base"},
         ])
+
+    def test_the_worklist_pins_the_policy_diff_base_before_dispatch(self) -> None:
+        with self.judged_branch_moves_during_the_run():
+            result = self.run_qg("worklist", "--json", "source-chars")
+        self.assertEqual(result.returncode, 0, output(result))
+        findings = report_rows(self.parse_json(result), "findings")
+        self.assertEqual([row["check"] for row in findings], ["source-chars"])
 
     def test_an_existing_tree_is_not_a_base_commit(self) -> None:
         tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()

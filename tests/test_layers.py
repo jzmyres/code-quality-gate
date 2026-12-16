@@ -15,6 +15,7 @@ from support import (
     output,
     report_rows,
 )
+from support_environment_skips import undeclared_skips
 
 from quality_gate import adapters, policy, static_findings
 
@@ -265,6 +266,7 @@ class RatchetArchitectureTests(unittest.TestCase):
         self.assertEqual("", "\n".join(sorted(offenders)))
 
     def test_no_test_fixture_writes_a_class_checks_list(self) -> None:
+        """Scan the test sources for a class checks list and for a skip without a declared reason."""
         needle = "checks" + " = ["
         offenders = []
         for path in sorted((GATE / "tests").glob("*.py")):
@@ -278,6 +280,9 @@ class RatchetArchitectureTests(unittest.TestCase):
                 if path.name == "test_policy.py" and "[classes.python]" in text and '"smoke"' in text:
                     continue
                 offenders.append(f"tests/{path.name}:{number}: {text.strip()}")
+        offenders.extend(
+            f"tests/{skip}: declare its reason in _ALLOWED_SKIPS" for skip in undeclared_skips(GATE / "tests")
+        )
         self.assertEqual("", "\n".join(sorted(offenders)))
         refused = BASE_CONFIG.replace(
             "[classes.python]\n",

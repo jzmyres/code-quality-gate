@@ -538,8 +538,8 @@ adapter = "module_contracts"
 
     def test_enabled_check_rejects_missing_map_and_unknown_dependencies(self) -> None:
         for config, diagnostic in (
-            (CONTRACT_CONFIG.replace('classes = ["python"]\n',
-                                     'classes = ["python"]\nenforcement = "optional"\n'),
+            (CONTRACT_CONFIG.replace('adapter = "module_graph"\n',
+                                     'adapter = "module_graph"\nenforcement = "optional"\n'),
              "checks.module-graph.enforcement: unknown key"),
             (CONTRACT_CONFIG.replace('["library"]', '["absent"]'),
              "modules.app.allowed_dependencies[0]: expected a declared module, got unknown module 'absent'"),

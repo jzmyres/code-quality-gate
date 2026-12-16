@@ -456,7 +456,6 @@ class WorklistCheckErrorTests(FixtureCase):
             self.assertEqual(stderr.getvalue(), f"worklist: {error}\n")
 
 
-
 class WorklistRunLimitTests(FixtureCase):
     def test_a_stopped_selected_check_reports_the_run_limit(self) -> None:
         self.write_config(slow_config())
