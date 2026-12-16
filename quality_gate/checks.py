@@ -1582,30 +1582,6 @@ def _policy_diff_references(config: Config, selected: list[str] | None) -> Itera
             yield base
 
 
-def _layered_selection(config: Config, layer: str | None) -> list[CheckDef]:
-    return [check for check in config.checks.values() if check.layer is not None
-            and (layer is None or check.layer == layer)]
-
-
-def layered_results(
-    root: Path, config: Config, *, layer: str | None = None,
-) -> list[CheckResult]:
-    """Measure findings for the worklist report."""
-    selected = _layered_selection(config, layer)
-    if not selected:
-        return []
-    order = needed_order(config, selected)
-    base_override = resolve_diff_base(root)
-    base_override.pin(root, _policy_diff_references(config, order))
-    _, files, classes, code = inventory_check(root, config)
-    if code:
-        raise GateError(f"worklist findings: cannot measure {root}: inventory failed")
-    return run_policy_checks(
-        workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
-        selection=CheckSelectionPlan(selected_ids=order, base_override=base_override),
-    )
-
-
 def _attach_run_measurements(
     root: Path,
     document: gate_result.RunDocument,

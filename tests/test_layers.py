@@ -158,7 +158,8 @@ class LayerOrderTests(FixtureCase):
         self.assertIn("detail: check: command exited 1", result.stdout)
 
     def test_worklist_refuses_an_explicit_check_it_could_not_measure(self) -> None:
-        self.write_config(self.config + DETAIL_COMMAND.replace('run = ["python3"', 'run = ["missing-command"'))
+        missing = DETAIL_COMMAND.replace('run = ["python3"', 'run = ["missing-command"')
+        self.write_config(self.config + missing)
         result = self.run_qg("worklist", "detail")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("worklist: detail: expected a passing check, got error", result.stderr)

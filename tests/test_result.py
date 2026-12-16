@@ -234,38 +234,19 @@ class ResultTests(FixtureCase):
         ])
 
     def test_failure_is_rejected_and_exits_one(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "import sys; sys.exit(1)"]',
-            )
-        )
-        result = self.run_qg("check", "--json")
-        self.assertEqual(result.returncode, 1, output(result))
-        document = self.parse_json(result)
-        self.assertEqual(document["decision"], "rejected")
-        check = self.check_by_id(document, "smoke")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertNotIn("check:", result.stdout)
-
-    def test_layered_failure_is_rejected_and_exits_one(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'adapter = "command"', 'adapter = "command"\nlayer = "detail"'
-            ).replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "import sys; sys.exit(1)"]',
-            )
-        )
-        result = self.run_qg("check", "--json")
-        self.assertEqual(result.returncode, 1, output(result))
-        document = self.parse_json(result)
-        self.assertEqual(document["decision"], "rejected")
-        check = self.check_by_id(document, "smoke")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertFalse(check["satisfied"])
-        self.assertNotIn("enforcement", check)
-
+        for layer in ("", 'layer = "detail"\n'):
+            with self.subTest(layer=layer):
+                self.write_config(BASE_CONFIG.replace(
+                    'run = ["python3", "-c", "print(1)"]',
+                    layer + 'run = ["python3", "-c", "import sys; sys.exit(1)"]',
+                ))
+                result = self.run_qg("check", "--json")
+                self.assertEqual(result.returncode, 1, output(result))
+                document = self.parse_json(result)
+                self.assertEqual(document["decision"], "rejected")
+                check = self.check_by_id(document, "smoke")
+                self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False))
+                self.assertNotIn("check:", result.stdout)
 
     def test_policy_error_with_json_is_one_error_document(self) -> None:
         self.write_config(BASE_CONFIG.replace("schema = 2\n", ""))
