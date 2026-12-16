@@ -75,10 +75,8 @@ def _collect(
     assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, context.classes)
     entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
-    tests = frozenset(
-        path for path in context.inventory_files
-        if context.classes.get(path) in policy.test_class_names(config)
-    ) - entry_files
+    flagged = policy.test_class_names(config)
+    tests = frozenset(path for path in context.inventory_files if context.classes.get(path) in flagged)
     active = frozenset(selected)
     findings: list[ApiFinding] = []
     for language, paths in partition_languages(files).items():

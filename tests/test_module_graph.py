@@ -2621,11 +2621,8 @@ reason = "Python script measured by the graph"
 
     def test_shell_shebang_controls_graph_and_clone_dispatch(self) -> None:
         self.configure_graph()
-        config = self.read_file("quality-gate.toml") + """
-[checks.comments]
-adapter = "comments"
-enforcement = "enforced"
-
+        comments = '\n[checks.comments]\nadapter = "comments"\nenforcement = "enforced"\n'
+        config = self.read_file("quality-gate.toml") + comments + """
 [checks.clones]
 adapter = "clones"
 enforcement = "enforced"
@@ -2636,12 +2633,9 @@ enforcement = "enforced"
         args_file = self.base / "jscpd-args.txt"
         env = self.install_fake_jscpd(args_file=args_file)
 
-        for checks in (
-            '["smoke", "module-graph", "comments"]',
-            '["smoke", "module-graph"]',
-        ):
-            with self.subTest(checks=checks):
-                self.write_config(config)
+        for commented in (True, False):
+            with self.subTest(commented=commented):
+                self.write_config(config if commented else config.replace(comments, ""))
                 graph = self.shell_graph(0, {"polyglot.py": shell_tree(shell_call(2, ":", script=script))})
                 self.assertEqual(report_value(graph, "measurement", "modules"), ["polyglot.py"])
                 loaded = load_config(self.repo)
@@ -4180,6 +4174,13 @@ class DefinesTestsTests(FixtureCase):
         self.assertFalse(self.defines_tests("helper-sample.el", "lisp"))
         self.assertTrue(self.defines_tests("absent.el", "lisp"))
 
-    def test_other_languages_are_suites(self) -> None:
-        self.assertTrue(self.defines_tests("sample.sh", "bash"))
-        self.assertTrue(self.defines_tests("sample.py", None))
+    def test_a_unittest_method_without_an_underscore_makes_a_suite(self) -> None:
+        source = "class Camel:\n    def testValue(self):\n        pass\n"
+        self.add_file("camel_sample.py", source)
+        self.assertTrue(self.defines_tests("camel_sample.py", "python"))
+        self.assertTrue(module_graph._defines_python_tests(ast.parse(source)))
+        self.assertFalse(module_graph._defines_python_tests(ast.parse("def tests_config():\n    pass\n")))
+
+    def test_languages_without_test_definitions_hold_no_suite(self) -> None:
+        self.assertFalse(self.defines_tests("sample.sh", "bash"))
+        self.assertFalse(self.defines_tests("sample", None))

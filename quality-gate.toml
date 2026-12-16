@@ -24,11 +24,6 @@ code = true
 test = true
 description = "Python tests that execute the gate on fixture repositories"
 
-[classes.support]
-code = true
-test = true
-description = "Python helpers the tests import, read as tests but defining none"
-
 [classes.hooks]
 code = true
 description = "Git hooks and Bash startup code for the Python integration tests"
@@ -79,19 +74,9 @@ class = "elisp"
 reason = "the gate's Emacs Lisp measurement helpers"
 
 [[rule]]
-pattern = "tests/test_*.py"
+pattern = "tests/*.py"
 class = "test"
 reason = "tests execute the gate against disposable fixture repositories"
-
-[[rule]]
-pattern = "tests/support*.py"
-class = "support"
-reason = "shared fixtures and builders the tests import"
-
-[[rule]]
-pattern = "tests/mutate_gate.py"
-class = "support"
-reason = "the mutation runner the tests drive"
 
 [[rule]]
 pattern = "tests/elisp/*.el"

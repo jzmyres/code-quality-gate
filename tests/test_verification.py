@@ -840,8 +840,6 @@ class VerificationTests(FixtureCase):
 
     def test_ruff_config_ignores_are_counted_as_verification_findings(self) -> None:
         text = verification_config().replace(
-            'checks = ["tests", "verification"]', 'checks = ["tests", "lint", "verification"]',
-        ).replace(
             "[checks.verification]",
             '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n\n[checks.verification]',
             1,

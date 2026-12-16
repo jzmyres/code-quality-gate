@@ -245,11 +245,6 @@ type MeasurementSource = Literal["tree", "history"]
 class _ProfileRuleView(Protocol):
     """View the profile fields file selection reads from an adapter's rule."""
     @property
-    def required(self) -> bool:
-        """Indicate whether the standard profile requires this adapter."""
-        ...
-
-    @property
     def driver(self) -> str | None:
         """Name the language driver field a file's language must provide."""
         ...

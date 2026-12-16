@@ -248,6 +248,8 @@ the graph selects the code and test-flagged files its adapter judges within thos
 nothing is added to any class. Its fixture policy in `tests/emacs-test-support.el` likewise selects
 by kind within its `module-graph` `classes`.
 safe-agent-harness: nothing changes; selection follows the adapters' judged kinds.
+Both consumers delete the `suites` key of their `module-graph` check, which is refused as an unknown key:
+the suites are the test-flagged files that define tests.
 
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.

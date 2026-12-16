@@ -112,9 +112,10 @@ definitions in the measured files. It shows the call and definition as `path:lin
 chooses a cycle that shows that pair. A function defined in the library or another measured
 file does not create this edge. Python has no sourcer-call edge.
 
-The graph also reports dependencies between distinct test
-files. Test-flagged files are the suites, decided by their class's `test` flag, so test files can
-share support modules outside the test classes.
+The graph also reports dependencies between distinct test suites. A suite is a test-flagged file
+that defines tests: a Python `test_` function or a class method whose name starts with `test`, or an
+Emacs Lisp `ert-deftest`. Test-flagged files that define none are support files, which suites can
+share. Bash has no test definition, so a Bash file is never a suite.
 
 The graph also reports each dependency from a non-program module to a policy-declared program.
 Each finding names both modules and gives the source file and line of the edge.
@@ -220,7 +221,7 @@ Module contract findings always fail the check. See the [module graph policy](#m
 The `module_graph` adapter reads the supported Python, Emacs Lisp, and Bash files its adapter
 judges: production and test-flagged files, never non-code files. The optional `classes` key is a nonempty array of inventory class
 names that narrows that selection; an empty array or an unknown class name is a configuration
-error. Test suites are the test-flagged files. The optional `programs` array contains case-sensitive `fnmatch` patterns for
+error. Test suites are the [test-flagged files that define tests](#module-graph), and a `suites` key is refused. The optional `programs` array contains case-sensitive `fnmatch` patterns for
 repository-relative paths and defaults to an empty array. The fixed maximum threshold is zero.
 
 A Python `from P import N` edge points to `P.N` when that module is in scope and

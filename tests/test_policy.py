@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
+from quality_gate import adapters
 from quality_gate.adapters import load_config
 from quality_gate.command import CommandSpec
 from quality_gate.python_tests import _PythonTestsSpec
@@ -798,7 +799,7 @@ allowed_dependencies = []
         self.assertEqual((selected, names), (["README.md", "tool.py"], ["doc", "python"]))
 
     def test_each_check_selects_the_kinds_its_adapter_judges(self) -> None:
-        self.write_config(BASE_CONFIG + """
+        self.write_config(BASE_CONFIG.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1) + """
 [classes.test]
 code = true
 test = true
@@ -845,6 +846,21 @@ error_root = "app.errors.AppError"
             with self.subTest(check=identifier):
                 selected, names = files.select_files(loaded, loaded.checks[identifier], paths, classes)
                 self.assertEqual((selected, names), selected_expected)
+        self.add_file("tests/test_tool.py", "")
+        inventory, recorded, violations = files.validate_inventory(self.repo, loaded)
+        self.assertEqual(violations, [])
+        tests, toml, source = "tests/test_tool.py", "quality-gate.toml", "a.py"
+        for identifier, judged in {
+            "api-shape": [source],
+            "names": [source, tests],
+            "comments": [source, toml, tests],
+            "chars": [".gitignore", "README.md", source, toml, tests],
+        }.items():
+            with self.subTest(inventoried=identifier):
+                selected, _names = files.select_files(
+                    loaded, loaded.checks[identifier], inventory, recorded, adapters.language_drivers(),
+                )
+                self.assertEqual(selected, judged)
 
     def test_check_classes_must_name_known_classes(self) -> None:
         with self.subTest("empty list"):

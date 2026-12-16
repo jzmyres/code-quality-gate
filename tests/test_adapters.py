@@ -38,7 +38,6 @@ from quality_gate import (
     checks,
     command,
     compat_shims,
-    elisp_tests,
     files,
     gate_result,
     languages,
@@ -850,26 +849,6 @@ class CheckDependencyTests(unittest.TestCase):
 
 
 class MutationAdapterTests(unittest.TestCase):
-    def test_suite_paths_include_only_the_required_matching_language_suite(self) -> None:
-        ert = elisp_tests.ElispTestsSpec("tests/suite.el", (), 10)
-        required = (fixture_check("unit", "tests"), fixture_check("ert", "tests", ert))
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "tests").mkdir()
-            (root / "tests" / "suite.el").write_text("(ert-deftest sample () (should t))\n", encoding="utf-8")
-            base = fixture_context(root=root)
-            config = dataclasses.replace(base.config, classes={
-                **base.config.classes,
-                "suite": policy.ClassDef("suite", code=True, test=True, description="Suite"),
-            })
-            context = dataclasses.replace(
-                base, config=config, inventory_files=["tests/suite.el"],
-                classes={"tests/suite.el": "suite"},
-            )
-            self.assertEqual(mutation._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})
-            self.assertEqual(mutation._mutation_suite_paths(context, "python", required), set())
-            self.assertEqual(mutation._mutation_suite_paths(context, "bash", required), set())
-
     def test_command_mutation_arguments_expand_files_and_pinned_tools(self) -> None:
         spec = command.CommandSpec(("{tool:shfmt}", "--plain", "{workers}"), 5, None, None)
         check = fixture_check("unit", "command", spec)

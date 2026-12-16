@@ -14,7 +14,7 @@ import itertools
 import json
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
@@ -377,10 +377,6 @@ def _candidate_spans(candidate: _Candidate) -> tuple[Owner | Location, ...]:
     return (*candidate.owners, *(candidate.finding.locations or ()))
 
 
-def _production_paths(paths: list[str], tests: frozenset[str]) -> Iterator[str]:
-    return (path for path in paths if path not in tests)
-
-
 def _read_shapes(
     context: AdapterContext, selected: list[str], language_for: _VariantLanguages,
 ) -> tuple[VariantShapes, _Production]:
@@ -389,7 +385,6 @@ def _read_shapes(
     uses: list[LiteralUse] = []
     readers: list[TableReader] = []
     production: _Production = {}
-    tests = languages.shape_test_paths(context)
     for language, paths in partition_languages(languages.registered_languages(context, selected)).items():
         read, record = language_for(language)
         shapes = read(context.root, paths, defaultdict(frozenset, record.fixed_positions or {}))
@@ -397,7 +392,7 @@ def _read_shapes(
         trials.extend(shapes.trials)
         uses.extend(shapes.uses)
         readers.extend(shapes.readers)
-        production.update(dict.fromkeys(_production_paths(paths, tests), record.table_scope))
+        production.update(dict.fromkeys(paths, record.table_scope))
     owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers)), production
 

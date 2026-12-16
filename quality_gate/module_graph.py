@@ -516,23 +516,30 @@ def _matched_paths(modules: Iterable[str], patterns: tuple[str, ...]) -> set[str
     return {module for module in modules if any(fnmatchcase(module, pattern) for pattern in patterns)}
 
 
+def _defines_python_tests(tree: ast.Module) -> bool:
+    """Find a test method under unittest's name prefix, or a module-level test function."""
+    scopes = [("test_", tree.body)]
+    scopes.extend(("test", node.body) for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
+    return any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(prefix)
+        for prefix, body in scopes for node in body
+    )
+
+
 def _defines_tests(root: Path, path: str, language: str | None) -> bool:
-    """Report whether a file classified as test-kind defines tests of its language."""
+    """Tell a test-flagged file that holds test cases from the support files that suites share."""
     if language == languages.PYTHON:
         try:
             tree, _text, _encoding = read_python(path, root / path)
         except (SourceReadError, OSError):
             return True
-        return any(
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
-            for node in ast.walk(tree)
-        )
+        return _defines_python_tests(tree)
     if language == languages.LISP:
         try:
             return "(ert-deftest" in (root / path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return True
-    return True
+    return False
 
 
 def _suite_imports(edges: list[Edge], suites: set[str]) -> list[Edge]:

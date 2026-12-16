@@ -1015,7 +1015,7 @@ Notes:
 * Every class named by a rule must exist in `[classes]`. A class may exist without any file.
 * No class declares a `checks` list; a policy carrying one is refused at load, naming the key.
 * A command check's `run` is an argument list. The token `{files}` expands in place to the sorted files
-  of every file this check selects by kind, as separate arguments. A selected path beginning with `-` is
+  this check selects, as separate arguments. A selected path beginning with `-` is
   passed as `./PATH`, so it cannot become a tool option. The token `{tool:NAME}` expands to the binary
   of a tool pinned in `tools.lock.toml`; an unknown or unfetched tool makes the check `unsupported`
   and names `qg.py tools fetch`. The standalone token `{workers}` expands to the gate's worker count;
@@ -1050,7 +1050,7 @@ Notes:
   At check level, `requires` names an earlier `tests` check, `threshold` is finite and defaults
   to 6. A check takes the production files its adapter judges for its language.
 * The Lisp runner needs a repository-relative `suite` file. The `load_path` and
-  `budget_seconds` settings are optional. Its measured files are the test-flagged files of its language.
+  `budget_seconds` settings are optional. It instruments the production Emacs Lisp files it selects, never test-flagged ones.
 * `lint` selects the code and test-flagged files its adapter judges. It accepts `budget_seconds`,
   and the Emacs Lisp setting `load_path`.
 * Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner. For Lisp and Bash, every

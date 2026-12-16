@@ -30,6 +30,18 @@ def write_probe_suite(root: Path) -> Path:
     return request
 
 
+PRODUCTION_SOURCE = """
+[classes.python]
+code = true
+description = "Python source"
+
+[[rule]]
+pattern = "sample.py"
+class = "python"
+reason = "source"
+"""
+
+
 def tests_config(
     *,
     run: str = '["{python}", "-m", "unittest", "discover", "-s", "tests"]',

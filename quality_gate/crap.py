@@ -12,7 +12,7 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core, languages, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
-from .files import InventoryClasses, MeasurementUnavailableError, selection_classes
+from .files import MeasurementUnavailableError, selection_classes
 from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
 from .policy import (
     NumberBounds,
@@ -103,16 +103,6 @@ def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]
     return {policy.crap_language(context.check): ()}
 
 
-def _outside_suite_coverage(context: AdapterContext, required: policy.CheckDef, path: str) -> bool:
-    """Report whether a file's recorded language lies outside the prerequisite suite's coverage."""
-    if not isinstance(context.classes, InventoryClasses):
-        return False
-    if not required.suite_coverage:
-        return False
-    language = context.classes.languages.get(path)
-    return language is not None and language not in required.suite_coverage
-
-
 def instrumentation_failure(
     context: AdapterContext, start: float, selected: list[str], requires: str,
 ) -> CheckResult | None:
@@ -120,8 +110,7 @@ def instrumentation_failure(
     required = context.config.checks[requires]
     selected_classes = set(selection_classes(context.config, required, context.classes))
     for path in selected:
-        narrowed = context.classes[path] not in selected_classes
-        if narrowed or _outside_suite_coverage(context, required, path):
+        if context.classes[path] not in selected_classes:
             message = (
                 f"check {context.check.id}: {path} must also be instrumented by required check {requires}"
             )

@@ -76,25 +76,17 @@ def _shared_finding(
 type _DriverLookup = Callable[[str | None], languages.SurfaceDriver]
 
 
-def _production_paths(paths: list[str], tests: frozenset[str]) -> list[str]:
-    return [path for path in paths if path not in tests]
-
-
 def _read_surfaces(
     context: AdapterContext, selected: list[str], driver_for: _DriverLookup,
 ) -> list[languages.Surface]:
     classified = source_languages(context.root, selected, context.classes)
-    tests = languages.shape_test_paths(context)
     rows: list[languages.Surface] = []
     for language, paths in partition_languages(classified).items():
-        production = _production_paths(paths, tests)
-        if not production:
-            continue
         reader = optional_driver(driver_for, language)
         if reader is None:
             continue
         else:
-            rows.extend(reader(context.root, production))
+            rows.extend(reader(context.root, paths))
     return rows
 
 

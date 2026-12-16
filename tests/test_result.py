@@ -109,10 +109,9 @@ CHAIN_STUB = adapters.AdapterDescriptor(
 GRAPH_BASE = BASE_CONFIG
 
 
-def _policy_with(names: tuple[str, ...], blocks: list[str]) -> str:
-    """BASE_CONFIG's python class, running exactly NAMES and BLOCKS."""
-    text = BASE_CONFIG
-    return text + "\n\n" + "\n\n".join(blocks) + "\n"
+def _policy_with(blocks: list[str]) -> str:
+    """BASE_CONFIG with the check tables BLOCKS after its smoke check."""
+    return BASE_CONFIG + "\n\n" + "\n\n".join(blocks) + "\n"
 
 
 def _command_block(identifier: str, source: str) -> str:
@@ -403,7 +402,7 @@ allowed_dependencies = []
 
     def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self) -> None:
         argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
-        self.write_config(_policy_with(("smoke", "suite", "lint"), [rf"""
+        self.write_config(_policy_with([rf"""
 [checks.suite]
 adapter = "tests"
 enforcement = "enforced"
@@ -563,7 +562,7 @@ reason = "Submodule configuration"
         self.assertIn("check: passed", text_result.stdout)
 
     def test_dirty_only_run_records_prerequisites_and_the_policy_bytes_used(self) -> None:
-        original = _policy_with(("smoke", "first", "last", "unselected"), [
+        original = _policy_with([
             _chain_block("first", "smoke"), _chain_block("last", "first"),
             _command_block("unselected", "raise SystemExit(8)"),
         ])
@@ -592,7 +591,7 @@ reason = "Submodule configuration"
         self.assertEqual(document["policy_sha256"], hashlib.sha256(original.encode()).hexdigest())
 
     def test_adapter_and_builtin_findings_retain_available_locations(self) -> None:
-        self.write_config(_policy_with(("smoke", "comments", "module-graph"), ["""
+        self.write_config(_policy_with(["""
 [checks.comments]
 adapter = "comments"
 enforcement = "enforced"
@@ -609,7 +608,7 @@ enforcement = "enforced"
         self.assertIn("at a.py:2\n", result.stderr)
 
     def test_interruption_keeps_completed_checks_and_times_only_the_active_attempt(self) -> None:
-        self.write_config(_policy_with(("smoke", "abort", "unreached"), [
+        self.write_config(_policy_with([
             _command_block("abort", "pass"), _command_block("unreached", "pass"),
         ]))
         self.commit_all()
@@ -654,7 +653,7 @@ enforcement = "enforced"
     def test_builtin_ids_are_reserved_by_the_policy_loader(self) -> None:
         for identifier in ("inventory", "hygiene"):
             with self.subTest(identifier=identifier):
-                self.write_config(_policy_with(("smoke", identifier), [_command_block(identifier, "pass")]))
+                self.write_config(_policy_with([_command_block(identifier, "pass")]))
                 with self.assertRaises(policy.ConfigError) as raised:
                     load_config(self.repo)
                 self.assertIn(f"configured check {identifier!r}", str(raised.exception))
@@ -680,7 +679,7 @@ enforcement = "enforced"
         self.assertEqual(result.stderr.splitlines()[-1], "check: passed (3 checks)")
 
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
-        config = _policy_with(("smoke", "reject", "skipped"), [
+        config = _policy_with([
             _command_block("reject", "raise SystemExit(1)"),
             _failing_file_command_block("{files}"),
         ])
@@ -693,7 +692,7 @@ enforcement = "enforced"
                 self.assertEqual(log.splitlines()[-1], "check: failed (reject, skipped)")
 
     def test_unterminated_tool_output_still_leaves_one_parseable_record(self) -> None:
-        self.write_config(_policy_with(("smoke", "diagnostic"), [
+        self.write_config(_policy_with([
             _command_block(
                 "diagnostic", "import sys; sys.stderr.write('fixture diagnostic'); sys.exit(1)",
             ),
@@ -740,7 +739,7 @@ enforcement = "enforced"
         self.assertNotEqual((git_dir / "index").read_bytes(), before["index"], "fixture must force a refresh")
 
     def test_configured_and_builtin_rows_follow_fixture_order(self) -> None:
-        text = _policy_with(("smoke", "later", "last", "outside", "comments", "module-graph"), [
+        text = _policy_with([
             _chain_block("later", "smoke"), _chain_block("last", "later"),
             _command_block("outside", "raise SystemExit(1)"),
             '[checks.comments]\nadapter = "comments"\nenforcement = "enforced"',
@@ -763,7 +762,7 @@ enforcement = "enforced"
         })
 
     def test_dispatch_unwind_preserves_the_observed_prefix(self) -> None:
-        self.write_config(_policy_with(("smoke", "abort", "later"), [
+        self.write_config(_policy_with([
             _command_block("abort", "pass"), _command_block("later", "pass"),
         ]))
         observed = []
@@ -908,14 +907,11 @@ class FailureCauseTests(FixtureCase):
         self.assertIsNone(self.check_by_id(document, "tests")["caused_by"])
 
     def test_a_two_step_chain_resolves_to_its_root(self) -> None:
-        self.write_config(_policy_with(
-            ("a", "b", "c"),
-            [
-                _command_block("a", "raise SystemExit(1)"),
-                _chain_block("b", "a"),
-                _chain_block("c", "b"),
-            ],
-        ))
+        self.write_config(_policy_with([
+            _command_block("a", "raise SystemExit(1)"),
+            _chain_block("b", "a"),
+            _chain_block("c", "b"),
+        ]))
         with mock.patch.dict(
             adapters.ADAPTERS, {CHAIN_STUB.name: CHAIN_STUB}
         ):
@@ -933,13 +929,10 @@ class FailureCauseTests(FixtureCase):
     def test_implicit_verification_dependency_is_a_consequence_of_the_suite(
         self,
     ) -> None:
-        self.write_config(_policy_with(
-            ("tests", "verification"),
-            [
-                _tests_command_block("tests", "print('no test summary')"),
-                _verification_block(),
-            ],
-        ))
+        self.write_config(_policy_with([
+            _tests_command_block("tests", "print('no test summary')"),
+            _verification_block(),
+        ]))
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
@@ -954,14 +947,11 @@ class FailureCauseTests(FixtureCase):
         )
 
     def test_a_check_with_two_roots_keeps_policy_order(self) -> None:
-        self.write_config(_policy_with(
-            ("z", "a", "verification"),
-            [
-                _tests_command_block("z", "raise SystemExit(1)"),
-                _tests_command_block("a", "raise SystemExit(1)"),
-                _verification_block(),
-            ],
-        ))
+        self.write_config(_policy_with([
+            _tests_command_block("z", "raise SystemExit(1)"),
+            _tests_command_block("a", "raise SystemExit(1)"),
+            _verification_block(),
+        ]))
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn(
@@ -974,16 +964,13 @@ class FailureCauseTests(FixtureCase):
         )
 
     def test_multiple_roots_are_deduplicated_in_summary_order(self) -> None:
-        self.write_config(_policy_with(
-            ("a", "b", "d", "c", "verification"),
-            [
-                _tests_command_block("a", "raise SystemExit(1)"),
-                _test_chain_block("b", "a"),
-                _command_block("d", "raise SystemExit(1)"),
-                _test_chain_block("c", "d"),
-                _verification_block(),
-            ],
-        ))
+        self.write_config(_policy_with([
+            _tests_command_block("a", "raise SystemExit(1)"),
+            _test_chain_block("b", "a"),
+            _command_block("d", "raise SystemExit(1)"),
+            _test_chain_block("c", "d"),
+            _verification_block(),
+        ]))
         result, document = self.run_with_test_chain()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")

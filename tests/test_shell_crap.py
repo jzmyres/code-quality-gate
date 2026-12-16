@@ -261,7 +261,6 @@ class BashOnlySuiteTests(FixtureCase):
 
     def test_bash_only_clean_source_passes_shape_and_crap(self) -> None:
         source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
-        source = source
         source = source.replace('class = "shell"', 'class = "source"')
         self.write_config(BASH_SUITE_CONFIG + source + """
 [checks.shape]

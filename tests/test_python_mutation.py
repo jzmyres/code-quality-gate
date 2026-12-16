@@ -1950,7 +1950,7 @@ class ContractTests(unittest.TestCase):
         spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
         measure = partial(
             engine._changed_functions, fixture_context(), spec, DiffBase("HEAD", "base"),
-            drivers=mutation._mutation_drivers(adapters.language_drivers()),
+            drivers=languages.language_records(adapters.language_drivers()),
             selected=engine._SelectedSources(),
         )
         with (
@@ -1964,7 +1964,7 @@ class ContractTests(unittest.TestCase):
             registry = dict(adapters.language_drivers())
             registry["python"] = replace(registry["python"], shape_facts=None)
             with self.assertRaisesRegex(engine.GateError, "python: shape facts not measured"):
-                measure(drivers=mutation._mutation_drivers(registry))
+                measure(drivers=languages.language_records(registry))
         self.assertEqual([function.name for function in found.functions], ["second"])
 
     def discovery_config(self, *run: str) -> Config:

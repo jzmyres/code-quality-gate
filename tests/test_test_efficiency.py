@@ -28,6 +28,7 @@ from support import (
     report_rows,
     report_text,
 )
+from support_python_tests import PRODUCTION_SOURCE
 
 from quality_gate import python_tests, shell_syntax
 from quality_gate.runner import RunResult
@@ -349,7 +350,8 @@ class TestEvidenceTests(FixtureCase):
 
     def test_summary_coverage_and_temporary_failures_keep_valid_rows(self) -> None:
         self.setup_python()
-        config = self.read_file("quality-gate.toml")
+        self.add_file("sample.py", "VALUE = 1\n")
+        config = self.read_file("quality-gate.toml") + PRODUCTION_SOURCE
         self.write_config(config.replace("Ran ", "Unmatched "))
         check = self.gate_rows("tests", status=1)
         self.assertIn("did not match", report_text(check, "reason"))

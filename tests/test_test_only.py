@@ -19,7 +19,6 @@ __all__ = ()
 class TestOnlyTests(FixtureCase):
     def findings(self, *, native: bool = False, discovery: bool = False) -> list[dict[str, object]]:
         config = self.read_file("quality-gate.toml")
-        config = config
         config = config.replace('pattern = "*.py"', 'pattern = "[!t]*.py"') + """
 [checks.test-only]
 adapter = "test_only"

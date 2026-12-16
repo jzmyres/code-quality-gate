@@ -215,14 +215,6 @@ class _MutationSummary:
     findings: list[Finding]
 
 
-@dataclass(frozen=True)
-class _MutationDrivers:
-    """Supply registered readers and native test references."""
-
-    languages: Mapping[str, Language]
-    suites_for: Callable[[AdapterContext, str, tuple[CheckDef, ...]], frozenset[str]]
-
-
 def _required_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
     return tuple(context.config.checks[name] for name in context.check.required)
 
@@ -239,20 +231,15 @@ def _source_groups(
 
 def _changed_functions(
     context: AdapterContext, spec: _MutationSpec, base: DiffBase, *,
-    drivers: _MutationDrivers, selected: _SelectedSources,
+    drivers: Mapping[str, Language], selected: _SelectedSources,
 ) -> _ChangedFunctions:
     diff = shape.diff_lines(context.root, base.commit)
     historical = shape.BaseSources(context.root, base.commit)
     changed = _ChangedFunctions([], {}, {}, set())
-    suites = _required_checks(context)
     for language, paths in _source_groups(context, spec, diff).items():
         if language is not None:
-            sources = _LanguageSources(context, language, drivers.suites_for(context, language, suites))
-            production = _production_paths(paths, sources.suites)
-            if production:
-                _collect_changed(
-                    sources, production, historical, drivers=drivers, selection=(selected, changed),
-                )
+            sources = _LanguageSources(context, language, frozenset(test_files(context, language)))
+            _collect_changed(sources, paths, historical, drivers=drivers, selection=(selected, changed))
     changed.functions.sort(key=lambda function: (function.path, function.start_line))
     return changed
 
@@ -264,21 +251,17 @@ class _LanguageSources:
     suites: frozenset[str]
 
 
-def _production_paths(paths: list[str], tests: frozenset[str]) -> list[str]:
-    return [path for path in paths if path not in tests]
-
-
 def _collect_changed(
     sources: _LanguageSources,
     paths: list[str],
     historical: shape.BaseSources,
     *,
-    drivers: _MutationDrivers,
+    drivers: Mapping[str, Language],
     selection: tuple[_SelectedSources, _ChangedFunctions],
 ) -> None:
     selected, changed = selection
-    generate = driver(drivers.languages, "mutation sites", sources.language, lambda entry: entry.mutants)
-    read = driver(drivers.languages, "shape_facts", sources.language, lambda entry: entry.shape_facts)
+    generate = driver(drivers, "mutation sites", sources.language, lambda entry: entry.mutants)
+    read = driver(drivers, "shape_facts", sources.language, lambda entry: entry.shape_facts)
     definitions = _read_changed(sources, paths, historical, read=read, selected=selected)
     changed.functions.extend(definitions)
     changed.drivers.update(dict.fromkeys(paths, generate))
@@ -1172,9 +1155,9 @@ def _mutation_result(
 
 def _validate_mode(
     context: AdapterContext, spec: _MutationSpec, required: tuple[CheckDef, ...],
-    *, drivers: _MutationDrivers,
+    *, drivers: Mapping[str, Language],
 ) -> None:
-    modes = mutation_modes(drivers.languages)
+    modes = mutation_modes(drivers)
     if required or (not modes and not spec.test_runner):
         return
     if (reason := _runner_refusal(spec.test_runner, modes)) is not None:
@@ -1273,7 +1256,7 @@ def _required_suite_tests(
 
 
 def _select_mutations(
-    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: _MutationDrivers,
+    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: Mapping[str, Language],
 ) -> tuple[_MutationInputs, list[str]]:
     mark_step("mutation selection")
     required = _required_checks(context)
@@ -1282,7 +1265,7 @@ def _select_mutations(
     changed = _changed_functions(context, spec, base, drivers=drivers, selected=selected)
     runners = {
         name: record.mutation_runner
-        for name, record in drivers.languages.items()
+        for name, record in drivers.items()
         if record.mutation_runner is not None
     }
     suites: dict[str, MutationSuite] = {}
@@ -1313,7 +1296,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
             context.root, original_spec.base, resolved=context.base_override
         )
         selection, test_files = _select_mutations(
-            context, original_spec, base, drivers=_mutation_drivers(context.language_drivers),
+            context, original_spec, base, drivers=language_records(context.language_drivers),
         )
         mark_step("mutation execution")
         spec = replace(original_spec, import_roots=context.config.python_import_roots)
@@ -1343,16 +1326,6 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
             findings=findings,
         ),
     )
-
-
-def _mutation_suite_paths(
-    context: AdapterContext, language: str, required: tuple[CheckDef, ...],
-) -> frozenset[str]:
-    return frozenset(test_files(context, language))
-
-
-def _mutation_drivers(registry: LanguageRegistry) -> _MutationDrivers:
-    return _MutationDrivers(language_records(registry), _mutation_suite_paths)
 
 
 def _mutation_budget(spec: policy.AdapterSpec) -> int:

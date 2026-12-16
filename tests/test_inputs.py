@@ -116,7 +116,7 @@ allowed_dependencies = []
 """ + "".join(
     f'\n[checks.{identifier}]\nadapter = "{adapter}"\nenforcement = "enforced"\n'
     for identifier, adapter in (PROFILE_CHECKS | {"clones": "clones"}).items()
-) + SECRETS_CHECK
+).replace('adapter = "path_scope"', 'adapter = "path_scope"\nclasses = ["python"]') + SECRETS_CHECK
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,

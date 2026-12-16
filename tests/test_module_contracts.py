@@ -133,9 +133,8 @@ run = ["true", "{files}"]
 """
 
 def with_graph_checks(policy_text: str) -> str:
-    """Append the advisory graph checks and list them in the python class, which selects their files."""
-    listed = policy_text
-    return listed + GRAPH_CHECKS
+    """Append the advisory graph checks to a policy."""
+    return policy_text + GRAPH_CHECKS
 
 
 type _Report = dict[str, object]

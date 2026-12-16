@@ -41,7 +41,7 @@ from support import (
     unreadable_cgroup,
 )
 from support_pytest import pinned_pytest_directories
-from support_python_tests import tests_config, write_probe_suite
+from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
 
 from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results
 from quality_gate.adapter_core import AdapterContext
@@ -124,6 +124,11 @@ class PythonTestsTests(FixtureCase):
         super().setUp()
         (self.repo / "a.py").unlink()
         self.write_config(tests_config())
+
+    def add_production_source(self) -> None:
+        """Give the suite production Python to cover, so it runs under coverage."""
+        self.add_file("sample.py", "def value():\n    return 1\n")
+        self.write_config(tests_config() + PRODUCTION_SOURCE)
 
     def add_test(self, name: str, body: str) -> None:
         self.add_file(
@@ -788,6 +793,7 @@ class PackageOrigin(unittest.TestCase):
     def test_a_child_that_exits_without_saving_is_unsupported(self) -> None:
 
         """The child registers before it runs and exits before coverage saves its data."""
+        self.add_production_source()
         self.add_file("tests/abrupt_child.py", "import os\nos._exit(0)\n")
         self.add_test(
             "test_abrupt",
@@ -818,6 +824,7 @@ class PackageOrigin(unittest.TestCase):
         self.assertIn("did not match", report_text(check, "reason"))
 
     def test_missing_coverage_is_unsupported(self) -> None:
+        self.add_production_source()
         self.add_test(
             "test_sample",
             "    def test_one(self):\n        self.assertTrue(True)\n",
@@ -839,14 +846,7 @@ class PackageOrigin(unittest.TestCase):
         )
         self.add_file("sample.py", "def value():\n    return 1\n")
         config = tests_config()
-        config += (
-            "\n[[rule]]\n"
-            'pattern = "sample.py"\n'
-            'class = "python"\n'
-            'reason = "source"\n'
-            "\n[classes.python]\n"
-            "code = true\n"
-            'description = "Python source"\n'
+        config += PRODUCTION_SOURCE + (
             "\n[checks.crap]\n"
             'adapter = "crap"\npython = {}\n'
             'enforcement = "enforced"\n'

@@ -306,7 +306,7 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
 
     def test_gate_floor_applies_without_a_config(self) -> None:
         self.write_config(
-            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+            BASE_CONFIG + LINT_CONFIG
         )
         self.add_file("a.py", f"VALUE = '{'x' * 100}'\n")
         self.assertEqual(self.lint_diagnostics(), [("a.py", 1, "E501")])
@@ -350,7 +350,7 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
         from support import report_text
 
         self.write_config(
-            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+            BASE_CONFIG + LINT_CONFIG
         )
         self.add_file("other.toml", '[lint]\nignore = ["F401"]\n')
         self.add_file("a.py", "import os\n")

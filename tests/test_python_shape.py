@@ -2412,7 +2412,7 @@ entry_points = ["quality_gate/elisp/helper.el", "scripts/pre-push"]
 allowed_dependencies = []
 
 [modules.tests]
-files = ["tests/test_mod.py", "tests/support_sample.py", "tests/mutate_gate.py", "tests/elisp/qg-elisp-tests.el"]
+files = ["tests/test_mod.py", "tests/elisp/qg-elisp-tests.el"]
 entry_points = []
 allowed_dependencies = ["gate"]
 
@@ -2431,8 +2431,6 @@ SHIPPED_FILES = {
         "    def test_nothing(self):\n"
         "        self.assertTrue(True)\n"
     ),
-    "tests/support_sample.py": "",
-    "tests/mutate_gate.py": "",
     "tests/elisp/qg-elisp-tests.el": "(require 'ert)\n(require 'helper)\n",
     "Makefile": "check:\n\tpython3 -I qg.py check\n",
     ".github/workflows/check.yml": "name: check\n\non: push\n",
@@ -2487,7 +2485,7 @@ class ShippedPolicyTests(FixtureCase):
             config, check, inventory_files, classes, language_drivers(),
         )
         self.assertEqual({classes[path] for path in selected},
-                         {"entry", "python", "test", "support", "elisp", "elisp-suite"})
+                         {"entry", "python", "test", "elisp", "elisp-suite"})
 
     def run_shipped_shape(
         self, *args: str
