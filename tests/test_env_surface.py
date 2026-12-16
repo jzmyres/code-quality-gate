@@ -23,7 +23,7 @@ from support import (
 )
 from support_json import report_object, report_rows
 
-from quality_gate import adapters, env_surface, policy, runner, shell_lang, shell_syntax
+from quality_gate import adapters, env_surface, policy, python_syntax, runner, shell_lang, shell_syntax
 from quality_gate.adapters import load_config
 from quality_gate.languages import EnvironmentFinding
 
@@ -143,7 +143,7 @@ class Example:
         ])
 
     def test_env_surface_imports_stop_at_scope_boundaries(self) -> None:
-        imports = env_surface.PythonImports([])
+        imports = python_syntax.PythonImports([])
         imports.visit_Import(syntax_node(ast.parse("import os, subprocess as sp").body[0], ast.Import))
         imports.visit_ImportFrom(
             syntax_node(ast.parse("from os import environ as env").body[0], ast.ImportFrom)
@@ -244,7 +244,7 @@ def inline_inheritance(argv):
         local = syntax_node(tree.body[4], ast.FunctionDef)
         assignment, destination = local.body
         value = syntax_node(syntax_node(assignment, ast.Assign).value, ast.Dict)
-        imports = env_surface.PythonImports(tree.body).names
+        imports = python_syntax.PythonImports(tree.body).names
         argument = env_surface._forwarded_argument(destination, imports)
         call = syntax_node(syntax_node(destination, ast.Return).value, ast.Call)
         self.assertIs(argument, call.keywords[0].value)
