@@ -40,9 +40,10 @@ class LintTests(FixtureCase):
         self.write_config(config())
 
     def test_matches_legacy_lint_diagnostics(self) -> None:
-        from support import report_rows, report_value
+        from support import report_object, report_rows, report_value
 
         self.add_file("a.py", "import os\n")
+        self.add_file("sample.sh", "#!/bin/bash\necho $1\n")
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
@@ -52,12 +53,13 @@ class LintTests(FixtureCase):
                 (row["path"], row["line"], row["rule"])
                 for row in report_rows(check, "measurement", "diagnostics")
             ],
-            [("a.py", 1, "F401"), ("lint-sample.el", 9, "checkdoc"), ("lint-sample.el", 10, "byte-compile")],
+            [
+                ("a.py", 1, "F401"), ("lint-sample.el", 9, "checkdoc"),
+                ("lint-sample.el", 10, "byte-compile"), ("sample.sh", 2, "SC2086"),
+            ],
         )
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
-        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "lint", "paths": ["sample.sh"]},
-        ])
+        self.assertNotIn("missing_readers", report_object(check["measurement"]))
 
     def test_shipped_ruff_requires_function_annotations(self) -> None:
         from support import report_rows
@@ -161,17 +163,16 @@ _label(enabled=_Ticket(enabled=True).enabled)
             (row["path"], row["rule"]) for row in report_rows(check, "measurement", "diagnostics")
         ], [("other.py", "D103")], output(result))
 
-    def test_clean_tools_pass_only_when_the_policy_leaves_shell_out(self) -> None:
+    def test_clean_tools_pass_for_every_language_the_policy_selects(self) -> None:
         from support import report_rows, report_value
 
         self.add_file("lint-sample.el", LISP_SOURCE.replace('value"', 'value."')
                       .replace("lint-sample-missing-value)", "42)"))
         result, document = self.run_json(env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "lint")
-        self.assertEqual((check["outcome"], check["reason"]), ("unsupported", "bash: no lint reader"))
         self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
-        self.assertIn("bash: not measured (no lint reader)", result.stderr)
+        self.assertIn("check: lint: ledger lint/bash: measured (read by checks.lint)", result.stderr)
 
         self.write_config(config('classes = ["elisp", "python"]\n'))
         result, document = self.run_json(env=self.default_tool_env())

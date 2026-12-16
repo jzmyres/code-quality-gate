@@ -39,7 +39,7 @@ jobs:
       - name: Install check tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 perl make git ca-certificates curl xz-utils libncurses6
+          apt-get install -y --no-install-recommends python3 perl make git ca-certificates curl xz-utils libncurses6 shellcheck
       - name: Install Debian Emacs
         if: matrix.name == 'debian13'
         run: apt-get install -y --no-install-recommends emacs-nox
@@ -155,7 +155,7 @@ jobs:
       - name: Install test tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 perl make git ca-certificates emacs-nox
+          apt-get install -y --no-install-recommends python3 perl make git ca-certificates emacs-nox shellcheck
       - name: Assert runtime versions
         env:
           EXPECTED_EMACS: "30.1"

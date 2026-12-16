@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 import shutil
@@ -24,7 +25,7 @@ from .languages import (
     BASH, KIND_FUNCTION, KIND_TABLE, NAMESPACE_FUNCTION, NAMESPACE_VARIABLE, CallSite,
     EnvironmentFinding, FileIndex, FunctionShape,
     LiteralUse, Mutation, Mutants, NativeFunction, Owner,
-    ShapeSources, TableReader, VariantShapes, Wrapper, has_letter,
+    ShapeSources, Suppressions, TableReader, VariantShapes, Wrapper, has_letter,
     is_vocabulary_literal, source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
@@ -56,17 +57,20 @@ def _shell_comment_nodes[Value](tree: dict[str, Value]) -> Iterator[dict[str, Va
             pending.extend(reversed(node.values()))
 
 
+def _shell_comments(fields: _ShellFields, tree: JsonObject) -> Iterator[tuple[int, str]]:
+    for node in _shell_comment_nodes(tree):
+        text = "#" + fields.read(node, "Text", str) if "Text" in node else "#"
+        yield fields.read(node, "Hash.Line", int), text
+
+
 def _shell_findings(source: Path, path: str) -> list[Finding]:
     content = source.read_bytes()
     tree = shell_syntax.parse_shell(content, path, _shell_comment_fields)
-    findings = []
-    for node in _shell_comment_nodes(tree):
-        fields = _ShellFields(path, content)
-        line = fields.read(node, "Hash.Line", int)
-        text = "#" + fields.read(node, "Text", str) if "Text" in node else "#"
-        if not (line == 1 and content.startswith(b"#!") and shebang_words(text)):
-            findings.append(Finding.from_text(path, line, text))
-    return findings
+    return [
+        Finding.from_text(path, line, text)
+        for line, text in _shell_comments(_ShellFields(path, content), tree)
+        if not (line == 1 and content.startswith(b"#!") and shebang_words(text))
+    ]
 
 
 def _read_comments(context: comments.CommentSource, source: Path, path: str) -> list[Finding]:
@@ -303,6 +307,37 @@ def read_shell(
                 raise
             refusals.append(error.refusal(source))
     return scripts
+
+
+_SHELLCHECK_SUPPRESSION = re.compile(
+    r"#\s*shellcheck\s(?:[^#]*\s)?(?:disable=|extended-analysis=false\b)"
+)
+
+
+def _suppressing_directives(fields: _ShellFields, tree: JsonObject) -> list[tuple[int, str]]:
+    return sorted(
+        (line, text) for line, text in _shell_comments(fields, tree)
+        if _SHELLCHECK_SUPPRESSION.match(text)
+    )
+
+
+def _shell_suppressions(fields: _ShellFields, tree: JsonObject) -> Suppressions:
+    """Split ShellCheck directives at the first command: those before it hold for the whole file."""
+    statements = fields.nodes(tree, "Stmts", _SHELL_FILE)
+    first = fields.read(statements[0], "Pos.Line", int) if statements else math.inf
+    directives = _suppressing_directives(fields, tree)
+    return (
+        [line for line, _ in directives if line >= first],
+        [(line, text) for line, text in directives if line < first],
+    )
+
+
+def measure_suppressions(
+    root: Path, files: list[str], *, parse_shell: ShellParser,
+) -> Iterator[tuple[str, Suppressions]]:
+    """Read the line and file-wide ShellCheck suppressions in Bash files."""
+    for path, script in read_shell(root, files, parse_shell).items():
+        yield path, _shell_suppressions(*script)
 
 
 def _shell_word(word: JsonObject, fields: _ShellFields) -> _ShellWord:

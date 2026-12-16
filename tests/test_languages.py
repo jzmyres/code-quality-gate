@@ -58,7 +58,8 @@ class LanguageRegistryTests(unittest.TestCase):
     def test_missing_measurements_are_explicit(self) -> None:
         shell = self.drivers["bash"]
         self.assertIsNotNone(shell.crap)
-        self.assertIsNone(shell.suite_translation)
+        self.assertIsNotNone(shell.suite_translation)
+        self.assertIsNone(shell.names)
         self.assertEqual(
             self.drivers.keys(),
             {
@@ -149,6 +150,7 @@ class LanguageRegistryTests(unittest.TestCase):
                 shape._shape_driver(self.drivers)(languages.BASH)
 
     def test_suite_translation_refuses_an_unavailable_measurement(self) -> None:
+        self.drivers["bash"] = replace(self.drivers["bash"], suite_translation=None)
         with self.assertRaisesRegex(MeasurementUnavailableError, "bash: suite translation not measured"):
             language_measurement(self.drivers, "suite_translation", "bash")
 

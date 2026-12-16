@@ -45,6 +45,7 @@ from . import (
     shape,
     shell_crap,
     shell_lang,
+    shell_lint,
     source_chars,
     speculative_generality,
     surface_owner,
@@ -62,7 +63,7 @@ from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .adapter_core import adapter_for as adapter_for
-from .files import input_sha256, read_input, select_files
+from .files import input_sha256, read_input, read_utf8, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
@@ -240,6 +241,11 @@ def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndex
     return python_lang.measure_shape_facts(sources)
 
 
+def _python_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, languages.Suppressions]]:
+    for path in files:
+        yield path, python_lang.measure_suppressions(path, read_utf8(root, path))
+
+
 _NOT_IMPLEMENTED = 'def {name}(*args, **kwargs):\n    raise NotImplementedError("not implemented")\n'
 
 
@@ -316,7 +322,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         mutation_runner=elisp_tests.MUTATION_RUNNER,
         api_shape=elisp_lang.measure_api_shape,
         surfaces=elisp_lang.measure_surfaces,
-        suppressions=None,
+        suppressions=elisp_lang.measure_suppressions,
         private_name=elisp_lang.is_private_name,
     ),
     languages.BASH: languages.Language(
@@ -330,7 +336,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
             ),
         ),
-        None,
+        python_tests.result_report,
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
         env_surface=shell_lang.measure_env_surface,
@@ -346,7 +352,8 @@ LANGUAGE_DRIVERS = MappingProxyType({
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
         mutation_runner=languages.MutationRunner(required_suite=_required_mutation_suite),
-        suppressions=None,
+        lint=shell_lint.measure,
+        suppressions=partial(shell_lang.measure_suppressions, parse_shell=GRAPH_SHELL_PARSER),
     ),
     languages.PYTHON: languages.Language(
         comments.measure_python,
@@ -390,7 +397,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
-        suppressions=python_lang.measure_suppressions,
+        suppressions=_python_suppressions,
         private_name=python_syntax.is_private_name,
     ),
 })

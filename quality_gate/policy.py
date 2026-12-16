@@ -226,9 +226,23 @@ def crap_language(check: CheckDef) -> str | None:
     return check.descriptor.requires_suite_coverage if check.descriptor is not None else None
 
 
+def scored_languages(config: Config, suite: CheckDef) -> frozenset[str]:
+    """Return the languages whose CRAP checks score the coverage SUITE records."""
+    return frozenset(
+        language for check in config.checks.values()
+        if suite.id in check.required and (language := crap_language(check)) is not None
+    )
+
+
 def check_language(check: CheckDef) -> str | None:
     """Return the evidence language fixed by a tests or CRAP policy table."""
     return suite_language(check) or crap_language(check)
+
+
+def evidence_languages(config: Config, check: CheckDef) -> frozenset[str]:
+    """Return the languages a tests or CRAP check is bound to; every other check is bound to none."""
+    language = check_language(check)
+    return scored_languages(config, check) | ({language} if language is not None else set())
 
 
 def check_adapter_label(check: CheckDef) -> str:

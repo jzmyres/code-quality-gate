@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -22,8 +23,10 @@ from support_verification import (
     verification_config,
 )
 
-from quality_gate.adapters import load_config
+from quality_gate import checks
+from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import _shebang_line
+from quality_gate.languages import BASH
 from quality_gate.policy import GateError
 from quality_gate.verification import _measure_exclusions
 
@@ -560,8 +563,9 @@ class VerificationTests(FixtureCase):
             ]
         )
 
-    def test_a_language_without_a_suppressions_reader_is_reported_not_measured(self) -> None:
-        config = verification_config().replace(
+    def shell_config(self) -> str:
+        """Add a class of Bash production sources to the verification policy."""
+        return verification_config().replace(
             'patterns = ["*.py"]', 'patterns = ["*.py", "*.sh"]', 1
         ).replace(
             "[classes.config]",
@@ -573,7 +577,40 @@ class VerificationTests(FixtureCase):
             'reason = "shell source"\n\n[[rule]]',
             1,
         )
-        self.write_config(config)
+
+    def test_bash_suppressions_are_counted_by_their_scope(self) -> None:
+        self.write_config(self.shell_config())
+        self.add_test()
+        self.add_file(
+            "one.sh",
+            "#!/bin/bash\n# shellcheck disable=SC2034\nunused=1\n"
+            "# shellcheck source=/dev/null disable=SC2086\necho $1\n"
+            "#shellcheck extended-analysis=false\necho '# shellcheck disable=SC2086'\n",
+        )
+        self.add_file("two.sh", "#!/bin/bash\n# shellcheck shell=bash\nexit 0\n")
+        _result, _document, check = self.failed_verification()
+        inline = self.finding(check, "exclusions:one.sh:noqa")
+        self.assertEqual((inline["value"], inline["location"]), (2, "one.sh:4"))
+        file_wide = self.finding(check, "exclusions:one.sh:file-suppression")
+        self.assertEqual(
+            (file_wide["value"], file_wide["location"]), (1, "one.sh:2 (# shellcheck disable=SC2034)"),
+        )
+        for kind in ("noqa", "file-suppression"):
+            self.assertEqual(self.finding(check, f"exclusions:two.sh:{kind}")["value"], 0)
+
+    def test_an_unreadable_bash_file_is_an_error_naming_it(self) -> None:
+        self.write_config(self.shell_config())
+        self.add_test()
+        self.add_file("one.sh", "#!/bin/bash\nif true; then\n")
+        result, _document, check = self.run_verification()
+        self.assertEqual((result.returncode, check["outcome"]), (1, "error"), output(result))
+        self.assertIn("cannot read one.sh: shfmt parse failed", report_text(check, "reason"))
+
+    def test_a_language_without_a_suppressions_reader_is_reported_not_measured(self) -> None:
+        drivers = dict(language_drivers())
+        drivers[BASH] = replace(drivers[BASH], suppressions=None)
+        self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
+        self.write_config(self.shell_config())
         self.add_file("one.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("two.sh", "#!/bin/bash\nexit 0\n")
         self.add_test()
@@ -653,6 +690,12 @@ class VerificationTests(FixtureCase):
                 self.assertEqual(counts[f"exclusions:{name}:noqa"], 1)
                 self.assertIn(f"exclusions:{name}:noqa", result.stderr)
 
+    def assert_no_suppression(self, name: str) -> None:
+        """Require a file read in its own language to carry no suppression of another language."""
+        result, _document, check = self.run_verification()
+        self.assertEqual((result.returncode, check["outcome"]), (0, "pass"), output(result))
+        self.assertEqual(self.finding(check, f"exclusions:{name}:noqa")["value"], 0)
+
     def assert_not_scanned(self, *names: str) -> None:
         """Require the files to leave the check unmeasured without any finding about them."""
         result, _document, check = self.run_verification()
@@ -662,26 +705,23 @@ class VerificationTests(FixtureCase):
             [subject for subject in subjects if any(name in subject for name in names)], output(result),
         )
 
-    def test_a_selected_shell_script_is_not_scanned(self) -> None:
+    def test_a_shell_script_holds_no_python_suppression(self) -> None:
         self.add_test()
         self.add_file(
             "harness.sh",
             "#!/bin/sh\n# noqa: E501\nVALUE=1\n",
         )
         self.add_rule("harness.sh")
-        self.assert_not_scanned("harness.sh")
+        self.assert_no_suppression("harness.sh")
 
-    def test_a_selected_shell_polyglot_with_a_python_suffix_is_not_scanned(self) -> None:
+    def test_a_shell_polyglot_with_a_python_suffix_is_read_as_shell(self) -> None:
         self.add_test()
         self.add_rule()
         self.add_file(
             "pkg/polyglot.py",
             '#!/bin/sh\n""":"\nexit 0\n":"""\nimport os  # noqa: F401\n',
         )
-        result, _document, check = self.run_verification()
-        subjects = {item["subject"] for item in _rows(check["findings"], dict)}
-        self.assertNotIn("exclusions:pkg/polyglot.py:noqa", subjects)
-        self.assertEqual((result.returncode, check["outcome"]), (1, "unsupported"), output(result))
+        self.assert_no_suppression("pkg/polyglot.py")
 
     def test_a_config_interpreter_is_not_a_python_program(self) -> None:
         self.add_test()

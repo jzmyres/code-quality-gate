@@ -93,7 +93,9 @@ if a check loosens a standard threshold. A code file that no required per-file c
 file, class and language (`unknown language` when none is detected). A coverage error names the adapter and, when applicable,
 the language and file count, and the first unselected file with its class. A threshold error
 names the check, configured threshold and standard.
-Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
+Bash requires the available shell checks. `lint`, `tests` and `verification` are required for Python,
+Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files selects them in
+`lint` and `verification`, installs ShellCheck, and deletes its own ShellCheck `command` check.
 
 The candidate policy must cover the candidate tree.
 When upgrading the gate pin, add a `secrets` check to every consumer policy and install
@@ -125,6 +127,7 @@ together with the gate pin.
 * Git.
 * Perl with its core `CPAN::Meta::YAML` and `JSON::PP` modules for this repository's workflow tests.
 * Emacs 30.1 or later for the Emacs Lisp checks.
+* ShellCheck 0.7 or later for Bash lint.
 * The pinned jscpd binary in the tools cache for clone checks.
 * The pinned ruff binary in the tools cache for Python lint.
 * The pinned coverage 7.16.2 wheel for the running interpreter in the tools cache for the Python

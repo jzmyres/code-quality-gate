@@ -30,6 +30,7 @@ def _mocked_lint_drivers() -> tuple[dict[str, Language], mock.Mock]:
     reader = mock.Mock(return_value=[])
     drivers: dict[str, Language] = dict(adapters.language_drivers())
     drivers[languages.PYTHON] = replace(drivers[languages.PYTHON], lint=reader)
+    drivers[languages.BASH] = replace(drivers[languages.BASH], lint=None)
     return drivers, reader
 
 

@@ -727,7 +727,7 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
 
 
 def _needs_coverage(context: AdapterContext) -> bool:
-    if _consumes_coverage(context, languages.PYTHON):
+    if languages.PYTHON in policy.scored_languages(context.config, context.check):
         return True
     selected, _names = select_files(
         context.config, context.check, context.inventory_files, context.classes,
@@ -735,13 +735,6 @@ def _needs_coverage(context: AdapterContext) -> bool:
     )
     kinds = inventoried_source_languages(context.root, selected, context.classes)
     return languages.PYTHON in kinds.values()
-
-
-def _consumes_coverage(context: AdapterContext, language: str) -> bool:
-    return any(
-        policy.crap_language(check) == language and context.check.id in check.required
-        for check in context.config.checks.values()
-    )
 
 
 def _run_suite(
@@ -770,7 +763,7 @@ def _run_suite(
     if shards:
         sampler.worker_argument = b"--worker"
     coverage = _needs_coverage(context)
-    trace_shell = _consumes_coverage(context, languages.BASH)
+    trace_shell = languages.BASH in policy.scored_languages(context.config, check)
     setup = _tests_setup(
                 root,
                 evidence_dir,

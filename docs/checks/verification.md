@@ -57,11 +57,18 @@ Python CRAP currently supplies this evidence. If an expected measurement is
 missing, verification reports an error naming the CRAP check.
 
 Verification uses the language's reader for each selected source file to count
-line and file-wide lint suppressions. Python supplies a reader. Emacs Lisp and
-Bash have no suppression reader. For each detected language without one,
-verification reports `<language>: suppressions not measured (no suppressions
-reader)` once and does not pass until its `classes` key leaves that language out.
-All exclusion metrics have direction `max`.
+line and file-wide lint suppressions. Python, Emacs Lisp and Bash supply one. For each
+detected language without one, the runner reports `<language>: not measured (no suppressions
+reader)` once and the check does not pass until its `classes` key leaves that language out.
+All exclusion metrics have direction `max`. Every language uses the same two subjects,
+`exclusions:FILE:noqa` for the directives that cover one line, form or definition and
+`exclusions:FILE:file-suppression` for those that cover the whole file:
+
+| Language | `noqa` | `file-suppression` |
+| --- | --- | --- |
+| Python | `# noqa` comments | the file-wide directives described below |
+| Bash | a `# shellcheck` directive with `disable=` or `extended-analysis=false` after the first command | the same directive before the first command |
+| Emacs Lisp | `with-suppressed-warnings` and `with-no-warnings` forms, and `checkdoc-order:` and `checkdoc-params:` comments | the file-local variables `no-byte-compile`, `byte-compile-warnings`, `byte-compile-error-on-warn`, `byte-compile-docstring-max-column` and every other `checkdoc-` variable |
 
 Python records `exclusions:FILE:noqa` for inline `# noqa` comments and
 `exclusions:FILE:file-suppression` for file-wide directives. File-wide directives include Ruff's `# ruff: noqa`,

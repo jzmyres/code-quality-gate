@@ -99,6 +99,17 @@ def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
 type _ErtRun = tuple[subprocess.CompletedProcess[str], dict[str, object]]
 
 
+def _finding_values(check: dict[str, object]) -> list[tuple[object, object]]:
+    return [(item["subject"], item["value"]) for item in report_rows(check, "findings")]
+
+
+def _unsuppressed(*paths: str) -> list[tuple[str, int]]:
+    """List the verification findings of files that hold no suppression."""
+    return [
+        (f"exclusions:{path}:{kind}", 0) for path in paths for kind in ("file-suppression", "noqa")
+    ]
+
+
 class ElispTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
@@ -971,27 +982,53 @@ classes = ["module"]
         result, document = self.run_json()
         return result, self.check_by_id(document, "verification")
 
-    def test_verification_consumes_ert_counts_and_test_files(self) -> None:
-        result, check = self.verify_ert()
-        self.assertEqual((result.returncode, check["outcome"]), (1, "unsupported"), output(result))
-        self.assertEqual(check["reason"], "lisp: no suppressions reader")
-        self.assertEqual(
-            sorted(item["subject"] for item in report_rows(check, "findings")),
-            ["tests:legacy-tests:skipped"],
-        )
-        self.assertNotIn("not measured (no test source)", result.stderr)
-        self.assertNotIn("test source", json.dumps(check.get("measurement")))
-
-    def test_verification_reports_unrun_test_flagged_ert_files(self) -> None:
+    def verify_unrun(self, *names: str, test: bool = True) -> _ErtRun:
+        """Verify a runner that loads only the suite, with one ERT file per name beside it."""
         self.add_file(
             "tests/runner.el",
             '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
         )
-        self.add_file("tests/missed.el", "(require 'ert)\n(ert-deftest missed () (should t))\n")
-        result, check = self.verify_ert(suite="tests/runner.el")
-        findings = [(item["subject"], item["value"]) for item in report_rows(check, "findings")]
+        for name in names:
+            self.add_file(
+                f"tests/{name}.el", f"(require 'ert)\n(ert-deftest {name} () (should t))\n",
+            )
+        return self.verify_ert(suite="tests/runner.el", test=test)
+
+    def test_verification_consumes_ert_counts_and_test_files(self) -> None:
+        result, check = self.verify_ert()
+        self.assertEqual((result.returncode, check["outcome"]), (0, "pass"), output(result))
+        self.assertEqual(
+            _finding_values(check),
+            [*_unsuppressed("src/core.el", "tests/suite.el"), ("tests:legacy-tests:skipped", 0)],
+        )
+        self.assertNotIn("not measured (no test source)", result.stderr)
+        self.assertNotIn("test source", json.dumps(check.get("measurement")))
+
+    def test_verification_counts_lisp_suppressions_by_their_scope(self) -> None:
+        self.add_file("src/quiet.el", (
+            ";;; quiet.el --- fixture -*- lexical-binding: t; no-byte-compile: t -*-\n"
+            "(defun quiet (value)\n"
+            "  ;; checkdoc-params: (value)\n"
+            "  \"Mention with-no-warnings and byte-compile-warnings: in text.\"\n"
+            "  (with-suppressed-warnings ((obsolete old)) (old value))\n"
+            "  '(with-no-warnings value))\n"
+            ";; Local Variables:\n;; byte-compile-warnings: (not obsolete)\n;; End:\n"
+        ))
+        result, check = self.verify_ert()
+        self.assertEqual((result.returncode, check["outcome"]), (1, "fail"), output(result))
+        self.assertEqual({
+            row["subject"]: (row["value"], row["location"]) for row in report_rows(check, "findings")
+            if row["value"]
+        }, {
+            "exclusions:src/quiet.el:noqa": (2, "src/quiet.el:3"),
+            "exclusions:src/quiet.el:file-suppression": (2, "src/quiet.el:1 (no-byte-compile)"),
+        })
+
+    def test_verification_reports_unrun_test_flagged_ert_files(self) -> None:
+        result, check = self.verify_unrun("missed")
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(findings, [
+        self.assertEqual(_finding_values(check), [
+            *_unsuppressed("src/core.el", "tests/missed.el", "tests/runner.el", "tests/suite.el"),
             ("tests:legacy-tests:not-run:tests/missed.el", 1),
             ("tests:legacy-tests:skipped", 0),
         ])
@@ -1006,34 +1043,27 @@ classes = ["module"]
         )
         self.add_file("tests/support.el", "(defvar fixture-support-marker t)\n")
         result, check = self.verify_ert(suite="tests/runner.el")
-        self.assertEqual(check["reason"], "lisp: no suppressions reader", output(result))
-        findings = [item["subject"] for item in report_rows(check, "findings")]
-        self.assertEqual(findings, ["tests:legacy-tests:skipped"])
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(_finding_values(check), [
+            *_unsuppressed("src/core.el", "tests/runner.el", "tests/suite.el", "tests/support.el"),
+            ("tests:legacy-tests:skipped", 0),
+        ])
 
     def test_lisp_suite_files_are_test_flagged_lisp_files(self) -> None:
-        self.add_file(
-            "tests/runner.el",
-            '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
-        )
-        self.add_file("tests/one.el", "(require 'ert)\n(ert-deftest one () (should t))\n")
-        self.add_file("tests/two.el", "(require 'ert)\n(ert-deftest two () (should t))\n")
-        result, check = self.verify_ert(suite="tests/runner.el")
-        findings = [item["subject"] for item in report_rows(check, "findings")]
+        result, check = self.verify_unrun("one", "two")
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertCountEqual(findings, [
-            "tests:legacy-tests:not-run:tests/one.el",
-            "tests:legacy-tests:not-run:tests/two.el",
-            "tests:legacy-tests:skipped",
+        self.assertEqual(_finding_values(check), [
+            *_unsuppressed(
+                "src/core.el", "tests/one.el", "tests/runner.el", "tests/suite.el", "tests/two.el",
+            ),
+            ("tests:legacy-tests:not-run:tests/one.el", 1),
+            ("tests:legacy-tests:not-run:tests/two.el", 1),
+            ("tests:legacy-tests:skipped", 0),
         ])
 
     def test_an_ert_test_class_matching_no_suite_file_is_not_measured(self) -> None:
-        self.add_file(
-            "tests/runner.el",
-            '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
-        )
-        self.add_file("tests/missed.el", "(require 'ert)\n(ert-deftest missed () (should t))\n")
-        result, check = self.verify_ert(suite="tests/runner.el", test=False)
-        self.assertEqual(check["reason"], "lisp: no suppressions reader", output(result))
+        result, check = self.verify_unrun("missed", test=False)
+        self.assertEqual(check["outcome"], "pass", output(result))
         self.assertNotIn(":not-run:", json.dumps(check["findings"]))
         self.assertIn("check: verification: legacy-tests: not measured (no suite file)", result.stderr)
         self.assertIn(
@@ -1064,8 +1094,8 @@ classes = ["module"]
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(
-            [(item["subject"], item["value"]) for item in report_rows(check, "findings")],
-            [("tests:legacy-tests:skipped", 1)],
+            _finding_values(check),
+            [*_unsuppressed("src/core.el", "tests/suite.el"), ("tests:legacy-tests:skipped", 1)],
         )
         self.assertIn("tests:legacy-tests:skipped", result.stderr)
         self.assertIn("exceeds threshold 0", result.stderr)

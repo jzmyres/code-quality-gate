@@ -2467,7 +2467,7 @@ class ShippedPolicyTests(FixtureCase):
             self.add_file(relative, content)
         self.commit_all("base")
 
-    def test_shipped_lint_covers_python_and_elisp(self) -> None:
+    def test_shipped_lint_covers_every_code_class(self) -> None:
         config = load_config(self.repo)
         check = config.checks["lint"]
         self.assertEqual((check.adapter, check.layer, check.threshold), ("lint", "detail", 0))
@@ -2482,7 +2482,7 @@ class ShippedPolicyTests(FixtureCase):
             config, check, inventory_files, classes, language_drivers(),
         )
         self.assertEqual({classes[path] for path in selected},
-                         {"entry", "python", "test", "elisp", "elisp-suite"})
+                         {"entry", "python", "test", "elisp", "elisp-suite", "hooks"})
 
     def run_shipped_shape(
         self, *args: str

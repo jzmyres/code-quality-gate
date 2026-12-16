@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
@@ -42,6 +43,7 @@ from .languages import (
     Owner,
     ShapeIndexes,
     ShapeSources,
+    Suppressions,
     Surface,
     SurfaceRole,
     TableReader,
@@ -52,7 +54,7 @@ from .languages import (
     namespace_reaches,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
-from .policy import DEFAULT_TESTS_BUDGET_SECONDS
+from .policy import DEFAULT_TESTS_BUDGET_SECONDS, RATCHET_BUDGET_SECONDS, GateError
 from .run_state import READ_MANIFEST, RunState, read_result
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
 
@@ -234,6 +236,11 @@ def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Fin
 
 
 _ELISP_HELPERS = Path(__file__).with_name("elisp")
+_ELISP_LINT_DIRECTIVE = re.compile(
+    r"(?<![\w-])(no-byte-compile|checkdoc-[a-z-]+"
+    r"|byte-compile-(?:warnings|error-on-warn|docstring-max-column))\s*:"
+)
+_ELISP_DEFINITION_DIRECTIVES = frozenset({"checkdoc-order", "checkdoc-params"})
 
 
 def _form_batch(context: CommentSource, files: list[str], helper: Path | None, form: str) -> bytes:
@@ -363,6 +370,38 @@ def measure_swallowed_errors(
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
     return read_files(context.root, files, partial(_swallowed_file, reports))
+
+
+def _suppressing_forms(root: Path, files: list[str]) -> dict[str, list[int]]:
+    command = elisp_batch.batch_command(
+        _ELISP_HELPERS / "qg-elisp-swallowed.el", "(qg-elisp-swallowed--warnings-main)",
+    )
+    reports = _form_reports(_run_reader(root, files, command, RATCHET_BUDGET_SECONDS), files)
+    return {path: [row.line for row in _swallowed_file(reports, root, path)] for path in files}
+
+
+def _comment_suppressions(report: _CommentReport) -> Suppressions:
+    """Split lint directives in comments into those for one definition and those for the whole file."""
+    lines: list[int] = []
+    file_wide: list[tuple[int, str]] = []
+    for line, text, _ in report.comments:
+        for match in _ELISP_LINT_DIRECTIVE.finditer(text):
+            if match[1] in _ELISP_DEFINITION_DIRECTIVES:
+                lines.append(line)
+            else:
+                file_wide.append((line, match[1]))
+    return lines, file_wide
+
+
+def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
+    """Read the compiler and Checkdoc suppressions in forms, comments and file-local variables."""
+    mark_step("Emacs Lisp lint suppressions")
+    forms = _suppressing_forms(root, files)
+    for report in _elisp_reports(root, files, RATCHET_BUDGET_SECONDS):
+        if isinstance(report, ReadError):
+            raise GateError(report.text)
+        lines, file_wide = _comment_suppressions(report)
+        yield report.path, (sorted(lines + forms[report.path]), file_wide)
 
 
 def _elisp_shim_file(

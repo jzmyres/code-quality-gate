@@ -310,9 +310,9 @@ entry_points = []
 allowed_dependencies = []
 
 [modules.shell]
-files = ["quality_gate/shell_lang.py", "quality_gate/shell_trace.sh"]
-entry_points = ["quality_gate/shell_lang.py"]
-allowed_dependencies = ["core", "crap"]
+files = ["quality_gate/shell_lang.py", "quality_gate/shell_lint.py", "quality_gate/shell_trace.sh"]
+entry_points = ["quality_gate/shell_lang.py", "quality_gate/shell_lint.py"]
+allowed_dependencies = ["runner", "core", "crap"]
 
 [modules.clones]
 files = ["quality_gate/clones.py"]
@@ -470,7 +470,6 @@ classes = ["python", "entry", "elisp"]
 
 [checks.lint]
 adapter = "lint"
-classes = ["python", "entry", "test", "elisp", "elisp-suite"]
 load_path = ["quality_gate/elisp"]
 
 [checks.names]
@@ -588,7 +587,6 @@ scope = "tree"
 
 [checks.verification]
 adapter = "verification"
-classes = ["python", "entry", "test"]
 requires = "tests"
 
 [checks.elisp-tests]

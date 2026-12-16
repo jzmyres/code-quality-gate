@@ -32,7 +32,7 @@ from .policy import (
     Rule,
     UnsupportedError,
     UsageError,
-    check_language,
+    evidence_languages,
 )
 from .runner import RunLimits, RunResult, execution_outcome
 from .runner import run as run
@@ -567,10 +567,10 @@ def _inventory_code_selection(files: list[str], classes: dict[str, str]) -> tupl
     return selected, sorted({classes[path] for path in selected})
 
 
-def _bound_language_selected(check: CheckDef, language: str | None) -> bool:
-    """Report whether a file's language matches the evidence language a check is bound to."""
-    bound = check_language(check)
-    return bound is None or language == bound
+def _bound_language_selected(config: Config, check: CheckDef, language: str | None) -> bool:
+    """Report whether a file's language is one the check's evidence is bound to."""
+    bound = evidence_languages(config, check)
+    return not bound or language in bound
 
 
 def _driver_supported(check: CheckDef, language: str | None, drivers: DriverRegistry | None) -> bool:
@@ -585,13 +585,13 @@ def _driver_supported(check: CheckDef, language: str | None, drivers: DriverRegi
 
 
 def _language_selected(
-    check: CheckDef, path: str, classes: dict[str, str], drivers: DriverRegistry | None,
+    config: Config, check: CheckDef, path: str, classes: dict[str, str], drivers: DriverRegistry | None,
 ) -> bool:
     """Report whether a file's recorded language satisfies the check's binding and driver rule."""
     if not isinstance(classes, InventoryClasses) or path not in classes.languages:
         return True
     language = classes.languages[path]
-    return _bound_language_selected(check, language) and _driver_supported(check, language, drivers)
+    return _bound_language_selected(config, check, language) and _driver_supported(check, language, drivers)
 
 
 def _file_selected(
@@ -606,7 +606,7 @@ def _file_selected(
     code = path in classes.code_paths if isinstance(classes, InventoryClasses) else class_def.code
     return (
         _judges_kind(check.descriptor, test=class_def.test, code=code)
-        and _language_selected(check, path, classes, drivers)
+        and _language_selected(config, check, path, classes, drivers)
     )
 
 

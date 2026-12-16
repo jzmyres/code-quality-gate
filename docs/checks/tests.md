@@ -7,6 +7,11 @@ Each test check names exactly one runner
 in a sub-table, either `[checks.<id>.python]` or `[checks.<id>.lisp]`. Runner settings and any
 reasons for numeric settings go inside that sub-table.
 
+A test check is evidence for its runner's language and for every language whose `crap` check
+requires it, because the suite is traced through that code. A Bash repository therefore names
+its suite command under `[checks.<id>.python]` and requires it from the Bash `crap` check; the
+ledger then records `tests/bash` as measured by that check.
+
 Fails-first discovers base tests for the same check id using the candidate's runner and
 suite settings, regardless of the adapter declared on the base. A missing suite file,
 load directory, or test discovery root gives that check an empty base suite.

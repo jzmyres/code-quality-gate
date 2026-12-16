@@ -12,6 +12,7 @@ documents declare `schema = 3`, which adds `caused_by` to every check, naming th
 and for a satisfied entry.
 
 Emacs Lisp checks run the `emacs` found on PATH, and only when the selection contains Emacs Lisp files.
+Likewise `lint` runs the `shellcheck` found on PATH when the selection contains Bash files.
 
 ## Worker count
 
@@ -279,8 +280,8 @@ without a detected language), `status`, `reason` and `paths`. The statuses are:
 
 The only exclusion is the policy's own scope: the check's `classes` key, its language table
 or its module ownership. The gate never excludes a language because it has no reader. A
-policy that selects shell files for `lint`, for example, fails until `lint` reads Bash or
-`[checks.lint].classes` leaves the shell class out. Each consumer adds that narrowing, at
+policy that selects shell files for `names`, for example, fails until `names` reads Bash or
+`[checks.names].classes` leaves the shell class out. Each consumer adds that narrowing, at
 its pin bump, to every check that selects a language it has no reader for. Checks skipped
 because inventory failed have no rows, since no language was detected.
 

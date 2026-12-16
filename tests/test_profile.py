@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import unittest
 from dataclasses import replace
+from unittest import mock
 
 from support import (
     BASE_CONFIG,
@@ -230,6 +231,12 @@ reason = "Test files"
 '''
 
 
+def _drivers_without_shell_lint() -> dict[str, languages.Language]:
+    drivers = dict(adapters.language_drivers())
+    drivers[languages.BASH] = replace(drivers[languages.BASH], lint=None)
+    return drivers
+
+
 class ProfileTests(FixtureCase):
     enforce_profile = True
 
@@ -345,6 +352,8 @@ run = ["missing-command", "{files}"]
                 self.assertEqual(adapters.empty_class_selection(context), empty)
 
     def test_empty_selection_reason_counts_only_supported_languages(self) -> None:
+        drivers = _drivers_without_shell_lint()
+        self.enterContext(mock.patch.object(adapters, "language_drivers", return_value=drivers))
         config = load_config(self.repo)
         files, classes, _ = validate_inventory(self.repo, config)
         rule = adapters.ADAPTERS["lint"].profile_rule
@@ -354,7 +363,7 @@ run = ["missing-command", "{files}"]
         )
 
     def test_rule_supports_only_registered_drivers_for_its_languages(self) -> None:
-        drivers = adapters.language_drivers()
+        drivers = _drivers_without_shell_lint()
         self.assertTrue(adapters.ADAPTERS["lint"].profile_rule.supports(languages.PYTHON, drivers))
         self.assertFalse(adapters.ADAPTERS["lint"].profile_rule.supports(languages.BASH, drivers))
         crap = adapters.ADAPTERS["crap"].profile_rule
@@ -406,6 +415,9 @@ run = ["missing-command", "{files}"]
             load_config(self.repo)
 
     def test_lint_is_not_measured_when_shell_is_the_only_code(self) -> None:
+        drivers = _drivers_without_shell_lint()
+        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
+        self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
         (self.repo / "a.py").unlink()
         policy = PROFILE_POLICY.replace(
             '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n', "",

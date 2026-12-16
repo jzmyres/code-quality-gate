@@ -47,7 +47,8 @@ def _run(context: AdapterContext) -> CheckResult:
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
-    return {policy.suite_language(context.check): ()}
+    """Read the runner's language and every language whose code the suite is traced through."""
+    return dict.fromkeys(sorted(policy.evidence_languages(context.config, context.check)), ())
 
 
 def _with_language(

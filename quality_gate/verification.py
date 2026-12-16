@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from . import module_graph, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap
-from .files import read_input, read_utf8, select_files, source_languages
+from .files import partition_languages, read_input, select_files
 from .lint import LintSpec, ruff_config_ignores, ruff_settings
 from .gate_result import (
     PASS,
@@ -21,7 +21,7 @@ from .gate_result import (
     ratchet_error,
     ratchet_result,
 )
-from .languages import Suppressions, SuppressionsReader, language_records, registered_languages, test_files
+from .languages import Suppressions, language_records, registered_languages, test_files
 from .policy import (
     CheckDef,
     Config,
@@ -255,16 +255,15 @@ def _config_ignore_findings(root: Path, config: Config) -> list[Finding]:
 
 
 def _measure_verification(
-    root: Path,
-    files: Mapping[str, SuppressionsReader],
+    suppressions: Iterable[tuple[str, Suppressions]],
     test_counts: list[tuple[str, int, int]],
     no_cover: _CrapExclusions,
 ) -> list[Finding]:
     findings: list[Finding] = no_cover.findings()
     for check_id, ran, skipped in test_counts:
         findings.append(_skipped_finding(check_id, ran, skipped))
-    for relative, reader in files.items():
-        findings.extend(_measure_exclusions(relative, reader(relative, read_utf8(root, relative))))
+    for relative, directives in suppressions:
+        findings.extend(_measure_exclusions(relative, directives))
     findings.sort(key=lambda item: item.subject)
     return findings
 
@@ -319,8 +318,17 @@ def _verification_counts(
     return counts, None
 
 
+def _suppressions(context: AdapterContext, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
+    """Read the suppressions of every selected file whose language has a reader."""
+    records = language_records(context.language_drivers)
+    for language, paths in partition_languages(registered_languages(context, files)).items():
+        reader = records[language].suppressions
+        if reader is not None:
+            yield from reader(context.root, paths)
+
+
 def _verification_findings(
-    context: AdapterContext, files: Mapping[str, SuppressionsReader], start: float,
+    context: AdapterContext, files: list[str], start: float,
 ) -> list[Finding] | CheckResult:
     check, prefix, prior = context.check, context.prefix, context.prior
     no_cover = _CrapExclusions.measure(context.config, prior)
@@ -336,7 +344,7 @@ def _verification_findings(
         )
     assert counts is not None
     mark_step("verification analysis")
-    findings = _measure_verification(context.root, files, counts, no_cover)
+    findings = _measure_verification(_suppressions(context, files), counts, no_cover)
     findings.extend(_config_ignore_findings(context.root, context.config))
     mark_step("verification test sources")
     for identifier, sources in _suite_sources(context).items():
@@ -365,35 +373,20 @@ def _verification_ratchet(
     )
 
 
-def _suppression_readers(context: AdapterContext) -> dict[str, SuppressionsReader]:
-    return {
-        name: record.suppressions
-        for name, record in language_records(context.language_drivers).items()
-        if record.suppressions is not None
-    }
-
-
 def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare skipped tests, unrun test files and measured source exemptions with their accepted bounds."""
-    root, config, check = context.root, context.config, context.check
+    check = context.check
     start = time.monotonic()
     mark_step("file selection")
     selected, _names = select_files(
-        config, check, context.files, context.classes, context.language_drivers,
+        context.config, check, context.files, context.classes, context.language_drivers,
     )
-    mark_step("suppression file selection")
     try:
-        languages = source_languages(root, selected, context.classes)
-        readers = _suppression_readers(context)
-        files = {
-            path: readers[language] for path, language in languages.items()
-            if language is not None and language in readers
-        }
-        findings = _verification_findings(context, files, start)
+        findings = _verification_findings(context, selected, start)
         if isinstance(findings, CheckResult):
             return findings
         return _verification_ratchet(context, findings, start)
-    except GateError as error:
+    except (GateError, OSError, ValueError) as error:
         return ratchet_error(check, start, context.prefix, error)
 
 

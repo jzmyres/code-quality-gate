@@ -138,13 +138,18 @@ The body readers serve the generality and swallowed-error checks respectively.")
         ((eq (qg-elisp-swallowed-body-reader head) #'qg-elisp-swallowed-case-body)
          (qg-elisp-swallowed--handlers form))))
 
-(defun qg-elisp-swallowed--forms (form)
-  "Find swallowed errors in the reader FORM."
+(defun qg-elisp-swallowed--warnings (form head)
+  "Find compiler warnings that HEAD suppresses in FORM."
+  (when (memq head '(with-suppressed-warnings with-no-warnings))
+    (list (qg-elisp-swallowed--row head (symbol-name head) form))))
+
+(defun qg-elisp-swallowed--forms (form findings)
+  "Collect what FINDINGS reports for each evaluated form in the reader FORM."
   (let (rows (pending (list form)))
     (while pending
       (let* ((current (pop pending))
              (head (car-safe current)))
-        (setq rows (nconc (qg-elisp-swallowed--findings current head) rows)
+        (setq rows (nconc (funcall findings current head) rows)
               pending (nconc (qg-elisp-swallowed-children current head) pending))))
     rows))
 
@@ -183,11 +188,20 @@ Each row holds the result of READER or a reader error."
                    (error (vector path nil (error-message-string failure)))))
                paths))))))
 
-(defun qg-elisp-swallowed--main ()
-  "Write swallowed error findings for each path in the batch manifest."
+(defun qg-elisp-swallowed--report (findings)
+  "Write what FINDINGS reports for each path in the batch manifest."
   (qg-elisp-swallowed-read-manifest
    (lambda (forms)
-     (vconcat (mapcan (lambda (form) (nreverse (qg-elisp-swallowed--forms form))) forms)))))
+     (vconcat (mapcan (lambda (form) (nreverse (qg-elisp-swallowed--forms form findings)))
+                      forms)))))
+
+(defun qg-elisp-swallowed--main ()
+  "Write swallowed error findings for each path in the batch manifest."
+  (qg-elisp-swallowed--report #'qg-elisp-swallowed--findings))
+
+(defun qg-elisp-swallowed--warnings-main ()
+  "Write suppressed compiler warnings for each path in the batch manifest."
+  (qg-elisp-swallowed--report #'qg-elisp-swallowed--warnings))
 
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 
@@ -217,7 +231,9 @@ Each row holds the result of READER or a reader error."
                       "    (condition-case failed (work) (file-error) (:success nil))\n"
                       "    (condition-case-unless-debug failure (work) (error (message \"fixed\")))\n"
                       "    (lambda (ignore-errors) '(ignore-errors (work)))\n"
-                      "    `[,(ignore-errors (work)) ,@(list 'word) `(,,word)]))\n"))
+                      "    `[,(ignore-errors (work)) ,@(list 'word) `(,,word)]))\n"
+                      "(with-suppressed-warnings ((obsolete old)) (with-no-warnings (old)))\n"
+                      "'(with-no-warnings (old))\n"))
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
@@ -226,7 +242,13 @@ Each row holds the result of READER or a reader error."
               (should (equal (sort (mapcar (lambda (row) (aref row 1)) rows) #'string<)
                              '("condition-case error" "condition-case error" "condition-case file-error"
                                "condition-case t" "ignore-error" "ignore-errors")))
-              (should (stringp (aref (aref report 1) 2)))))
+              (should (stringp (aref (aref report 1) 2))))
+            (let* ((command-line-args-left (list manifest))
+                   (report (json-parse-string
+                            (with-output-to-string (qg-elisp-swallowed--warnings-main)))))
+              (should (equal (mapcar (lambda (row) (list (aref row 0) (aref row 1)))
+                                     (aref (aref report 0) 1))
+                             '((9 "with-suppressed-warnings") (9 "with-no-warnings"))))))
         (delete-file source)
         (delete-file manifest)))))
 

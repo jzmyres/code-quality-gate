@@ -9,7 +9,7 @@ from . import languages
 from .adapter_core import ADAPTERS, AdapterDescriptor, ProfileRule, adapter_for, detected_languages
 from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
-from .policy import CheckDef, Config, ConfigError, check_language, test_class_names
+from .policy import CheckDef, Config, ConfigError, evidence_languages, test_class_names
 
 
 def _threshold_error(
@@ -40,8 +40,8 @@ def _configured_coverage(
     adapters: dict[str, dict[str | None, set[str]]] = {}
     for check in config.checks.values():
         selections = adapters.setdefault(check.adapter, {})
-        language = check_language(check)
-        selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
+        for language in evidence_languages(config, check) or {None}:
+            selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
     return adapters
 
 

@@ -27,10 +27,12 @@ variables (`.dir-locals.el`) have no effect. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
 errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
 selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
-contains Emacs Lisp files. A Python or Emacs Lisp file that cannot be parsed is an `error` that
-names the file, not a lint finding. The runner reports `bash: not measured (no lint reader)`
-once when the selection contains shell files, and the check does not pass until its `classes` key
-leaves them out.
+contains Emacs Lisp files. For Bash it runs the `shellcheck` found on PATH over the selected
+shell files together, with its default rules, and reports each comment under its `SC` code.
+Neither a `.shellcheckrc` file nor `SHELLCHECK_OPTS` has an effect; `verification` counts the
+directives in the files themselves. A file that cannot be parsed is an `error` that names the
+file in every language, not a lint finding. Without `shellcheck` or `emacs` the runner reports
+that tool as missing and the language as not measured, and the check does not pass.
 
 Lint uses a threshold of zero and metric version `lint/1`. The gate
 validates `load_path` against the candidate tree.

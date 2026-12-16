@@ -108,7 +108,7 @@ class TableScope(StrEnum):
 
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 type Suppressions = tuple[list[int], list[tuple[int, str]]]
-type SuppressionsReader = Callable[[str, str], Suppressions]
+type SuppressionsReader = Callable[[Path, list[str]], Iterable[tuple[str, Suppressions]]]
 
 
 @dataclass(frozen=True, kw_only=True)
