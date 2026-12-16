@@ -88,9 +88,9 @@ prints `{prefix}: {language}: not measured (no {driver} reader)` once per select
 without that driver.
 The gate's own policy uses the standard thresholds.
 
-Policy loading fails if a required adapter lacks its standard coverage or
-if a check loosens a standard threshold. A code file that no required per-file check measures fails with its
-file, class and language (`unknown language` when none is detected). A coverage error names the adapter and, when applicable,
+Policy loading fails if a required adapter lacks its standard coverage, if a required rule
+reads code of a language without its driver (naming the rule, the language and one file, or
+`unknown language` when none is detected), or if a check loosens a standard threshold. A coverage error names the adapter and, when applicable,
 the language and file count, and the first unselected file with its class. A threshold error
 names the check, configured threshold and standard.
 Bash requires the available shell checks. `lint`, `tests` and `verification` are required for Python,

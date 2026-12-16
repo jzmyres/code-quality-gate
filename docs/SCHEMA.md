@@ -186,9 +186,10 @@ which files are code: a file is code when its detected language is a programming
 sits in a `code = true` class; the class flag can add code files but never remove them. The adapter's
 descriptor states whether it judges test-flagged files and whether it judges files that are not code;
 a file it does not judge is not required. A coverage error names the adapter, the
-language, the file and its class. A code file that no required per-file check measures fails the
-profile: every inventory code file needs a required check whose driver reads its language. The error
-names the file, its class and its language, or `unknown language` when none is detected.
+language, the file and its class. A required rule and a language with code files must be measured:
+a policy whose check reads code of a language without the rule's driver is refused when it loads.
+The refusal names the rule, the language and one file, or `unknown language` when none is
+detected.
 Ordinary check selection comes from the kinds each adapter judges: production code files are
 selected by every check whose driver reads their language; test-flagged files are selected only by
 adapters that judge tests, and non-code files only by adapters that judge non-code. The check's
@@ -280,10 +281,10 @@ without a detected language), `status`, `reason` and `paths`. The statuses are:
 
 The only exclusion is the policy's own scope: the check's `classes` key, its language table
 or its module ownership. The gate never excludes a language because it has no reader. A
-policy that selects shell files for `names`, for example, fails until `names` reads Bash or
-`[checks.names].classes` leaves the shell class out. Each consumer adds that narrowing, at
-its pin bump, to every check that selects a language it has no reader for. Checks skipped
-because inventory failed have no rows, since no language was detected.
+policy that selects shell files for `names`, for example, is refused at load until `names`
+reads Bash or `[checks.names].classes` leaves the shell class out. Each consumer adds that
+narrowing, at its pin bump, to every check that selects a language it has no reader for.
+Checks skipped because inventory failed have no rows, since no language was detected.
 
 A source file its reader cannot read, decode or parse is an `error` in every check and
 every language: the check exits 1 and names the file and the reason in `reason` and
@@ -307,8 +308,7 @@ For a coverage requirement, a missing check or a class assignment
 that covers none of a detected language's files causes a load error naming the adapter and, when
 applicable, the language and file count. A
 threshold looser than the standard causes a load error naming the check's key, its value and
-the standard. The shell has no
-registered lint driver.
+the standard.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
 When upgrading the gate pin, every consumer must declare a `secrets` check and install

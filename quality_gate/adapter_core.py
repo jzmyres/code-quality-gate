@@ -9,8 +9,8 @@ from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_
 
 from . import ratchet
 from .files import (
-    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages, select_files,
-    source_languages,
+    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, inventoried_source_languages,
+    partition_languages, select_files, source_languages,
 )
 from .gate_result import CheckResult
 from .graph_evidence import GraphCache
@@ -348,6 +348,19 @@ class AdapterContext:
         """List the inventory files that a test-flagged class holds."""
         flagged = test_class_names(self.config)
         return frozenset(path for path in self.inventory_files if self.classes.get(path) in flagged)
+
+
+def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
+    """Return the paths a check reads grouped by language before driver filtering."""
+    files, _ = select_files(context.config, context.check, context.files, context.classes)
+    selected = partition_languages(inventoried_source_languages(context.root, files, context.classes))
+    read_languages = descriptor.read_languages
+    if read_languages is None:
+        return selected
+    return {
+        language: list(paths or selected.get(language, ()))
+        for language, paths in read_languages(context).items()
+    }
 
 
 class _AdapterSelection(NamedTuple):

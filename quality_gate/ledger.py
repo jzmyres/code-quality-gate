@@ -8,9 +8,9 @@ from dataclasses import replace
 from itertools import filterfalse
 from typing import TypedDict
 
-from .adapter_core import AdapterContext, AdapterDescriptor
+from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths
 from .files import (
-    InventoryClasses, inventoried_source_languages, partition_languages, select_files, selection_classes,
+    InventoryClasses, inventoried_source_languages, partition_languages, selection_classes,
 )
 from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
 from .policy import TOOLS_FETCH
@@ -39,16 +39,6 @@ def _by_name(language: str | None) -> tuple[bool, str]:
 
 def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, list[str]]:
     return partition_languages(inventoried_source_languages(context.root, paths, context.classes))
-
-
-def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> _Paths:
-    """Return what a check reads by language; one bound to a language reads what its policy selects."""
-    files, _ = select_files(context.config, context.check, context.files, context.classes)
-    selected = _partition(context, files)
-    if descriptor.read_languages is None:
-        return selected
-    bound = descriptor.read_languages(context)
-    return {language: paths or selected.get(language, ()) for language, paths in bound.items()}
 
 
 def _judged_code(context: AdapterContext) -> _Paths:
@@ -206,7 +196,7 @@ def record(
     """Attach and print a check's ledger rows; a check with an unmeasured language does not pass."""
     gaps = _Gaps(context)
     _add_measurement(result, "missing_tools", gaps.tools(missing))
-    read = _read_paths(context, descriptor)
+    read = check_read_paths(context, descriptor)
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)

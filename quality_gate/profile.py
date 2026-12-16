@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import languages
-from .adapter_core import ADAPTERS, AdapterDescriptor, ProfileRule, adapter_for, detected_languages
+from .adapter_core import (
+    ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, adapter_for, check_read_paths,
+    detected_languages,
+)
 from .files import InventoryClasses, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
 from .policy import CheckDef, Config, ConfigError, evidence_languages, test_class_names
@@ -36,20 +39,30 @@ def _validate_measurement_cutoffs(config: Config, check: CheckDef, rule: Profile
 
 def _configured_coverage(
     config: Config, inventory: InventoryClasses,
-) -> dict[str, dict[str | None, set[str]]]:
+) -> tuple[dict[str, dict[str | None, set[str]]], dict[str, list[CheckDef]]]:
     adapters: dict[str, dict[str | None, set[str]]] = {}
+    checks: dict[str, list[CheckDef]] = {}
     for check in config.checks.values():
+        checks.setdefault(check.adapter, []).append(check)
         selections = adapters.setdefault(check.adapter, {})
         for language in evidence_languages(config, check) or {None}:
             selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
-    return adapters
+    return adapters, checks
 
 
 def _require_coverage(
-    config: Config, inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
+    config: Config,
+    inventory: InventoryClasses,
+    drivers: Mapping[str, languages.Language],
+    *,
+    root: Path,
+    files: list[str],
 ) -> None:
     groups = detected_languages(inventory)
-    coverage = _configured_coverage(config, inventory)
+    coverage, checks = _configured_coverage(config, inventory)
+    sources = _LanguageFiles(
+        config=config, inventory=inventory, groups=groups, drivers=drivers, root=root, files=files,
+    )
     for descriptor in sorted(ADAPTERS.values(), key=lambda item: item.profile_rule.coverage_priority):
         adapter, rule = descriptor.name, descriptor.profile_rule
         if not rule.required:
@@ -58,13 +71,39 @@ def _require_coverage(
         selected = coverage.get(adapter, {})
         if not rule.repository_wide:
             _require_language_coverage(
-                requirement,
-                descriptor,
-                selected,
-                drivers,
-                inventory_sources=_LanguageFiles(config=config, inventory=inventory, groups=groups))
+                requirement, descriptor, selected, drivers, inventory_sources=sources,
+            )
+            for check in checks.get(adapter, ()):
+                _require_selected_languages_measured(descriptor, check, sources)
         elif None not in selected:
             raise ConfigError(f"{requirement} for the repository ({len(inventory)} files detected)")
+
+
+def _require_selected_languages_measured(
+    descriptor: AdapterDescriptor,
+    check: CheckDef,
+    sources: _LanguageFiles,
+) -> None:
+    """Refuse a required rule whose check reads code of a language without its driver."""
+    inventory = sources.inventory
+    context = AdapterContext(
+        sources.root, sources.config, check, sources.files, inventory, f"check: {check.id}",
+        {}, sources.root, inventory_files=sources.files, language_drivers=sources.drivers,
+    )
+    read = check_read_paths(context, descriptor)
+    for language, paths in read.items():
+        code = sorted(set(paths).intersection(inventory.code_paths))
+        if not code:
+            continue
+        if language is not None and descriptor.profile_rule.supports(language, sources.drivers):
+            continue
+        described = "unknown language" if language is None else language
+        path = code[0]
+        raise ConfigError(
+            f"{sources.config.path}: standard profile requires a {descriptor.name} check that measures "
+            f"{described} code ({len(code)} files detected): "
+            f"{path} in class {inventory.get(path)!r} is not measured"
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -72,6 +111,9 @@ class _LanguageFiles:
     config: Config
     inventory: InventoryClasses
     groups: dict[str, list[str]]
+    drivers: Mapping[str, languages.Language]
+    root: Path
+    files: list[str]
 
 
 def _excused_file(
@@ -108,35 +150,6 @@ def _require_language_coverage(
                 )
 
 
-def _measured_languages(drivers: Mapping[str, languages.Language]) -> frozenset[str]:
-    """Return the languages that some required per-file check measures."""
-    return frozenset(
-        language
-        for descriptor in ADAPTERS.values()
-        if descriptor.profile_rule.required and not descriptor.profile_rule.repository_wide
-        for language in drivers
-        if descriptor.profile_rule.supports(language, drivers)
-    )
-
-
-def _require_code_is_measured(
-    config: Config,
-    inventory: InventoryClasses,
-    drivers: Mapping[str, languages.Language],
-) -> None:
-    """Refuse a code file that no required per-file check can measure, whatever its class declares."""
-    measured = _measured_languages(drivers)
-    for path, language in inventory.languages.items():
-        class_name = inventory.get(path)
-        if path not in inventory.code_paths or language in measured:
-            continue
-        described = "unknown language" if language is None else language
-        raise ConfigError(
-            f"{config.path}: standard profile has no required check that measures {described} code: "
-            f"{path} in class {class_name!r} is not measured"
-        )
-
-
 def _validate_required_checks(config: Config) -> None:
     for check in config.checks.values():
         descriptor = adapter_for(check.adapter)
@@ -152,9 +165,8 @@ def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.
     """Require profile coverage for the candidate's detected languages and reject loosened checks."""
     _validate_required_checks(config)
     if root is not None and (root / ".git").exists():
-        _, inventory, _ = validate_inventory(root, config)
+        files, inventory, _ = validate_inventory(root, config)
         assert isinstance(inventory, InventoryClasses)
         validate_contract_selection(config, inventory)
-        _require_code_is_measured(config, inventory, drivers)
-        _require_coverage(config, inventory, drivers)
+        _require_coverage(config, inventory, drivers, root=root, files=files)
     return config

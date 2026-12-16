@@ -53,18 +53,21 @@ error_root = "errors.PackageError"
 
 [checks.api-shape]
 adapter = "api_shape"
+classes = ["python"]
 """
 
 
 TYPES_CHECK = """
 [checks.types]
 adapter = "types"
+classes = ["python"]
 """
 
 
 UNTYPED_INTERIOR_CHECK = """
 [checks.untyped-interior]
 adapter = "untyped_interior"
+classes = ["python"]
 boundary = []
 sources = []
 """
@@ -107,6 +110,7 @@ adapter = "lint"
 
 [checks.names]
 adapter = "names"
+classes = ["python"]
 
 [checks.clones]
 adapter = "clones"
@@ -125,6 +129,7 @@ adapter = "compat_shims"
 
 [checks.generality]
 adapter = "speculative_generality"
+classes = ["python"]
 
 [checks.env]
 adapter = "env_surface"
@@ -134,6 +139,7 @@ adapter = "variant_dispatch"
 
 [checks.surface-owner]
 adapter = "surface_owner"
+classes = ["python"]
 
 [checks.tests]
 adapter = "tests"
@@ -214,6 +220,8 @@ def mixed_policy() -> str:
         'files = ["*.py", "*.sh"]', 'files = ["[!d]*.py", "*.sh"]',
     ).replace(
         'classes = ["python", "shell"]', 'classes = ["python", "shell", "suite", "data"]',
+    ).replace(
+        'classes = ["python"]', 'classes = ["python", "suite", "data"]',
     ) + '''
 [classes.data]
 code = false
@@ -414,23 +422,19 @@ run = ["missing-command", "{files}"]
         with self.assertRaisesRegex(ConfigError, r"secrets check.*repository.*files detected"):
             load_config(self.repo)
 
-    def test_lint_is_not_measured_when_shell_is_the_only_code(self) -> None:
+    def test_lint_without_a_shell_reader_is_refused_when_shell_is_the_only_code(self) -> None:
         drivers = _drivers_without_shell_lint()
         self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
-        self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
         (self.repo / "a.py").unlink()
         policy = PROFILE_POLICY.replace(
             '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n', "",
         )
         self.write_config(policy.replace('files = ["*.py", "*.sh"]', 'files = ["*.sh"]'))
-        result, document = self.run_json("--only", "lint")
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "lint")
-        self.assertEqual((check["outcome"], check["reason"]), ("unsupported", "bash: no lint reader"))
-        self.assertEqual(check["measurement"], {
-            "files": 0,
-            "missing_readers": [{"driver": "lint", "language": "bash", "paths": ["entry.sh"]}],
-        })
+        with self.assertRaisesRegex(
+            ConfigError,
+            r"lint check that measures bash code .*entry\.sh in class 'shell' is not measured",
+        ):
+            load_config(self.repo)
 
     def test_a_tighter_crap_threshold_loads(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 5"))
@@ -460,7 +464,8 @@ run = ["missing-command", "{files}"]
     def test_a_class_narrowed_away_from_a_required_check_fails_for_its_file(self) -> None:
         self.add_file("legacy/blob.py", LEGACY_BLOB)
         self.write_config(legacy_policy().replace(
-            'adapter = "api_shape"', 'adapter = "api_shape"\nclasses = ["python", "shell"]',
+            'adapter = "api_shape"\nclasses = ["python"]',
+            'adapter = "api_shape"\nclasses = ["python", "shell"]',
         ))
         with self.assertRaisesRegex(
             ConfigError, r"api_shape check selecting python .*legacy/blob\.py in class 'legacy'",
@@ -490,7 +495,8 @@ run = ["missing-command", "{files}"]
     def test_a_python_file_in_a_code_false_class_needs_the_checks_that_judge_it(self) -> None:
         self.add_mixed_files()
         self.write_config(mixed_policy().replace(
-            'adapter = "api_shape"', 'adapter = "api_shape"\nclasses = ["python", "shell", "suite"]',
+            'adapter = "api_shape"\nclasses = ["python", "suite", "data"]',
+            'adapter = "api_shape"\nclasses = ["python", "shell", "suite"]',
         ))
         with self.assertRaisesRegex(
             ConfigError, r"api_shape check selecting python .*data/seed\.py in class 'data'",
@@ -504,8 +510,15 @@ run = ["missing-command", "{files}"]
 
     def test_a_code_file_no_required_check_measures_fails(self) -> None:
         for name, reason in (
-            ("main.go", r"measures go code: main\.go in class 'python' is not measured"),
-            ("tool.zig", r"measures unknown language code: tool\.zig in class 'python' is not measured"),
+            (
+                "main.go",
+                r"api_shape check that measures go code .*main\.go in class 'python' is not measured",
+            ),
+            (
+                "tool.zig",
+                r"api_shape check that measures unknown language code .*tool\.zig "
+                r"in class 'python' is not measured",
+            ),
         ):
             with self.subTest(file=name):
                 self.add_file(name, "package main\n")
