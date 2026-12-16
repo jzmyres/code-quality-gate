@@ -5,6 +5,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
+from itertools import filterfalse
 from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor
@@ -154,15 +155,14 @@ def _rows(
 def _entries(
     context: AdapterContext, descriptor: AdapterDescriptor, result: CheckResult, read: _Paths, gaps: _Gaps,
 ) -> Iterator[LedgerEntry]:
-    """Account for each language with code the adapter judges, whether the policy reads or leaves it out."""
+    """Account for each language with code the adapter judges, read or left out, or that it is bound to."""
     rule = descriptor.profile_rule
     if not rule.required and rule.driver is None:
         return
-    judged = _judged_code(context)
-    bound = {language for language, paths in read.items() if not paths}
-    for language in sorted(judged.keys() | bound, key=_by_name):
+    judged = {**dict.fromkeys(filterfalse(read.get, read), ()), **_judged_code(context)}
+    for language in sorted(judged, key=_by_name):
         verdict = _verdict(result, context.check.id, language, gaps)
-        rows = _rows(context, judged.get(language, ()), read.get(language, ()), verdict)
+        rows = _rows(context, judged[language], read.get(language, ()), verdict)
         for (status, reason), paths in rows.items():
             yield LedgerEntry(
                 check=context.check.id, rule=descriptor.name, language=language, status=status,

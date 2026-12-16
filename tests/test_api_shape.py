@@ -40,9 +40,9 @@ class _ApiShapeTests(FixtureCase):
         self.add_file("seed.el", "(provide 'seed)\n")
         self.write_config(_CONFIG)
 
-    def _findings(self) -> set[tuple[object, object, object]]:
+    def _findings(self, status: int) -> set[tuple[object, object, object]]:
         result, document = self.run_json("--only", "api-shape")
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, status, output(result))
         check = self.check_by_id(document, "api-shape")
         self.assertIn("measurement", check, output(result))
         return {
@@ -55,13 +55,13 @@ class _ApiShapeTests(FixtureCase):
         self.add_file(
             "caller.py", "import helpers as local\nfrom helpers import _secret as read\nlocal._secret()\n"
         )
-        rows = self._findings()
+        rows = self._findings(1)
         self.assertEqual(rows, {("caller.py", "_secret", "cross-file-private")})
 
     def test_lisp_private_function_reference(self) -> None:
         self.add_file("sample.el", "(defun sample--secret () 4)\n(provide 'sample)\n")
         self.add_file("caller.el", "(require 'sample)\n(mapcar #'sample--secret nil)\n")
-        self.assertEqual(self._findings(), {("caller.el", "sample--secret", "cross-file-private")})
+        self.assertEqual(self._findings(1), {("caller.el", "sample--secret", "cross-file-private")})
 
     def test_lisp_unused_public_exempts_commands_hooks_and_entries(self) -> None:
         self.add_file("sample.el", '''
@@ -89,7 +89,7 @@ class _ApiShapeTests(FixtureCase):
 (add-hook 'sample-mode-hook #'sample-hooked)
 (global-set-key (kbd "C-c x") #'sample-keyed)
 ''')
-        self.assertEqual(self._findings(), {
+        self.assertEqual(self._findings(1), {
             ("sample.el", "sample-fetch", "unused-public"),
             ("sample.el", "sample-commented", "unused-public"),
         })
@@ -121,7 +121,7 @@ reason = "Suite files"
         self.flag_test_files()
         self.add_file("helpers.py", "def fetch():\n    return 4\n\nclass Store:\n    pass\nfetch()\n")
         self.add_file("test_helpers.py", "from helpers import Store, fetch\n")
-        self.assertEqual(self._findings(), {
+        self.assertEqual(self._findings(1), {
             ("helpers.py", "fetch", "unused-public"), ("helpers.py", "Store", "unused-public"),
         })
 
@@ -153,7 +153,7 @@ def extended():
 def orphan():
     return 6
 ''')
-        self.assertEqual(self._findings(), {("helpers.py", "orphan", "unused-public")})
+        self.assertEqual(self._findings(1), {("helpers.py", "orphan", "unused-public")})
 
     def test_placeholder_docstrings_use_split_symbol_words(self) -> None:
         self.add_file("helpers.py", '''
@@ -165,7 +165,7 @@ class _Finding:
     """Finding."""
 ''')
         self.add_file("sample.el", '(defun sample--pop-entry () "Return the pop entry." 4)\n')
-        self.assertEqual(self._findings(), {
+        self.assertEqual(self._findings(1), {
             ("helpers.py", "_is_allowed", "placeholder-docstring"),
             ("helpers.py", "_Finding", "placeholder-docstring"),
             ("sample.el", "sample--pop-entry", "placeholder-docstring"),
@@ -186,7 +186,7 @@ from errors import RequestError as Problem
 class _RequestRejected(Problem):
     pass
 ''')
-        self.assertEqual(self._findings(), {("wrong.py", "_Wrong", "foreign-exception")})
+        self.assertEqual(self._findings(1), {("wrong.py", "_Wrong", "foreign-exception")})
 
     def test_clean_imports_tests_and_script_entry(self) -> None:
         self.add_file("helpers.py", '''
@@ -211,8 +211,13 @@ if __name__ == "__main__":
         self.add_file("test_helpers.py", "from helpers import _detail\n")
         self.add_file("sample.el", "(defun sample--detail () 4)\n(sample--detail)\n")
         self.add_file("test-sample.el", "(sample--detail)\n")
-        self.add_file("fixture.sh", "#!/bin/sh\nexit 0\n")
-        self.assertEqual(self._findings(), set())
+        selecting_shell = self.config_path.read_text(encoding="utf-8")
+        without_shell = selecting_shell.replace(
+            'pattern = "*.sh"\nclass = "native"', 'pattern = "*.sh"\nclass = "shell"',
+        ).replace('adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["native", "python"]\n')
+        self.write_config(without_shell + '\n[classes.shell]\ncode = true\ndescription = "Shell fixture"\n')
+        self.assertEqual(self._findings(0), set())
+        self.write_config(selecting_shell)
         result, document = self.run_json("--only", "api-shape")
         self.assertIn("bash: not measured (no api_shape reader)", result.stderr)
         check = self.check_by_id(document, "api-shape")
