@@ -155,12 +155,14 @@ class MutationScheduleTests(unittest.TestCase):
                 ") for name in ('first', 'second'))\n"
                 "sys.stdout = sys.stderr\n"
                 "try:\n"
-                "    mutate_gate.run_mutations(root, decisions, timeout=20)\n"
+                "    report = mutate_gate.run_mutations(root, decisions, timeout=20)\n"
+                "    seen = ['not interrupted', *report.errors]\n"
                 "except KeyboardInterrupt:\n"
                 "    pids = [path.read_text() for path in record.glob('*.pid')]\n"
                 "    alive = [pid for pid in pids if os.path.exists(f'/proc/{pid}')]\n"
                 "    finished = [path.name for path in record.glob('*.finished')]\n"
-                "    print(json.dumps([len(pids), alive, finished]), file=sys.__stdout__)\n"
+                "    seen = [len(pids), alive, finished]\n"
+                "print(json.dumps(seen), file=sys.__stdout__)\n"
             )
             self.assertEqual(seen, [2, [], []])
 
