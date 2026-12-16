@@ -14,9 +14,7 @@ from support import (
     output,
 )
 
-from quality_gate import (
-    adapter_core, adapters, checks, gate_result, languages, names, profile, surface_owner,
-)
+from quality_gate import adapter_core, adapters, checks, gate_result, languages, names, profile
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
 from quality_gate.policy import ConfigError
@@ -460,7 +458,9 @@ run = ["missing-command", "{files}"]
             self.repo, config, check, ["entry.sh"], {"entry.sh": "shell"}, "check: surface-owner", {},
             self.base, language_drivers=adapters.language_drivers(), inventory_files=["entry.sh"],
         )
-        self.assertEqual(surface_owner._run(context).reason, "bash: surfaces not measured")
+        run = adapters.ADAPTERS["surface_owner"].run
+        assert run is not None
+        self.assertEqual(run(context).reason, "bash: surfaces not measured")
         self.write_config(PROFILE_POLICY.replace(
             'adapter = "surface_owner"\nclasses = ["python"]\n', 'adapter = "surface_owner"\n',
         ))
