@@ -14,7 +14,7 @@ import shlex
 import stat
 import sys
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import product
@@ -37,7 +37,6 @@ from .policy import (
     UsageError,
     evidence_languages,
     ordered_allowances,
-    ruff_rule_tables,
     ruff_settings,
 )
 from .runner import RunLimits, RunResult, execution_outcome
@@ -53,7 +52,6 @@ class _RuffSpec(Protocol):
     @property
     def ruff_path(self) -> str:
         ...
-
 
 
 PYTHON_SUFFIX = ".py"
@@ -989,78 +987,49 @@ def read_input(root: Path, relative: str) -> bytes | None:
     return content
 
 
-def _ruff_path(check: CheckDef) -> str | None:
-    spec = check.spec
-    return spec.ruff_path if isinstance(spec, _RuffSpec) else None
+_RUFF_EXEMPTION = re.compile(r"(?:^|-)(?:ignores?|exclude|exempt|allow(?:ed)?|suppress)(?:-|$)")
 
 
-def _ruff_strings[Item](value: Item) -> tuple[str, ...]:
-    return tuple(item for item in value if isinstance(item, str)) if isinstance(value, list) else ()
+def _ruff_items[Value](value: Value) -> list[str]:
+    items = ["true"] if value is True else value
+    return [item for item in items if isinstance(item, str)] if isinstance(items, list) else []
 
 
-def _ruff_list(settings: RawTable, key: str) -> tuple[str, ...]:
-    return _ruff_strings(settings.get(key))
+def _ruff_entries[Value](value: Value) -> list[str]:
+    """Name each entry of an exempting setting: a list item, a nested table's entry or an enabled flag."""
+    if isinstance(value, dict):
+        return [f"{name}:{entry}" for name, nested in value.items() for entry in _ruff_entries(nested)]
+    return _ruff_items(value)
 
 
-def _ruff_patterns(settings: RawTable, key: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    table = settings.get(key)
-    return tuple(
-        (pattern, _ruff_strings(codes))
-        for pattern, codes in (table if isinstance(table, dict) else {}).items()
-        if isinstance(codes, list)
-    )
+def _ruff_table_exemptions(table: RawTable, prefix: str = "") -> Iterator[tuple[str, str]]:
+    for name, value in table.items():
+        setting = f"{prefix}{name}"
+        if _RUFF_EXEMPTION.search(name):
+            yield from ((setting, entry) for entry in _ruff_entries(value))
+        elif isinstance(value, dict):
+            yield from _ruff_table_exemptions(value, f"{setting}.")
 
 
-def _ruff_global_allowances(
-    settings: RawTable, name: str, prefix: str, key: str, owner: str,
-) -> tuple[Allowance, ...]:
-    return tuple(
-        Allowance(
-            "ruff-ignore", key, f"{name}:{prefix}{field}:{code}", owner, (name,),
-        )
-        for field in ("ignore", "extend-ignore")
-        for code in _ruff_list(settings, field)
-    )
-
-
-def _ruff_per_file_allowances(
-    settings: RawTable, name: str, prefix: str, key: str, owner: str,
-) -> tuple[Allowance, ...]:
-    return tuple(
-        Allowance(
-            "ruff-per-file-ignore", key, f"{name}:{prefix}{field}:{pattern}:{code}", owner, (name,),
-        )
-        for field in ("per-file-ignores", "extend-per-file-ignores")
-        for pattern, codes in _ruff_patterns(settings, field)
-        for code in codes
-    )
-
-
-def _ruff_config_allowances(
-    settings: RawTable, name: str, key: str, owner: str,
-) -> tuple[Allowance, ...]:
-    """List every Ruff ignore allowance in its top-level and lint tables."""
-    top, lint_table = ruff_rule_tables(settings)
-    return (
-        *_ruff_global_allowances(top, name, "", key, owner),
-        *_ruff_per_file_allowances(top, name, "", key, owner),
-        *_ruff_global_allowances(lint_table, name, "lint.", key, owner),
-        *_ruff_per_file_allowances(lint_table, name, "lint.", key, owner),
-    )
+def ruff_exemptions(root: Path, check: CheckDef) -> Iterator[tuple[str, str, str]]:
+    """Name the config file, setting and entry of everything a lint check's Ruff config exempts."""
+    if not isinstance(check.spec, _RuffSpec):
+        return
+    name = check.spec.ruff_path
+    content = read_input(root, name)
+    if content is not None:
+        for setting, entry in _ruff_table_exemptions(ruff_settings(content, name)):
+            yield name, setting, entry
 
 
 def _ruff_check_allowances(root: Path, check: CheckDef) -> tuple[Allowance, ...]:
-    name = _ruff_path(check)
-    if name is None:
-        return ()
-    content = read_input(root, name)
-    if content is None:
-        return ()
-    try:
-        settings = ruff_settings(content, name)
-    except GateError:
-        return ()
-    return _ruff_config_allowances(settings, name, f"checks.{check.id}.ruff_config", check.id)
+    return tuple(
+        Allowance(
+            "ruff-exemption", f"checks.{check.id}.ruff_config", f"{name}:{setting}:{entry}",
+            check.id, (name,),
+        )
+        for name, setting, entry in ruff_exemptions(root, check)
+    )
 
 
 def _all_allowances(root: Path, config: Config) -> tuple[Allowance, ...]:
@@ -1517,16 +1486,12 @@ def _inventory_kind(
     return "summary"
 
 
-def _allowance_lines(allowances: Sequence[Allowance]) -> list[str]:
-    return [
-        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in allowances
-    ]
-
-
-def _allowance_result_lines(root: Path, config: Config, list_class: str | None) -> tuple[str, ...]:
+def _allowance_lines(root: Path, config: Config, list_class: str | None) -> tuple[str, ...]:
     if list_class is not None:
         return ()
-    return tuple(_allowance_lines(_all_allowances(root, config)))
+    return tuple(
+        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in _all_allowances(root, config)
+    )
 
 
 def _inventory_outcome(
@@ -1572,6 +1537,7 @@ def command_inventory(
     else:
         try:
             files, classes, violations = validate_inventory(root, config)
+            allowances = _allowance_lines(root, config, list_class)
         except GateError as error:
             status, stream, lines = _inventory_lines(
                 "error", {"value": error}
@@ -1580,7 +1546,7 @@ def command_inventory(
             status, stream, lines = _inventory_outcome(
                 files, classes, violations, config, list_class
             )
-            lines = (*lines, *_allowance_result_lines(root, config, list_class))
+            lines = (*lines, *allowances)
     for line in lines:
         print(line, file=getattr(sys, stream))
     return status

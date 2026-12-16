@@ -281,22 +281,34 @@ language and for allowances), `status`, `reason` and `paths`. Allowance rows als
   the reader found dynamic evaluation of data. The reason names the driver, the tool, the
   failure or the dynamic construct with its file and line. A check with such a row never
   passes: a `pass` or `not_applicable` outcome becomes `unsupported` with `satisfied = false`
-  and the rows' causes as its `reason`. Dynamic evaluation is Python `eval` and `exec`, Bash
-  `eval` and a `bash -c` or `sh -c` command word that is not literal, and Emacs Lisp `eval`.
+  and the rows' causes as its `reason`. A source file or Ruff configuration that the gate cannot
+  read for the rows below has such a row.
 * `excluded` - the policy leaves the code out of this check, the check reports
   `not_applicable`, or an allowance entry applies. The reason names the class left out or the
   policy allowance key and subject.
 
 Every policy allowance entry is an excluded row: an untyped-interior `boundary` path, an
 `env_surface` `allow` name or prefix and its `allow_computed_python` setting, a
-`speculative_generality` `public_entry_points` entry, a module or capability `entry_points`
+`speculative_generality` `public_entry_points` entry, a `fails_first` `preserving_subjects`
+prefix, a `secrets` `sha256_provenance` record and pointer, a module or capability `entry_points`
 path, a module `allowed_dependencies` target, a `hygiene.publication_trees` pattern, and each
-Ruff `ignore`, `extend-ignore`, `per-file-ignores` or `extend-per-file-ignores` entry of a lint
-check's configuration. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
+entry that a lint check's Ruff configuration exempts. A Ruff setting exempts when a word of its
+name is `ignore`, `ignores`, `exclude`, `exempt`, `allow`, `allowed` or `suppress`, in any table:
+each listed item is one entry, and so is an enabled flag. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
 entry order, working directory and checkout. `inventory` prints the same entries as
 `allowance <id> <kind> <key> <subject>` lines in sorted id order; adding one entry adds one id.
-Allowances are permitted and counted only in the ledger. The gate never excludes a language
-because it has no reader and adds no allowance for dynamic evaluation.
+The ledger refuses no allowance. The gate never excludes a language because it has no reader and
+has no allowance for dynamic evaluation.
+
+Dynamic evaluation of data is:
+
+* Python: a call, read or import of the builtins `eval` and `exec`, also through `builtins` or a
+  name the file imports it as. Where the file binds `eval` or `exec` itself, only calls count.
+* Bash: `eval` with arguments, also behind `command` or `builtin`, and a shell interpreter whose `-c`
+  code is not literal, also when another command such as `env` or `exec` runs it. A computed word
+  before `-c` may be an option; write `bash -- "$script"` to mark a script path.
+* Emacs Lisp: a call of `eval`, `#'eval`, and `'eval` as a first argument, where `funcall` takes it.
+  Quoted data is not a call.
 
 Class narrowing is the policy's own scope: the check's `classes` key, its language table or its
 module ownership. A policy that selects shell files for `names`, for example, is refused at load

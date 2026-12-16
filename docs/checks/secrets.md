@@ -98,6 +98,9 @@ payload = "evidence/pack.raw"
 payload_sha256 = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
 ```
 
+Each declaration is an excluded allowance row in the ledger, named by its record and
+pointer, with its policy key and stable id; `inventory` lists the same id.
+
 Choose the payload and independently verify its digest before adding the
 declaration. Use exact repository-relative paths to separate regular
 files. With a string `payload`, the gate hashes the captured working-tree bytes

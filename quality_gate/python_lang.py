@@ -95,6 +95,7 @@ from .python_crap import (
 )
 from .python_syntax import (
     DICT_GET,
+    PYTHON_EVALUATORS,
     PYTHON_NAMESPACE_FIELDS,
     SUBPROCESS_LAUNCHES,
     PythonImports as ScopedImports,
@@ -141,41 +142,60 @@ def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
     return sorted(matches, key=lambda match: match.start())
 
 
-_EVAL_CALLS = frozenset({builtins.eval.__name__, builtins.exec.__name__})
-_BUILTIN_MODULE_NAMES = frozenset({builtins.__name__, "__builtins__"})
-_EVAL_CALL_HINT = re.compile(rb"\b(?:eval|exec)\s*\(")
+_EVALUATOR_HINT = re.compile(rb"\b(?:eval|exec)\b")
 
 
-def _dynamic_target(function: ast.expr) -> str | None:
-    match function:
-        case ast.Name(id=name) if name in _EVAL_CALLS:
-            return name
-        case ast.Attribute(attr=name, value=ast.Name(id=module)) if (
-            name in _EVAL_CALLS and module in _BUILTIN_MODULE_NAMES
-        ):
-            return f"{module}.{name}"
-    return None
+def _builtin_modules(nodes: list[ast.AST]) -> set[str]:
+    """Return each name that the file gives the builtins module."""
+    return {"__builtins__"} | {
+        alias.asname or alias.name for node in nodes if isinstance(node, ast.Import)
+        for alias in node.names if alias.name == builtins.__name__
+    }
+
+
+def _rebound_evaluators(nodes: list[ast.AST]) -> frozenset[str]:
+    """Return the evaluator names the file binds itself, whose reads need not be the builtin."""
+    return PYTHON_EVALUATORS & {
+        node.id if isinstance(node, ast.Name) else node.arg for node in nodes
+        if isinstance(node, ast.arg) or (isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load))
+    }
+
+
+def _referenced_names(node: ast.AST, modules: set[str]) -> Sequence[str]:
+    """Name what NODE calls, reads from the builtins module or imports from it."""
+    match node:
+        case ast.Call(func=ast.Name(id=name)):
+            return [name]
+        case ast.Attribute(attr=name, value=ast.Name(id=module)) if module in modules:
+            return [name]
+        case ast.ImportFrom(module=builtins.__name__, names=aliases):
+            return [alias.name for alias in aliases]
+    return []
+
+
+def _evaluators(node: ast.AST, modules: set[str], reads: frozenset[str]) -> frozenset[str]:
+    """Name the builtin evaluators NODE refers to; READS are those whose bare name is the builtin."""
+    if isinstance(node, ast.Name):
+        return reads & {node.id}
+    return PYTHON_EVALUATORS.intersection(_referenced_names(node, modules))
 
 
 def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
     content = source.read_bytes()
-    if _EVAL_CALL_HINT.search(content) is None:
+    if content.isascii() and _EVALUATOR_HINT.search(content) is None:
         return []
-    tree = read_python(path, content).tree
-    rows = [
-        DynamicEvaluation(path, node.lineno, target)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and (target := _dynamic_target(node.func)) is not None
-    ]
-    return sorted(rows)
+    nodes = list(ast.walk(read_python(path, content).tree))
+    modules, reads = _builtin_modules(nodes), PYTHON_EVALUATORS - _rebound_evaluators(nodes)
+    return sorted({
+        DynamicEvaluation(path, node.lineno, name)
+        for node in nodes if isinstance(node, (ast.expr, ast.stmt))
+        for name in _evaluators(node, modules, reads)
+    })
 
 
 def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
-    """Find Python eval and exec calls that read code dynamically."""
-    rows: list[DynamicEvaluation] = []
-    for path in sorted(set(files)):
-        rows.extend(_python_dynamic_file(root / path, path))
-    return sorted(rows)
+    """Find each place where Python calls, reads or imports the eval and exec builtins."""
+    return [row for path in sorted(files) for row in _python_dynamic_file(root / path, path)]
 
 
 def measure_suppressions(

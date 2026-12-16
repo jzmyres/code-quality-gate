@@ -3,7 +3,6 @@
 import contextlib
 import doctest
 import json
-import runpy
 import sys
 from collections.abc import Generator
 from pathlib import Path
@@ -1673,18 +1672,22 @@ literal""", str(value))
                 self.assertNotEqual(assertion_digests({TEST_ID: source.replace(before, after)}), original)
 
     def test_import_from_reads_the_failed_operand_and_ignores_explicit_import_errors(self) -> None:
+        from quality_gate import suite_probe
         from quality_gate.suite_probe import _import_from
 
-        sources = (
-            ("from math import (pi, qg_missing as alias)\n", "qg_missing"),
-            ("raise ImportError('cannot load', name='math')\n", None),
-        )
-        path = self.base / "import_fixture.py"
-        for source, name in sources:
-            with self.subTest(source=source):
-                path.write_text(source, encoding="utf-8")
+        def missing_operand() -> None:
+            with mock.patch.object(suite_probe, "describe_failure"):
+                del suite_probe.describe_failure
+                from quality_gate.suite_probe import (_attribute_scope as present, describe_failure as alias)
+                self.fail(f"imported {present} and {alias}")
+
+        def explicit_error() -> None:
+            raise ImportError("cannot load", name="math")
+
+        for load, name in ((missing_operand, "describe_failure"), (explicit_error, None)):
+            with self.subTest(load=load.__name__):
                 try:
-                    runpy.run_path(str(path), run_name="__main__")
+                    load()
                 except ImportError as error:
                     frame = error.__traceback__
                     assert frame is not None

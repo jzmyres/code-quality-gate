@@ -61,6 +61,21 @@ Return nil for a `:success' clause, which handles no error."
   (when (memq head '(with-suppressed-warnings with-no-warnings))
     (list (qg-elisp-swallowed--row head (symbol-name head) form))))
 
+(defun qg-elisp-swallowed--evaluator (form head)
+  "Return the function symbol in FORM, headed by HEAD.
+A quoted first argument counts, where `funcall' and the mapping
+functions take their function."
+  (let ((operand (car-safe (cdr-safe form))))
+    (cond ((eq head 'function) operand)
+          ((qg-elisp-list-quoted-p (car-safe operand)) (car-safe (cdr-safe operand)))
+          (t head))))
+
+(defun qg-elisp-swallowed--evaluations (form head)
+  "Find the evaluation of data as code in FORM, headed by HEAD."
+  (let ((evaluator (if (memq head '(eval)) head (qg-elisp-swallowed--evaluator form head))))
+    (when (memq evaluator '(eval))
+      (list (qg-elisp-swallowed--row evaluator "eval" form)))))
+
 (defun qg-elisp-swallowed--forms (form findings)
   "Collect what FINDINGS reports for each evaluated form in the reader FORM."
   (let (rows (pending (list form)))
@@ -85,6 +100,10 @@ Return nil for a `:success' clause, which handles no error."
 (defun qg-elisp-swallowed--warnings-main ()
   "Write suppressed compiler warnings for each path in the batch manifest."
   (qg-elisp-swallowed--report #'qg-elisp-swallowed--warnings))
+
+(defun qg-elisp-swallowed--evaluations-main ()
+  "Write the forms that evaluate data for each path in the batch manifest."
+  (qg-elisp-swallowed--report #'qg-elisp-swallowed--evaluations))
 
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 
@@ -131,7 +150,16 @@ Return nil for a `:success' clause, which handles no error."
                             (with-output-to-string (qg-elisp-swallowed--warnings-main)))))
               (should (equal (mapcar (lambda (row) (list (aref row 0) (aref row 1)))
                                      (aref (aref report 0) 1))
-                             '((9 "with-suppressed-warnings") (9 "with-no-warnings"))))))
+                             '((9 "with-suppressed-warnings") (9 "with-no-warnings")))))
+            (with-temp-file source
+              (insert "(eval form)\n(mapc #'eval forms)\n(funcall 'eval form)\n"
+                      "'(eval quoted)\n(defun eval-later (eval) (work 'evaluate eval))\n"))
+            (with-temp-file manifest (insert (json-encode (vector source))))
+            (let* ((command-line-args-left (list manifest))
+                   (report (json-parse-string
+                            (with-output-to-string (qg-elisp-swallowed--evaluations-main)))))
+              (should (equal (mapcar (lambda (row) (aref row 0)) (aref (aref report 0) 1))
+                             '(1 2 3)))))
         (delete-file source)
         (delete-file manifest)))))
 

@@ -81,7 +81,8 @@ def validate_ruff_config(root: Path, name: str) -> None:
     settings = policy.ruff_settings(content, name)
     if "extend" in settings:
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
-    if any(_EXTEND_PER_FILE in table for table in policy.ruff_rule_tables(settings)):
+    tables = (settings, settings.get("lint"))
+    if any(isinstance(table, dict) and _EXTEND_PER_FILE in table for table in tables):
         raise GateError(f"{name}: {_EXTEND_PER_FILE} is unsupported; use per-file-ignores")
 
 

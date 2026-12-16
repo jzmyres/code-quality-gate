@@ -31,6 +31,7 @@ from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, check_keys, config_error, describe, string
 from .python_syntax import (
     DICT_GET,
+    PYTHON_EVALUATORS,
     PYTHON_NAMESPACE_FIELDS,
     SUBPROCESS_LAUNCHES,
     PythonImports,
@@ -89,7 +90,7 @@ _KEYED_METHODS = {
     "pop": "write", "setdefault": "write", "__setitem__": "write", "__delitem__": "write",
 }
 _NAMESPACE_FIELDS = PYTHON_NAMESPACE_FIELDS | {"__setattr__", "__delattr__", "f_builtins", "f_locals"}
-_MODULE_LOADS = frozenset(function.__name__ for function in (eval, exec, globals))
+_MODULE_LOADS = PYTHON_EVALUATORS | {globals.__name__}
 _LOCAL_LOADS = frozenset(function.__name__ for function in (locals, vars))
 _CAPABILITIES = frozenset(function.__name__ for function in (setattr, delattr))
 _PROCESS_MODULES = frozenset(

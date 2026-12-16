@@ -82,8 +82,11 @@ includes the first directive and its line. Exclusion locations are numbered at
 each `\n` after universal-newline decoding, as Git and the tokenizer number
 them, so other Unicode line separators do not shift a later line.
 
-Ruff configuration ignore entries are policy allowances: they appear as excluded rows in the
-run ledger with their policy key and stable id, and verification does not report them as
-findings.
+For each Ruff configuration file named by a lint check in the loaded policy, verification
+also records `exclusions:FILE:config-ignore:FRAGMENT` with value 1 for each consumer
+ignore entry in `ignore`, `extend-ignore`, `per-file-ignores`, or
+`extend-per-file-ignores`, in the `lint` table or at Ruff's top level. The fragment is
+`<key>:<code>` for a global list entry and `<key>:<pattern>:<code>` for a per-file entry.
+An absent config contributes no findings. The ledger also lists each entry as an allowance.
 
 Every verification metric has threshold 0. Inline and file-wide directives are measured separately.

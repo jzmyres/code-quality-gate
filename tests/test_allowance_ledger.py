@@ -14,6 +14,62 @@ from support import (
 
 __all__ = ()
 
+EVERY_ADAPTER_ALLOWANCE = BASE_CONFIG + """
+[checks.env_surface]
+adapter = "env_surface"
+allow = [{name = "HOME", owner = "POSIX"}]
+allow_computed_python = true
+
+[checks.fails_first]
+adapter = "fails_first"
+preserving_subjects = ["refactor ("]
+
+[checks.lint]
+adapter = "lint"
+ruff_config = "ruff.toml"
+
+[checks.secrets]
+adapter = "secrets"
+
+[[checks.secrets.sha256_provenance]]
+record = "evidence/report.json"
+pointer = "/packs/0/tokens_sha256"
+payload = "evidence/pack.raw"
+payload_sha256 = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
+
+[checks.speculative_generality]
+adapter = "speculative_generality"
+public_entry_points = ["a.py:main"]
+
+[checks.untyped_interior]
+adapter = "untyped_interior"
+boundary = ["a.py"]
+sources = []
+"""
+"""One entry under each adapter key that exempts code from its check."""
+
+EXEMPTS_NOTHING = {
+    f"{adapter}.{key}" for adapter, keys in {
+        "clones": "min_tokens",
+        "command": "run budget_seconds must_match tests_pattern skipped_pattern layer",
+        "crap": "requires threshold lisp bash python",
+        "lint": "load_path budget_seconds",
+        "module_graph": "programs",
+        "mutation": "scope base mutant_seconds function_mutants run_seconds test_runner requires",
+        "secrets": "public_vocabulary public_hardware_model_v1 public_git_revision_v1",
+        "shape": "scope base max_chain clone_min_tokens clone_similarity crap_check",
+        "source_chars": "scope base include_untracked allow deny",
+        "speculative_generality": "settings_files",
+        "test_cost": "max_test_cost_medians max_changed_test_cost_medians requires",
+        "tests": "lisp python",
+        "types": "budget_seconds",
+        "untyped_interior": "sources",
+        "variant_dispatch": "scope base",
+        "verification": "requires",
+    }.items() for key in keys.split()
+}
+"""Adapter keys that set a tool, a bound, an input or a fixed or refused value."""
+
 
 class AllowanceLedgerTests(FixtureCase):
     def ledger_rows(
@@ -205,13 +261,13 @@ ruff_config = "ruff.toml"
         entries = {
             (row["kind"], row["subject"]): row for row in rows
             if row.get("rule") == "lint"
-            and row.get("kind") in {"ruff-ignore", "ruff-per-file-ignore"}
+            and row.get("kind") == "ruff-exemption"
         }
         self.assertEqual(
             set(entries),
             {
-                ("ruff-ignore", "ruff.toml:lint.ignore:F401"),
-                ("ruff-per-file-ignore", "ruff.toml:lint.per-file-ignores:a.py:F821"),
+                ("ruff-exemption", "ruff.toml:lint.ignore:F401"),
+                ("ruff-exemption", "ruff.toml:lint.per-file-ignores:a.py:F821"),
             },
         )
         for entry in entries.values():
@@ -237,7 +293,14 @@ adapter = "lint"
             'ignore = "E999"\n'
             'extend-ignore = ["F601"]\n'
             'per-file-ignores = { "*" = ["ALL"] }\n'
-            'extend-per-file-ignores = { "d.py" = ["D100"] }\n',
+            'extend-per-file-ignores = { "d.py" = ["D100"] }\n'
+            "[lint.pep8-naming]\n"
+            'extend-ignore-names = ["visit_Name"]\n'
+            "[lint.flake8-annotations]\n"
+            "allow-star-arg-any = true\n"
+            "ignore-fully-untyped = false\n"
+            "[lint.pylint]\n"
+            "max-args = 5\n",
         )
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
@@ -253,6 +316,8 @@ adapter = "lint"
                 "ruff.toml:lint.extend-ignore:F601",
                 "ruff.toml:lint.per-file-ignores:*:ALL",
                 "ruff.toml:lint.extend-per-file-ignores:d.py:D100",
+                "ruff.toml:lint.pep8-naming.extend-ignore-names:visit_Name",
+                "ruff.toml:lint.flake8-annotations.allow-star-arg-any:true",
             },
         )
 
@@ -278,7 +343,12 @@ adapter = "lint"
             'print("x")\n'
             'builtins.exec("code")\n'
             "other.exec(code)\n"
-            "exec(code)\n",
+            "exec(code)\n"
+            "import builtins as base\n"
+            "base.eval(code)\n"
+            "from builtins import exec as run\n"
+            "rows = list(map(eval, sources))\n"
+            "builtins.print(code)\n",
         )
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
@@ -287,8 +357,16 @@ adapter = "lint"
                 (report_text(row, "language"), report_text(row, "subject"))
                 for row in self.dynamic_rows(document)
             ),
-            [("python", "a.py:5"), ("python", "a.py:7")],
+            [("python", f"a.py:{line}") for line in (10, 11, 5, 7, 9)],
         )
+        self.add_file(
+            "a.py", "def run(model, eval=False, exec=None):\n    return model.eval() if eval else exec\n",
+        )
+        result, document = self.run_json()
+        self.assertEqual((result.returncode, self.dynamic_rows(document)), (0, []), output(result))
+        self.add_file("a.py", "def run(eval, code):\n    return eval(code)\n")
+        result, document = self.run_json()
+        self.assertEqual([row["subject"] for row in self.dynamic_rows(document)], ["a.py:2"])
 
     def test_shell_dynamic_evaluation_is_not_measured(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -313,7 +391,18 @@ reason = "Shell source"
             'bash "$opt" -c "$code"\n'
             "bash -o pipefail script.sh\n"
             "eval\n"
-            "bash\n",
+            "bash\n"
+            'bash -ce "$code"\n'
+            'bash -c -e -- "$code"\n'
+            'bash -co pipefail "$code"\n'
+            'exec env LANG=C /bin/sh -c "$code"\n'
+            'command eval "$code"\n'
+            'echo bash -c "$code"\n'
+            'bash "$script" "$@"\n'
+            'bash -- "$script" -c "$code"\n'
+            'bash -s -- "$code"\n'
+            'grep eval "$file"\n'
+            "bash -c 'echo \"$1\"' name \"$code\"\n",
         )
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
@@ -323,12 +412,7 @@ reason = "Shell source"
         )
         self.assertEqual(
             entries,
-            [
-                ("script.sh:2", "bash"),
-                ("script.sh:4", "bash"),
-                ("script.sh:5", "bash"),
-                ("script.sh:6", "bash"),
-            ],
+            [(f"script.sh:{line}", "bash") for line in (12, 16, 17, 18, 19, 2, 20, 4, 5, 6)],
         )
         self.assertIn("script.sh:2", result.stderr)
 
@@ -348,7 +432,11 @@ reason = "Lisp source"
             '(defvar multi "line one\n'
             '(eval quoted) line two")\n'
             "(eval form)\n"
-            "'(eval quoted)\n",
+            "'(eval quoted)\n"
+            "'((eval . quoted) (rows (eval quoted)))\n"
+            "(mapc #'eval forms)\n"
+            "(funcall 'eval form)\n"
+            "(lambda (eval) (with-eval-after-load 'other (list eval)))\n",
         )
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
@@ -357,22 +445,51 @@ reason = "Lisp source"
                 (report_text(row, "subject"), report_text(row, "language"))
                 for row in self.dynamic_rows(document)
             ],
-            [("script.el:7", "lisp")],
+            [("script.el:7", "lisp"), ("script.el:10", "lisp"), ("script.el:11", "lisp")],
         )
         self.assertIn("script.el:7", result.stderr)
 
-    def test_dynamic_reader_failure_is_reported(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.comments]
-adapter = "comments"
-""")
+    def assert_unread(self, document: dict[str, object], check_id: str, reason: str) -> None:
+        self.assertNotEqual(self.check_by_id(document, check_id)["outcome"], "pass")
+        rows = [
+            row for row in report_rows(document, "ledger")
+            if row["check"] == check_id and reason in report_text(row, "reason")
+        ]
+        self.assertEqual([row["status"] for row in rows], ["not measured"])
+
+    def test_source_the_dynamic_reader_cannot_read_does_not_pass(self) -> None:
         self.add_file("a.py", "eval(\n")
-        result, document = self.run_json("--only", "comments")
+        result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "comments")
-        self.assertEqual((check["outcome"], check["satisfied"]), ("error", False))
-        self.assertIn("dynamic evaluation not measured", result.stderr)
-        self.assertIn("python", result.stderr)
+        self.assert_unread(document, "smoke", "dynamic evaluation not read (a.py: ")
+
+    def test_an_unreadable_ruff_config_hides_no_allowance(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[checks.lint]
+adapter = "lint"
+ruff_config = "pyproject.toml"
+""")
+        self.add_file("pyproject.toml", "[project]\n")
+        result, document = self.run_json("--only", "lint")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assert_unread(document, "lint", "allowances not read (pyproject.toml: expected a [tool.ruff]")
+        listed = self.run_qg("inventory")
+        self.assertNotEqual(listed.returncode, 0, output(listed))
+        self.assertIn("pyproject.toml: expected a [tool.ruff] table", output(listed))
+
+    def test_every_adapter_key_is_listed_or_known_to_exempt_nothing(self) -> None:
+        from quality_gate.adapters import ADAPTERS
+
+        self.write_config(EVERY_ADAPTER_ALLOWANCE)
+        self.add_file("ruff.toml", '[lint]\nignore = ["E501"]\n')
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 0, output(result))
+        listed = {
+            line.split()[3].removeprefix("checks.") for line in result.stdout.splitlines()
+            if line.startswith("allowance ")
+        }
+        declared = {f"{name}.{key}" for name, adapter in ADAPTERS.items() for key in adapter.keys}
+        self.assertEqual(declared - EXEMPTS_NOTHING, listed)
 
     def test_inventory_lists_stable_allowance_ids(self) -> None:
         policy_text = BASE_CONFIG + """
@@ -435,6 +552,6 @@ adapter = "lint"
         self.assertEqual(result.returncode, 0, output(result))
         lines = [line for line in result.stdout.splitlines() if line.startswith("allowance ")]
         self.assertEqual(len(lines), 1)
-        self.assertIn("ruff-per-file-ignore", lines[0])
+        self.assertIn("ruff-exemption", lines[0])
         self.assertIn("checks.lint.ruff_config", lines[0])
         self.assertIn("ruff.toml:lint.per-file-ignores:a.py:F821", lines[0])

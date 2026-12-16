@@ -276,8 +276,8 @@ The CLI reports the worker count and the check pool once on stderr at startup:
     python3 -I qg.py inventory --list python
 
 The first form prints a summary such as `inventory: 42 files match 7 rules`, followed by one line
-`allowance <id> <kind> <key> <subject>` for every policy allowance entry and every Ruff configuration
-ignore entry. Each stable `id` is the SHA-256 of the kind, the policy key and the subject, in sorted
+`allowance <id> <kind> <key> <subject>` for every policy allowance entry and every entry the Ruff
+configuration exempts. A Ruff configuration that cannot be read is an error. Each stable `id` is the SHA-256 of the kind, the policy key and the subject, in sorted
 order, so two checkouts or working directories list the same ids for the same tree and one added
 entry adds one id. `--list CLASS` prints the
 files of one class, one per line, and prints nothing for a known but empty class. It exits 2 for an
@@ -578,8 +578,9 @@ The top-level `ledger` array records what each check measured, not measured or e
 per-check language rows, every policy allowance entry appears as an `excluded` row with its `id`,
 `kind`, `key`, `subject` and `paths`; inventory prints the same ids. Dynamic evaluation of data is a
 `not measured` row naming its file and line: Python `eval` and `exec`, Bash `eval` and a non-literal
-`bash -c` or `sh -c` argument, and Emacs Lisp `eval`. A check with a `not measured` row never passes.
-Allowances remain permitted; the ledger makes them visible and countable instead of rejecting them.
+`bash -c` or `sh -c` argument, and Emacs Lisp `eval`. A file or Ruff configuration the gate cannot read
+for these rows is `not measured` too. A check with a `not measured` row never passes.
+The ledger makes allowances visible and countable and refuses none of them.
 
 With `[modules]`, `module-graph` reports ownership, extraction and interface findings in `findings`.
 A `module-interface` finding includes the file edge with its line and kind, both module owners,

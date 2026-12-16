@@ -133,6 +133,17 @@ def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Ga
     return "measured", f"{reason}, except {gaps.partial[language]}" if language in gaps.partial else reason
 
 
+def _entry(
+    context: AdapterContext, language: str | None, verdict: tuple[str, str], paths: list[str],
+) -> LedgerEntry:
+    """Record the status and reason of some of the paths a check judges in one language."""
+    status, reason = verdict
+    return LedgerEntry(
+        check=context.check.id, rule=context.check.adapter, language=language, status=status,
+        reason=reason, paths=paths,
+    )
+
+
 def _rows(
     context: AdapterContext, language: str | None, judged: Sequence[str], read: Sequence[str],
     verdict: tuple[str, str],
@@ -145,12 +156,7 @@ def _rows(
     for path in sorted(judged):
         reason = f"the policy of checks.{context.check.id} leaves out class {context.classes[path]}"
         groups[verdict if path in selected else ("excluded", reason)].append(path)
-    return [
-        LedgerEntry(
-            check=context.check.id, rule=context.check.adapter, language=language, status=status,
-            reason=reason, paths=paths,
-        ) for (status, reason), paths in groups.items()
-    ]
+    return [_entry(context, language, group, paths) for group, paths in groups.items()]
 
 
 def _entries(
@@ -199,14 +205,22 @@ def allowance_rows(
     )
 
 
-def _dynamic_entry(
-    check_id: str, rule: str, language: str, site: DynamicEvaluation,
-) -> LedgerEntry:
-    return LedgerEntry(
-        check=check_id, rule=rule, language=language, status=_NOT_MEASURED,
-        reason=f"{site.path}:{site.line}: dynamic evaluation {site.construct} not measured",
-        paths=[site.path], kind=_DYNAMIC_KIND, subject=f"{site.path}:{site.line}",
-    )
+def _allowance_entries(context: AdapterContext) -> tuple[LedgerEntry, ...]:
+    check = context.check
+    try:
+        allowances = check_allowances(context.root, context.config, check)
+    except GateError as error:
+        return (_entry(context, None, (_NOT_MEASURED, f"allowances not read ({error})"), []),)
+    return allowance_rows(check.id, check.adapter, allowances)
+
+
+def _dynamic_entry(context: AdapterContext, language: str | None, site: DynamicEvaluation) -> LedgerEntry:
+    subject = f"{site.path}:{site.line}"
+    reason = f"{subject}: dynamic evaluation {site.construct} not measured"
+    entry = _entry(context, language, (_NOT_MEASURED, reason), [site.path])
+    entry["kind"] = _DYNAMIC_KIND
+    entry["subject"] = subject
+    return entry
 
 
 type _DynamicReader = Callable[[Path, list[str]], list[DynamicEvaluation]]
@@ -217,27 +231,22 @@ def _dynamic_language_entries(
 ) -> list[LedgerEntry]:
     try:
         sites = reader(context.root, paths)
-    except (GateError, OSError, SyntaxError, ValueError, RecursionError) as error:
-        print(
-            f"{context.prefix}: {language or 'unknown'}: dynamic evaluation not measured ({error})",
-            file=sys.stderr,
-        )
-        return []
-    return [
-        _dynamic_entry(context.check.id, context.check.adapter, str(language), site)
-        for site in sites
-    ]
+    except (GateError, OSError, ValueError) as error:
+        return [_entry(context, language, (_NOT_MEASURED, f"dynamic evaluation not read ({error})"), paths)]
+    return [_dynamic_entry(context, language, site) for site in sites]
 
 
 def _dynamic_entries(context: AdapterContext, read: _Paths) -> list[LedgerEntry]:
+    """Record each dynamic evaluation in the files a check reads that are present after it ran."""
     rows: list[LedgerEntry] = []
     for language in sorted(read, key=_by_name):
         reader: _DynamicReader | None = declared_reader(
             context.language_drivers, _DYNAMIC_EVALUATIONS, language,
         )
         if reader is not None:
-            rows.extend(_dynamic_language_entries(context, language, reader, list(read[language])))
-    return sorted(rows, key=lambda row: (row["paths"][0], row["subject"], row["language"] or ""))
+            paths = [path for path in read[language] if (context.root / path).exists()]
+            rows.extend(_dynamic_language_entries(context, language, reader, paths))
+    return rows
 
 
 def _add_measurement(
@@ -265,12 +274,10 @@ def record(
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
-    entries = [*_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read)]
-    entries.extend(allowance_rows(
-        context.check.id, context.check.adapter,
-        check_allowances(context.root, context.config, context.check),
-    ))
-    result.ledger = tuple(entries)
+    result.ledger = (
+        *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
+        *_allowance_entries(context),
+    )
     causes = unmeasured(context.prefix, result.ledger)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

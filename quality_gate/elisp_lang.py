@@ -53,7 +53,7 @@ from .languages import (
     source_mutation,
     namespace_reaches,
 )
-from .files import DynamicEvaluation, read_utf8
+from .files import DynamicEvaluation
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS, RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
@@ -309,37 +309,6 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
     return rows
 
 
-_ELISP_EVAL = re.compile(r"\(\s*eval(?=[\s)])")
-_ELISP_TOKEN = re.compile(r';[^\n]*|"(?:\\[\s\S]|[^"\\])*"|\?(?:\\[\s\S]|[^\s()])')
-
-
-def _mask_elisp(text: str) -> str:
-    return _ELISP_TOKEN.sub(
-        lambda token: "".join("\n" if char == "\n" else " " for char in token.group()),
-        text,
-    )
-
-
-def _elisp_dynamic_file(root: Path, path: str) -> list[DynamicEvaluation]:
-    text = read_utf8(root, path)
-    if _ELISP_EVAL.search(text) is None:
-        return []
-    code = _mask_elisp(text)
-    return [
-        DynamicEvaluation(path, code.count("\n", 0, match.start()) + 1, "eval")
-        for match in _ELISP_EVAL.finditer(code)
-        if code[:match.start()].rstrip()[-1:] not in {"'", "`"}
-    ]
-
-
-def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
-    """Find Emacs Lisp eval forms whose data is read dynamically."""
-    rows: list[DynamicEvaluation] = []
-    for path in sorted(set(files)):
-        rows.extend(_elisp_dynamic_file(root, path))
-    return sorted(rows)
-
-
 def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[str, str, str | None]]:
     """Read each Elisp definition's path, name and function stub without evaluating the files."""
     command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.DEFINITIONS_READER)
@@ -421,12 +390,23 @@ def measure_swallowed_errors(
     return read_files(context.root, files, partial(_swallowed_file, reports))
 
 
-def _suppressing_forms(root: Path, files: list[str]) -> dict[str, list[int]]:
-    command = elisp_batch.batch_command(
-        _ELISP_HELPERS / "qg-elisp-swallowed.el", "(qg-elisp-swallowed--warnings-main)",
-    )
+def _form_lines(root: Path, files: list[str], form: str) -> dict[str, list[int]]:
+    """Return the lines of the forms that one report of the shared form walker names per file."""
+    command = elisp_batch.batch_command(_ELISP_HELPERS / "qg-elisp-swallowed.el", form)
     reports = _form_reports(_run_reader(root, files, command, RATCHET_BUDGET_SECONDS), files)
     return {path: [row.line for row in _swallowed_file(reports, root, path)] for path in files}
+
+
+_ELISP_EVAL_HINT = re.compile(rb"(?<![\w-])eval(?![\w-])")
+
+
+def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
+    """Find the Emacs Lisp forms that evaluate data with eval."""
+    candidates = [path for path in sorted(files) if _ELISP_EVAL_HINT.search((root / path).read_bytes())]
+    if not candidates:
+        return []
+    lines = _form_lines(root, candidates, "(qg-elisp-swallowed--evaluations-main)")
+    return [DynamicEvaluation(path, line, "eval") for path in candidates for line in sorted(lines[path])]
 
 
 def _comment_suppressions(report: _CommentReport) -> Suppressions:
@@ -445,7 +425,7 @@ def _comment_suppressions(report: _CommentReport) -> Suppressions:
 def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
     """Read the compiler and Checkdoc suppressions in forms, comments and file-local variables."""
     mark_step("Emacs Lisp lint suppressions")
-    forms = _suppressing_forms(root, files)
+    forms = _form_lines(root, files, "(qg-elisp-swallowed--warnings-main)")
     for report in _elisp_reports(root, files, RATCHET_BUDGET_SECONDS):
         if isinstance(report, ReadError):
             raise GateError(report.text)

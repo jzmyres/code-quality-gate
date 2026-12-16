@@ -10,6 +10,7 @@ from .module_graph import UnresolvedReference
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import dropwhile
 from pathlib import Path
 from types import NoneType
 
@@ -588,12 +589,15 @@ class _InterpreterGrammar:
         """Return the option width, 0 for the script, -1 after --, or None for code or stdin."""
         if literal is None or not _INTERPRETER_OPTION_WORD.fullmatch(literal):
             return 0
+        if not literal.startswith(b"--") and not self.command_flags[literal[:1]].isdisjoint(literal[1:]):
+            return None
+        return self.width(literal)
+
+    def width(self, literal: bytes) -> int:
+        """Count the words an option takes, or return -1 for the end of the options."""
         if literal.startswith(b"--"):
             return self.long_options[literal] if literal in self.long_options else 1
-        flags = set(literal[1:])
-        if not flags.isdisjoint(self.command_flags[literal[:1]]):
-            return None
-        return 1 + int(not flags.isdisjoint(self.short_arguments))
+        return 1 + int(not self.short_arguments.isdisjoint(literal[1:]))
 
 
 _INTERPRETER_END_OPTIONS = {b"--": -1}
@@ -616,7 +620,10 @@ _DYNAMIC_INTERPRETERS = {
     b"mksh": _SHELL_INTERPRETERS[b"sh"],
     b"posh": _SHELL_INTERPRETERS[b"sh"],
 }
-_SHELL_DYNAMIC_HINT = re.compile(rb"\beval\b|[+-][A-Za-z]*c\b")
+_SHELL_DYNAMIC_HINT = re.compile(rb"\beval\b|sh\b(?:[^\n]|(?<=\\)\n)*[+-][A-Za-z]*c")
+_SHELL_CODE_OPTION = re.compile(rb"[+-][A-Za-z]*c[A-Za-z]*")
+_SHELL_PRINTERS = frozenset({b"echo", b"printf"})
+_SHELL_BUILTIN_RUNNERS = frozenset({b"builtin", b"command"})
 
 
 def _interpreter_script(
@@ -653,53 +660,66 @@ def _shell_execute_call(words: list[_ShellWord], fields: _ShellFields) -> _Shell
     return _shell_path_operand("execute", script, fields)
 
 
-def _interpreter_command_word(
+def _option_width(literal: bytes | None, grammar: _InterpreterGrammar, *, evaluates: bool) -> int:
+    """Count the words to pass before an interpreter's operand, or return 0 there and -1 at --.
+
+    A computed word before -c may be an option, so it is passed; -- marks a computed script path.
+    """
+    if literal is None:
+        return int(not evaluates)
+    return grammar.width(literal) if _INTERPRETER_OPTION_WORD.fullmatch(literal) else 0
+
+
+def _interpreter_code(
     words: list[_ShellWord], fields: _ShellFields, grammar: _InterpreterGrammar,
 ) -> _ShellWord | None:
-    index = 0
-    while index < len(words):
-        literal = _source_word(words[index], fields)
-        if literal is None:
-            return None
-        advance = grammar.advance(literal)
-        if advance is None:
-            return words[index + 1] if index + 1 < len(words) else None
-        if advance <= 0:
-            return None
-        index += advance
-    return None
+    """Return the operand an interpreter evaluates as code, or None when it runs a script or stdin."""
+    evaluates = False
+    while words:
+        literal = _source_word(words[0], fields)
+        width = _option_width(literal, grammar, evaluates=evaluates)
+        words = words[abs(width):]
+        if width <= 0:
+            break
+        evaluates |= _SHELL_CODE_OPTION.fullmatch(literal or b"") is not None
+    return words[0] if evaluates and words else None
 
 
-def _shell_dynamic_command(
-    command: bytes, args: list[_ShellWord], fields: _ShellFields, line: int,
-) -> list[DynamicEvaluation]:
-    if command == b"eval":
-        return [DynamicEvaluation(fields.source, line, "eval")] if args else []
-    if command not in _DYNAMIC_INTERPRETERS:
+def _interprets_data(name: bytes, words: list[_ShellWord], fields: _ShellFields) -> bool:
+    if name not in _DYNAMIC_INTERPRETERS:
+        return False
+    code = _interpreter_code(words, fields, _DYNAMIC_INTERPRETERS[name])
+    return code is not None and _source_word(code, fields) is None
+
+
+def _runs_eval(names: list[bytes]) -> bool:
+    command, *operands = dropwhile(_SHELL_BUILTIN_RUNNERS.__contains__, [*names, b""])
+    return command == b"eval" and len(operands) > 1
+
+
+def _program_name(word: _ShellWord, fields: _ShellFields) -> bytes:
+    return (_source_word(word, fields, head=True) or b"").rsplit(b"/", 1)[-1]
+
+
+def _shell_evaluators(words: list[_ShellWord], fields: _ShellFields) -> list[str]:
+    """Name each evaluator of data in a call, including an interpreter that another command runs."""
+    names = [_program_name(word, fields) for word in words]
+    if names[0] in _SHELL_PRINTERS:
         return []
-    grammar = _DYNAMIC_INTERPRETERS[command]
-    code = _interpreter_command_word(args, fields, grammar)
-    if code is not None and _source_word(code, fields) is None:
-        return [DynamicEvaluation(fields.source, line, command.decode())]
-    return []
+    return ["eval"] * _runs_eval(names) + [
+        f"{name.decode()} -c" for index, name in enumerate(names)
+        if _interprets_data(name, words[index + 1:], fields)
+    ]
 
 
-def _shell_dynamic_rows(
-    fields: _ShellFields, tree: JsonObject,
-) -> Iterator[DynamicEvaluation]:
+def _shell_dynamic_rows(fields: _ShellFields, tree: JsonObject) -> Iterator[DynamicEvaluation]:
     for node, kind in _shell_nodes(tree, fields):
-        if kind != _SHELL_CALL:
-            continue
-        args = fields.nodes(node, "Args", kind)
-        if not args:
-            continue
-        words = [_shell_word(word, fields) for word in args]
-        head = _source_word(words[0], fields, head=True)
-        if head is None:
-            continue
-        line = fields.read(node, "Pos.Line", int)
-        command = head.rsplit(b"/", 1)[-1]
-        yield from _shell_dynamic_command(command, words[1:], fields, line)
+        if kind == _SHELL_CALL and (args := fields.nodes(node, "Args", kind)):
+            line = fields.read(node, "Pos.Line", int)
+            words = [_shell_word(word, fields) for word in args]
+            yield from (
+                DynamicEvaluation(fields.source, line, name) for name in _shell_evaluators(words, fields)
+            )
 
 
 def measure_dynamic_evaluations(
@@ -707,13 +727,12 @@ def measure_dynamic_evaluations(
 ) -> list[DynamicEvaluation]:
     """Find shell eval and interpreter -c commands whose data is not literal."""
     rows: list[DynamicEvaluation] = []
-    for path in sorted(set(files)):
+    for path in sorted(files):
         content = (root / path).read_bytes()
-        if _SHELL_DYNAMIC_HINT.search(content) is None:
-            continue
-        tree = parse_shell(content, path)
-        rows.extend(_shell_dynamic_rows(_ShellFields(path, content), tree))
-    return sorted(rows)
+        if _SHELL_DYNAMIC_HINT.search(content) is not None:
+            tree = parse_shell(content, path)
+            rows.extend(sorted(_shell_dynamic_rows(_ShellFields(path, content), tree)))
+    return rows
 
 
 def _shell_children(
@@ -1048,7 +1067,7 @@ def _reporting_command(command: JsonObject, fields: _ShellFields) -> list[JsonOb
     if fields.read(command, "Type", str) != _SHELL_CALL:
         return []
     args = fields.nodes(command, "Args", _SHELL_CALL)
-    if args and _source_word(_shell_word(args[0], fields), fields, head=True) in {b"echo", b"printf"}:
+    if args and _source_word(_shell_word(args[0], fields), fields, head=True) in _SHELL_PRINTERS:
         return args[1:]
     return []
 

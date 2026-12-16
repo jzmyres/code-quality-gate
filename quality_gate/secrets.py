@@ -36,6 +36,7 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue
 from .json_input import load_json as load_json
 from .policy import (
+    Allowance,
     RATCHET_BUDGET_SECONDS,
     ConfigError,
     DuplicateKey,
@@ -1301,8 +1302,13 @@ def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpe
     for removed in _REMOVED_SECRET_KEYS:
         if removed in raw:
             raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
-    spec = _SecretsSpec(_secrets_provenance(raw, path, key))
-    return ParsedSpec(spec, "secrets/1", ("static",))
+    provenance = _secrets_provenance(raw, path, key)
+    return ParsedSpec(_SecretsSpec(provenance), "secrets/1", ("static",), allowances=tuple(
+        Allowance(
+            "sha256-provenance", f"{key}.sha256_provenance", f"{row.record}:/{'/'.join(row.pointer)}",
+            paths=(row.record,),
+        ) for row in provenance
+    ))
 
 
 def _scanner_measurement(scan: _VerifiedScan) -> SourceMeasurement:

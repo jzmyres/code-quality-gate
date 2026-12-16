@@ -1655,16 +1655,6 @@ def _config_from_document(
 _RUFF_PROJECT = "pyproject.toml"
 
 
-def _ruff_table(settings: RawTable, key: str) -> RawTable:
-    value = settings.get(key)
-    return value if isinstance(value, dict) else {}
-
-
-def ruff_rule_tables(settings: RawTable) -> tuple[RawTable, RawTable]:
-    """Return the two tables where Ruff reads rule settings: its top level and its lint table."""
-    return settings, _ruff_table(settings, "lint")
-
-
 def ruff_settings(content: bytes, name: str) -> RawTable:
     """Decode a Ruff configuration document, or its [tool.ruff] table for pyproject.toml."""
     document = decode_policy(content, name).document

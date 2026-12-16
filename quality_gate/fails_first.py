@@ -33,6 +33,7 @@ from .gate_result import (
 from .graph_evidence import SourceReadError
 from .languages import suite_drivers
 from .policy import (
+    Allowance,
     AdapterSpec,
     CheckDef,
     CHECKS_KEY,
@@ -861,7 +862,10 @@ def _fails_first_spec(raw: RawTable, _root: Path, path: Path, key: str) -> Parse
     prefixes = optional_string_list(raw, "preserving_subjects", path, field)
     if "" in prefixes:
         raise config_error(path, field, "a list of non-empty commit subject prefixes", repr(list(prefixes)))
-    return ParsedSpec(_FailsFirstSpec(prefixes), "fails-first/1", ("static",), threshold=0)
+    return ParsedSpec(
+        _FailsFirstSpec(prefixes), "fails-first/1", ("static",), threshold=0,
+        allowances=tuple(Allowance("preserving-subject", field, prefix) for prefix in prefixes),
+    )
 
 
 

@@ -32,7 +32,8 @@ The optional `preserving_subjects` array lists Git commit-subject prefixes
 that declare a behaviour-preserving change. The preserving rule applies
 when every commit in the non-empty range `BASE..HEAD` starts with one of
 those prefixes and the candidate has no uncommitted changes. The strict rule
-applies to all other changes and when the array is absent or empty.
+applies to all other changes and when the array is absent or empty. Each prefix is an excluded
+allowance row in the ledger with its policy key and stable id; `inventory` lists the same id.
 
 For a strict change, when all classified changes from the diff base belong
 to the test side, fails-first counts new and altered tests by discovery and
