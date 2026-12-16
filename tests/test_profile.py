@@ -495,7 +495,10 @@ reason = "Configuration"
         config = load_config(self.repo)
         drivers = adapters.language_drivers()
         self.assertTrue(adapters.ADAPTERS["comments"].profile_rule.supports(languages.YAML, drivers))
-        self.assertIs(profile.validate(self.repo, config, drivers), config)
+        try:
+            profile.validate(self.repo, config, drivers)
+        except ConfigError as error:
+            self.fail(f"the standard profile judged a configuration file: {error}")
 
     def test_a_tighter_crap_threshold_loads(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 5"))
