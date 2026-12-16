@@ -22,7 +22,7 @@ from .adapter_core import (
     language_measurement,
 )
 from .elisp_batch import batch_command
-from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
+from .files import ELISP_SUFFIX, PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, source_languages
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, check_keys, config_error, describe, string
@@ -539,7 +539,7 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Env
 
 
 def _python_source(path: Path) -> bool:
-    if path.suffix == PYTHON_SUFFIX:
+    if SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix) == "python":
         return True
     if not path.is_file() or path.is_symlink():
         return False

@@ -87,6 +87,9 @@ reason = "selected shell fixture"
             for line, name, access in expected
         ])
 
+    def test_env_surface_reads_every_python_suffix(self) -> None:
+        self.assert_rows("a.pyw", 'import os\nos.getenv("HOME")\n', [(2, "HOME", "read")])
+
     def test_env_surface_python_constructs(self) -> None:
         self.assert_rows("a.py", fixture_source("python"), [
             (5, "SUBSCRIPT", "read"),
@@ -621,6 +624,9 @@ def local(argv):
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
             {"language": None, "driver": "environment_reads", "paths": ["a.unknown"]},
         ])
+        self.assertEqual(
+            env_surface.measure(self.repo, ["a.unknown"]), ([], ["a.unknown: no env_surface driver"]),
+        )
         self.assertEqual(report_rows(check, "measurement", "findings")[0]["name"], "HOME")
 
     def test_env_surface_missing_emacs_fails_with_path(self) -> None:

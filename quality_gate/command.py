@@ -20,7 +20,7 @@ from .gate_result import (
     check_result,
     tests_result,
 )
-from .languages import MutationSuite, test_files
+from .languages import MutationSuite
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
     CheckDef,
@@ -171,8 +171,7 @@ def mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
     argv, unsupported = _expand_run(spec, selected)
     if unsupported is not None:
         raise UnsupportedError(unsupported)
-    flagged = frozenset(test_files(context, None))
-    tests = tuple(path for path in selected if path in flagged)
+    tests = tuple(path for path in selected if path in context.test_paths)
     return MutationSuite(tuple(argv), tests or (check.id,), verify=partial(_mutation_reason, spec))
 
 

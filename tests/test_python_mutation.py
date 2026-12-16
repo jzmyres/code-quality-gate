@@ -1972,21 +1972,6 @@ class ContractTests(unittest.TestCase):
         (root / "quality-gate.toml").write_text(tests_config(run=json.dumps(run)), encoding="utf-8")
         return adapters.load_config(root)
 
-    def test_fallback_test_paths_reads_the_test_class_flag(self) -> None:
-        config = self.discovery_config("python", "-m", "unittest", "discover")
-        context = fixture_context(
-            config=config,
-            sources=_FixtureSources(
-                files=["pkg/app.py"],
-                inventory_files=["pkg/app.py", "specs/widget.py"],
-                classes={"pkg/app.py": "python", "specs/widget.py": "test"},
-            ),
-        )
-        self.assertEqual(
-            python_lang._fallback_test_paths(context),
-            ["specs/widget.py"],
-        )
-
     def test_test_discovery_pairs_the_directory_and_pattern(self) -> None:
         config = self.discovery_config(
             "python", "-m", "unittest", "discover", "-s", "tests", "-p", "check_*.py",
@@ -2010,20 +1995,19 @@ class ContractTests(unittest.TestCase):
             "tests/Test_app.py", discovery
         ))
 
-    def test_fallback_test_paths_returns_only_test_flagged_files(self) -> None:
-        config = self.discovery_config("python", "-m", "unittest", "discover")
+    def test_discovery_without_a_directory_reads_the_test_class_flag(self) -> None:
         context = fixture_context(
-            config=config,
+            config=self.discovery_config("python", "-m", "unittest", "discover"),
             sources=_FixtureSources(
                 files=["pkg/app.py"],
-                inventory_files=["pkg/app.py", "pkg/helper.py", "tests/test_app.py"],
-                classes={"pkg/app.py": "python", "pkg/helper.py": "test", "tests/test_app.py": "test"},
+                inventory_files=["pkg/app.py", "specs/test_widget.py", "tests/test_app.py"],
+                classes={
+                    "pkg/app.py": "python", "specs/test_widget.py": "test", "tests/test_app.py": "python",
+                },
             ),
         )
-        self.assertEqual(
-            python_lang._fallback_test_paths(context),
-            ["pkg/helper.py", "tests/test_app.py"],
-        )
+        self.assertEqual(python_lang._test_file_paths(context), ["specs/test_widget.py"])
+        self.assertEqual(python_lang._pytest_test_file_paths(context), ["specs/test_widget.py"])
 
     def test_fallback_uses_the_configured_pattern_without_a_directory(self) -> None:
         config = self.discovery_config(

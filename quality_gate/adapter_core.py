@@ -31,6 +31,7 @@ from .policy import (
     config_error,
     read_scalar,
     test_check_dependencies,
+    test_class_names,
     unique,
 )
 from .runner import mark_step
@@ -341,6 +342,12 @@ class AdapterContext:
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
+
+    @property
+    def test_paths(self) -> frozenset[str]:
+        """List the inventory files that a test-flagged class holds."""
+        flagged = test_class_names(self.config)
+        return frozenset(path for path in self.inventory_files if self.classes.get(path) in flagged)
 
 
 class _AdapterSelection(NamedTuple):

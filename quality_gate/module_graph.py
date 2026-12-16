@@ -1389,7 +1389,7 @@ class _GraphRun:
             self._step("module interface evaluation")
             declared_findings = _evaluate_contract_edges(context, self.contracts, graph, test_suites)
             self.contracts.findings[:0] = _reader_findings(graph.evidence)
-        test_sources = frozenset(path for path in graph.modules if path in test_suites)
+        test_sources = test_suites.intersection(graph.modules)
         suites = frozenset(
             path for path in test_sources
             if _defines_tests(context.root, path, source_kinds.get(path))

@@ -310,9 +310,7 @@ class _VocabularyReferences:
 
 
 def _owning_table(use: LiteralUse, index: _TableIndex, references: _VocabularyReferences) -> Owner | None:
-    scope = references.production.get(use.path)
-    if scope is None:
-        return None
+    scope = references.production[use.path]
     owners = index.get((scope, use.literal), [])
     if scope == TableScope.REPOSITORY:
         return next(iter(owners), None)

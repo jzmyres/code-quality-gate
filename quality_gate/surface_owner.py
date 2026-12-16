@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import languages, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, optional_driver
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
 from .policy import GateError, ParsedSpec, RawTable
@@ -82,11 +82,7 @@ def _read_surfaces(
     classified = source_languages(context.root, selected, context.classes)
     rows: list[languages.Surface] = []
     for language, paths in partition_languages(classified).items():
-        reader = optional_driver(driver_for, language)
-        if reader is None:
-            continue
-        else:
-            rows.extend(reader(context.root, paths))
+        rows.extend(driver_for(language)(context.root, paths))
     return rows
 
 

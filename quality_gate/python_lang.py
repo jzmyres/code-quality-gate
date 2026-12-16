@@ -84,7 +84,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import WORKERS_TOKEN, CheckDef, GateError, suite_language, test_class_names
+from .policy import WORKERS_TOKEN, CheckDef, GateError, suite_language
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -5117,15 +5117,6 @@ def _matches_discovery(
     )
 
 
-def _fallback_test_paths(context: AdapterContext) -> list[str]:
-    """List inventory files held by test-flagged classes, the one test classification."""
-    flagged = test_class_names(context.config)
-    return [
-        relative for relative in context.inventory_files
-        if context.classes.get(relative) in flagged
-    ]
-
-
 def _matching_test_paths(
     paths: Iterable[str], discovery: list[tuple[str, str]],
     test_paths: frozenset[str] = frozenset(),
@@ -5138,10 +5129,7 @@ def _matching_test_paths(
 
 
 def _pytest_test_file_paths(context: AdapterContext) -> list[str]:
-    flagged = _fallback_test_paths(context)
-    return _matching_test_paths(
-        flagged, [("", "test_*.py"), ("", "*_test.py")], frozenset(flagged),
-    )
+    return _matching_test_paths(context.test_paths, [("", "test_*.py"), ("", "*_test.py")])
 
 
 def _test_file_paths(context: AdapterContext) -> list[str]:
@@ -5149,14 +5137,9 @@ def _test_file_paths(context: AdapterContext) -> list[str]:
     directory_rules = [
         (directory, pattern) for directory, pattern in discovery if directory
     ]
-    flagged = _fallback_test_paths(context)
     if directory_rules:
-        return _matching_test_paths(
-            context.inventory_files, directory_rules, frozenset(flagged),
-        )
-    return _matching_test_paths(
-        flagged, discovery or [("", _DEFAULT_TEST_PATTERN)], frozenset(flagged),
-    )
+        return _matching_test_paths(context.inventory_files, directory_rules, context.test_paths)
+    return _matching_test_paths(context.test_paths, discovery or [("", _DEFAULT_TEST_PATTERN)])
 
 
 def _mutation_test_files(context: AdapterContext, mode: str) -> list[str]:

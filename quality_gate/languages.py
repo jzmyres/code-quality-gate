@@ -25,7 +25,6 @@ from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     CheckDef,
     RawTable,
-    test_class_names,
 )
 from .runner import RunResult
 from .test_results import SuiteDriver, SuiteTranslation
@@ -598,8 +597,7 @@ def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:
 
 def test_files(context: AdapterContext, language: str | None) -> list[str]:
     """List the inventory files a test-flagged class holds: of LANGUAGE, or of every language when None."""
-    test_classes = test_class_names(context.config)
-    paths = sorted(path for path in context.inventory_files if context.classes.get(path) in test_classes)
+    paths = sorted(context.test_paths)
     if language is None:
         return paths
     kinds = source_languages(context.root, paths, context.classes)
@@ -608,4 +606,4 @@ def test_files(context: AdapterContext, language: str | None) -> list[str]:
 
 def shape_test_paths(context: AdapterContext) -> frozenset[str]:
     """Take every test-flagged file, whatever its language: which names a test references needs no runner."""
-    return frozenset(test_files(context, None))
+    return context.test_paths

@@ -10,7 +10,6 @@ from pathlib import Path
 
 from . import policy, static_findings
 from .adapter_core import (
-    optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -75,21 +74,16 @@ def _collect(
     assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, context.classes)
     entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
-    flagged = policy.test_class_names(config)
-    tests = frozenset(path for path in context.inventory_files if context.classes.get(path) in flagged)
     active = frozenset(selected)
     findings: list[ApiFinding] = []
     for language, paths in partition_languages(files).items():
         if not active.intersection(paths):
             continue
-        driver = optional_driver(driver_for, language)
-        if driver is None:
-            continue
         sources = ApiSources(
             root=context.root, paths=paths, selected=active, entry_files=entry_files,
-            tests=tests, import_roots=config.python_import_roots, error_root=config.error_root,
+            tests=context.test_paths, import_roots=config.python_import_roots, error_root=config.error_root,
         )
-        findings.extend(driver(sources))
+        findings.extend(driver_for(language)(sources))
     return sorted(set(findings))
 
 

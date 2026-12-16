@@ -532,41 +532,32 @@ class CheckScope:
         }
 
 
-def _class_kind_selected(descriptor: PolicyAdapter | None, class_def: ClassDef) -> bool:
-    """Report whether an adapter reads the kind of files a class holds."""
+def _judges_kind(descriptor: PolicyAdapter | None, *, test: bool, code: bool) -> bool:
+    """Report whether an adapter judges files of a test and code kind."""
     if descriptor is None:
         return True
-    if class_def.test and not descriptor.judges_tests:
-        return False
-    return class_def.code or descriptor.judges_non_code
+    return (descriptor.judges_tests or not test) and (descriptor.judges_non_code or code)
+
+
+def _held_kinds(name: str, class_def: ClassDef, classes: Mapping[str, str] | None) -> set[bool]:
+    """Tell whether a class holds code, other files or both; an empty class counts as its declared kind."""
+    if not isinstance(classes, InventoryClasses):
+        return {class_def.code}
+    held = {path in classes.code_paths for path, owner in classes.items() if owner == name}
+    return held or {class_def.code}
 
 
 def selection_classes(
     config: Config, check: CheckDef, classes: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Return the classes a check selects, by the kinds its adapter judges, narrowed by its classes key."""
-    descriptor = check.descriptor
+    """Return the classes whose file kinds a check's adapter judges, narrowed by its classes key."""
     return sorted(
-        name
-        for name, class_def in config.classes.items()
-        if (check.classes is None or name in check.classes)
-        and _selection_class_selected(descriptor, class_def, name, classes)
+        name for name, class_def in config.classes.items()
+        if (check.classes is None or name in check.classes) and any(
+            _judges_kind(check.descriptor, test=class_def.test, code=code)
+            for code in _held_kinds(name, class_def, classes)
+        )
     )
-
-
-def _selection_class_selected(
-    descriptor: PolicyAdapter | None, class_def: ClassDef, name: str,
-    classes: Mapping[str, str] | None,
-) -> bool:
-    """Report whether an adapter judges any inventoried file of a class, by declared kind when empty."""
-    if descriptor is None:
-        return True
-    if not isinstance(classes, InventoryClasses):
-        return _class_kind_selected(descriptor, class_def)
-    paths = [path for path, owner in classes.items() if owner == name]
-    if not paths:
-        return _class_kind_selected(descriptor, class_def)
-    return any(_kind_selected(descriptor, class_def, path, classes) for path in paths)
 
 
 def _inventory_code_selection(files: list[str], classes: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -574,26 +565,6 @@ def _inventory_code_selection(files: list[str], classes: dict[str, str]) -> tupl
     assert isinstance(classes, InventoryClasses)
     selected = sorted(classes.code_paths.intersection(files))
     return selected, sorted({classes[path] for path in selected})
-
-
-def _non_code_file(path: str, class_def: ClassDef | None, classes: dict[str, str]) -> bool:
-    """Report whether a file lies outside the inventory's code paths, by its class when unrecorded."""
-    if isinstance(classes, InventoryClasses):
-        return path not in classes.code_paths
-    return class_def is not None and not class_def.code
-
-
-def _kind_selected(
-    descriptor: PolicyAdapter | None, class_def: ClassDef | None, path: str, classes: dict[str, str],
-) -> bool:
-    """Report whether an adapter judges a file's test and code kind."""
-    if descriptor is None:
-        return True
-    if class_def is not None and class_def.test and not descriptor.judges_tests:
-        return False
-    if descriptor.judges_non_code:
-        return True
-    return not _non_code_file(path, class_def, classes)
 
 
 def _bound_language_selected(check: CheckDef, language: str | None) -> bool:
@@ -628,13 +599,13 @@ def _file_selected(
     drivers: DriverRegistry | None,
 ) -> bool:
     """Report whether one file passes a check's narrowing, kind, language binding and driver rule."""
-    class_name = classes.get(path)
-    if class_name is None:
+    name = classes.get(path, "")
+    class_def = config.classes.get(name)
+    if class_def is None or (check.classes is not None and name not in check.classes):
         return False
-    if check.classes is not None and class_name not in check.classes:
-        return False
+    code = path in classes.code_paths if isinstance(classes, InventoryClasses) else class_def.code
     return (
-        _kind_selected(check.descriptor, config.classes.get(class_name), path, classes)
+        _judges_kind(check.descriptor, test=class_def.test, code=code)
         and _language_selected(check, path, classes, drivers)
     )
 

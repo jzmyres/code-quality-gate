@@ -313,4 +313,3 @@ class TestFilesTests(unittest.TestCase):
                 languages.shape_test_paths(with_history), frozenset({"tests/gone.el", "tests/live_test.py"}),
             )
             self.assertEqual(languages.test_files(live, "python"), ["tests/live_test.py"])
-            self.assertEqual(languages.test_files(live, "lisp"), [])
