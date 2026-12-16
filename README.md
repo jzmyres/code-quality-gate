@@ -1016,8 +1016,8 @@ Notes:
   passed as `./PATH`, so it cannot become a tool option. The token `{tool:NAME}` expands to the binary
   of a tool pinned in `tools.lock.toml`; an unknown or unfetched tool makes the check `unsupported`
   and names `qg.py tools fetch`. The standalone token `{workers}` expands to the gate's worker count;
-  embedding `{workers}` inside a longer argument is a usage error. A check using `{files}` with no selected files fails: zero inputs is
-  not a pass. A command check without `tests_pattern` produces `static` evidence; with a one-group
+  embedding `{workers}` inside a longer argument is a usage error. A check using `{files}` with no selected files reports
+  `not_applicable` and does not run its command. A command check without `tests_pattern` produces `static` evidence; with a one-group
   `tests_pattern` it produces `tests` evidence, counts executed tests as `ran - skipped`, and fails when
   none executed. Its recorded ran and skipped counts are available to verification.
 * Clone checks take every inventory code file, and source character checks take every file their adapter judges (all kinds). The character table is fixed;

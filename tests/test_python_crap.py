@@ -1522,6 +1522,11 @@ class CrapRunTests(unittest.TestCase):
             language_drivers=adapters.language_drivers(),
         )
 
+    def test_run_leaves_an_empty_selection_to_dispatch(self) -> None:
+        with mock.patch("sys.stderr", new=io.StringIO()):
+            result = python_crap._run_python_crap(self.context())
+        self.assertEqual(result.reason, "coverage unreliable: tests did not pass")
+
     def test_run_reports_unreliable_coverage(self) -> None:
         context = self.context()
         selection = (

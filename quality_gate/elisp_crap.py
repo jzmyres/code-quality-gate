@@ -16,7 +16,7 @@ from .adapter_core import (
 )
 from .elisp_rules import DEFAULT_RULES
 from .elisp_tests import BATCH_PREFIX, ert_temporary_directory, lisp_string, probe_version
-from .files import MeasurementUnavailableError, format_class_names
+from .files import MeasurementUnavailableError
 from .gate_result import (
     measurement_payload,
     CheckResult,
@@ -419,7 +419,7 @@ def _run_elisp_crap(context: AdapterContext) -> CheckResult:
 
 
 def _run_crap(context: AdapterContext) -> CheckResult:
-    spec, start, selected, names = adapter_selection(context)
+    spec, start, selected, _names = adapter_selection(context)
     assert isinstance(spec, CrapSpec)
     mark_step("Elisp coverage selection")
     if failure := crap.instrumentation_failure(context, start, selected, spec.requires):
@@ -429,12 +429,6 @@ def _run_crap(context: AdapterContext) -> CheckResult:
     if failure is not None:
         return failure
     assert evidence is not None
-    if not selected:
-        return _failed_measurement(
-            context,
-            start,
-            [f"no files selected (classes: {format_class_names(names)}); zero inputs is not a pass"],
-        )
     definitions, failure = _complexity(context, selected, start)
     if failure is not None:
         return failure

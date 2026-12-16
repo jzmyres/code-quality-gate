@@ -20,7 +20,8 @@ from support import (
 )
 from support_elisp_tests import MODULE, SUITE, config
 
-from quality_gate import elisp_crap
+from quality_gate import adapters, elisp_crap
+from quality_gate.gate_result import check_result
 
 __all__ = ()
 
@@ -445,6 +446,17 @@ reason = "another path to the instrumented file"
         self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(check["findings"], [])
         self.assertIn("coverage unreliable: legacy-tests did not pass", result.stderr)
+
+    def test_crap_adapter_leaves_an_empty_selection_to_dispatch(self) -> None:
+        config = adapters.load_config(self.repo)
+        suite = check_result(config.checks["legacy-tests"], None, "pass", adapter_data=[])
+        context = adapters.AdapterContext(
+            self.repo, config, config.checks["crap"], [], {}, "check: crap",
+            {"legacy-tests": suite}, self.base,
+            language_drivers=adapters.language_drivers(), inventory_files=[],
+        )
+        result = elisp_crap._run_crap(context)
+        self.assertEqual(result.outcome, "pass", result.reason)
 
     def test_no_selected_files_fails(self) -> None:
         text = crap_config().replace(

@@ -22,6 +22,8 @@ from support import (
     with_clones,
 )
 
+from quality_gate import adapters, tools
+from quality_gate.files import validate_inventory
 from quality_gate.json_input import JsonObject, JsonValue
 
 __all__ = ()
@@ -473,6 +475,35 @@ class CloneGateTests(FixtureCase):
         ))
         (self.repo / "a.py").unlink()
         self.clone_failure({}, "no files selected")
+
+    def test_clone_adapter_leaves_an_empty_selection_to_dispatch(self) -> None:
+        self.write_config(with_clones())
+        config = adapters.load_config(self.repo)
+        _, classes, _ = validate_inventory(self.repo, config)
+        context = adapters.AdapterContext(
+            self.repo, config, config.checks["clones"], [], classes, "check: clones", {}, self.base,
+            language_drivers=adapters.language_drivers(), inventory_files=[],
+        )
+        unavailable = policy.UnsupportedError("detector unavailable")
+        with mock.patch.object(clones, "tool_binary", side_effect=unavailable):
+            result = clones._run_clones(context)
+        self.assertEqual(result.reason, "detector unavailable")
+
+    def test_clone_scan_resolves_the_detector_through_the_shared_lookup(self) -> None:
+        args_file = self.base / "jscpd-args.txt"
+        env = self.clone_env([], fake={"args_file": args_file})
+        lookups: list[tuple[str, str]] = []
+
+        def lookup(name: str) -> Path:
+            lookups.append((sys._getframe(1).f_code.co_name, name))
+            return tools.tool_binary(name)
+
+        with mock.patch.object(clones, "tool_binary", lookup):
+            result = self.run_qg("check", env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        arguments = args_file.read_text(encoding="utf-8").split("\n")
+        self.assertEqual(arguments[arguments.index("--") + 1:], ["a.py", "b.py"])
+        self.assertEqual(lookups, [("_prepare_clones", "jscpd")])
 
     def test_a_data_file_in_a_code_class_is_selected(self) -> None:
         arguments = self.clone_arguments(with_clones().replace(

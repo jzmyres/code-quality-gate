@@ -29,7 +29,7 @@ from support import (
     unreadable_cgroup,
 )
 
-from quality_gate import adapters, tools
+from quality_gate import adapter_core, adapters, command, tools
 
 __all__ = ()
 
@@ -211,6 +211,19 @@ class CommandCheckTests(FixtureCase):
         self.assertEqual(report_value(check, "measurement", "files"), 0)
         self.assertIn("0 files (no files selected", result.stderr)
         self.assertNotIn("obligation", result.stderr)
+
+    def test_command_adapter_leaves_an_empty_selection_to_dispatch(self) -> None:
+        self.write_config(with_command('["python3", "-c", "print(1)", "{files}"]'))
+        config = adapters.load_config(self.repo)
+        check = config.checks["lint"]
+        context = adapter_core.AdapterContext(
+            self.repo, config, check, [], {}, "check: lint", {}, self.base,
+            language_drivers=adapters.language_drivers(),
+            inventory_files=[],
+        )
+        result = command._run_command(context)
+        self.assertEqual(result.outcome, "pass", result.reason)
+        self.assertEqual(result.diagnostics.argv, ["python3", "-c", "print(1)"])
 
     def test_workers_token_expands_in_a_command(self) -> None:
         recorded_path = self.base / "workers.txt"
