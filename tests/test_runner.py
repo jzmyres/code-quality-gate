@@ -26,7 +26,13 @@ from typing import IO, NoReturn
 from unittest import mock
 
 from support import GATE, FixtureCase
-from support_runner import _detached_child_program, _kill_and_reap, _run_detached, write_siblings
+from support_runner import (
+    _detached_child_program,
+    _kill_and_reap,
+    _run_detached,
+    interruptible,
+    write_siblings,
+)
 
 from quality_gate.runner import _Worker
 
@@ -1147,6 +1153,7 @@ class SupervisedProcessTests(FixtureCase):
         script.write_text(program, encoding="utf-8")
         result = subprocess.run(
             [*self.python_prefix(), str(script)], capture_output=True, text=True, timeout=60,
+            preexec_fn=interruptible,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), expected)
@@ -1191,6 +1198,23 @@ class SupervisedProcessTests(FixtureCase):
         )
         self.assertIn("fixture denies the signal", errors)
         self.scenario(body.replace("INTERRUPT", "pass"), ["UsageError", problem])
+
+    def test_a_second_interruption_leaves_the_cleanup_problem_visible(self) -> None:
+        errors = self.scenario("""
+            kill = subprocess.Popen.kill
+            def interrupted_kill(process):
+                kill(process)
+                os.kill(os.getpid(), signal.SIGINT)
+                raise PermissionError("fixture denies the signal")
+            subprocess.Popen.kill = interrupted_kill
+            try:
+                with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                    processes.start(["sleep", "30"])
+                    raise KeyboardInterrupt("original")
+            except KeyboardInterrupt as error:
+                print(json.dumps(str(error.__context__ or error)))
+        """, "original")
+        self.assertIn("fixture denies the signal", errors)
 
     def test_an_interruption_during_a_launch_cannot_lose_the_child(self) -> None:
         self.scenario("""

@@ -988,8 +988,9 @@ def _worker_deliveries(
     jobs: Iterator[tuple[str, _Work]],
     execute: Callable[[_Work], _Delivery],
     workers: deque[_Worker[_Delivery]],
+    limit: int,
 ) -> Iterator[_Delivery]:
-    for job in islice(jobs, CHECK_POOL):
+    for job in islice(jobs, limit):
         _start_worker(workers, *job, execute)
     while workers:
         worker = workers[0]
@@ -1020,13 +1021,17 @@ def _batch_child_snapshot() -> set[int]:
 
 @contextlib.contextmanager
 def concurrent_workers(
-    jobs: Iterator[tuple[str, _Work]], execute: Callable[[_Work], _Delivery],
+    jobs: Iterator[tuple[str, _Work]], execute: Callable[[_Work], _Delivery], *,
+    limit: int | None = None,
 ) -> Iterator[Iterator[_Delivery]]:
-    """Deliver forked work in policy order and clean up the batch on exit."""
+    """Deliver forked work in job order and clean up the batch on exit.
+
+    Up to LIMIT workers run at once, or the check pool's size without one.
+    """
     known = _batch_child_snapshot()
     workers: deque[_Worker[_Delivery]] = deque()
     try:
-        yield _worker_deliveries(jobs, execute, workers)
+        yield _worker_deliveries(jobs, execute, workers, CHECK_POOL if limit is None else limit)
     finally:
         if (detail := _stop_workers(workers, known)) is not None:
             if (error := sys.exception()) is not None:
@@ -1112,12 +1117,11 @@ def supervised_processes(mode: ProcessMode) -> Iterator[ProcessSupervisor]:
         yield supervisor
     finally:
         with _blocked_worker_signals():
-            detail = supervisor.close()
-        if detail is not None:
-            if (error := sys.exception()) is None:
-                raise UsageError(detail)
-            error.add_note(detail)
-            print(detail, file=sys.stderr, flush=True)
+            if (detail := supervisor.close()) is not None:
+                if (error := sys.exception()) is None:
+                    raise UsageError(detail)
+                error.add_note(detail)
+                print(detail, file=sys.stderr, flush=True)
 
 
 @dataclass

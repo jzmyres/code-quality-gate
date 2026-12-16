@@ -18,7 +18,6 @@ import tempfile
 import time
 import unittest
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, override
@@ -935,6 +934,8 @@ def run_mutations(
     timeout: float = 900,
     workers: int = 2,
 ) -> Report:
+    from quality_gate import runner
+
     source_root = source_root.resolve()
     tests = "tests"
     started = time.monotonic()
@@ -992,9 +993,10 @@ def run_mutations(
                     ),
                 )
 
-            with ThreadPoolExecutor(max_workers=workers) as executor:
+            jobs = ((pair[1][0].name, pair) for pair in enumerate(prepared))
+            with runner.concurrent_workers(jobs, execute, limit=workers) as deliveries:
                 outcomes = []
-                for outcome in executor.map(execute, enumerate(prepared)):
+                for outcome in deliveries:
                     print(f"{outcome.name}: {outcome.status}: {outcome.detail}", flush=True)
                     outcomes.append(outcome)
             return Report(

@@ -1,6 +1,7 @@
 """Process launch and cleanup fixtures for the runner suites."""
 from __future__ import annotations
 
+import signal
 import subprocess
 import sys
 from contextlib import AbstractContextManager
@@ -18,6 +19,11 @@ def write_siblings(root: Path, masks: dict[int, bytes]) -> None:
         path = root / f"cpu{cpu}" / "topology" / "thread_siblings"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+
+
+def interruptible() -> None:
+    """Give a new child the default SIGINT action, which a background caller passes on as ignored."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
 def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:

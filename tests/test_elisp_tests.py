@@ -36,6 +36,7 @@ from support import (
 )
 from support_adapters import STUB_PROFILE_RULE
 from support_elisp_tests import MODULE, SUITE, config
+from support_runner import interruptible
 
 from quality_gate import adapters, policy
 from quality_gate import elisp_tests as collector
@@ -1192,6 +1193,7 @@ class ElispShardSupervisionTests(FixtureCase):
         with stdin.open("rb") as source, (self.base / "stderr").open("wb") as errors:
             process = subprocess.Popen(
                 [*self.python_prefix(), script], stdin=source, stderr=errors, start_new_session=True,
+                preexec_fn=interruptible,
             )
         self.addCleanup(self.stop_leftovers, process)
         return process

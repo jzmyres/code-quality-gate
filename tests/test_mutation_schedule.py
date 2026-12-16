@@ -13,6 +13,7 @@ from unittest import mock
 
 import mutate_gate
 from support import BASE_CONFIG, GATE, stub_check_result
+from support_runner import interruptible
 
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import adapter_for, load_config
@@ -87,6 +88,7 @@ class MutationScheduleTests(unittest.TestCase):
         program = f"{paths}import json, os, pathlib\nimport mutate_gate\n{body}"
         result = subprocess.run(
             [sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=60,
+            preexec_fn=interruptible,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         document: object = json.loads(result.stdout)
@@ -116,6 +118,51 @@ class MutationScheduleTests(unittest.TestCase):
                 "    print(json.dumps('running' if alive else 'stopped'))\n"
             )
             self.assertEqual(seen, "stopped")
+
+    def test_an_interrupted_mutation_batch_stops_every_running_suite(self) -> None:
+        with TemporaryDirectory() as directory:
+            root, record = Path(directory, "source"), Path(directory, "record")
+            for path in (root / "tests", root / "sample", record):
+                path.mkdir(parents=True)
+            (root / "sample" / "decision.py").write_text(
+                "def first():\n    return True\ndef second():\n    return True\n", encoding="utf-8",
+            )
+            (root / "tests" / "test_sample.py").write_text(
+                "import os, pathlib, signal, time, unittest\n"
+                "from sample import decision\n"
+                f"record = pathlib.Path({str(record)!r})\n"
+                "class Sample(unittest.TestCase):\n"
+                "    def hold(self, name):\n"
+                "        (record / f'{name}.tmp').write_text(str(os.getpid()))\n"
+                "        (record / f'{name}.tmp').rename(record / f'{name}.pid')\n"
+                "        if name == 'second':\n"
+                "            while not (record / 'first.pid').exists():\n"
+                "                time.sleep(0.01)\n"
+                "            os.kill(int((record / 'harness').read_text()), signal.SIGINT)\n"
+                "        time.sleep(4)\n"
+                "        (record / f'{name}.finished').touch()\n"
+                "    def test_first(self):\n"
+                "        decision.first() or self.hold('first')\n"
+                "    def test_second(self):\n"
+                "        decision.second() or self.hold('second')\n",
+                encoding="utf-8",
+            )
+            seen = self.run_harness(
+                f"root, record = pathlib.Path({str(root)!r}), pathlib.Path({str(record)!r})\n"
+                "(record / 'harness').write_text(str(os.getpid()))\n"
+                "decisions = tuple(mutate_gate.Decision(\n"
+                "    name, 'sample/decision.py', name, 'opposite_return', 'return True', 'fixture',\n"
+                ") for name in ('first', 'second'))\n"
+                "sys.stdout = sys.stderr\n"
+                "try:\n"
+                "    mutate_gate.run_mutations(root, decisions, timeout=20)\n"
+                "except KeyboardInterrupt:\n"
+                "    pids = [path.read_text() for path in record.glob('*.pid')]\n"
+                "    alive = [pid for pid in pids if os.path.exists(f'/proc/{pid}')]\n"
+                "    finished = [path.name for path in record.glob('*.finished')]\n"
+                "    print(json.dumps([len(pids), alive, finished]), file=sys.__stdout__)\n"
+            )
+            self.assertEqual(seen, [2, [], []])
 
     def test_an_import_probe_that_times_out_leaves_no_process_behind(self) -> None:
         with TemporaryDirectory() as directory:
