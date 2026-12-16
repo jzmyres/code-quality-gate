@@ -324,7 +324,7 @@ class CloneGateTests(FixtureCase):
 
     def test_unmapped_inventory_language_refuses_the_input(self) -> None:
         self.add_file("a.xml", "<root />\n")
-        with mock.patch.object(clones, "_jscpd_binary") as binary:
+        with mock.patch.object(clones, "tool_binary") as binary:
             result = clones._measure_clones(self.repo, {"a.xml": "xml"}, min_tokens=50)
         binary.assert_not_called()
         self.assertIn("a.xml", result.error)

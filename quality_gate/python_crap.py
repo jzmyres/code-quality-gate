@@ -23,7 +23,7 @@ from .adapter_core import (
     adapter_selection,
 )
 from .coverage_tool import CoverageMode, coverage_config_data, coverage_mode, import_coverage
-from .files import MeasurementUnavailableError, format_class_names
+from .files import MeasurementUnavailableError
 from .gate_result import (
     measurement_payload,
     CheckResult,
@@ -1302,16 +1302,8 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
     root, check = context.root, context.check
     prefix, prior = context.prefix, context.prior
-    _, start, selected, names = adapter_selection(context)
+    _, start, selected, _names = adapter_selection(context)
     spec = check.spec
-    if not selected:
-        reason = (
-            f"no files selected (classes: {format_class_names(names)}); "
-            "zero inputs is not a pass"
-        )
-        print(f"{prefix}: {reason}", file=sys.stderr)
-        return ratchet_result(check, start, "fail", evidence=RatchetEvidence(reason=reason))
-
     assert isinstance(spec, CrapSpec)
     mark_step("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(

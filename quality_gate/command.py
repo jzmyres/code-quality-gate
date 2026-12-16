@@ -10,7 +10,7 @@ from typing import Final, TypedDict, Unpack
 
 from . import output_patterns, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
-from .files import format_class_names, select_files
+from .files import select_files
 from .gate_result import (
     FAIL,
     NAME_FIELD,
@@ -459,17 +459,8 @@ def _command_evidence(
 def _run_command(context: AdapterContext) -> CheckResult:
     """Expand the policy command, execute it and convert its output into check evidence."""
     root, check, prefix = context.root, context.check, context.prefix
-    spec, start, selected, names = adapter_selection(context)
+    spec, start, selected, _names = adapter_selection(context)
     assert isinstance(spec, CommandSpec)
-    if not selected and _uses_file_selection(context):
-        return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
-            f"no files selected (classes: {format_class_names(names)}); "
-            "zero inputs is not a pass",
-        )
     expanded, failure = _expanded_or_failure(
         check, spec, selected, prefix, start
     )

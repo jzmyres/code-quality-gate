@@ -18,7 +18,7 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
 )
-from .files import SOURCE_LANGUAGE_BY_SUFFIX, format_class_names, read_regular, source_languages
+from .files import SOURCE_LANGUAGE_BY_SUFFIX, read_regular, source_languages
 from .gate_result import (
     NAME_FIELD,
     PATH_FIELD,
@@ -720,7 +720,7 @@ def _prepare_clones(
 ) -> tuple[Path, None] | tuple[None, _CloneMeasurement]:
     try:
         mark_step("clone tool preparation")
-        binary = _jscpd_binary()
+        binary = tool_binary(_JSCPD)
         mark_step("clone source scan")
         _refuse_directives(root, files)
     except UnsupportedError as error:
@@ -772,10 +772,6 @@ def _measure_clones(
     )
 
 
-def _jscpd_binary() -> Path:
-    return tool_binary(_JSCPD)
-
-
 def _jscpd_interrupted(execution: str) -> bool:
     outcome = execution_outcome(execution)
     return outcome.budget or outcome.signal
@@ -821,20 +817,7 @@ def _run_clones(context: AdapterContext) -> CheckResult:
     """Run the pinned detector over selected files and evaluate its complete clone report."""
     root, config = context.root, context.config
     check, prefix = context.check, context.prefix
-    spec, start, selected, names = adapter_selection(context)
-    if not selected:
-        class_text = format_class_names(names)
-        print(
-            f"{prefix}: no files selected (classes: {class_text}); "
-            "zero inputs is not a pass",
-            file=sys.stderr,
-        )
-        return _clone_result(
-            check,
-            start,
-            completion=_CloneCompletion(outcome="fail", reason=f"no files selected (classes: {class_text}); "
-            "zero inputs is not a pass"),
-        )
+    spec, start, selected, _names = adapter_selection(context)
     assert isinstance(spec, _CloneSpec)
     measurement = _measure_clones(
         root,

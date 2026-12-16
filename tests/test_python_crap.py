@@ -1522,19 +1522,6 @@ class CrapRunTests(unittest.TestCase):
             language_drivers=adapters.language_drivers(),
         )
 
-    def test_run_reports_no_files_selected(self) -> None:
-        context = self.context()
-        stderr = io.StringIO()
-        with mock.patch("sys.stderr", new=stderr):
-            result = python_crap._run_python_crap(context)
-        reason = (
-            "no files selected (classes: none); "
-            "zero inputs is not a pass"
-        )
-        self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.reason, reason)
-        self.assertEqual(stderr.getvalue(), f"crap: {reason}\n")
-
     def test_run_reports_unreliable_coverage(self) -> None:
         context = self.context()
         selection = (
