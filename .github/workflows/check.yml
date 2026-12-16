@@ -140,16 +140,11 @@ jobs:
         run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user
         run: runuser -u gate -- id -un
-      - name: Run the self-check
-        if: github.event_name == 'workflow_dispatch'
+      - name: Run the full check
         timeout-minutes: 60
         run: |
           printf 'the gate judges the change from %s\n' "$JUDGED_COMMIT"
           runuser -u gate -- make -k check DIFF_BASE="$JUDGED_COMMIT"
-      - name: Run the approved judge
-        if: github.event_name == 'push'
-        timeout-minutes: 60
-        run: runuser -u gate -- make -k check DIFF_BASE="$JUDGED_COMMIT"
 
   mutation:
     if: github.event_name == 'workflow_dispatch'
@@ -161,6 +156,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends python3 perl make git ca-certificates emacs-nox
+      - name: Assert runtime versions
+        run: |
           emacs --version
           python3 --version
           emacs -Q --batch --eval '(unless (equal emacs-version (getenv "EMACS_VERSION")) (kill-emacs 1))'
@@ -179,7 +176,7 @@ jobs:
           mkdir -p /home/gate/.local/share/code-quality-gate/tools
           chown -R gate:gate "$GITHUB_WORKSPACE" /home/gate
       - name: Fetch pinned tools
-        run: runuser -u gate -- python3 -I qg.py tools fetch
+        run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user
         run: runuser -u gate -- id -un
       - name: Mutation-test gate decisions

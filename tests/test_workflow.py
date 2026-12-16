@@ -168,11 +168,49 @@ class WorkflowTrustTests(unittest.TestCase):
                     with self.subTest(path=path.name):
                         self.assertNotRegex(path.read_text(encoding="utf-8"), private_import)
 
+    def test_both_jobs_share_setup_and_only_a_manual_run_mutates(self) -> None:
+        jobs = report_object(load_workflow(WORKFLOW), "jobs")
+        shared = {
+            "Assert runtime versions",
+            "Create unprivileged user",
+            "Restore pinned tools",
+            "Set checkout and cache permissions",
+            "Fetch pinned tools",
+        }
+        for job_name in ("check", "mutation"):
+            with self.subTest(job=job_name):
+                steps = report_rows(report_object(jobs, job_name), "steps")
+                by_name = {report_text(step.get("name", "")): step for step in steps}
+                self.assertTrue(shared.issubset(by_name))
+                self.assertIn(
+                    "emacs --version",
+                    report_text(by_name["Assert runtime versions"], "run"),
+                )
+                self.assertIn(
+                    "python3 --version",
+                    report_text(by_name["Assert runtime versions"], "run"),
+                )
+                self.assertTrue(report_text(by_name[""], "uses").startswith("actions/checkout@"))
+                self.assertTrue(
+                    report_text(by_name["Restore pinned tools"], "uses").startswith("actions/cache@"),
+                )
+                self.assertIn(
+                    "chown -R gate:gate",
+                    report_text(by_name["Set checkout and cache permissions"], "run"),
+                )
+                self.assertEqual(
+                    report_text(by_name["Fetch pinned tools"], "run"),
+                    'runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch',
+                )
+        self.assertEqual(
+            report_object(jobs, "mutation").get("if"),
+            "github.event_name == 'workflow_dispatch'",
+        )
+
 
 _FULL_ENTRIES = {
     "Makefile:check",
-    ".github/workflows/check.yml:Run the self-check",
-    ".github/workflows/check.yml:Run the approved judge",
+    ".github/workflows/check.yml:Run the full check",
 }
 _MAKE_CHECK = re.compile(r'(?:^|[\s;])make\s+(?:-[^\s]+\s+)*check(?:\s|$)')
 _GATE_CHECK = re.compile(r'\bqg\.py["\']?(?:\s+--repo\s+\S+)?\s+check(?:\s|$)')
@@ -279,7 +317,7 @@ class FullVerificationEntryTests(FixtureCase):
         [invocation] = self._capture_invocation("Makefile:preflight", "", f"DIFF_BASE={sha}")
         self.assertEqual(invocation["argv"], ["-I", "qg.py", "check", "--preflight", "--diff-base", sha])
 
-    def test_push_invokes_candidate_check_with_the_judged_base(self) -> None:
+    def test_both_events_invoke_one_full_check_with_the_judged_base(self) -> None:
         workflow_steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
         checkout = next(step for step in workflow_steps
                         if report_text(step.get("uses", "")).startswith("actions/checkout@"))
@@ -289,20 +327,22 @@ class FullVerificationEntryTests(FixtureCase):
         )
         steps = {report_text(step, "name"): step for step in workflow_steps if "name" in step}
         self.assertNotIn("BEFORE", report_object(steps[STEP], "env"))
-        self.assertIn("Run the approved judge", steps)
-        approved = steps["Run the approved judge"]
-        self.assertEqual(approved["if"], "github.event_name == 'push'")
-        script = report_text(approved, "run")
+        self.assertIn("Run the full check", steps)
+        full = steps["Run the full check"]
+        self.assertNotIn("if", full)
+        script = report_text(full, "run")
         self.assertIn('make -k check DIFF_BASE="$JUDGED_COMMIT"', script)
-        [invocation] = self._capture_invocation("Run the approved judge", script, base_checkout=False)
-        self.assertEqual(
-            invocation["argv"],
-            [
-                "-I", "qg.py", "check", "--full", "--diff-base", "fixture-event-base",
-                "--json", "--map", "/dev/null",
-            ],
-        )
-        self.assertEqual(invocation["user"], "gate")
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                [invocation] = self._capture_invocation("Run the full check", script, base_checkout=False)
+                self.assertEqual(
+                    invocation["argv"],
+                    [
+                        "-I", "qg.py", "check", "--full", "--diff-base", "fixture-event-base",
+                        "--json", "--map", "/dev/null",
+                    ],
+                )
+                self.assertEqual(invocation["user"], "gate")
 
     def test_tools_fetch_ignores_the_base_checkout_override(self) -> None:
         steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
