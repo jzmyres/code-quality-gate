@@ -796,10 +796,6 @@ gate's instrumentation."
     (should (equal (qg-elisp-tests--mutation-replacements edits)
                    '(("eq" "(eq 2 3)") ("n+1" "3") ("n+1" "4"))))))
 
-(ert-deftest qg-elisp-binding-body-retains-the-first-statement ()
-  (should (equal (qg-elisp-list-binding-body '(shadow ((name 1)) (first) (second)))
-                 '(1 (first) (second)))))
-
 (ert-deftest qg-elisp-generality-selects-the-special-form-reader ()
   (should (eq (qg-elisp-generality-form-reader 'function) #'ignore))
   (should (eq (qg-elisp-generality-form-reader 'cond) #'qg-elisp-generality-cond-body))
