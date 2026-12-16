@@ -1632,25 +1632,12 @@ def _run_check_engine(
             evidence=_ResultEvidence(decision=decision, results=results),
             configuration_error=configuration_error,
         )
-        code = _finish_check_layers(
-            config, results, document, code=code, selection=finalize_selection,
-        )
+        layers = gate_result.layer_report(gate_result.layer_ledger(config, results))
+        document["active_layer"] = layers["active_layer"]
+        document["layers"] = layers["layers"]
         document["history"] = measure_history(root, config.history, document["revision"], results)
         _attach_run_measurements(root, document, results, selection=selection)
         return code, document
-
-
-def _finish_check_layers(
-    config: Config,
-    results: list[CheckResult],
-    document: gate_result.RunDocument,
-    *,
-    code: int,
-    selection: _FinalizeSelection,
-) -> int:
-    rows = gate_result.layer_ledger(config, results)
-    gate_result.add_layer_report(document, rows)
-    return code
 
 
 def _publish_check(

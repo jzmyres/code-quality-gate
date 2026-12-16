@@ -1107,13 +1107,6 @@ def add_scope(document: RunDocument, scope: CheckScope) -> None:
     document["widening_reasons"] = report["widening_reasons"]
 
 
-def add_layer_report(document: RunDocument, rows: tuple[_LayerDebt, ...]) -> None:
-    """Add the ordered debt ledger and active layer to the run document."""
-    report = layer_report(rows)
-    document["active_layer"] = report["active_layer"]
-    document["layers"] = report["layers"]
-
-
 def error_document(message: str, policy: PolicyRecord) -> RunDocument:
     """Construct a standard report for failures that prevent check evaluation."""
     return RunDocument(
