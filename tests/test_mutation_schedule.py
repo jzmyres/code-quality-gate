@@ -1,7 +1,9 @@
 """Verify the checked mutation schedule and the separate manual decision harness."""
 from __future__ import annotations
 
+import os
 import re
+import signal
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -79,29 +81,42 @@ class MutationScheduleTests(unittest.TestCase):
                     ["github.event_name == 'workflow_dispatch'"],
                 )
 
-    def test_mutation_suites_and_import_probes_run_through_the_runner(self) -> None:
+    def test_an_interrupted_mutation_suite_is_stopped_and_reaped(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "tests").mkdir()
             (root / "tests" / "test_sample.py").write_text(
-                "import unittest\n"
+                "import os, pathlib, signal, time, unittest\n"
                 "class Sample(unittest.TestCase):\n"
-                "    def test_passes(self):\n"
-                "        self.assertTrue(True)\n",
+                "    def test_interrupts(self):\n"
+                f"        pathlib.Path({str(root / 'pid')!r}).write_text(str(os.getpid()))\n"
+                "        os.kill(os.getppid(), signal.SIGINT)\n"
+                "        time.sleep(30)\n",
                 encoding="utf-8",
             )
-            (root / "sample").mkdir()
-            (root / "sample" / "decision.py").write_text("VALUE = 1\n", encoding="utf-8")
-            (root / "sample" / "slow.py").write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
-            settings = mutate_gate._SuiteInvocation(timeout=20, driver=Path(mutate_gate.__file__).resolve())
-            launch = runner.ProcessSupervisor.start
-            with mock.patch.object(runner.ProcessSupervisor, "start", autospec=True, side_effect=launch) as start:
-                status, result, detail = mutate_gate._run_suite(root, "tests", root, settings=settings)
-                valid = mutate_gate._import_check(root, "sample/decision.py", 20)
-                slow = mutate_gate._import_check(root, "sample/slow.py", 0.2)
-        self.assertEqual(status, "passed", detail)
-        self.assertEqual(result["ids"], ["test_sample.Sample.test_passes"])
-        self.assertIsNone(valid)
-        self.assertEqual(slow, "module sample.slow import exceeded 0.2 seconds")
-        modes = [call.args[0].mode for call in start.call_args_list]
-        self.assertEqual(modes, [runner.ProcessMode.INDEPENDENT] * 3)
+            driver = Path(mutate_gate.__file__).resolve()
+            settings = mutate_gate._SuiteInvocation(timeout=20, driver=driver)
+            with self.assertRaises(KeyboardInterrupt):
+                mutate_gate._run_suite(root, "tests", root, settings=settings)
+            suite = int((root / "pid").read_text(encoding="utf-8"))
+            self.addCleanup(runner._signal_group, suite, signal.SIGKILL)
+            with self.assertRaises(ProcessLookupError, msg="the suite outlived the interruption"):
+                os.kill(suite, 0)
+
+    def test_an_import_probe_that_times_out_leaves_no_process_behind(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "slow.py").write_text(
+                "import os, pathlib, subprocess, time\n"
+                "child = subprocess.Popen(['sleep', '30'])\n"
+                f"pathlib.Path({str(root / 'group')!r}).write_text(str(os.getpgid(child.pid)))\n"
+                f"pathlib.Path({str(root / 'pid')!r}).write_text(str(child.pid))\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            message = mutate_gate._import_check(root, "slow.py", 2)
+            self.assertEqual(message, "module slow import exceeded 2 seconds")
+            child, group = (int((root / name).read_text(encoding="utf-8")) for name in ("pid", "group"))
+            self.addCleanup(runner._kill_adopted, {child})
+            survived = runner._proc_group_member(f"/proc/{child}/stat", group)
+            self.assertFalse(survived, "the probe's child outlived the timeout")
