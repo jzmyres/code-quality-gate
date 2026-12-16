@@ -12,7 +12,7 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core, languages, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
-from .files import MeasurementUnavailableError, selection_classes
+from .files import selection_classes
 from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
 from .policy import (
     NumberBounds,
@@ -91,10 +91,10 @@ def _with_language(
 def _run(context: AdapterContext) -> CheckResult:
     language = policy.crap_language(context.check)
     start = time.monotonic()
-    driver_for = languages.driver_lookup(context.language_drivers, "crap", lambda record: record.crap)
-    try:
-        driver = driver_for(language)
-    except MeasurementUnavailableError:
+    driver: languages.CrapDriver | None = adapter_core.declared_reader(
+        context.language_drivers, "crap", language,
+    )
+    if driver is None:
         return check_result(context.check, start, "unsupported", execution="not_run", satisfied=False)
     return driver.measure(context)
 

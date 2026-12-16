@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import TypedDict
 
 from . import policy, shape
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
+)
 from .files import (
     DiffBase,
     MeasurementUnavailableError,
@@ -41,7 +43,6 @@ from .languages import (
     MutationSuite,
     ShapeDriver,
     ShapeSources,
-    driver,
     language_records,
     mutation_modes,
     test_files,
@@ -260,8 +261,8 @@ def _collect_changed(
     selection: tuple[_SelectedSources, _ChangedFunctions],
 ) -> None:
     selected, changed = selection
-    generate = driver(drivers, "mutation sites", sources.language, lambda entry: entry.mutants)
-    read = driver(drivers, "shape_facts", sources.language, lambda entry: entry.shape_facts)
+    generate: MutantDriver = language_measurement(drivers, "mutants", sources.language)
+    read: ShapeDriver = language_measurement(drivers, "shape_facts", sources.language)
     definitions = _read_changed(sources, paths, historical, read=read, selected=selected)
     changed.functions.extend(definitions)
     changed.drivers.update(dict.fromkeys(paths, generate))

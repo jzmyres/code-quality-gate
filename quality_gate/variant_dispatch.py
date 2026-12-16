@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Final
 
 from . import languages, module_graph, policy, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
+)
 from .files import (
     DiffBase,
     diff_base,
@@ -489,10 +491,8 @@ def _run_variant_dispatch(
 def _variant_language(
     registry: LanguageRegistry, language: str,
 ) -> tuple[VariantDriver, languages.Language]:
-    return languages.driver(
-        languages.language_records(registry), "variant_shapes", language,
-        lambda record: None if record.variant_shapes is None else (record.variant_shapes, record),
-    )
+    read: VariantDriver = language_measurement(registry, "variant_shapes", language)
+    return read, languages.language_records(registry)[language]
 
 
 def _variant_edges(

@@ -1441,7 +1441,7 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
 
 def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver]:
     """Bind module-edge discovery to the supplied language measurements."""
-    return languages.driver_lookup(registry, "module_edges", lambda driver: driver.module_edges)
+    return languages.driver_lookup(registry, "module_edges")
 
 
 ADAPTER = AdapterDescriptor(

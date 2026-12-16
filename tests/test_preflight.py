@@ -172,7 +172,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         for descriptor in cases:
             with self.subTest(adapter=descriptor.name):
                 with self.assertRaises(ValueError) as caught:
-                    adapter_core.register_adapter(descriptor)
+                    adapters._register_adapter(descriptor)
                 self.assertIn(descriptor.name, str(caught.exception))
                 self.assertIn("file_local", str(caught.exception))
                 self.assertNotIn(descriptor.name, adapters.ADAPTERS)

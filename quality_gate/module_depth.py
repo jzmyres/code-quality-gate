@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -375,8 +375,8 @@ def _collect_shapes(
     """Read production shapes, recording refused files apart from those whose language has no reader."""
     classified = source_languages(context.root, sorted(owners), context.classes)
     suites = languages.shape_test_paths(context)
-    driver_for = languages.driver_lookup(
-        context.language_drivers, "shape_facts", lambda record: record.shape_facts,
+    driver_for: Callable[[str | None], languages.ShapeDriver] = languages.driver_lookup(
+        context.language_drivers, "shape_facts",
     )
     edge_driver_for = module_graph.edge_driver(context.language_drivers)
     files: dict[str, _ProductionFile] = {}

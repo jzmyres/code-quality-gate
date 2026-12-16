@@ -621,7 +621,7 @@ def local(argv):
         check = self.inventory(1)
         self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": None, "driver": "environment_reads", "paths": ["a.unknown"]},
+            {"language": None, "driver": "env_surface", "paths": ["a.unknown"]},
         ])
         self.assertEqual(
             env_surface.measure(self.repo, ["a.unknown"]), ([], ["a.unknown: no env_surface driver"]),

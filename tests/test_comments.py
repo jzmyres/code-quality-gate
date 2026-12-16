@@ -109,9 +109,7 @@ classes = ["python"]
             rows, errors = comments._measure(
                 comments.CommentSource(self.repo, runner.remaining_budget, 30),
                 ["sample.el"], {"sample.el": "lisp"},
-                driver_for=languages.driver_lookup(
-                    adapters.language_drivers(), "comments", lambda record: record.comments,
-                ),
+                driver_for=languages.driver_lookup(adapters.language_drivers(), "comments"),
             )
         self.assertEqual(rows, [])
         self.assertEqual(len(errors), 1)
@@ -682,9 +680,7 @@ reason = "Unmeasured configuration"
             comments.CommentSource(GATE, runner.remaining_budget, 30),
             files,
             classified,
-            driver_for=languages.driver_lookup(
-                adapters.language_drivers(), "comments", lambda record: record.comments,
-            ),
+            driver_for=languages.driver_lookup(adapters.language_drivers(), "comments"),
         )
         self.assertEqual(errors, [])
         self.assertEqual(findings, [])

@@ -59,7 +59,7 @@ DECISIONS = (
         "quality_gate/adapter_core.py",
         "language_measurement",
         "negate",
-        "not callable(driver)",
+        "reader is None",
         "A missing language measurement must be reported as unmeasured.",
     ),
     Decision(

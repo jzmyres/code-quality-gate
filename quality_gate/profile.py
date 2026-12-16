@@ -98,19 +98,15 @@ def _measured_languages(drivers: Mapping[str, languages.Language]) -> frozenset[
         if descriptor.profile_rule.required and not descriptor.profile_rule.repository_wide
         for language in drivers
         if descriptor.profile_rule.supports(language, drivers)
-        and languages.profile_applies(language, drivers)
     )
 
 
 def _unreadable_files(
     inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
 ) -> frozenset[str]:
-    """Return the files whose language a required per-file check does not measure."""
+    """Return the files whose language no required per-file check measures."""
     measured = _measured_languages(drivers)
-    return frozenset(
-        path for path, language in inventory.languages.items()
-        if language not in measured and languages.profile_applies(language, drivers)
-    )
+    return frozenset(path for path, language in inventory.languages.items() if language not in measured)
 
 
 def _unmeasured_code(descriptor: AdapterDescriptor, sources: _LanguageFiles) -> dict[str | None, list[str]]:
@@ -125,8 +121,7 @@ def _unmeasured_code(descriptor: AdapterDescriptor, sources: _LanguageFiles) -> 
     supported = {language for language in sources.groups if rule.supports(language, sources.drivers)}
     return partition_languages({
         path: inventory.languages[path] for path in sorted(candidates)
-        if languages.profile_applies(inventory.languages[path], sources.drivers)
-        and inventory.languages[path] not in supported
+        if inventory.languages[path] not in supported
         and not _excused_file(descriptor, inventory, path, tests)
     })
 
@@ -135,13 +130,12 @@ def _require_measured_languages(
     requirement: str, descriptor: AdapterDescriptor, sources: _LanguageFiles,
 ) -> None:
     """Refuse code in a language the rule has no driver for, naming the language and one file."""
-    rule = descriptor.profile_rule
     for language, paths in _unmeasured_code(descriptor, sources).items():
         raise ConfigError(
             f"{requirement} that measures {language or 'unknown language'} code "
             f"({len(paths)} files detected): "
             f"{paths[0]} in class {sources.inventory.get(paths[0])!r} is not measured "
-            f"(no {rule.driver} reader)"
+            f"(no {descriptor.profile_rule.driver} reader)"
         )
 
 
@@ -178,8 +172,6 @@ def _require_language_coverage(
     shared = selected.get(None, set())
     tests = test_class_names(inventory_sources.config)
     for language, paths in inventory_sources.groups.items():
-        if not languages.profile_applies(language, drivers):
-            continue
         if not rule.supports(language, drivers):
             continue
         allowed = selected.get(language, shared)
@@ -210,5 +202,5 @@ def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.
         files, inventory, _ = validate_inventory(root, config)
         assert isinstance(inventory, InventoryClasses)
         validate_contract_selection(config, inventory)
-        _require_coverage(config, inventory, drivers, root=root, files=files)
+        _require_coverage(config, inventory, languages.profile_languages(drivers), root=root, files=files)
     return config

@@ -1470,7 +1470,7 @@ def _shape_summary(spec: _ShapeSpec, base: DiffBase, count: int) -> str:
 
 def _shape_driver(registry: LanguageRegistry) -> Callable[[str | None], ShapeDriver]:
     """Bind shape measurement to the supplied language records."""
-    return driver_lookup(registry, "shape_facts", lambda record: record.shape_facts)
+    return driver_lookup(registry, "shape_facts")
 
 
 _SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"

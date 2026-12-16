@@ -90,9 +90,7 @@ def _run(context: AdapterContext) -> CheckResult:
     """Report one finding for each surface used by multiple production files."""
     _spec, start, selected, _classes = adapter_selection(context)
     try:
-        driver_for = languages.driver_lookup(
-            context.language_drivers, ADAPTER.name, lambda record: record.surfaces,
-        )
+        driver_for: _DriverLookup = languages.driver_lookup(context.language_drivers, "surfaces")
         rows = _read_surfaces(context, selected, driver_for)
     except (GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)

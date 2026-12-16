@@ -8,7 +8,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, TypeGuard
@@ -22,7 +22,10 @@ from .adapter_core import (
     language_measurement,
 )
 from .elisp_batch import batch_command
-from .files import ELISP_SUFFIX, PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, source_languages
+from .files import (
+    ELISP_SUFFIX, PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError,
+    partition_languages, source_languages,
+)
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, check_keys, config_error, describe, string
@@ -520,10 +523,10 @@ def _python_source(path: Path) -> bool:
 
 def measure(
     root: Path, files: list[str], *, budget: int = 30,
-    shell: tuple[Sequence[EnvironmentFinding], Sequence[str]] = ((), ()),
 ) -> tuple[list[EnvironmentFinding], list[str]]:
     """Read each selected file and return inventory rows and driver errors."""
-    findings, errors = list(shell[0]), list(shell[1])
+    findings: list[EnvironmentFinding] = []
+    errors: list[str] = []
     elisp = []
     for path in sorted(set(files)):
         try:
@@ -628,13 +631,20 @@ def _measure_environment(
         sources = source_languages(context.root, selected, context.classes)
     except GateError as error:
         return [], [str(error).replace("cannot read shebang of ", "cannot read ", 1)]
-    shell = [path for path, language in sources.items() if language == "bash"]
-    other = [path for path, language in sources.items() if language != "bash"]
-    shell_driver: EnvironmentDriver = language_measurement(
-        context.language_drivers, ADAPTER.name, "bash",
-    )
-    rows = shell_driver(context.root, shell)
-    return measure(context.root, other, shell=rows)
+    findings: list[EnvironmentFinding] = []
+    errors: list[str] = []
+    for language, paths in partition_languages(sources).items():
+        try:
+            reader: EnvironmentDriver = language_measurement(
+                context.language_drivers, ADAPTER.name, language,
+            )
+        except MeasurementUnavailableError as error:
+            errors.extend(f"{path}: {error}" for path in paths)
+            continue
+        rows, failures = reader(context.root, paths)
+        findings.extend(rows)
+        errors.extend(failures)
+    return sorted(findings, key=lambda row: (row.path, row.line)), errors
 
 
 ADAPTER = AdapterDescriptor(
@@ -646,6 +656,6 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
-    profile_rule=ProfileRule(0, "environment_reads", required=True, coverage_priority=8),
+    profile_rule=ProfileRule(0, "env_surface", required=True, coverage_priority=8),
     layer=policy.INTERFACE_LAYER,
 )

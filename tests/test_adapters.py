@@ -722,6 +722,18 @@ class AdapterRegistrationTests(unittest.TestCase):
                 adapters._register_adapter(descriptor)
             self.assertNotIn(descriptor.name, adapters.ADAPTERS)
 
+    def test_registration_refuses_a_language_fact_as_a_measurement(self) -> None:
+        descriptor = dataclasses.replace(
+            STUB, name="scope-fixture",
+            profile_rule=dataclasses.replace(
+                STUB_PROFILE_RULE, required=True, driver="table_scope", repository_wide=False,
+            ),
+        )
+        with mock.patch.dict(adapters.ADAPTERS):
+            with self.assertRaisesRegex(ValueError, r"scope-fixture.*'table_scope' is not a measurement"):
+                adapters._register_adapter(descriptor)
+            self.assertNotIn(descriptor.name, adapters.ADAPTERS)
+
     def test_invalid_metadata_is_rejected(self) -> None:
         descriptor = dataclasses.replace(STUB, name="unregistered-fixture")
         cases = [

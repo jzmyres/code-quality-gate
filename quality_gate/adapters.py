@@ -79,7 +79,7 @@ from .runner import COMPLETED, RunLimits, run, temporary_directory
 from .shell_syntax import GRAPH_SHELL_PARSER
 
 _adapter_names = adapter_core.adapter_names
-_register_adapter = adapter_core.register_adapter
+_register_adapter = partial(adapter_core.register_adapter, capabilities=languages.CAPABILITIES)
 _remove_adapter = adapter_core.remove_adapter
 bounded_graph_report = module_graph.bounded_report
 measure_history = history.measure
@@ -284,6 +284,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         elisp_lang.measure_swallowed_errors,
         elisp_lang.measure_compat_shims,
         elisp_lang.measure_speculative_generality,
+        env_surface=env_surface.measure,
         definitions=_elisp_definitions,
         outgoing_edges=_elisp_outgoing_edges,
         environment_reads=_elisp_environment_reads,
@@ -363,6 +364,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         python_lang.measure_swallowed_errors,
         python_lang.measure_compat_shims,
         python_lang.measure_speculative_generality,
+        env_surface=env_surface.measure,
         definitions=_python_definitions,
         outgoing_edges=_python_outgoing_edges,
         environment_reads=_python_environment_reads,
@@ -466,15 +468,7 @@ def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.Che
     )
 
 
-def _source_driver(kind: str, language: str | None) -> languages.SourceDriver:
-    match kind:
-        case change_cost.DEFINITIONS:
-            return languages.driver(LANGUAGE_DRIVERS, kind, language, lambda driver: driver.definitions)
-        case change_cost.OUTGOING_EDGES:
-            return languages.driver(LANGUAGE_DRIVERS, kind, language, lambda driver: driver.outgoing_edges)
-        case change_cost.ENVIRONMENT_READS:
-            return languages.driver(LANGUAGE_DRIVERS, kind, language, lambda driver: driver.environment_reads)
-    raise adapter_core.unavailable_measurement(kind, language)
+_source_driver = partial(adapter_core.language_measurement, LANGUAGE_DRIVERS)
 
 
 def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.Cost:
@@ -511,7 +505,7 @@ for _descriptor in (
     names.ADAPTER,
     secrets.ADAPTER,
 ):
-    adapter_core.register_adapter(_descriptor)
+    _register_adapter(_descriptor)
 
 
 def _selection_can_skip_adapter(
@@ -541,7 +535,9 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
         return None
     rule = descriptor.profile_rule
     language = descriptor.requires_suite_coverage
-    drivers = LANGUAGE_DRIVERS if language is None else {language: LANGUAGE_DRIVERS[language]}
+    drivers = languages.profile_languages(
+        LANGUAGE_DRIVERS if language is None else {language: LANGUAGE_DRIVERS[language]},
+    )
     return names, rule.empty_selection_reason(context.inventory_files, context.classes, drivers)
 
 

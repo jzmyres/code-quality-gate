@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -13,7 +13,7 @@ from . import comments
 from .adapter_core import (
     AdapterContext,
     LanguageRegistry,
-    unavailable_measurement,
+    language_measurement,
 )
 from .files import MAKE as MAKE
 from .files import TOML as TOML
@@ -28,7 +28,7 @@ from .policy import (
     RawTable,
 )
 from .runner import RunResult
-from .test_results import SuiteDriver, SuiteTranslation
+from .test_results import SuiteDriver, SuiteTranslation, suite_driver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
@@ -126,9 +126,16 @@ class CrapDriver:
     can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
 
 
+_FACT: Mapping[str, bool] = MappingProxyType({"fact": True})
+
+
 @dataclass(frozen=True)
 class Language:
-    """Register the measurements a source language supports through the same dispatch table."""
+    """Register the measurements a source language supports.
+
+    Each field declares one capability, except a field marked _FACT: it describes the language to its
+    readers or the profile and measures nothing.
+    """
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
     crap: CrapDriver | None
@@ -141,8 +148,8 @@ class Language:
     outgoing_edges: SourceDriver | None = None
     environment_reads: SourceDriver | None = None
     variant_shapes: VariantDriver | None = None
-    fixed_positions: FixedPositions | None = None
-    table_scope: TableScope = TableScope.REPOSITORY
+    fixed_positions: FixedPositions | None = field(default=None, metadata=_FACT)
+    table_scope: TableScope = field(default=TableScope.REPOSITORY, metadata=_FACT)
     shape_facts: ShapeDriver | None = None
     mutants: MutantDriver | None = None
     mutation_runner: MutationRunner | None = None
@@ -152,51 +159,21 @@ class Language:
     types: DiagnosticDriver[TypesSpec] | None = None
     api_shape: api_shape.ApiDriver | None = None
     untyped_interior: UntypedInteriorDriver | None = None
-    module_initializer: str | None = None
+    module_initializer: str | None = field(default=None, metadata=_FACT)
     surfaces: SurfaceDriver | None = None
     suppressions: SuppressionsReader | None = None
-    private_name: Callable[[str], bool] | None = None
-    profile: bool = field(default=True, kw_only=True)
+    private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
+    profile: bool = field(default=True, kw_only=True, metadata=_FACT)
 
-    def capability(self, kind: str) -> object | None:
-        """Return the measurement driver declared for KIND, or None when this language lacks it."""
-        select = CAPABILITIES.get(kind)
-        return None if select is None else select(self)
-
-
-type _Capability = Callable[[Language], object | None]
-CAPABILITIES: Mapping[str, _Capability] = MappingProxyType({
-    "comments": lambda record: record.comments,
-    "module_edges": lambda record: record.module_edges,
-    "crap": lambda record: record.crap,
-    "suite_translation": lambda record: record.suite_translation,
-    "swallowed_errors": lambda record: record.swallowed_errors,
-    "compat_shims": lambda record: record.compat_shims,
-    "speculative_generality": lambda record: record.speculative_generality,
-    "env_surface": lambda record: record.env_surface,
-    "definitions": lambda record: record.definitions,
-    "outgoing_edges": lambda record: record.outgoing_edges,
-    "environment_reads": lambda record: record.environment_reads,
-    "variant_shapes": lambda record: record.variant_shapes,
-    "shape_facts": lambda record: record.shape_facts,
-    "mutants": lambda record: record.mutants,
-    "mutation_runner": lambda record: record.mutation_runner,
-    "lint": lambda record: record.lint,
-    "suite": lambda record: record.suite,
-    "names": lambda record: record.names,
-    "types": lambda record: record.types,
-    "api_shape": lambda record: record.api_shape,
-    "untyped_interior": lambda record: record.untyped_interior,
-    "surfaces": lambda record: record.surfaces,
-    "suppressions": lambda record: record.suppressions,
-    "private_name": lambda record: record.private_name,
-})
+    def measurement[Reader](self, kind: str) -> Reader | None:
+        """Return the reader declared for KIND, refusing a KIND that names no capability."""
+        if kind not in CAPABILITIES:
+            raise ValueError(f"{kind!r} is not a measurement, expected one of {', '.join(CAPABILITIES)}")
+        reader: Reader | None = getattr(self, kind)
+        return reader
 
 
-def profile_applies(language: str | None, registry: LanguageRegistry) -> bool:
-    """Report whether a language is subject to the standard profile."""
-    record = registry.get(language) if language is not None else None
-    return not isinstance(record, Language) or record.profile
+CAPABILITIES = tuple(entry.name for entry in fields(Language) if entry.metadata != _FACT)
 
 
 @dataclass(frozen=True)
@@ -219,17 +196,6 @@ class EnvironmentFinding:
 type EnvironmentDriver = Callable[
     [Path, list[str]], tuple[list[EnvironmentFinding], list[str]],
 ]
-
-
-def driver[Driver](
-    registry: Mapping[str, Language], kind: str, language: str | None,
-    select: Callable[[Language], Driver | None],
-) -> Driver:
-    """Resolve a typed driver using the caller's record selector, raising if unsupported."""
-    record = registry.get(language) if language is not None else None
-    if record is not None and kind in CAPABILITIES and (selected := select(record)) is not None:
-        return selected
-    raise unavailable_measurement(kind, language)
 
 
 KIND_FUNCTION = "function"
@@ -609,11 +575,16 @@ def language_records(registry: LanguageRegistry) -> Mapping[str, Language]:
     return records
 
 
-def driver_lookup[Driver](
-    registry: LanguageRegistry, kind: str, select: Callable[[Language], Driver | None],
-) -> Callable[[str | None], Driver]:
-    """Bind a check's typed lookup to the supplied language records."""
-    return partial(driver, language_records(registry), kind, select=select)
+def profile_languages(registry: LanguageRegistry) -> dict[str, Language]:
+    """Keep the languages whose files the standard profile judges."""
+    return {name: record for name, record in language_records(registry).items() if record.profile}
+
+
+def driver_lookup[**Args, Result](
+    registry: LanguageRegistry, kind: str,
+) -> Callable[[str | None], Callable[Args, Result]]:
+    """Bind a check's measurement lookup to the supplied language records."""
+    return partial(language_measurement, language_records(registry), kind)
 
 
 def registered_languages(context: AdapterContext, paths: list[str]) -> dict[str, str]:
@@ -631,9 +602,8 @@ def registered_languages(context: AdapterContext, paths: list[str]) -> dict[str,
 def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:
     """List the languages that can supply native suite evidence."""
     return {
-        name: driver
-        for name, record in language_records(registry).items()
-        if isinstance(driver := record.capability("suite"), SuiteDriver)
+        name: driver for name in registry
+        if (driver := suite_driver(registry, name)) is not None
     }
 
 

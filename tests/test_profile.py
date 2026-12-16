@@ -14,7 +14,9 @@ from support import (
     output,
 )
 
-from quality_gate import adapter_core, adapters, checks, gate_result, languages, profile
+from quality_gate import (
+    adapter_core, adapters, checks, gate_result, languages, names, profile, surface_owner,
+)
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
 from quality_gate.policy import ConfigError
@@ -437,6 +439,64 @@ run = ["missing-command", "{files}"]
         ):
             load_config(self.repo)
 
+    def test_a_reader_supplied_once_is_accepted_by_validation_and_used_by_the_check(self) -> None:
+        from support import report_rows
+
+        drivers = dict(adapters.language_drivers())
+        reader = mock.Mock(return_value=([names.Binding("entry.sh", 2, "data")], []))
+        drivers[languages.BASH] = replace(drivers[languages.BASH], names=reader)
+        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
+        self.write_config(PROFILE_POLICY.replace(
+            'adapter = "names"\nclasses = ["python"]\n', 'adapter = "names"\n',
+        ))
+        _result, document = self.run_json("--only", "names")
+        findings = report_rows(self.check_by_id(document, "names"), "measurement", "findings")
+        self.assertEqual([(row["path"], row["name"]) for row in findings], [("entry.sh", "data")])
+
+    def test_a_missing_reader_is_named_by_validation_and_by_the_check(self) -> None:
+        config = load_config(self.repo)
+        check = replace(config.checks["surface-owner"], classes=None)
+        context = adapter_core.AdapterContext(
+            self.repo, config, check, ["entry.sh"], {"entry.sh": "shell"}, "check: surface-owner", {},
+            self.base, language_drivers=adapters.language_drivers(), inventory_files=["entry.sh"],
+        )
+        self.assertEqual(surface_owner._run(context).reason, "bash: surfaces not measured")
+        self.write_config(PROFILE_POLICY.replace(
+            'adapter = "surface_owner"\nclasses = ["python"]\n', 'adapter = "surface_owner"\n',
+        ))
+        with self.assertRaisesRegex(
+            ConfigError, r"surface_owner check that measures bash code .*entry\.sh .*\(no surfaces reader\)",
+        ):
+            load_config(self.repo)
+
+    def test_a_change_cost_reader_does_not_stand_in_for_the_environment_check(self) -> None:
+        drivers = dict(adapters.language_drivers())
+        drivers[languages.BASH] = replace(drivers[languages.BASH], env_surface=None)
+        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
+        with self.assertRaisesRegex(
+            ConfigError, r"env_surface check that measures bash code .*entry\.sh .*\(no env_surface reader\)",
+        ):
+            load_config(self.repo)
+
+    def test_a_configuration_reader_leaves_its_files_outside_the_standard_profile(self) -> None:
+        self.add_file("settings.yaml", "key: 1\n")
+        self.write_config(PROFILE_POLICY.replace(
+            'adapter = "comments"\n', 'adapter = "comments"\nclasses = ["python", "shell"]\n',
+        ) + '''
+[classes.settings]
+code = false
+description = "Configuration"
+
+[[rule]]
+pattern = "*.yaml"
+class = "settings"
+reason = "Configuration"
+''')
+        config = load_config(self.repo)
+        drivers = adapters.language_drivers()
+        self.assertTrue(adapters.ADAPTERS["comments"].profile_rule.supports(languages.YAML, drivers))
+        self.assertIs(profile.validate(self.repo, config, drivers), config)
+
     def test_a_tighter_crap_threshold_loads(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 5"))
         self.assertEqual(load_config(self.repo).checks["crap"].threshold, 5)
@@ -513,7 +573,13 @@ run = ["missing-command", "{files}"]
         for name, reason in (
             (
                 "main.go",
-                r"api_shape check that measures go code .*main\.go in class 'python' is not measured",
+                r"api_shape check that measures go code .*main\.go in class 'python' is not measured "
+                r"\(no api_shape reader\)",
+            ),
+            (
+                "conf.yaml",
+                r"api_shape check that measures yaml code .*conf\.yaml in class 'python' is not measured "
+                r"\(no api_shape reader\)",
             ),
             (
                 "tool.zig",

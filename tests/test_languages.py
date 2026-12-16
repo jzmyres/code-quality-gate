@@ -122,7 +122,7 @@ class LanguageRegistryTests(unittest.TestCase):
         shell = replace(self.drivers["bash"], crap=None)
         with (mock.patch.dict(self.drivers, {"bash": shell}),
               self.assertRaisesRegex(MeasurementUnavailableError, "bash: crap not measured")):
-            languages.driver_lookup(self.drivers, "crap", lambda language: language.crap)("bash")
+            languages.driver_lookup(self.drivers, "crap")("bash")
 
     def test_crap_checks_leave_missing_reader_reporting_to_the_runner(self) -> None:
         from support_crap import crap_descriptor
@@ -142,6 +142,13 @@ class LanguageRegistryTests(unittest.TestCase):
         descriptor = adapters.ADAPTERS["shape"]
         self.assertIs(descriptor.parse, shape._parse_spec)
         self.assertIs(descriptor.run, shape._run_shape)
+
+    def test_an_invalid_capability_is_not_reported_as_an_unavailable_measurement(self) -> None:
+        for name in ("table_scope", "surface_owner"):
+            with self.subTest(capability=name), self.assertRaisesRegex(
+                ValueError, f"'{name}' is not a measurement, expected one of comments",
+            ):
+                language_measurement(self.drivers, name, languages.BASH)
 
     def test_missing_shape_driver_is_unmeasured(self) -> None:
         shell = replace(self.drivers[languages.BASH], shape_facts=None)

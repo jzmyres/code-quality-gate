@@ -344,7 +344,7 @@ class TestCostTests(FixtureCase):
         python = registry["python"]
         assert python.suite is not None
         registry["python"] = replace(python, suite=replace(python.suite, run_alone=None))
-        with mock.patch.object(adapters, "_DRIVER_REGISTRY", registry):
+        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", registry):
             cost = self._measure(1, "--diff-base", "HEAD")
         self.assertEqual(cost["outcome"], "unsupported")
         self.assertIn(
