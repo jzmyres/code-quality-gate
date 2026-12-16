@@ -195,12 +195,12 @@ class LanguageRegistryTests(unittest.TestCase):
         measure = shell_driver.measure.keywords["measure"]
         self.assertIs(measure.func, shell_lang.measure_coverage)
         self.assertIs(measure.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
-        rows: list[elisp_tests._ErtResult] = [{
+        row: elisp_tests._ErtResult = {
             "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
             "duration_seconds": 0.25, "file": "tests/suite.el", "worker_pid": 123, "started_at": 1.0,
             "ended_at": 1.25, "assertions": 1,
-        }]
-        translated, = elisp_tests._ert_records(rows)
+        }
+        translated = elisp_tests._ert_record(row)
         self.assertEqual((translated.name, translated.duration), ("passing", 0.25))
 
     def test_shell_mutation_edits_only_pinned_parser_spans(self) -> None:
