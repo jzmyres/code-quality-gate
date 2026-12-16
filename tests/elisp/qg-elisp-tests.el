@@ -796,6 +796,10 @@ gate's instrumentation."
     (should (equal (qg-elisp-tests--mutation-replacements edits)
                    '(("eq" "(eq 2 3)") ("n+1" "3") ("n+1" "4"))))))
 
+(ert-deftest qg-elisp-binding-body-retains-the-first-statement ()
+  (should (equal (qg-elisp-list-binding-body '(shadow ((name 1)) (first) (second)))
+                 '(1 (first) (second)))))
+
 (ert-deftest qg-elisp-generality-selects-the-special-form-reader ()
   (should (eq (qg-elisp-generality-form-reader 'function) #'ignore))
   (should (eq (qg-elisp-generality-form-reader 'cond) #'qg-elisp-generality-cond-body))
@@ -884,9 +888,9 @@ gate's instrumentation."
           (with-temp-file short
             (insert "(provide 'short)\n"
                     ";; Local Variables:\n"
-                    ";; read-symbol-shorthands: ((\"s-\" . \"fixture-\"))\n"
+                    ";; read-symbol-shorthands: ((\"s-\" . \"ignore-\"))\n"
                     ";; End:\n"
-                    "(fixture-symbol)\n"))
+                    "(s-errors (work))\n"))
           (with-temp-file broken
             (insert "(provide 'broken)\n"
                     ";; Local Variables:\n"
@@ -897,7 +901,9 @@ gate's instrumentation."
           (let* ((command-line-args-left (list manifest))
                  (report (json-parse-string (with-output-to-string (qg-elisp-swallowed--main))))
                  (failure (aref (aref report 1) 2)))
-            (should (equal (aref (aref report 0) 1) []))
+            (should (equal (mapcar (lambda (row) (list (aref row 0) (aref row 1)))
+                                   (aref (aref report 0) 1))
+                           '((5 "ignore-errors"))))
             (should (stringp failure))
             (should (string-match-p "line 3 at" failure))
             (should (string-match-p "preparation error" failure))))

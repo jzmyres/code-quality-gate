@@ -1080,29 +1080,23 @@ API_READER = r"""
 MUTATION_READER = r"""
 (progn
   (require 'qg-elisp-mutation)
-  (require 'qg-elisp-list)
   (defvar qg-mutation-name (pop command-line-args-left))
   (defvar qg-mutation-line (string-to-number (pop command-line-args-left)))
   (defvar qg-mutation-report nil)
-  (let* ((manifest-path (car command-line-args-left))
-         (manifest (with-temp-buffer
-                     (insert-file-contents manifest-path)
-                     (json-parse-buffer :array-type 'list :object-type 'alist)))
-         (entry (car (alist-get 'sources manifest)))
-         (input (qg-elisp-list-read-file (cadr entry))))
-    (if (stringp (car input))
-        (progn
-          (advice-add 'qg-shape-definition :before
-            (lambda (form head _enclosing)
-              (save-excursion
-                (goto-char (symbol-with-pos-pos head))
-                (backward-up-list)
-                (when (and (equal (symbol-name (cadr form)) qg-mutation-name)
-                           (= (line-number-at-pos) qg-mutation-line))
-                  (setq qg-mutation-report (vconcat (qg-elisp-mutation--definition head)))))))
-          (let ((standard-output #'ignore))
+
+  (advice-add 'qg-shape-definition :before
+    (lambda (form head _enclosing)
+      (save-excursion
+        (goto-char (symbol-with-pos-pos head))
+        (backward-up-list)
+        (when (and (equal (symbol-name (cadr form)) qg-mutation-name)
+                   (= (line-number-at-pos) qg-mutation-line))
+          (setq qg-mutation-report (vconcat (qg-elisp-mutation--definition head)))))))
+
+  (pcase (json-parse-string
+          (with-output-to-string
 """ + SHAPE_READER + r"""
-          )
-          (princ (json-encode qg-mutation-report)))
-      (error "%s" (qg-elisp-list-error (car entry) input)))))
+          ))
+    (`[[,_ ,_ ,_ ,_ ,(and (pred stringp) failure) ,_ ,_]] (error "%s" failure)))
+  (princ (json-encode qg-mutation-report)))
 """

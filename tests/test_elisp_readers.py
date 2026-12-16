@@ -352,6 +352,13 @@ class BindingReaderTests(FixtureCase):
         self.assertEqual(document["failed"], [])
         self.assertEqual(document["evaluated"], [])
         self.assertFalse(marker.exists())
+        source = speculative_generality.Source(
+            self.repo, float, 30, (), speculative_generality.Policy(),
+        )
+        swallowed, errors = elisp_lang.measure_swallowed_errors(source, ["source.el"])
+        self.assertEqual(errors, [])
+        self.assertEqual([(row.line, row.construct) for row in swallowed], [(30, "ignore-errors")])
+        self.assertFalse(marker.exists())
 
         self.assertEqual(document["comments"]["errors"], [])
         self.assertIn(["source.el", 41, ";; source-comment"], document["comments"]["rows"])
