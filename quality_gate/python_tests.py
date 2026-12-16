@@ -718,13 +718,13 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     source = TimedCheck(check=check, spec=spec, start=status.start, prefix=context.prefix)
     result = test_results.no_selected_test(source)
     if coverage:
-        data_dir, _ = setup
+        configuration = coverage_config_path(setup[0])
         settings = coverage_config_text(context.root, spec.coverage)
         combined = context.evidence_dir / "combined" / ".coverage"
         unexecuted = [str(context.root / path) for path in sorted(reached)]
         write_unexecuted_coverage(combined, settings, unexecuted)
         result.evidence_path = combined
-        result.adapter_data = test_results.CoverageEvidence(combined, coverage_config_path(data_dir), settings)
+        result.adapter_data = test_results.CoverageEvidence(combined, configuration, settings)
     return result
 
 

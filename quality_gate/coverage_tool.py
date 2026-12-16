@@ -274,8 +274,8 @@ def _check_combinable_datasets(data_dir: Path, combined_file: Path) -> None:
 def write_unexecuted_coverage(combined_file: Path, settings: str, files: list[str]) -> None:
     """Write the dataset of a run that executed no line of the absolute paths FILES."""
     coverage = import_coverage()
-    combined_file.parent.mkdir(parents=True, exist_ok=True)
     try:
+        combined_file.parent.mkdir(parents=True, exist_ok=True)
         dataset = coverage.CoverageData(str(combined_file))
         record = dataset.add_arcs if coverage_mode(settings) is CoverageMode.BRANCH else dataset.add_lines
         record({})
