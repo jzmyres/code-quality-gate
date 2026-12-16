@@ -735,7 +735,7 @@ def _clone_formats(languages: dict[str, str | None]) -> dict[str, str]:
     for path, language in languages.items():
         source_format = _JSCPD_FORMAT_BY_LANGUAGE.get(language or "")
         if source_format is None:
-            raise GateError(f"{path}: no jscpd format for inventory language {language!r}")
+            raise GateError(f"{path}: not measured: no jscpd format for inventory language {language!r}")
         formats[path] = source_format
     return formats
 
@@ -838,7 +838,7 @@ def _run_clones(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _CloneSpec)
     measurement = _measure_clones(
         root,
-        source_languages(root, selected, config, context.classes),
+        source_languages(root, selected, context.classes),
         spec.min_tokens,
         config.max_bytes,
     )
@@ -927,7 +927,7 @@ ADAPTER = AdapterDescriptor(
     failure_wording=OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
     judges_tests=True,
-    judges_non_code=True,
+    judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
         0, required=True, repository_wide=True, coverage_priority=2, limits=(("min_tokens", 50),),
@@ -939,6 +939,7 @@ ADAPTER = AdapterDescriptor(
     ),
     layer=policy.INTERFACE_LAYER,
     reports_clone_groups=True,
+    selects_inventory_code=True,
     can_skip_empty_selection=lambda _context: True,
     full_measurement_reason="the pinned detector requires the complete clone corpus",
 )

@@ -36,9 +36,9 @@ class CheckDocsTests(unittest.TestCase):
                 parts.extend(f"`{key}` at most {value}" for key, value in rule.limits)
                 parts.append("judges test files" if descriptor.judges_tests else "skips test files")
                 if descriptor.judges_non_code:
-                    parts.append("judges `code = false` files")
+                    parts.append("judges files the inventory does not decide are code")
                 else:
-                    parts.append("skips `code = false` files")
+                    parts.append("skips files the inventory does not decide are code")
                 expected = "Standard profile: " + "; ".join(parts) + "."
 
                 doc = _CHECK_DOCS / f"{adapter}.md"

@@ -59,11 +59,6 @@ class UncheckedGitLaunchError(AssertionError):
 BASE_CONFIG = """\
 schema = 2
 
-[code]
-patterns = ["*.py", "*.sh", "*.el"]
-shebangs = ["sh", "bash", "python*"]
-
-
 [classes.python]
 code = true
 description = "Python source"
@@ -232,14 +227,8 @@ def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
     return text[:start] + block + text[end:]
 
 
-def with_clones(
-    classes: str = '["python"]',
-    min_tokens: int = 50,
-) -> str:
-    text = BASE_CONFIG
-    for name in json.loads(classes):
-        text = _add_check_to_class(text, name, "clones")
-    return text + (
+def with_clones(*, min_tokens: int = 50) -> str:
+    return BASE_CONFIG + (
         "\n[checks.clones]\n"
         'adapter = "clones"\n'
         'enforcement = "enforced"\n'
@@ -1053,8 +1042,6 @@ def fixture_config(
         root / "quality-gate.toml",
         root,
         2,
-        ("*.py",),
-        ("python*",),
         {},
         (),
         10485760,

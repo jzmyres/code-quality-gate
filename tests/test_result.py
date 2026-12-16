@@ -687,7 +687,7 @@ enforcement = "enforced"
             _command_block("reject", "raise SystemExit(1)"),
             _failing_file_command_block("{files}"),
         ])
-        self.write_config(config.replace("code = true", "code = false").replace('"*.py", ', "", 1))
+        self.write_config(config)
         self.commit_all()
         for args in ((), ("--json",)):
             with self.subTest(args=args):

@@ -171,9 +171,6 @@ decisions() {
 BASH_SUITE_CONFIG = '''
 schema = 2
 
-[code]
-patterns = ["*.sh"]
-shebangs = ["bash"]
 
 [classes.shell]
 code = true

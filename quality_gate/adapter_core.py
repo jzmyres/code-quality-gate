@@ -146,6 +146,7 @@ class AdapterDescriptor:
     declared_after: str | None = None
     declaration_order_reason: str = ""
     required_policy_table: str | None = None
+    selects_inventory_code: bool = False
     enforces_module_contracts: bool = False
     reports_clone_groups: bool = False
     file_local: bool = False
@@ -366,7 +367,7 @@ def adapter_selection(context: AdapterContext) -> _AdapterSelection:
 def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[str, str | None]]:
     """Select the check's source paths and classify their languages."""
     _, start, selected, _ = adapter_selection(context)
-    return start, selected, source_languages(context.root, selected, context.config, context.classes)
+    return start, selected, source_languages(context.root, selected, context.classes)
 
 
 @dataclass(frozen=True)

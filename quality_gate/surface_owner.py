@@ -85,7 +85,7 @@ def _production_paths(paths: list[str], suites: frozenset[str]) -> list[str]:
 def _read_surfaces(
     context: AdapterContext, selected: list[str], driver_for: _DriverLookup, suites_for: _Suites,
 ) -> list[languages.Surface]:
-    classified = source_languages(context.root, selected, context.config, context.classes)
+    classified = source_languages(context.root, selected, context.classes)
     rows: list[languages.Surface] = []
     for language, paths in partition_languages(classified).items():
         production = _production_paths(paths, suites_for(context, language or ""))

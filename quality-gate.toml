@@ -1,9 +1,5 @@
 schema = 2
 
-[code]
-patterns = ["*.py", "*.sh", "*.el"]
-shebangs = ["sh", "bash", "python*"]
-
 [hygiene]
 max_bytes = 10485760
 
@@ -17,18 +13,18 @@ error_root = "quality_gate.policy.GateError"
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["test-only", "api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["test-only", "api-shape", "lint", "types", "untyped-interior", "names", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["test-only", "api-shape", "lint", "types", "untyped-interior", "names","clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["test-only", "api-shape", "lint", "types", "untyped-interior", "names", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.test]
 code = true
 test = true
 description = "Python tests that execute the gate on fixture repositories"
-checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "fails-first"]
+checks = ["lint", "types", "names", "tests", "test-cost", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "fails-first"]
 
 [classes.hooks]
 code = true

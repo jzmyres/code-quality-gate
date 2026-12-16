@@ -43,9 +43,6 @@ def config(
     suite_class = "module" if instrument_suite else "suite"
     return f'''\
 schema = 2
-[code]
-patterns = ["*.el"]
-shebangs = []
 [classes.module]
 code = true
 description = "Measured modules"

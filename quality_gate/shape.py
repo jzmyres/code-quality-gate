@@ -332,11 +332,11 @@ def _base_caller_paths(
     return paths
 
 
-def _base_inputs(sources: BaseSources, paths: set[str], config: Config) -> dict[str, dict[str, bytes]]:
+def _base_inputs(sources: BaseSources, paths: set[str]) -> dict[str, dict[str, bytes]]:
     groups: dict[str, dict[str, bytes]] = {}
     for path in sorted(paths & sources.regular_paths):
         content = sources.blob(path)
-        if (language := blob_language(path, content, config)) is not None:
+        if (language := blob_language(path, content)) is not None:
             groups.setdefault(language, {})[path] = content
     return groups
 
@@ -639,7 +639,7 @@ def _shape_orphans(
         index = indexes_by_tree.indexes[path]
         if not index.is_test and (matches := _orphan_candidates(index, reference_evidence)):
             candidates[path] = matches
-    unread = _base_inputs(base, candidates.keys() - previous.keys(), baseline.config)
+    unread = _base_inputs(base, candidates.keys() - previous.keys())
     previous.update(corpus.sources.read(base.root, unread.get(corpus.language, {})))
     return _orphaned_functions(candidates, previous, prior)
 
@@ -801,7 +801,7 @@ def _shape_inputs(
     selected_kinds = registered_languages(context, selected)
     sources = BaseSources(context.root, base.commit)
     before_paths = _base_caller_paths(sources, spec, selected_kinds, diff)
-    historical = _base_inputs(sources, before_paths, context.config)
+    historical = _base_inputs(sources, before_paths)
     drivers = _shape_drivers({*kinds.values(), *historical}, driver_for)
     selected_paths = _current_paths(selected_kinds, drivers)
     active = selected_paths.keys() or historical.keys() & drivers.keys()

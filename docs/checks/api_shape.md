@@ -1,6 +1,6 @@
 # api_shape
 
-Standard profile: required; threshold 0; skips test files; skips `code = false` files.
+Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
 
 ## API shape
 

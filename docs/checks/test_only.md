@@ -1,6 +1,6 @@
 # Test-only definitions
 
-Standard profile: required; threshold 0; skips test files; skips `code = false` files.
+Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
 
 The `test_only` adapter belongs to the elimination layer. It reports definitions reached from
 policy-selected tests whose production calls and value references come only from other reported

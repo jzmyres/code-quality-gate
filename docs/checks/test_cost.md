@@ -1,6 +1,6 @@
 # test_cost
 
-Standard profile: optional; no threshold; judges test files; skips `code = false` files.
+Standard profile: optional; no threshold; judges test files; skips files the inventory does not decide are code.
 
 ## Per-test CPU budgets
 

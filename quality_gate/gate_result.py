@@ -54,11 +54,11 @@ from .map_derived import (
 )
 from .map_rows import board_column_definitions, build_map_rows
 from .policy import (
+    CHECKS_KEY,
     HYGIENE,
     INVENTORY,
-    TOP_LEVEL_KEYS,
+    SCHEMA_KEY,
     LAYER_ORDER,
-    CLASS_FIELD,
     REASON_FIELD,
     RATCHET_BUDGET_SECONDS,
     RULE_FIELD,
@@ -92,8 +92,8 @@ from .runner import (
 PASS = "pass"
 FAIL = "fail"
 NOT_APPLICABLE = "not_applicable"
-SCHEMA_FIELD = TOP_LEVEL_KEYS[0]
-CHECKS_FIELD = TOP_LEVEL_KEYS[7]
+SCHEMA_FIELD = SCHEMA_KEY
+CHECKS_FIELD = CHECKS_KEY
 _GUIDANCE_FIELD = "guidance"
 OUTCOME_FIELD: Final = "outcome"
 TESTS_FIELD = "tests"
@@ -1806,22 +1806,23 @@ def _derive_module_owners(paths: Iterable[str]) -> dict[str, str]:
     return owners
 
 
-def _inventory_code_paths(inventory: list[JsonObject], code_classes: set[str]) -> set[str]:
-    return {
-        _map_text(row, PATH_FIELD)
-        for row in inventory
-        if isinstance(name := row.get(CLASS_FIELD), str)
-        and name in code_classes and row.get(KIND_FIELD) != "gitlink"
-    }
+def _inventory_code_paths(inventory: list[JsonObject]) -> set[str]:
+    paths: set[str] = set()
+    for row in inventory:
+        path = _map_text(row, PATH_FIELD)
+        code = row.get("code")
+        if not isinstance(code, bool):
+            raise ValueError(f"invalid or missing inventory.code for {path!r}")
+        if code and row.get(KIND_FIELD) != "gitlink":
+            paths.add(path)
+    return paths
 
 
 def _map_code_paths(
-    document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck],
+    inventory: list[JsonObject], checks: list[_MapCheck],
 ) -> set[str]:
-    classes = _map_classes(document) or {}
-    code_classes = {name for name, row in classes.items() if row["code"]}
     paths = {path for check in checks for path in _map_graph_paths(check)}
-    return paths | _inventory_code_paths(inventory, code_classes)
+    return paths | _inventory_code_paths(inventory)
 
 
 def _map_layer_checks(layer: JsonObject) -> list[str]:
@@ -2097,7 +2098,7 @@ def _map_ownership(
     owners = _map_owners(checks)
     if owners is not None:
         return owners, {"status": "measured"}
-    paths = _map_code_paths(document, inventory, checks)
+    paths = _map_code_paths(inventory, checks)
     return _derive_module_owners(paths), _DERIVED_OWNERSHIP
 
 

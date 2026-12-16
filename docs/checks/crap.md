@@ -1,6 +1,6 @@
 # crap
 
-Standard profile: required; threshold 6; skips test files; skips `code = false` files.
+Standard profile: required; threshold 6; skips test files; skips files the inventory does not decide are code.
 
 The standard profile requires an enforced CRAP check for each detected language with a driver.
 Each check takes its files from the classes that list it and names exactly one language sub-table.

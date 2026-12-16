@@ -77,7 +77,7 @@ sources = []
 PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
-    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", '
+    '"env", "variants", "tests", "crap", "shape", "verification", "chars", '
     '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner", '
     '"module-graph", "test-only", "path-scope"]',
 ) + r'''
@@ -220,6 +220,14 @@ JUDGING_TESTS = (
     '"verification"'
 )
 
+JUDGING_PYTHON = (
+    '"smoke", "lint", "comments", "swallowed", "shims", "generality", "env", "variants", '
+    '"tests", "crap", "shape", "verification", "chars", "fails-first", "names", "types", '
+    '"api-shape", "untyped-interior", "surface-owner", "test-only"'
+)
+
+JUDGING_PYTHON_BUT_COMMENTS = JUDGING_PYTHON.replace('"comments", ', "")
+
 LEGACY_BLOB = """import sys
 
 try:
@@ -249,22 +257,20 @@ reason = "Legacy source"
 
 
 def mixed_policy(*, suite_checks: str, data_checks: str) -> str:
-    """Add a test file in class suite and a non-code file in class data, each listing the given checks."""
+    """Add a test file in class suite and a Python file in non-code class data, with the given checks."""
     return PROFILE_POLICY.replace(
         'pattern = "*.py"', 'pattern = "[!dt]*.py"',
     ).replace(
         'files = ["*.py", "*.sh"]', 'files = ["[!d]*.py", "*.sh"]',
     ).replace(
-        'patterns = ["*.py", "*.sh", "*.el"]', 'patterns = ["[!d]*.py", "*.sh", "*.el"]',
-    ).replace(
-        'classes = ["python", "shell"]', 'classes = ["python", "shell", "suite"]',
+        'classes = ["python", "shell"]', 'classes = ["python", "shell", "suite", "data"]',
     ).replace(
         'checks = ["fails-first"]', f'checks = [{suite_checks}, "module-graph"]',
     ) + f'''
 [classes.data]
 code = false
 description = "Data files"
-checks = [{data_checks}]
+checks = [{data_checks}, "module-graph"]
 
 [[rule]]
 pattern = "data/*.py"
@@ -534,7 +540,7 @@ run = ["missing-command", "{files}"]
 
     def test_a_test_class_that_omits_a_check_judging_tests_fails(self) -> None:
         self.add_mixed_files()
-        self.write_config(mixed_policy(suite_checks='"fails-first"', data_checks='"comments"'))
+        self.write_config(mixed_policy(suite_checks='"fails-first"', data_checks=JUDGING_PYTHON))
         with self.assertRaisesRegex(
             ConfigError, r"enforced comments check selecting python .*test_a\.py in class 'suite'",
         ):
@@ -542,15 +548,23 @@ run = ["missing-command", "{files}"]
 
     def test_a_non_code_class_that_omits_a_check_judging_non_code_fails(self) -> None:
         self.add_mixed_files()
-        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks='"chars"'))
+        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks=JUDGING_PYTHON_BUT_COMMENTS))
         with self.assertRaisesRegex(
             ConfigError, r"enforced comments check selecting python .*data/seed\.py in class 'data'",
         ):
             load_config(self.repo)
 
+    def test_a_python_file_in_a_code_false_class_needs_the_checks_that_judge_it(self) -> None:
+        self.add_mixed_files()
+        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks='"chars"'))
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced api_shape check selecting python .*data/seed\.py in class 'data'",
+        ):
+            load_config(self.repo)
+
     def test_files_need_only_the_checks_that_judge_them(self) -> None:
         self.add_mixed_files()
-        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks='"comments"'))
+        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks=JUDGING_PYTHON))
         load_config(self.repo)
 
     def test_a_code_file_no_required_check_measures_fails(self) -> None:
@@ -560,10 +574,10 @@ run = ["missing-command", "{files}"]
         ):
             with self.subTest(file=name):
                 self.add_file(name, "package main\n")
-                self.write_config(PROFILE_POLICY.replace(
-                    'patterns = ["*.py", "*.sh", "*.el"]',
-                    f'patterns = ["*.py", "*.sh", "*.el", "{name}"]',
-                ) + f'\n[[rule]]\npattern = "{name}"\nclass = "python"\nreason = "fixture"\n')
+                self.write_config(
+                    PROFILE_POLICY
+                    + f'\n[[rule]]\npattern = "{name}"\nclass = "python"\nreason = "fixture"\n'
+                )
                 with self.assertRaisesRegex(ConfigError, reason):
                     load_config(self.repo)
                 (self.repo / name).unlink()

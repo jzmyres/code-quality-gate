@@ -4,6 +4,7 @@ from unittest import mock
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, report_object, report_text, report_value
 
 from quality_gate import adapters, change_cost, checks, module_graph, python_lang
+from quality_gate.policy import Config, ConfigError
 
 __all__ = ()
 
@@ -51,7 +52,7 @@ class ChangeCostTests(FixtureCase):
         self.assertIn("change_cost", with_base)
 
     def test_missing_language_driver_marks_source_counts_unavailable(self) -> None:
-        self.write_config(BASE_CONFIG.replace('"*.py"', '"*.py", "*.js"', 1)
+        self.write_config(BASE_CONFIG
                           + '[[rule]]\npattern = "*.js"\nclass = "python"\nreason = "fixture"\n')
         self.commit_all()
         self.add_file("unsupported.js", "const example = 1;\n")
@@ -74,7 +75,12 @@ class ChangeCostTests(FixtureCase):
         self.commit_all()
         self.add_file("changed.py", "import untouched\n")
         self.commit_all()
-        config = adapters.load_config(self.repo)
+        try:
+            config: Config | None = adapters.load_config(self.repo)
+        except ConfigError:
+            config = None
+        self.assertIsNotNone(config)
+        assert config is not None
         scope = checks.requested_scope(full=True)
         checks.resolve_scope(self.repo, scope, None, "HEAD^")
         with (
@@ -93,7 +99,7 @@ class ChangeCostTests(FixtureCase):
         dependencies.assert_not_called()
         blobs = [call.args[1][1].partition(":")[2] for call in git.call_args_list
                  if call.args[1][0] == "show"]
-        self.assertCountEqual(blobs, ["quality-gate.toml", "changed.py"] * 2)
+        self.assertCountEqual(blobs, ["changed.py"] * 2)
         self.assertEqual(code, 0)
         self.assertEqual(document["change_cost"]["import_edges_added"], 1)
 

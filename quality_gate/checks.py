@@ -397,7 +397,7 @@ def _measure_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> 
 
 def _selected_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     selected, _ = select_files(context.config, context.check, context.files, context.classes)
-    sources = inventoried_source_languages(context.root, selected, context.config, context.classes)
+    sources = inventoried_source_languages(context.root, selected, context.classes)
     return partition_languages(sources)
 
 
@@ -648,27 +648,22 @@ def _run_selected_check(
     )
 
 
-def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str], cache: GraphCache) -> None:
+def _snapshot_graph_languages(root: Path, classes: dict[str, str], cache: GraphCache) -> None:
     """Resolve deferred inventory languages before a check can change the checkout."""
     if not isinstance(classes, InventoryClasses):
         return
     for path in sorted(classes.deferred_links):
         try:
-            source_languages(root, [path], config, classes)
+            source_languages(root, [path], classes)
         except GateError as error:
             cache.classification_errors[path] = error
 
 
-def _policy_graph_cache(
-    root: Path,
-    config: Config,
-    *,
-    inventory: _InventoryCodes,
-) -> GraphCache:
+def _policy_graph_cache(root: Path, *, inventory: _InventoryCodes) -> GraphCache:
     cache = GraphCache()
     if inventory.inventory_code != 0:
         return cache
-    _snapshot_graph_languages(root, config, inventory.classes, cache)
+    _snapshot_graph_languages(root, inventory.classes, cache)
     return cache
 
 
@@ -1076,7 +1071,6 @@ def _prepare_dispatch(
         base_override = resolve_diff_base(workspace.root)
     graph_cache = _policy_graph_cache(
         workspace.root,
-        workspace.config,
         inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
     )
     return _ConfiguredDispatch(
@@ -1199,9 +1193,10 @@ def _result_document(
 
 def _inventory_row(
     root: Path, path: str, classes: InventoryClasses, violations: list[str],
-) -> dict[str, str | int | None]:
-    row: dict[str, str | int | None] = {
+) -> dict[str, str | int | bool | None]:
+    row: dict[str, str | int | bool | None] = {
         PATH_FIELD: path, "class": classes.get(path), "lines": None, KIND_FIELD: "not_regular",
+        "code": path in classes.code_paths,
     }
     if path in classes.gitlinks:
         row[KIND_FIELD] = "gitlink"
@@ -1222,7 +1217,7 @@ def _inventory_row(
 
 def _inventory_rows(
     root: Path, files: list[str], classes: InventoryClasses, violations: list[str],
-) -> list[dict[str, str | int | None]]:
+) -> list[dict[str, str | int | bool | None]]:
     return [_inventory_row(root, path, classes, violations) for path in files]
 
 

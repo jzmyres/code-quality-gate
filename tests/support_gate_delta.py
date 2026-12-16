@@ -32,9 +32,6 @@ SHARD_COMMAND = shard_command(GATE)
 CONFIG = r"""
 schema = 2
 
-[code]
-patterns = ["*.py", "*.sh"]
-shebangs = ["python*", "sh", "bash"]
 
 [classes.source]
 code = true

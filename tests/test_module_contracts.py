@@ -867,7 +867,7 @@ enforcement = "enforced"
     def test_residual_owns_unclaimed_code_from_inventory(self) -> None:
         config = (CONTRACT_CONFIG + RESIDUAL_MAP).replace(
             'allowed_dependencies = ["library"]', 'allowed_dependencies = ["library", "fallback"]', 1,
-        ).replace('patterns = ["*.py",', 'patterns = ["*.lua", "*.py",')
+        )
         config += '\n[[rule]]\npattern = "*.lua"\nclass = "python"\nreason = "Lua source"\n'
         self.write_config(config + capability("fallback/api.py", owner="fallback"))
         self.add_file("app/main.py", "import fallback.api\n")
@@ -1015,7 +1015,7 @@ enforcement = "enforced"
 
     def test_all_code_requires_ownership_even_without_an_extractor(self) -> None:
         self.add_file("app/data.lua", "return 1\n")
-        config = CONTRACT_CONFIG.replace('patterns = ["*.py",', 'patterns = ["*.lua", "*.py",')
+        config = CONTRACT_CONFIG
         config += '\n[[rule]]\npattern = "*.lua"\nclass = "python"\nreason = "Lua source"\n'
         self.write_config(config)
         _, findings = self.assert_map_failure()

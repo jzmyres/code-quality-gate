@@ -45,7 +45,6 @@ POLICY_NAME = "quality-gate.toml"
 CAPABILITIES_KEY = "capabilities"
 TOP_LEVEL_KEYS = (
     SCHEMA_KEY,
-    CODE_KEY,
     MODULE_DIRS_KEY,
     _PYTHON_IMPORT_ROOTS_KEY,
     CLASSES_KEY,
@@ -163,8 +162,6 @@ class Config:
     path: Path
     root: Path
     schema: int
-    code_patterns: tuple[str, ...]
-    code_shebangs: tuple[str, ...]
     classes: dict[str, ClassDef]
     rules: tuple[Rule, ...]
     max_bytes: int
@@ -305,6 +302,11 @@ class PolicyAdapter(Protocol):
     @property
     def required_policy_table(self) -> str | None:
         """Name the top-level table required when this adapter is configured."""
+        ...
+
+    @property
+    def selects_inventory_code(self) -> bool:
+        """Indicate whether the adapter selects every inventory code file itself."""
         ...
 
     @property
@@ -1455,6 +1457,38 @@ def _require_module_contract_check(
         raise config_error(path, "checks.module-graph.enforcement", "enforced", repr(enforcement))
 
 
+def _inventory_selecting(check: CheckDef) -> bool:
+    descriptor = check.descriptor
+    return descriptor is not None and descriptor.selects_inventory_code
+
+
+def _refuse_selecting_check(
+    path: Path, classes: dict[str, ClassDef], check: CheckDef,
+) -> None:
+    if check.classes is not None:
+        raise ConfigError(
+            f"{path}: checks.{check.id}.{CLASSES_KEY}: check {check.id!r} selects every "
+            f"inventory code file itself and does not accept a {CLASSES_KEY!r} key"
+        )
+    listed = next(
+        (name for name, class_def in classes.items() if check.id in class_def.checks), None,
+    )
+    if listed is not None:
+        raise ConfigError(
+            f"{path}: classes.{listed}.{CHECKS_KEY}: check {check.id!r} selects every "
+            f"inventory code file itself and must not be listed in a class {CHECKS_KEY!r} list"
+        )
+
+
+def _refuse_inventory_selection(
+    path: Path, classes: dict[str, ClassDef], checks: dict[str, CheckDef],
+) -> None:
+    """Refuse class selections for checks that select every inventory code file themselves."""
+    for check in checks.values():
+        if _inventory_selecting(check):
+            _refuse_selecting_check(path, classes, check)
+
+
 def _config_from_document(
     root: Path,
     path: Path,
@@ -1464,16 +1498,13 @@ def _config_from_document(
 ) -> Config:
     """Resolve a decoded policy's sections into the validated configuration."""
     document = decoded.document
+    if CODE_KEY in document:
+        raise ConfigError(
+            f"{path}: top-level key {CODE_KEY!r} is refused (expected "
+            "no [code] table): the inventory alone decides what is code"
+        )
     check_keys(document, TOP_LEVEL_KEYS, path, "")
     schema = _declared_schema(document, path)
-
-    code = _read_value(document,
-               "code",
-               POLICY_TABLE,
-               location=_PolicyLocation(path=path, full_key="code"))
-    check_keys(code, ("patterns", "shebangs"), path, "code")
-    patterns = string_list(code, "patterns", path, "code.patterns")
-    shebangs = string_list(code, "shebangs", path, "code.shebangs")
 
     classes = _parse_classes(document, path)
     rules = parse_rules(document, path)
@@ -1485,6 +1516,7 @@ def _config_from_document(
         _parse_checks(raw_checks, root, path, adapters=adapters),
         raw_checks, path, classes,
     )
+    _refuse_inventory_selection(path, classes, checks)
     module_dirs = _parse_module_dirs(document, path)
     required_tables = {
         descriptor.required_policy_table
@@ -1497,8 +1529,6 @@ def _config_from_document(
         root=root,
         schema=schema,
         policy_sha256=decoded.sha256,
-        code_patterns=patterns,
-        code_shebangs=shebangs,
         classes=classes,
         rules=rules,
         max_bytes=max_bytes,

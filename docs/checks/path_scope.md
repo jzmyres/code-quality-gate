@@ -1,6 +1,6 @@
 # path_scope
 
-Standard profile: required; threshold 0; judges test files; judges `code = false` files.
+Standard profile: required; threshold 0; judges test files; judges files the inventory does not decide are code.
 
 ## Path scope
 

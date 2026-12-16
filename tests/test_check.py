@@ -123,9 +123,6 @@ def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
     lines = [
         "schema = 2",
         "",
-        "[code]",
-        'patterns = ["*.py", "*.sh", "*.el"]',
-        'shebangs = ["sh", "bash", "python*"]',
         "",
         "",
         "[classes.python]",

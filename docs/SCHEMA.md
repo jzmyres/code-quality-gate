@@ -31,10 +31,6 @@ The startup log on stderr contains one line,
 ```toml
 schema = 2
 
-[code]
-patterns = ["*.py"]
-shebangs = ["python*"]
-
 [modules.app]
 files = ["app/*.py"]
 entry_points = []
@@ -56,7 +52,7 @@ reason = "Reviewed reports are explicitly published from a local output tree"
 [classes.python]
 code = true
 description = "Python programs"
-checks = ["lint", "types", "api-shape", "clones", "tests", "crap"]
+checks = ["lint", "types", "api-shape", "tests", "crap"]
 
 [classes.test]
 code = true
@@ -198,15 +194,18 @@ Rules:
 The gate validates the effective policy against the languages detected in the tree it measures.
 The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). An enforced
 coverage requirement means a check for the adapter must select, with enforcement set to `enforced`,
-every file of each applicable detected language that the adapter judges. The adapter's descriptor
-states whether it judges test-flagged files and whether it judges files of `code = false` classes;
-a file of a class it does not judge is not required. A coverage error names the adapter, the
+every file of each applicable detected language that the adapter judges. The inventory alone decides
+which files are code: a file is code when its detected language is a programming language, or when it
+sits in a `code = true` class; the class flag can add code files but never remove them. The adapter's
+descriptor states whether it judges test-flagged files and whether it judges files that are not code;
+a file it does not judge is not required. A coverage error names the adapter, the
 language, the file and its class. A code file that no required per-file check measures fails the
-profile: a file of a class that is not `code = false`, or whose class is unknown, needs a required
-check whose driver reads its language. The error names the file, its class and its language, or
-`unknown language` when none is detected.
+profile: every inventory code file needs a required check whose driver reads its language. The error
+names the file, its class and its language, or `unknown language` when none is detected.
 Ordinary check selection comes from `[classes.NAME].checks`: a check selects the classes that list
-it, intersected with its `[checks.ID].classes` when that optional key is set. The key is an
+it, intersected with its `[checks.ID].classes` when that optional key is set. A clones check is the
+exception: it takes every inventory code file, must not be listed in any class `checks`, and accepts
+no `classes` key. The key is an
 array of inventory class names on any check; an empty array or an unknown class name is a
 configuration error. Narrowing can split files between checks but never drops a file the profile
 requires: the per-file profile rule refuses a narrowing that leaves a judged file unselected.
@@ -221,7 +220,8 @@ one declared suite; emacs-config's doctest `shell-tests` check has no test-flagg
 its `scripts/*.sh` count as production files for shape and module depth.
 The per-file requirement changes two more consumers at their pin bumps: safe-agent-harness (pin
 876acee) loads unchanged; emacs-config (pin 5adb939) fails until `emacs/straight-lockfile.el`
-(Lisp, class `data`, `code = false`) is selected by `comments`, which judges non-code files, and
+(Lisp, class `data`, `code = false`) is in a code class whose checks judge Lisp, because detected source
+is code whatever its class declares, and
 `emacs/early-init.el`, `emacs/init.el` and `emacs/local.example.el` (class `startup`) are selected
 by its Lisp tests and CRAP checks (`emacs-tests`, `emacs-crap`). Those class edits and the checks'
 results on those files are emacs-config's work at its pin bump.
@@ -230,9 +230,13 @@ A policy that still has one is refused with the generic unknown-key error, so ea
 change that takes this pin: safe-agent-harness its 21 `tier = 1` lines; emacs-config its `[levels]` and
 `required_tiers`, 27 `tier = 1` lines and both `[[not_applicable]]` entries (`suites` and `startup`), and the
 `[levels]` and `tier = 1` lines of `tests/emacs-test-support.el`'s fixture policy. Under guarantee 3 that
-fixture's code classes `test` and `text` hold `.txt` files (code pattern `'*/*.txt'`) that no required
+fixture's code classes `test` and `text` hold `.txt` files that no required
 per-file check measures, so the profile refuses the fixture until those classes are `code = false` or hold
 a measured language.
+
+Every consumer deletes its `[code]` table and removes its clones checks from every class `checks` list and
+its clones checks' `classes` keys in the change that takes this pin: a policy that still has one is refused
+by name.
 
 Consumer changes from the narrowing key on any check, taking effect at each consumer's pin bump:
 a consumer that bumps past GFB1C in the same step makes only GFB1C's edits.
@@ -713,8 +717,9 @@ Check keys:
   (for example `no completed jscpd run`), or null when the adapter passed.
 * `measurement` - optional adapter facts, for example `{"tests": 12}`.
   The inventory check requires `measurement.inventory`, an array with one row per inventoried
-  path. Each row has `path`, `class`, `lines`, and `kind`. `class` is the inventory class name, or null
-  when classification fails for that path. The required `kind` determines the value of `lines`.
+  path. Each row has `path`, `class`, `code`, `lines`, and `kind`. `class` is the inventory class name, or null
+  when classification fails for that path. The required boolean `code` is the inventory's decision whether
+  the file is code; a symlink whose own name gives no language is code only in a `code = true` class. The required `kind` determines the value of `lines`.
 
   | `kind` | Entry | `lines` |
   | --- | --- | --- |
@@ -1258,7 +1263,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `clone_groups` | Reported clone groups, each with `check`, `kind`, and the original `finding`. |
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
-| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code classes and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
+| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for the paths the inventory rows mark as code and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
 | `board_columns` | Ordered descriptions of the board's 12 columns. Each entry has a `key` matching a module board cell, a display `label`, and a plain-language `meaning` also shown in the Status glossary. |
 | `rows` | The five ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
 | `row_layouts` | Layout names mapped to the ordered arrays of column roles used by `rows`. |

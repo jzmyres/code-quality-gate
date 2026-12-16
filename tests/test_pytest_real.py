@@ -461,13 +461,23 @@ class PytestRealTests(FixtureCase):
             run='["{python}", "-m", "pytest", "-n", "1", "-q", "tests"]',
             tests_pattern=r"(\d+) passed",
         ).replace(
-            'patterns = ["*.py"]', 'patterns = ["*.sh"]',
-        ).replace(
             'pattern = "tests/*.py"', 'pattern = "*.sh"',
         ) + '''
+[classes.suite]
+code = true
+test = true
+description = "Suite implementation"
+checks = ["smoke"]
+
+[checks.smoke]
+adapter = "command"
+enforcement = "enforced"
+run = ["python3", "-c", "print(1)"]
+tests_pattern = '(\\d+)'
+
 [[rule]]
 pattern = "tests/*.py"
-class = "config"
+class = "suite"
 reason = "Suite implementation"
 '''
         self.write_config(policy)

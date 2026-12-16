@@ -1,6 +1,6 @@
 # comments
 
-Standard profile: required; threshold 0; judges test files; judges `code = false` files.
+Standard profile: required; threshold 0; judges test files; judges files the inventory does not decide are code.
 
 ## Source comments
 
@@ -70,16 +70,15 @@ modules fail the gate's module dependency rules.
 The comments, swallowed errors, compatibility shims, module graph, and clone
 adapters use the language recorded by inventory. For regular files, inventory takes the first-line shebang interpreter
 after any `env` launcher and options, uses its basename, and strips trailing
-version digits, including dotted versions. If that name matches a configured
-`[code].shebangs` pattern, inventory uses its interpreter family when the
-name is in the family table.
+version digits, including dotted versions. When that name is in the family
+table, inventory uses its interpreter family.
 The shell family includes `sh`, `bash`, `rbash`, `dash`, `ksh`, `mksh`, and
 `posh`. The Python and Emacs Lisp families use `python` and `emacs`,
 respectively. The basename or suffix decides the language when the interpreter is unmatched
-or outside the family table. For example, a `.sh` file with a configured `zsh`
+or outside the family table. For example, a `.sh` file with a `zsh`
 shebang still uses the shell driver. An eligible symlink with no recognized
-basename or suffix uses the Python driver when its target is a regular file with
-a configured Python shebang.
+basename or suffix uses its target's interpreter family when the target is a
+regular file with a known shebang.
 Inventory resolves such a symlink's language when a check selects it for
 language dispatch and caches the result for the rest of the run. Inventory
 leaves unselected symlink targets unopened. Language precedence is

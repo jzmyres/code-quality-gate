@@ -35,11 +35,11 @@ from .languages import suite_drivers
 from .policy import (
     AdapterSpec,
     CheckDef,
+    CHECKS_KEY,
     Config,
     ParsedSpec,
     RawTable,
     Rule,
-    TOP_LEVEL_KEYS,
     config_error,
     optional_string_list,
     parse_rules,
@@ -662,7 +662,7 @@ def _exempt_characterizations(
 def _discover_base(
     root: Path, raw: RawTable, candidate: Mapping[str, _Suite],
 ) -> _HistoricDiscovery:
-    checks = raw.get(TOP_LEVEL_KEYS[7], {})
+    checks = raw.get(CHECKS_KEY, {})
     if not isinstance(checks, dict):
         raise MeasurementUnavailableError("expected a table of base check declarations")
     discovery = _HistoricDiscovery()

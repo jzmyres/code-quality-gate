@@ -43,7 +43,6 @@ def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str])
     digest = hashlib.sha256(json.dumps([check.metric_version, classified], sort_keys=True).encode())
     return policy.Config(
         path=path, root=root, schema=policy.SUPPORTED_SCHEMA,
-        code_patterns=tuple(path.translate(_GLOB_LITERALS) for path in code), code_shebangs=(),
         classes=classes, rules=tuple(
             policy.Rule(index, name.translate(_GLOB_LITERALS), language, "tracked file")
             for index, (name, language) in enumerate(classified.items())
@@ -66,7 +65,7 @@ def _file_size(root: Path, path: str) -> tuple[str, int | None]:
     return "text", raw.count(b"\n")
 
 
-def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str, str | int | None]:
+def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str, str | int | bool | None]:
     if path in classes.gitlinks:
         kind, lines = "gitlink", None
     elif path == _POLICY_FILE:
@@ -75,6 +74,7 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
         kind, lines = _file_size(root, path)
     return {
         gate_result.PATH_FIELD: path, "class": classes[path], "lines": lines, gate_result.KIND_FIELD: kind,
+        "code": path in classes.code_paths,
     }
 
 
@@ -117,8 +117,11 @@ def _survey_inventory(root: Path) -> tuple[policy.Config, InventoryClasses]:
     }
     classified = {path: code.get(path, _OTHER) for path in sorted(tracked)}
     config = _survey_policy(root, classified, code)
-    sources = {path: source_language(root / path, path, config) for path in code}
-    return config, InventoryClasses(classified, sources, tracked, gitlinks=gitlinks)
+    sources = {path: source_language(root / path, path) for path in code}
+    return config, InventoryClasses(
+        classified, sources, tracked, gitlinks=gitlinks,
+        code_classes=frozenset(code.values()),
+    )
 
 
 def _external_scratch(root: Path) -> tempfile.TemporaryDirectory[str]:

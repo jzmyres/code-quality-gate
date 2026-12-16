@@ -41,9 +41,6 @@ def tests_config(
     lines = [
         "schema = 2",
         "",
-        "[code]",
-        'patterns = ["*.py"]',
-        'shebangs = ["python*"]',
         "",
         "",
         "[classes.test]",

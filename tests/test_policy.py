@@ -381,14 +381,11 @@ allowed_dependencies = []
             "allowed keys",
         )
 
-    def test_unknown_code_key(self) -> None:
+    def test_code_table_is_refused(self) -> None:
         self.config_error(
-            BASE_CONFIG.replace(
-                'shebangs = ["sh", "bash", "python*"]',
-                'shebangs = ["sh", "bash", "python*"]\nextra = true',
-            ),
-            "code.extra",
-            "allowed keys",
+            BASE_CONFIG + '\n[code]\nextra = true\n',
+            "top-level key 'code'",
+            "expected",
         )
 
     def test_unknown_rule_key(self) -> None:

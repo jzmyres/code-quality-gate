@@ -2576,8 +2576,8 @@ enforcement = "enforced"
         env = self.install_fake_jscpd(args_file=args_file)
 
         for checks in (
-            '["smoke", "module-graph", "clones", "comments"]',
-            '["smoke", "module-graph", "clones"]',
+            '["smoke", "module-graph", "comments"]',
+            '["smoke", "module-graph"]',
         ):
             with self.subTest(checks=checks):
                 self.write_config(config.replace('checks = ["smoke", "module-graph"]', f"checks = {checks}"))
@@ -2926,7 +2926,7 @@ enforcement = "enforced"
         config = load_config(self.repo)
         files, classes, violations = inventory.validate_inventory(self.repo, config)
         self.assertEqual(violations, [])
-        languages = inventory.source_languages(self.repo, files, config, classes)
+        languages = inventory.source_languages(self.repo, files, classes)
         expected = {(path, kind) for path, kind in languages.items() if kind in {"python", "lisp", "bash"}}
         pending = [tree]
         leaves = []

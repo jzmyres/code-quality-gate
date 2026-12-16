@@ -656,7 +656,7 @@ def _measure_environment(
     context: AdapterContext, selected: list[str],
 ) -> tuple[list[EnvironmentFinding], list[str]]:
     try:
-        sources = source_languages(context.root, selected, context.config, context.classes)
+        sources = source_languages(context.root, selected, context.classes)
     except GateError as error:
         return [], [str(error).replace("cannot read shebang of ", "cannot read ", 1)]
     shell = [path for path, language in sources.items() if language == "bash"]

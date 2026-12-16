@@ -40,9 +40,6 @@ shards = python_tests.test_shards
 
 PYTHON_POLICY = r"""
 schema = 2
-[code]
-patterns = ["*.py"]
-shebangs = []
 [classes.test]
 code = true
 description = "Unittest suite"

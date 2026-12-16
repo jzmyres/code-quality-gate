@@ -73,14 +73,13 @@ class _LanguageFiles:
     groups: dict[str, list[str]]
 
 
-def _unjudged_classes(config: Config, descriptor: AdapterDescriptor) -> frozenset[str]:
-    """Name the classes whose files the check does not judge, so the profile does not require them."""
-    tests = test_class_names(config)
-    return frozenset(
-        name for name, definition in config.classes.items()
-        if (name in tests and not descriptor.judges_tests)
-        or (not definition.code and not descriptor.judges_non_code)
-    )
+def _excused_file(
+    descriptor: AdapterDescriptor, inventory: InventoryClasses, path: str, tests: frozenset[str],
+) -> bool:
+    """Report whether a check need not select a file whose language it judges."""
+    if not descriptor.judges_non_code and path not in inventory.code_paths:
+        return True
+    return not descriptor.judges_tests and inventory.get(path) in tests
 
 
 def _require_language_coverage(
@@ -94,14 +93,14 @@ def _require_language_coverage(
     rule = descriptor.profile_rule
     inventory = inventory_sources.inventory
     shared = selected.get(None, set())
-    unjudged = _unjudged_classes(inventory_sources.config, descriptor)
+    tests = test_class_names(inventory_sources.config)
     for language, paths in inventory_sources.groups.items():
         if not rule.supports(language, drivers):
             continue
-        allowed = unjudged | selected.get(language, shared)
+        allowed = selected.get(language, shared)
         for path in paths:
             class_name = inventory.get(path)
-            if class_name not in allowed:
+            if class_name not in allowed and not _excused_file(descriptor, inventory, path, tests):
                 raise ConfigError(
                     f"{requirement} selecting {language} ({len(paths)} files detected): "
                     f"{path} in class {class_name!r} is not selected",
@@ -123,13 +122,12 @@ def _require_code_is_measured(
     config: Config,
     inventory: InventoryClasses,
     drivers: Mapping[str, languages.Language],
-    non_code: set[str],
 ) -> None:
     """Refuse a code file that no required per-file check can measure, whatever its class declares."""
     measured = _measured_languages(drivers)
     for path, language in inventory.languages.items():
         class_name = inventory.get(path)
-        if class_name in non_code or language in measured:
+        if path not in inventory.code_paths or language in measured:
             continue
         described = "unknown language" if language is None else language
         raise ConfigError(
@@ -158,7 +156,6 @@ def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.
         _, inventory, _ = validate_inventory(root, config)
         assert isinstance(inventory, InventoryClasses)
         validate_contract_selection(config, inventory)
-        non_code = {name for name, definition in config.classes.items() if not definition.code}
-        _require_code_is_measured(config, inventory, drivers, non_code)
+        _require_code_is_measured(config, inventory, drivers)
         _require_coverage(config, inventory, drivers)
     return config

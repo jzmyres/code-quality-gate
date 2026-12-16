@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import unittest
+from collections.abc import Callable
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
@@ -266,31 +267,37 @@ class InventoryTests(FixtureCase):
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("empty pattern", text)
 
-    def test_shebang_detection_is_skipped_without_patterns(self) -> None:
+    def test_shebang_detection_needs_no_patterns(self) -> None:
         self.write_config(
-            BASE_CONFIG.replace(
-                'shebangs = ["sh", "bash", "python*"]', "shebangs = []"
-            )
+            BASE_CONFIG
             + '\n[[rule]]\npattern = "script"\nclass = "doc"\n'
             'reason = "a shell script"\n'
         )
         self.add_file("script", "#!/bin/sh\necho hi\n")
-        self.assertEqual(load_config(self.repo).code_shebangs, ())
         result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
+        text = output(result)
+        self.assertEqual(result.returncode, 1, text)
+        self.assertIn("script: code file classified as 'doc'", text)
 
-    def test_a_blob_is_classified_like_its_file_without_shebang_patterns(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'shebangs = ["sh", "bash", "python*"]', "shebangs = []"
-            )
-        )
-        config = load_config(self.repo)
+    def test_a_blob_is_classified_like_its_file(self) -> None:
         content = "#!/usr/bin/env --debug python3\nprint(1)\n"
         self.add_file("example.py", content)
-        disk = files.source_language(self.repo / "example.py", "example.py", config).language
-        blob = files.blob_language("example.py", content.encode(), config)
-        self.assertEqual((disk, blob), ("python", "python"))
+
+        def error_text(call: Callable[[], object]) -> str:
+            try:
+                call()
+            except policy.GateError as error:
+                return f"GateError: {error}"
+            except TypeError as error:
+                return f"TypeError: {error}"
+            return "no error"
+
+        disk = error_text(lambda: files.source_language(self.repo / "example.py", "example.py"))
+        blob = error_text(lambda: files.blob_language("example.py", content.encode()))
+        self.assertIn("'--debug'", disk)
+        self.assertIn("'--debug'", blob)
+        self.assertTrue(disk.startswith("GateError: "), disk)
+        self.assertTrue(blob.startswith("GateError: "), blob)
 
     def test_rule_matching_no_file_fails(self) -> None:
         self.write_config(
@@ -355,6 +362,26 @@ class InventoryTests(FixtureCase):
         for name in ("script-env", "script-assignment", "script-direct"):
             self.assertIn(name, text)
         self.assertIn("code file classified as 'doc'", text)
+
+    def test_inventory_alone_decides_code(self) -> None:
+        def inventory_code_paths() -> frozenset[str]:
+            try:
+                config = load_config(self.repo)
+            except policy.ConfigError:
+                return frozenset()
+            _, classes, _ = files.validate_inventory(self.repo, config)
+            assert isinstance(classes, files.InventoryClasses)
+            paths: frozenset[str] = classes.code_paths
+            return paths
+
+        self.write_config(BASE_CONFIG.replace('class = "python"', 'class = "doc"', 1))
+        self.assertIn("a.py", inventory_code_paths())
+        self.write_config(BASE_CONFIG.replace(
+            "[classes.doc]\ncode = false", "[classes.doc]\ncode = true",
+        ))
+        self.assertIn("README.md", inventory_code_paths())
+        self.write_config(BASE_CONFIG)
+        self.assertNotIn("README.md", inventory_code_paths())
 
     def test_shebang_interpreter_skips_env_options_and_assignments(
         self,
@@ -715,59 +742,44 @@ class InventoryTests(FixtureCase):
         self.assertIn("quality-gate.toml", text)
         self.assertIn("valid TOML", text)
 
-    def test_missing_code_section_exits_2(self) -> None:
+    def test_missing_code_section_is_accepted(self) -> None:
         self.write_config(
-            'schema = 2\n[classes.python]\ncode = true\n'
-            'description = "Python"\nchecks = ["smoke"]\n'
+            'schema = 2\n'
+            '[classes.python]\ncode = true\ndescription = "Python"\nchecks = ["smoke"]\n'
+            '[classes.doc]\ncode = false\ndescription = "Documentation"\n'
+            '[classes.config]\ncode = false\ndescription = "Configuration"\n'
+            '[checks.smoke]\nadapter = "command"\nenforcement = "enforced"\n'
+            'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'\n'
+            '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python"\n'
+            '[[rule]]\npattern = "*.md"\nclass = "doc"\nreason = "Documentation"\n'
+            '[[rule]]\npattern = "*.toml"\nclass = "config"\nreason = "Configuration"\n'
+            '[[rule]]\npattern = ".gitignore"\nclass = "config"\nreason = "Ignore rules"\n'
         )
         result = self.run_qg("inventory")
         text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("code:", text)
-        self.assertIn("expected a table", text)
+        self.assertEqual(result.returncode, 0, text)
+        self.assertIn("files match", text)
 
-    def test_patterns_wrong_type_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'patterns = ["*.py", "*.sh", "*.el"]',
-                'patterns = "*.py"',
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("code.patterns", text)
-        self.assertIn("list of strings", text)
-
-    def test_pattern_item_wrong_type_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'patterns = ["*.py", "*.sh", "*.el"]',
-                "patterns = [1]",
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("code.patterns[0]", text)
-        self.assertIn("expected a string", text)
-
-    def test_missing_shebangs_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'shebangs = ["sh", "bash", "python*"]\n', ""
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("code.shebangs", text)
-        self.assertIn("missing", text)
+    def test_code_table_is_refused(self) -> None:
+        for name, table in (
+            ("empty lists", 'patterns = []\nshebangs = []\n'),
+            ("patterns not a list", 'patterns = "*.py"\nshebangs = ["python*"]\n'),
+            ("pattern not a string", 'patterns = [1]\nshebangs = ["python*"]\n'),
+            ("patterns missing", 'shebangs = ["python*"]\n'),
+            ("shebangs missing", 'patterns = ["*.py"]\n'),
+            ("shebang not a string", 'patterns = ["*.py"]\nshebangs = [1]\n'),
+        ):
+            with self.subTest(name=name):
+                self.write_config(f"{BASE_CONFIG}\n[code]\n{table}")
+                result = self.run_qg("inventory")
+                text = output(result)
+                self.assertEqual(result.returncode, 2, text)
+                self.assertIn("top-level key 'code'", text)
+                self.assertIn("inventory alone decides", text)
 
     def test_missing_classes_section_exits_2(self) -> None:
         self.write_config(
-            'schema = 2\n[code]\npatterns = ["*.py"]\n'
-            'shebangs = ["python*"]\n'
+            'schema = 2\n'
         )
         result = self.run_qg("inventory")
         text = output(result)
@@ -889,35 +901,18 @@ class InventoryTests(FixtureCase):
     def test_other_invalid_config_values_exit_2(self) -> None:
         cases = [
             (
-                "code section is not a table",
+                "code table is refused",
                 'schema = 2\ncode = "x"\n',
-                "code:",
-            ),
-            (
-                "patterns missing",
-                BASE_CONFIG.replace(
-                    'patterns = ["*.py", "*.sh", "*.el"]\n', ""
-                ),
-                "code.patterns",
-            ),
-            (
-                "shebang item is not a string",
-                BASE_CONFIG.replace(
-                    'shebangs = ["sh", "bash", "python*"]',
-                    "shebangs = [1]",
-                ),
-                "code.shebangs[0]",
+                "top-level key 'code'",
             ),
             (
                 "classes is not a table",
-                'schema = 2\nclasses = "x"\n'
-                "[code]\npatterns = []\nshebangs = []\n",
+                'schema = 2\nclasses = "x"\n',
                 "classes:",
             ),
             (
                 "class entry is not a table",
-                'schema = 2\nclasses = { python = "x" }\n'
-                "[code]\npatterns = []\nshebangs = []\n",
+                'schema = 2\nclasses = { python = "x" }\n',
                 "classes.python",
             ),
             (

@@ -234,7 +234,7 @@ def _source_groups(
 ) -> dict[str | None, list[str]]:
     selected, _classes = select_files(context.config, context.check, context.files, context.classes)
     paths = shape.scoped_paths([path for path in selected if not is_test_path(path)], spec, diff)
-    return partition_languages(source_languages(context.root, paths, context.config, context.classes))
+    return partition_languages(source_languages(context.root, paths, context.classes))
 
 
 def _changed_functions(

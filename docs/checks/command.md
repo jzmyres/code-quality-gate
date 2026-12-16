@@ -1,6 +1,6 @@
 # command
 
-Standard profile: optional; no threshold; judges test files; judges `code = false` files.
+Standard profile: optional; no threshold; judges test files; judges files the inventory does not decide are code.
 
 ## Policy
 

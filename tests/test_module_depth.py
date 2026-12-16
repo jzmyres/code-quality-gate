@@ -50,9 +50,6 @@ class ModuleDepthTests(FixtureCase):
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
         if verifier_is_test:
             config = config.replace('pattern = "*.py"', 'pattern = "*/[!v]*.py"')
-        if any(path.endswith(".js") for path in files):
-            config = config.replace('patterns = ["*.py", "*.sh", "*.el"]',
-                                    'patterns = ["*.py", "*.sh", "*.el", "*.js"]')
         for suffix in ("el", "sh", "js"):
             if any(path.endswith(f".{suffix}") for path in files):
                 config += f"""

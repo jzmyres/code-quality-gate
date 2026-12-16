@@ -204,7 +204,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     )
     spec, start, selected, _classes = adapter_selection(context)
     assert isinstance(spec, Policy)
-    languages = source_languages(context.root, selected, context.config, context.classes)
+    languages = source_languages(context.root, selected, context.classes)
     source = Source(
         context.root, remaining_budget, 30, context.config.python_import_roots, spec,
     )

@@ -596,7 +596,7 @@ def registered_languages(context: AdapterContext, paths: list[str]) -> dict[str,
         blocked = errors.keys() & paths
         if blocked:
             raise errors[min(blocked)]
-    classified = source_languages(context.root, paths, context.config, context.classes)
+    classified = source_languages(context.root, paths, context.classes)
     return {path: kind for path, kind in classified.items()
             if kind is not None and kind in context.language_drivers}
 
@@ -616,7 +616,7 @@ def test_files(context: AdapterContext, language: str | None) -> list[str]:
     paths = sorted(path for path in context.inventory_files if context.classes.get(path) in test_classes)
     if language is None:
         return paths
-    kinds = source_languages(context.root, paths, context.config, context.classes)
+    kinds = source_languages(context.root, paths, context.classes)
     return [path for path in paths if kinds[path] == language]
 
 

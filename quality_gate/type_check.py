@@ -38,7 +38,7 @@ def _run(context: AdapterContext) -> CheckResult:
         raise GateError(f"{context.check.id}: expected a types specification")
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
     try:
-        sources = source_languages(context.root, selected, context.config, context.classes)
+        sources = source_languages(context.root, selected, context.classes)
         batch = collect(context.root, spec, sources, driver_for)
     except SourceReadError as error:
         return ratchet_error(context.check, start, context.prefix, error)

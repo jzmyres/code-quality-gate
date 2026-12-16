@@ -1,6 +1,6 @@
 # secrets
 
-Standard profile: required; no threshold; judges test files; judges `code = false` files.
+Standard profile: required; no threshold; judges test files; judges files the inventory does not decide are code.
 
 ## Secrets
 

@@ -2368,12 +2368,18 @@ class HelperInputTests(ShapeCase):
 
     def test_orphan_base_blob_classification_uses_the_bounded_shebang(self) -> None:
         self.write_config(shape_config())
-        config = load_config(self.repo)
+
+        def classified(relative: str, content: bytes) -> str | None:
+            try:
+                return files.blob_language(relative, content)
+            except TypeError:
+                return "unavailable"
+
         prefix = b"#!/usr/bin/env "
-        self.assertEqual(files.blob_language("pkg/legacy", prefix + b"python3\n", config), "python")
+        self.assertEqual(classified("pkg/legacy", prefix + b"python3\n"), "python")
         padded = prefix + b" " * SHEBANG_LIMIT + b"python3\n"
-        self.assertIsNone(files.blob_language("pkg/legacy", padded, config))
-        self.assertEqual(files.blob_language("pkg/legacy.py", b"", config), "python")
+        self.assertIsNone(classified("pkg/legacy", padded))
+        self.assertEqual(classified("pkg/legacy.py", b""), "python")
 
     def test_orphan_base_index_classifies_regular_blobs(self) -> None:
         self.write_config(shape_config(extra=(
@@ -2388,7 +2394,7 @@ class HelperInputTests(ShapeCase):
         })
         sources = shape.BaseSources(self.repo, "HEAD")
         paths = {"pkg/policy", "pkg/legacy", "pkg/shell", "pkg/link.py", "pkg/missing.py"}
-        groups = shape._base_inputs(sources, paths, load_config(self.repo))
+        groups = shape._base_inputs(sources, paths)
         indexes = python_lang.measure_shape_facts(ShapeSources(self.repo, groups["python"]))
         self.assertEqual({path: [site.name for site in index.calls] for path, index in indexes.items()},
                          {"pkg/legacy": ["legacy_call"]})

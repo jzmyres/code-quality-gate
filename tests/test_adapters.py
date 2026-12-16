@@ -88,9 +88,6 @@ reasons.count = "report four tests from the stub suite"
 STUB_CONFIG = """\
 schema = 2
 
-[code]
-patterns = ["*.py"]
-shebangs = []
 
 [classes.python]
 code = true
@@ -106,9 +103,6 @@ enforcement = "enforced"
 VERIFICATION_CONFIG = f"""\
 schema = 2
 
-[code]
-patterns = ["*.py"]
-shebangs = []
 
 [classes.python]
 code = true

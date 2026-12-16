@@ -4,8 +4,9 @@ from __future__ import annotations
 import importlib
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, output
+from support import BASE_CONFIG, FixtureCase, output, with_clones
 from quality_gate.adapters import load_config
+from quality_gate.policy import Config, ConfigError
 
 __all__ = ()
 
@@ -89,6 +90,19 @@ class ShebangInventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("a.py: unsupported shebang env option '--unknown=NAME'", result.stderr)
+
+    def test_clones_selects_source_in_a_non_code_class_that_lists_no_check(self) -> None:
+        self.write_config(with_clones().replace('class = "python"', 'class = "doc"', 1))
+        try:
+            config: Config | None = load_config(self.repo)
+        except ConfigError:
+            config = None
+        self.assertIsNotNone(config)
+        assert config is not None
+        paths, classes, _ = files.validate_inventory(self.repo, config)
+        self.assertEqual(
+            files.select_files(config, config.checks["clones"], paths, classes), (["a.py"], ["doc"]),
+        )
 
 
 class ModuleDirectoryInventoryTests(FixtureCase):

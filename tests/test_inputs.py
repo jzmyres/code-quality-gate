@@ -94,16 +94,30 @@ class RemovedOptionTests(FixtureCase):
         self.assertIn("protect: unknown key", report_text(document, "error"))
 
 
-PROFILE_CHECKS = (
-    "lint", "comments", "clones", "source_chars", "compat_shims", "swallowed_errors", "variant_dispatch",
-    "path_scope",
-)
+PROFILE_CHECKS = {
+    **{adapter: adapter for adapter in (
+        "lint", "comments", "source_chars", "compat_shims", "swallowed_errors", "variant_dispatch",
+        "speculative_generality", "env_surface", "names", "types", "verification", "fails_first",
+        "path_scope",
+    )},
+    "module-graph": "module_graph",
+}
 JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml").replace(
-    'patterns = ["*.py", "*.sh", "*.el"]', 'patterns = ["*.sh"]',
-).replace("code = true", "code = false").replace(
+    "code = true", "code = true\ntest = true", 1,
+).replace(
     'checks = ["smoke"]', f"checks = {json.dumps(['smoke', *PROFILE_CHECKS])}",
-) + "".join(
-    f'\n[checks.{adapter}]\nadapter = "{adapter}"\nenforcement = "enforced"\n' for adapter in PROFILE_CHECKS
+) + """
+[names]
+banned = ["data"]
+min_length = 2
+
+[modules.fixture]
+files = ["*.py"]
+entry_points = []
+allowed_dependencies = []
+""" + "".join(
+    f'\n[checks.{identifier}]\nadapter = "{adapter}"\nenforcement = "enforced"\n'
+    for identifier, adapter in (PROFILE_CHECKS | {"clones": "clones"}).items()
 ) + SECRETS_CHECK
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
@@ -116,7 +130,9 @@ JUDGED_TREE = {
 class CandidateJudgedTests(FixtureCase):
     """Judge trees whose policy meets the standard profile, which these runs enforce.
 
-    The Python file is in a class without code, so the profile asks for no types, tests or coverage.
+    The Python file is in a test class, so the profile asks for no coverage of it. Each verdict case
+    changes one file of the same committed tree and judges the tree as it stands: the committed version
+    of a gate input refuses the tree and the candidate's version accepts it.
     """
 
     enforce_profile = True
@@ -125,38 +141,38 @@ class CandidateJudgedTests(FixtureCase):
         for path, content in {**JUDGED_TREE, **changes}.items():
             self.add_file(path, content)
 
-    def test_the_candidate_is_judged_with_its_own_files(self) -> None:
-        """Change one file of the same committed tree per case and judge the tree as it stands.
-
-        Each committed version of a gate input refuses the tree and the candidate's version accepts
-        it. The base already gives every verdict but one: it rejects the tree whose Ruff
-        configuration is deleted. The other cases are preservation tests.
-        """
-        forbidding_policy = JUDGED_POLICY + '\n[hygiene]\nforbidden_paths = ["a.py"]\n'
-        cases: tuple[tuple[str, str, str, str | None, list[str]], ...] = (
-            ("policy", "quality-gate.toml", forbidding_policy, JUDGED_POLICY, []),
-            ("Ruff edit", "ruff.toml", UNDOCUMENTED_IS_REFUSED, UNUSED_IMPORT_IS_REFUSED, []),
-            ("Ruff deletion", "ruff.toml", UNDOCUMENTED_IS_REFUSED, None, []),
-            ("baseline", "review/baseline.toml", "floor = 10\n", "floor = 1\n", []),
-            ("violation", "a.py", JUDGED_TREE["a.py"], "import os\n", ["lint"]),
+    def assert_candidate_judged(
+        self, name: str, committed: str, candidate: str | None, refused: list[str],
+    ) -> None:
+        self.write_tree({name: committed})
+        self.commit_all()
+        if candidate is None:
+            (self.repo / name).unlink()
+        else:
+            self.add_file(name, candidate)
+        result, document = self.run_json("--full", env=self.default_tool_env())
+        self.assertEqual(
+            [row["id"] for row in report_rows(document, "checks") if not row["satisfied"]],
+            refused, output(result),
         )
-        tool_env = self.default_tool_env()
-        for case, name, committed, candidate, refused in cases:
-            with self.subTest(case=case):
-                self.write_tree({name: committed})
-                self.git("add", "-A")
-                self.git("commit", "--allow-empty", "-qm", case)
-                if candidate is None:
-                    (self.repo / name).unlink()
-                else:
-                    self.add_file(name, candidate)
-                result, document = self.run_json("--full", env=tool_env)
-                self.assertEqual(
-                    [row["id"] for row in report_rows(document, "checks") if not row["satisfied"]],
-                    refused, output(result),
-                )
-                self.assertEqual(document["decision"], "rejected" if refused else "accepted", output(result))
-                self.assertEqual(result.returncode, int(bool(refused)), output(result))
+        self.assertEqual(document["decision"], "rejected" if refused else "accepted", output(result))
+        self.assertEqual(result.returncode, int(bool(refused)), output(result))
+
+    def test_the_candidate_is_judged_with_its_own_policy(self) -> None:
+        forbidding_policy = JUDGED_POLICY + '\n[hygiene]\nforbidden_paths = ["a.py"]\n'
+        self.assert_candidate_judged("quality-gate.toml", forbidding_policy, JUDGED_POLICY, [])
+
+    def test_the_candidate_is_judged_with_its_own_ruff_config(self) -> None:
+        self.assert_candidate_judged("ruff.toml", UNDOCUMENTED_IS_REFUSED, UNUSED_IMPORT_IS_REFUSED, [])
+
+    def test_the_candidate_is_judged_without_the_ruff_config_it_deletes(self) -> None:
+        self.assert_candidate_judged("ruff.toml", UNDOCUMENTED_IS_REFUSED, None, [])
+
+    def test_the_candidate_is_judged_with_its_own_baseline(self) -> None:
+        self.assert_candidate_judged("review/baseline.toml", "floor = 10\n", "floor = 1\n", [])
+
+    def test_the_candidate_is_refused_for_its_own_violation(self) -> None:
+        self.assert_candidate_judged("a.py", JUDGED_TREE["a.py"], "import os\n", ["lint"])
 
     def test_lint_without_a_config_uses_only_ruffs_built_in_settings(self) -> None:
         self.write_tree({".ruff.toml": "[lint]\nselect = []\n", "a.py": "import os\n"})

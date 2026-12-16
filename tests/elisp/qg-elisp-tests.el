@@ -662,6 +662,16 @@ gate's instrumentation."
 
 (declare-function qg-elisp-variant--rows "qg-elisp-variant" (owner-reader forms))
 
+(defmacro qg-elisp-tests--variant-stubs (&rest body)
+  "Run BODY with the variant vocabulary stubs bound."
+  `(cl-letf (((symbol-function 'qg-variant-atom)
+             (lambda (form) (and (stringp form) form)))
+            ((symbol-function 'qg-variant-literal)
+             (lambda (form) (and (stringp form) form)))
+            ((symbol-function 'qg-variant-table)
+             (lambda (form) (when (consp form) ["alpha" "beta"]))))
+     ,@body))
+
 (ert-deftest qg-elisp-variant-locates-vocabulary-literals ()
   "Locate operands in positioned forms and exclude the declaring expression and docstring."
   (should (require 'qg-elisp-variant nil t))
@@ -687,12 +697,7 @@ gate's instrumentation."
     (let (forms)
       (dotimes (_ 3)
         (push (read (current-buffer)) forms))
-      (cl-letf (((symbol-function 'qg-variant-atom)
-                 (lambda (form) (and (stringp form) form)))
-                ((symbol-function 'qg-variant-literal)
-                 (lambda (form) (and (stringp form) form)))
-                ((symbol-function 'qg-variant-table)
-                 (lambda (form) (when (consp form) ["alpha" "beta"]))))
+      (qg-elisp-tests--variant-stubs
         (should (equal (qg-elisp-variant--rows #'ignore (nreverse forms))
                        [[4 "alpha" nil] [5 "alpha" nil] [9 "alpha" "equal"] [9 "alpha" "send"]
                         [10 "alpha" nil] [10 "beta" nil] [10 "tail" "send"] [11 "alpha" nil]
@@ -718,12 +723,7 @@ gate's instrumentation."
     (let (forms)
       (while (progn (forward-comment (point-max)) (not (eobp)))
         (push (read (current-buffer)) forms))
-      (cl-letf (((symbol-function 'qg-variant-atom)
-                 (lambda (form) (and (stringp form) form)))
-                ((symbol-function 'qg-variant-literal)
-                 (lambda (form) (and (stringp form) form)))
-                ((symbol-function 'qg-variant-table)
-                 (lambda (form) (when (consp form) ["alpha" "beta"]))))
+      (qg-elisp-tests--variant-stubs
         (let ((qg-elisp-variant--fixed-positions
                '((arg0 require featurep provide executable-find
                        call-process process-file)

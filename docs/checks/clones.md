@@ -1,18 +1,24 @@
 # clones
 
-Standard profile: required; threshold 0; `min_tokens` at most 50; judges test files; judges `code = false` files.
+Standard profile: required; threshold 0; `min_tokens` at most 50; judges test files; skips files the inventory does not decide are code.
 
 ## Clone checks
 
     python3 -I qg.py check
 
-`check` runs every configured check, including those whose adapter is `clones`. Each clone check takes
-the files of the classes that list it from the inventory, runs jscpd with its JSON and SARIF reporters
+`check` runs every configured check, including those whose adapter is `clones`. The inventory alone
+decides which files are code: a file is code when its detected language is a programming language, or
+when it sits in a `code = true` class. Each clone check takes every code file from the inventory,
+including test files, whatever any class declares or lists; no policy setting, class flag, or pattern
+excludes a code file from a clone check, and listing a clones check in a class `checks` list or giving
+it a `classes` key is refused at policy load. Each clone check runs jscpd with its JSON and SARIF reporters
 in a temporary directory, groups the SARIF clone fingerprints into subjects, and sends every fingerprint
 occurrence count through the generic ratchet. The adapter owns the detection configuration with
 filename format mappings from inventory, the configured `--min-tokens`, `--min-lines 5`, `--max-size` at the hygiene limit, an ignore
 pattern that matches nothing, `--no-gitignore` and a format list based on the languages recorded by
-inventory when they are all known. Inline jscpd ignore directives are refused: the check reads every selected file with
+inventory when they are all known. A selected file whose inventory language has no jscpd format is
+reported `not measured`, naming the file and language, and the check's outcome is `error`. Inline
+jscpd ignore directives are refused: the check reads every selected file with
 the bounded regular-file reader and fails on any line containing either directive, naming the first file,
 line and directive and the total count.
 The JSON report's `statistics.total.sources` normally equals the number of selected files. On a

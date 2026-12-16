@@ -642,18 +642,9 @@ class VerificationTests(FixtureCase):
             [(2, 2)],
         )
 
-    def add_rule(
-        self,
-        *patterns: str,
-        code_patterns: str = '["*.py"]',
-        shebangs: str = '["python*"]',
-    ) -> None:
+    def add_rule(self, *patterns: str) -> None:
         self.write_config(
-            verification_config().replace(
-                'patterns = ["*.py"]', f"patterns = {code_patterns}"
-            ).replace(
-                'shebangs = ["python*"]', f"shebangs = {shebangs}"
-            )
+            verification_config()
             + "".join(
                 f'\n[[rule]]\npattern = "{pattern}"\n'
                 'class = "python"\nreason = "selected program"\n'
@@ -700,7 +691,7 @@ class VerificationTests(FixtureCase):
 
     def test_a_selected_shell_polyglot_with_a_python_suffix_is_not_scanned(self) -> None:
         self.add_test()
-        self.add_rule(shebangs='["sh", "python*"]')
+        self.add_rule()
         self.add_file(
             "pkg/polyglot.py",
             '#!/bin/sh\n""":"\nexit 0\n":"""\nimport os  # noqa: F401\n',
@@ -738,7 +729,7 @@ class VerificationTests(FixtureCase):
             "pkg/unreadable.py",
             "#!/usr/bin/env python3.12\nVALUE = 1  # noqa: E501\n",
         )
-        self.add_rule(shebangs="[]")
+        self.add_rule()
         read_text = Path.read_text
 
         def deny_program_read(path: Path, *args: str | None, **kwargs: str | None) -> str:
@@ -759,7 +750,7 @@ class VerificationTests(FixtureCase):
         target.write_text("#!/usr/bin/env python3\nVALUE = 1\n", encoding="utf-8")
         program = self.repo / "program"
         program.symlink_to(target)
-        self.add_rule("program", code_patterns='["*.py", "program"]')
+        self.add_rule("program")
 
         def deny_program_shebang(path: Path) -> str:
             if path == program:
@@ -868,9 +859,6 @@ class VerificationTests(FixtureCase):
         text = """\
 schema = 2
 
-[code]
-patterns = ["*.py"]
-shebangs = []
 
 
 [classes.python]

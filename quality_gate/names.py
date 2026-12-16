@@ -104,7 +104,7 @@ def _run(
     _, start, selected, _ = adapter_selection(context)
     policy = context.config.names
     assert policy is not None
-    files = source_languages(context.root, selected, context.config, context.classes)
+    files = source_languages(context.root, selected, context.classes)
     bindings, errors = _collect(source, partition_languages(files), driver_for)
     if errors:
         return ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))

@@ -81,7 +81,7 @@ def _collect(
 ) -> list[ApiFinding]:
     config = context.config
     assert config.error_root is not None
-    files = source_languages(context.root, context.inventory_files, config, context.classes)
+    files = source_languages(context.root, context.inventory_files, context.classes)
     entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
     active = frozenset(selected)
     findings: list[ApiFinding] = []

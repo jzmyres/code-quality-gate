@@ -361,7 +361,7 @@ def _run_verification(context: AdapterContext) -> CheckResult:
     selected, _names = select_files(config, check, context.files, context.classes)
     mark_step("suppression file selection")
     try:
-        languages = source_languages(root, selected, config, context.classes)
+        languages = source_languages(root, selected, context.classes)
         readers = _suppression_readers(context)
         files = {
             path: readers[language] for path, language in languages.items()

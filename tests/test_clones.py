@@ -138,6 +138,14 @@ class CloneGateTests(FixtureCase):
             self.assertIn(needle, text)
         return text
 
+    def clone_arguments(self, config: str) -> list[str]:
+        args_file = self.base / "jscpd-args.txt"
+        self.write_config(config)
+        env = self.install_fake_jscpd(sarif_report([]), args_file=args_file)
+        result = self.run_qg("check", env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        return args_file.read_text(encoding="utf-8").split("\n")
+
     def unsupported_clone(
         self, env: dict[str, str], *needles: str
     ) -> str:
@@ -279,22 +287,15 @@ class CloneGateTests(FixtureCase):
         self.clone_failure(env, "jscpd failed", "analyzed no files")
 
     def test_jscpd_is_invoked_with_the_gate_options_and_files(self) -> None:
-        args_file = self.base / "jscpd-args.txt"
         self.add_file("a.sh", SHELL_SOURCE)
-        self.write_config(
+        arguments = self.clone_arguments(
             with_clones(min_tokens=77)
             .replace('pattern = "*.py"', 'pattern = "a.*"')
             .replace(
-                "[code]",
-                "[hygiene]\nmax_bytes = 12345\n\n[code]",
+                "[classes.python]",
+                "[hygiene]\nmax_bytes = 12345\n\n[classes.python]",
             )
         )
-        env = self.install_fake_jscpd(
-            sarif_report([]), args_file=args_file
-        )
-        result = self.run_qg("check", env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        arguments = args_file.read_text(encoding="utf-8").split("\n")
         self.assertIn("--fail-on-empty", arguments)
         self.assertIn("--reporters", arguments)
         self.assertIn("json,sarif", arguments)
@@ -465,9 +466,63 @@ class CloneGateTests(FixtureCase):
         env: dict[str, str] = {}
         self.clone_failure(env, "tools fetch")
 
-    def test_no_files_in_clone_classes_fails(self) -> None:
-        self.write_config(with_clones(classes='["empty"]'))
+    def test_no_code_files_is_not_a_pass(self) -> None:
+        self.write_config(with_clones().replace(
+            '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n',
+            "",
+        ))
+        (self.repo / "a.py").unlink()
         self.clone_failure({}, "no files selected")
+
+    def test_a_data_file_in_a_code_class_is_selected(self) -> None:
+        arguments = self.clone_arguments(with_clones().replace(
+            '[classes.doc]\ncode = false\ndescription = "Documentation"',
+            '[classes.doc]\ncode = true\ndescription = "Documentation"\nchecks = ["smoke"]',
+        ))
+        separator = arguments.index("--")
+        self.assertEqual(arguments[separator + 1:], ["README.md", "a.py"])
+
+    def test_an_unnamed_link_in_a_non_code_class_is_not_selected(self) -> None:
+        self.add_file("a.py", "#!/usr/bin/env python3\nprint('a')\n")
+        (self.repo / "tool").symlink_to("a.py")
+        arguments = self.clone_arguments(
+            with_clones() + '\n[[rule]]\npattern = "tool"\nclass = "doc"\nreason = "link to the program"\n'
+        )
+        separator = arguments.index("--")
+        self.assertEqual(arguments[separator + 1:], ["a.py"])
+
+    def test_a_code_file_without_a_jscpd_format_is_not_measured(self) -> None:
+        self.add_file("tool.zig", "pub fn main() void {}\n")
+        self.write_config(
+            with_clones()
+            + '\n[[rule]]\npattern = "tool.zig"\nclass = "python"\nreason = "Zig source"\n'
+        )
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "clones")
+        self.assertEqual(check["outcome"], "error")
+        reason = report_text(check, "reason")
+        self.assertIn("tool.zig: not measured: no jscpd format", reason)
+
+    def test_clones_in_a_class_checks_list_is_refused(self) -> None:
+        self.write_config(with_clones().replace(
+            'checks = ["smoke"]', 'checks = ["smoke", "clones"]',
+        ))
+        result = self.run_qg("check")
+        text = output(result)
+        self.assertEqual(result.returncode, 2, text)
+        self.assertIn("classes.python.checks", text)
+        self.assertIn("'clones'", text)
+
+    def test_clones_with_a_classes_key_is_refused(self) -> None:
+        self.write_config(with_clones().replace(
+            'adapter = "clones"', 'adapter = "clones"\nclasses = ["python"]',
+        ))
+        result = self.run_qg("check")
+        text = output(result)
+        self.assertEqual(result.returncode, 2, text)
+        self.assertIn("checks.clones.classes", text)
+        self.assertIn("'clones'", text)
 
 
 
@@ -484,20 +539,15 @@ class CloneGateTests(FixtureCase):
             """\
 schema = 2
 
-[code]
-patterns = ["*.el", "*.sh"]
-shebangs = ["sh", "bash"]
-
-
 [classes.lisp]
 code = true
 description = "Emacs Lisp"
-checks = ["clones", "tests"]
+checks = ["tests"]
 
 [classes.shell]
 code = true
 description = "Bash"
-checks = ["clones", "tests"]
+checks = ["tests"]
 
 [classes.config]
 code = false

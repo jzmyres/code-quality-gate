@@ -1,6 +1,6 @@
 # tests
 
-Standard profile: required; no threshold; skips test files; skips `code = false` files.
+Standard profile: required; no threshold; skips test files; skips files the inventory does not decide are code.
 
 The standard profile requires a test check for every detected language with a suite driver.
 A test check is enforced. Each check names exactly one runner

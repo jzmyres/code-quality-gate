@@ -103,7 +103,7 @@ def _measure(
     context: AdapterContext, selected: list[str], spec: _Policy,
     driver_for: Callable[[str | None], Driver],
 ) -> list[Finding]:
-    sources = source_languages(context.root, selected, context.config, context.classes)
+    sources = source_languages(context.root, selected, context.classes)
     findings: list[Finding] = []
     for language, paths in partition_languages(sources).items():
         driver = optional_driver(driver_for, language)

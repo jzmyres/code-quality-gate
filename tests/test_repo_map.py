@@ -36,9 +36,6 @@ MAP_STRUCTURE = ("repo-map/3", "eaade7b76c4afb8a2d3e3f98d5aa5b6cd246e576e1c51979
 MAP_CONFIG = """\
 schema = 2
 
-[code]
-patterns = ["*.py"]
-shebangs = ["python*"]
 
 
 [classes.python]
@@ -263,8 +260,8 @@ class MapRowTests(TestCase):
             "checks": [{
                 "id": "inventory", "adapter": "inventory", "execution": "completed", "outcome": "pass",
                 "satisfied": True, "reason": None, "findings": [], "measurement": {"inventory": [
-                    {"path": "pkg/a.py", "class": "code", "kind": "text", "lines": 2},
-                    {"path": "README.md", "class": "doc", "kind": "text", "lines": 100},
+                    {"path": "pkg/a.py", "class": "code", "kind": "text", "lines": 2, "code": True},
+                    {"path": "README.md", "class": "doc", "kind": "text", "lines": 100, "code": False},
                 ]},
             }],
         }
@@ -1892,10 +1889,10 @@ reason = "Test data"
             ("tests/data/submodule", {"class": "fixture", "lines": None, "kind": "gitlink"}),
         ):
             with self.subTest(path=path):
-                self.assertEqual(by_path[path], {"path": path, **fields})
+                self.assertEqual(by_path[path], {"path": path, **fields, "code": False})
                 self.assertEqual({key: nodes[path][key] for key in fields}, fields)
 
-    def test_saved_result_rejects_invalid_inventory_kind_and_lines(self) -> None:
+    def test_saved_result_rejects_invalid_inventory_fields(self) -> None:
         checked = self.run_qg("check", "--only", "tree", "--json")
         self.assertEqual(checked.returncode, 0, output(checked))
         document = self.parse_json(checked)
@@ -1910,9 +1907,11 @@ reason = "Test data"
             ({"kind": "unknown", "lines": None}, "kind"),
             ({"kind": [], "lines": None}, "kind"),
             ({"lines": 1}, "kind"),
+            ({"kind": "text", "lines": 1, "code": None}, "code"),
+            ({"kind": "text", "lines": 1, "code": 1}, "code"),
         ):
             with self.subTest(fields=fields):
-                measurement["inventory"] = [{"path": path, "class": "config", **fields}]
+                measurement["inventory"] = [{"path": path, "class": "config", "code": False, **fields}]
                 error = self.projection_error(document)
                 self.assertIn(path, error)
                 self.assertIn(f"inventory.{field}", error)

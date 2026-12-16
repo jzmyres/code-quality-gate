@@ -1,6 +1,6 @@
 # mutation
 
-Standard profile: optional; threshold 0; skips test files; skips `code = false` files.
+Standard profile: optional; threshold 0; skips test files; skips files the inventory does not decide are code.
 
 ## Mutation testing
 

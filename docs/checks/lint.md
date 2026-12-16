@@ -1,6 +1,6 @@
 # lint
 
-Standard profile: required; threshold 0; judges test files; skips `code = false` files.
+Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
 
 ## Lint
 

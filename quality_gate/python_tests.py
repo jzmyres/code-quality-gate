@@ -732,7 +732,7 @@ def _needs_coverage(context: AdapterContext) -> bool:
     selected, _ = select_files(
         context.config, context.check, context.inventory_files, context.classes
     )
-    kinds = inventoried_source_languages(context.root, selected, context.config, context.classes)
+    kinds = inventoried_source_languages(context.root, selected, context.classes)
     return languages.PYTHON in kinds.values()
 
 

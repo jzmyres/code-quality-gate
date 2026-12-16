@@ -8,7 +8,7 @@ from functools import cached_property, partial
 from pathlib import Path
 from typing import Hashable
 
-from . import languages, module_graph, policy
+from . import module_graph, policy
 from .files import (
     MeasurementUnavailableError as MeasurementUnavailableError,
     split_nul,
@@ -39,12 +39,6 @@ class _ChangedPath:
     path: str
     old_mode: str
     new_mode: str
-
-
-@dataclass(frozen=True)
-class _SourcePolicy:
-    code_patterns: tuple[str, ...]
-    code_shebangs: tuple[str, ...]
 
 
 def _changed_paths(root: Path, base: str, head: str) -> list[_ChangedPath]:
@@ -86,17 +80,6 @@ class _Endpoint:
         raw = run_git(self.repo, ["ls-tree", "-r", "-z", self.revision], "change-cost module paths").stdout
         return {record.partition("\t")[2] for record in split_nul(raw) if record.startswith("100")}
 
-    @cached_property
-    def source_policy(self) -> _SourcePolicy:
-        path = Path(_POLICY)
-        code = policy.read_scalar(
-            path, policy.CODE_KEY, self.policy_data.get(policy.CODE_KEY, {}), policy.POLICY_TABLE
-        )
-        return _SourcePolicy(
-            policy.optional_string_list(code, "patterns", path, "code.patterns"),
-            policy.optional_string_list(code, "shebangs", path, "code.shebangs"),
-        )
-
     def stage_blob(self, path: str) -> Path:
         target = self.stage / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -110,10 +93,9 @@ class _Endpoint:
             if not mode.startswith("100") or path in {_POLICY, _LOCK}:
                 continue
             target = self.stage_blob(path)
-            source = source_language(target, path, self.source_policy)
-            language = source.language
-            if source.code or language in {languages.PYTHON, languages.LISP, languages.BASH}:
-                sources[path] = language
+            source = source_language(target, path)
+            if source.code:
+                sources[path] = source.language
         return sources
 
     def source_items(self, kind: str, driver_for: DriverLookup) -> Iterator[Hashable]:

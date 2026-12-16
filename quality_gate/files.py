@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePath, PurePosixPath
-from typing import NotRequired, Protocol, TypedDict
+from typing import NotRequired, TypedDict
 
 from .policy import (
     STANDALONE_BUILTINS,
@@ -96,6 +96,20 @@ INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), "bash",
 ) | {"python": "python", "emacs": "lisp"}
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
+DATA_LANGUAGES = frozenset({"markdown", "json", TOML, YAML, MAKE})
+
+
+def _is_programming_language(language: str | None) -> bool:
+    """Report whether a detected language is a programming language rather than data."""
+    return language is not None and language not in DATA_LANGUAGES
+
+
+def _path_language(path: PurePosixPath | Path) -> str | None:
+    """Return the language a path's basename or suffix names, without reading the file."""
+    name = path.name.lower()
+    return SOURCE_LANGUAGE_BY_NAME.get(name, SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()))
+
+
 BUILTIN_RESULT_KINDS = STANDALONE_BUILTINS
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
@@ -521,6 +535,13 @@ def selection_classes(config: Config, check: CheckDef) -> list[str]:
     )
 
 
+def _inventory_code_selection(files: list[str], classes: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Return every inventory code file among FILES, and the classes holding them."""
+    assert isinstance(classes, InventoryClasses)
+    selected = sorted(classes.code_paths.intersection(files))
+    return selected, sorted({classes[path] for path in selected})
+
+
 def select_files(
     config: Config,
     check: CheckDef,
@@ -528,6 +549,9 @@ def select_files(
     classes: dict[str, str],
 ) -> tuple[list[str], list[str]]:
     """Return the inventoried paths and code class names selected by a check definition."""
+    descriptor = check.descriptor
+    if descriptor is not None and descriptor.selects_inventory_code:
+        return _inventory_code_selection(files, classes)
     names = selection_classes(config, check)
     selected = sorted(relative for relative in files if classes.get(relative) in names)
     return selected, names
@@ -935,14 +959,10 @@ def _matches_patterns(value: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns)
 
 
-def _shebang_language(first_line: str, path: PurePath | str, patterns: tuple[str, ...]) -> str | None:
-    if not patterns:
-        return None
+def _shebang_language(first_line: str, path: PurePath | str) -> str | None:
+    """Return the language a shebang launches when its interpreter is a known one."""
     name = _shebang_interpreter(first_line, path) or ""
-    interpreter = _INTERPRETER_VERSION.sub("", name)
-    if _matches_patterns(interpreter, patterns):
-        return INTERPRETER_LANGUAGE.get(interpreter)
-    return None
+    return INTERPRETER_LANGUAGE.get(_INTERPRETER_VERSION.sub("", name))
 
 
 def interpreter_language(command: str) -> str | None:
@@ -950,60 +970,45 @@ def interpreter_language(command: str) -> str | None:
     return INTERPRETER_LANGUAGE.get(_INTERPRETER_VERSION.sub("", command))
 
 
-def _classify_link(
-    path: Path, patterns: tuple[str, ...], *, code_by_path: bool, selected: bool,
-) -> _SourceClassification:
-    if not selected:
-        return _SourceClassification(None, code=code_by_path, deferred=True)
-    if path.is_file() and _shebang_language(_shebang_line(path), path, patterns) == "python":
-        return _SourceClassification("python", code=code_by_path)
-    return _SourceClassification(None, code=code_by_path)
+def _path_source(path: PurePosixPath | Path) -> _SourceClassification:
+    language = _path_language(path)
+    return _SourceClassification(language, code=_is_programming_language(language))
 
 
-class _SourcePolicy(Protocol):
-    @property
-    def code_patterns(self) -> tuple[str, ...]:
-        ...
-
-    @property
-    def code_shebangs(self) -> tuple[str, ...]:
-        ...
-
-
-def _path_source(path: PurePosixPath | Path, relative: str, config: _SourcePolicy) -> _SourceClassification:
-    name = path.name.lower()
-    language = SOURCE_LANGUAGE_BY_NAME.get(name, SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()))
-    return _SourceClassification(language, code=_matches_patterns(relative, config.code_patterns))
-
-
-def _regular_source(
-    first_line: str, path: PurePosixPath | Path, relative: str, config: _SourcePolicy,
-) -> _SourceClassification:
-    language = _shebang_language(first_line, path, config.code_shebangs)
+def _regular_source(first_line: str, path: PurePosixPath | Path) -> _SourceClassification:
+    language = _shebang_language(first_line, path)
     if language is None:
-        return _path_source(path, relative, config)
-    return _SourceClassification(language, code=True)
+        return _path_source(path)
+    return _SourceClassification(language, code=_is_programming_language(language))
 
 
-def blob_language(relative: str, content: bytes, config: _SourcePolicy) -> str | None:
+def blob_language(relative: str, content: bytes) -> str | None:
     """Classify a regular Git blob by the decision source_language makes for a regular file."""
-    return _regular_source(bounded_shebang(content), PurePosixPath(relative), relative, config).language
+    return _regular_source(bounded_shebang(content), PurePosixPath(relative)).language
 
 
 def source_language(
-    path: Path, relative: str, config: _SourcePolicy, *, selected: bool = True,
+    path: Path, relative: str, *, selected: bool = False,
 ) -> _SourceClassification:
-    """Classify a file by its configured interpreter, basename, or suffix."""
-    fallback = _path_source(path, relative, config)
-    patterns = config.code_shebangs
-    if not patterns:
-        return fallback
+    """Classify a file by its interpreter, basename, or suffix.
+
+    A file is code when the detected language is a programming language; a
+    symlink without a named language defers until a check selects it.
+    """
+    fallback = _path_source(path)
     mode = path.lstat().st_mode
     if stat.S_ISREG(mode):
-        return _regular_source(_shebang_line(path), path, relative, config)
-    if fallback.language is None and stat.S_ISLNK(mode):
-        return _classify_link(path, patterns, code_by_path=fallback.code, selected=selected)
+        return _regular_source(_shebang_line(path), path)
+    if stat.S_ISLNK(mode) and fallback.language is None:
+        if not selected:
+            return _SourceClassification(None, code=False, deferred=True)
+        return _selected_link_source(path)
     return fallback
+
+
+def _selected_link_source(path: Path) -> _SourceClassification:
+    language = _shebang_language(_shebang_line(path), path) if path.is_file() else None
+    return _SourceClassification(language, code=_is_programming_language(language))
 
 
 class InventoryClasses(dict[str, str]):
@@ -1011,11 +1016,14 @@ class InventoryClasses(dict[str, str]):
 
     def __init__(
         self, classes: dict[str, str], sources: dict[str, _SourceClassification], tracked: set[str],
-        *, gitlinks: set[str],
+        *, gitlinks: set[str], code_classes: frozenset[str] = frozenset(),
     ) -> None:
         super().__init__(classes)
         self.gitlinks = gitlinks
-        self.code_paths = frozenset(path for path, source in sources.items() if source.code)
+        self.code_paths = frozenset(
+            path for path, source in sources.items()
+            if source.code or classes.get(path) in code_classes
+        )
         self.tracked_code_paths = self.code_paths & tracked
         self.languages: dict[str, str | None] = {}
         self.deferred_links: set[str] = set()
@@ -1026,9 +1034,9 @@ class InventoryClasses(dict[str, str]):
                 self.languages[path] = source.language
 
 
-def _selected_language(root: Path, path: str, config: Config) -> str | None:
+def _selected_language(root: Path, path: str) -> str | None:
     try:
-        return source_language(root / path, path, config).language
+        return source_language(root / path, path, selected=True).language
     except OSError as error:
         raise GateError(f"cannot read shebang of {path}: {error}") from error
 
@@ -1046,23 +1054,23 @@ def partition_languages[Language: str | None](sources: Mapping[str, Language]) -
 
 
 def inventoried_source_languages(
-    root: Path, paths: list[str], config: Config, classes: dict[str, str],
+    root: Path, paths: list[str], classes: dict[str, str],
 ) -> dict[str, str | None]:
     """Return selected languages without reading symlinks deferred by inventory."""
     if isinstance(classes, InventoryClasses):
         return {path: classes.languages.get(path) for path in paths if path not in classes.deferred_links}
-    return {path: _selected_language(root, path, config) for path in paths}
+    return {path: _selected_language(root, path) for path in paths}
 
 
 def source_languages(
-    root: Path, paths: list[str], config: Config, classes: dict[str, str],
+    root: Path, paths: list[str], classes: dict[str, str],
 ) -> dict[str, str | None]:
     """Return recorded languages, resolving deferred links among selected paths."""
     if isinstance(classes, InventoryClasses):
         for path in sorted(classes.deferred_links.intersection(paths)):
-            classes.languages[path] = _selected_language(root, path, config)
+            classes.languages[path] = _selected_language(root, path)
             classes.deferred_links.remove(path)
-    return inventoried_source_languages(root, paths, config, classes)
+    return inventoried_source_languages(root, paths, classes)
 
 
 def _reject_special_files(
@@ -1148,6 +1156,9 @@ class _InventoryValidator:
         self.violations.extend(_unused_rule_violations(self.config.rules, self.matched))
         classes = InventoryClasses(
             self.classes, self.sources, _tracked_paths(self.entries), gitlinks=self.gitlinks,
+            code_classes=frozenset(
+                name for name, class_def in self.config.classes.items() if class_def.code
+            ),
         )
         return files, classes, self.violations
 
@@ -1212,7 +1223,7 @@ class _InventoryValidator:
 
     def _record_source(self, relative: str) -> _SourceClassification | None:
         try:
-            source = source_language(self.root / relative, relative, self.config, selected=False)
+            source = source_language(self.root / relative, relative)
         except OSError as error:
             self.violations.append(f"{relative}: cannot read shebang: {error}")
             return None

@@ -18,6 +18,7 @@ from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import JsonObject
+from quality_gate.policy import Config, ConfigError
 from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
@@ -181,17 +182,23 @@ enforcement = "enforced"
                 self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
     def test_comments_none_elisp_shebang_requires_emacs(self) -> None:
-        config = self.read_file("quality-gate.toml").replace(
-            'shebangs = ["sh", "bash", "python*"]', 'shebangs = ["bash"]',
-        )
-        self.write_config(config)
-        for shebang in ("#! TODO replace this", "#!/bin/sh", "#!/usr/bin/env python3"):
+        for shebang in ("#! TODO replace this", "#!/usr/bin/perl"):
             with self.subTest(shebang=shebang):
                 self.add_file("a.el", f"{shebang}\n(list 1)\n")
                 check = self.check_comments_none(1)
                 self.assertEqual(report_rows(check, "measurement", "findings"), [
                     {"path": "a.el", "line": 1, "text": shebang},
                 ])
+
+    def test_comments_none_known_shebang_overrides_an_elisp_suffix(self) -> None:
+        self.add_file("a.el", "#!/usr/bin/env python3\n(list 1)\n")
+        check = self.check_comments_none(1)
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("cannot read a.el: invalid syntax", report_text(check, "reason"))
+        tree = {"Last": [{"Hash": {"Line": 1}, "Text": "!/bin/sh"}]}
+        result = self.shell_check("a.el", "#!/bin/sh\n(list 1)\n", tree)
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(report_rows(result.measurement, "findings"), [])
 
     def test_comments_none_elisp_bom_prevents_shebang_exemption(self) -> None:
         self.add_file("a.el", "\ufeff#!/usr/bin/emacs --script\n(list 1)\n")
@@ -359,10 +366,6 @@ enforcement = "enforced"
                 self.assertEqual(report_rows(result.measurement, "findings"), expected)
 
     def test_comments_none_unknown_interpreter_leaves_shell_suffix_in_charge(self) -> None:
-        config = self.read_file("quality-gate.toml").replace(
-            'shebangs = ["sh", "bash", "python*"]', 'shebangs = ["sh", "bash", "python*", "zsh"]',
-        )
-        self.write_config(config)
         source = "#!/bin/zsh\n# shell comment\ntrue\n"
         tree = {"Stmts": [{"Comments": [
             {"Hash": {"Line": 1}, "Text": "!/bin/zsh"},
@@ -375,17 +378,13 @@ enforcement = "enforced"
         ])
 
     def test_comments_none_polyglot_uses_inventory_shell_language(self) -> None:
-        config = self.read_file("quality-gate.toml")
-        for shebang, pattern in (
-            ("#!/bin/sh", "bash*"),
-            ("#!/usr/bin/env bash5", "bash*"),
-            ("#!/usr/bin/env -S bash5.1 -e", "bash"),
-            ("#!/bin/rbash", "*bash"),
+        for shebang in (
+            "#!/bin/sh",
+            "#!/usr/bin/env bash5",
+            "#!/usr/bin/env -S bash5.1 -e",
+            "#!/bin/rbash",
         ):
             with self.subTest(shebang=shebang):
-                self.write_config(config.replace(
-                    'shebangs = ["sh", "bash", "python*"]', f'shebangs = ["sh", "{pattern}", "python*"]',
-                ))
                 source = f'{shebang}\n""":"\n# shell-only comment\ntrue\n":"""\n'
                 tree = {"Stmts": [{"Comments": [
                     {"Hash": {"Line": 1}, "Text": shebang[1:]},
@@ -406,14 +405,19 @@ enforcement = "enforced"
         self.add_file("source.py", fixture_source("python"))
         link = self.repo / "sample"
         link.symlink_to("source.py")
-        config = load_config(self.repo)
+        try:
+            config: Config | None = load_config(self.repo)
+        except ConfigError:
+            config = None
+        self.assertIsNotNone(config)
+        assert config is not None
         with mock.patch.object(inventory, "_shebang_line", wraps=inventory._shebang_line) as reads:
             _, classes, violations = inventory.validate_inventory(self.repo, config)
             self.assertEqual(violations, [])
             self.assertNotIn(mock.call(link), reads.call_args_list)
             for _ in range(2):
                 self.assertEqual(
-                    inventory.source_languages(self.repo, ["sample"], config, classes),
+                    inventory.source_languages(self.repo, ["sample"], classes),
                     {"sample": "python"},
                 )
         self.assertEqual(reads.call_args_list.count(mock.call(link)), 1)
@@ -669,9 +673,8 @@ reason = "Unmeasured configuration"
             for path in (GATE / "quality_gate").rglob("*") if path.suffix in {".py", ".el"}
         ]
         self.assertIn("quality_gate/history.py", files)
-        config = load_config(GATE)
         classified = {
-            path: inventory.source_language(GATE / path, path, config).language
+            path: inventory.source_language(GATE / path, path).language
             for path in files
         }
         findings, errors = comments._measure(

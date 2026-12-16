@@ -371,7 +371,7 @@ def _collect_shapes(
     context: AdapterContext, owners: Mapping[str, str], refusals: dict[str, str],
 ) -> dict[str, _ProductionFile]:
     """Read production shapes and record the sources no reader can measure."""
-    classified = source_languages(context.root, sorted(owners), context.config, context.classes)
+    classified = source_languages(context.root, sorted(owners), context.classes)
     suites = languages.shape_test_paths(context)
     driver_for = languages.driver_lookup(
         context.language_drivers, "shape_facts", lambda record: record.shape_facts,

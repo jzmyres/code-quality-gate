@@ -172,7 +172,7 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, LintSpec)
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
     try:
-        sources = source_languages(context.root, selected, context.config, context.classes)
+        sources = source_languages(context.root, selected, context.classes)
         if spec.ruff_config is not None and "python" in sources.values():
             _validate_ruff_config(context, spec.ruff_config)
         batch = collect(context.root, spec, sources, driver_for)
