@@ -48,6 +48,9 @@ class ProfileRule:
     threshold_reason: str | None = field(default=None, kw_only=True)
     limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)
     coverage_priority: int = field(default=0, repr=False, kw_only=True)
+    measured_languages: Callable[[LanguageRegistry], Collection[str]] | None = field(
+        default=None, repr=False, kw_only=True,
+    )
 
     def __post_init__(self) -> None:
         if self.driver is None and not self.repository_wide:
@@ -56,7 +59,9 @@ class ProfileRule:
             raise ValueError("ProfileRule cannot have both a driver and repository_wide=True")
 
     def supports(self, language: str, drivers: LanguageRegistry) -> bool:
-        """Check whether a language has the driver required by this profile entry."""
+        """Check whether a declared reader measures the language: its own, or one that names it."""
+        if self.measured_languages is not None:
+            return language in self.measured_languages(drivers)
         return self.driver is None or declared_reader(drivers, self.driver, language) is not None
 
     def empty_selection_reason(

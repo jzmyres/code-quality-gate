@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -61,16 +61,11 @@ def _with_language(
     )
 
 
-@dataclass(frozen=True)
-class _TracedSuiteRule(ProfileRule):
-    """Require suite evidence for every language whose code a declared native suite traces."""
-
-    def supports(self, language: str, drivers: LanguageRegistry) -> bool:
-        """Check whether any declared suite traces the language."""
-        return any(
-            language in driver.instrumented_languages
-            for driver in languages.suite_drivers(drivers).values()
-        )
+def _traced_languages(registry: LanguageRegistry) -> frozenset[str]:
+    """List the languages whose code a declared native suite traces."""
+    return frozenset().union(*(
+        driver.instrumented_languages for driver in languages.suite_drivers(registry).values()
+    ))
 
 
 ADAPTER = AdapterDescriptor(
@@ -84,7 +79,9 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
-    profile_rule=_TracedSuiteRule(required=True, driver="suite", coverage_priority=7),
+    profile_rule=ProfileRule(
+        required=True, driver="suite", measured_languages=_traced_languages, coverage_priority=7,
+    ),
     read_languages=_read_languages,
     layer="no_debt",
 )
@@ -93,9 +90,6 @@ ADAPTER = AdapterDescriptor(
 def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     """Bind policy parsing to the suite drivers supplied by composition."""
     drivers = languages.suite_drivers(registry)
-    coverage_languages = {
-        language for driver in drivers.values() for language in driver.instrumented_languages
-    }
     return replace(
         ADAPTER, keys=tuple(drivers), parse=partial(_parse, drivers=drivers),
         with_language=partial(_with_language, drivers=drivers),
@@ -104,6 +98,6 @@ def bind(registry: LanguageRegistry) -> AdapterDescriptor:
                 sorted(name for name, driver in drivers.items()
                        if language in driver.instrumented_languages)
             ) + " runner"
-            for language in coverage_languages
+            for language in _traced_languages(registry)
         },
     )

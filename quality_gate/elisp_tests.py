@@ -226,7 +226,7 @@ class _ErtReport(TypedDict):
     definitions: list[EdebugDefinition]
 
 
-def ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
+def _ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
     """Translate native ERT outcomes and timing into the common test evidence model."""
     return [_ert_record(row) for row in rows]
 
@@ -437,7 +437,7 @@ def _validate_result_totals(
             resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
         except ValueError as error:
             raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
-    counts = test_results.ert_native_counts(ert_records(rows))
+    counts = test_results.ert_native_counts(_ert_records(rows))
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
         raise ValueError("ERT result counts disagree with native totals: "
@@ -807,7 +807,7 @@ def _finish_shards(
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
-    records = ert_records(document["test_results"])
+    records = _ert_records(document["test_results"])
     return test_results.finish_ert(
         context,
         start,

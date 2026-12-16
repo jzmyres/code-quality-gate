@@ -355,7 +355,7 @@ class UnittestSelectionTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 5, output)
                 child = runner.RunResult(("python",), "completed", status)
-                records, error = python_tests.result_report(self.report)
+                records, error = python_tests._result_report(self.report)
                 self.assertIsNone(error)
                 report_files = test_results.PythonReportFiles(
                     report=self.report, temporary_reason=None, file_selection=True,

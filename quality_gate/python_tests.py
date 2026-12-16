@@ -398,7 +398,7 @@ def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord
     return records
 
 
-def result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
+def _result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
     """Validate a shard runner's JSON report before using its case evidence."""
     if path is None:
         return None, None
@@ -817,7 +817,7 @@ def _suite_translator(
     only = selection[1] if selection[:1] == ("--only",) else None
     if _is_pytest_report(report):
         return partial(_pytest_result_report, only=only, coverage=coverage)
-    return partial(result_report, only=only)
+    return partial(_result_report, only=only)
 
 
 def _finish_python_tests(
@@ -825,7 +825,7 @@ def _finish_python_tests(
     child: RunResult,
     start: float,
     *,
-    translate: _Translator = result_report,
+    translate: _Translator = _result_report,
     evidence: _CollectedTestEvidence,
 ) -> CheckResult:
     check, prefix = context.check, context.prefix

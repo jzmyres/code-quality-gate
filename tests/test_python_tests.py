@@ -1766,7 +1766,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             record[10] = source
             document = {"ids": ["case.test"], "records": [record], "fixtures": []}
             path.write_text(json.dumps(document), encoding="utf-8")
-            records, reason = python_tests.result_report(path)
+            records, reason = python_tests._result_report(path)
             return None if records is None else [item.source for item in records], reason
 
         self.assertEqual(report("tests/test_case.py"), ([("tests/test_case.py", None)], None))
@@ -1791,7 +1791,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         path = self.result_report_path()
         document = self.result_report_document(ended_at=0.5)
         path.write_text(json.dumps(document), encoding="utf-8")
-        records, reason = python_tests.result_report(path)
+        records, reason = python_tests._result_report(path)
         self.assertIsNone(records)
         self.assertIn(f"{path}: invalid test result report: position 1 ('case.test')", reason or "")
         self.assertIn("ended_at: expected a finite time >= started_at (1.0), got 0.5", reason or "")
@@ -1809,7 +1809,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     "fixtures": [[fixture, "error", "setup failed"]],
                 }
                 path.write_text(json.dumps(document), encoding="utf-8")
-                records, reason = python_tests.result_report(path)
+                records, reason = python_tests._result_report(path)
                 self.assertIsNone(records)
                 self.assertIn(f"position 1 ('case.Example.test'): {field}:", reason or "")
 

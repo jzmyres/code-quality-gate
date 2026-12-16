@@ -200,7 +200,7 @@ class LanguageRegistryTests(unittest.TestCase):
             "duration_seconds": 0.25, "file": "tests/suite.el", "worker_pid": 123, "started_at": 1.0,
             "ended_at": 1.25, "assertions": 1,
         }]
-        translated, = elisp_tests.ert_records(rows)
+        translated, = elisp_tests._ert_records(rows)
         self.assertEqual((translated.name, translated.duration), ("passing", 0.25))
 
     def test_shell_mutation_edits_only_pinned_parser_spans(self) -> None:
