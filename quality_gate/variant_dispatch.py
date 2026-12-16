@@ -527,6 +527,6 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
-    profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27, detector=True),
+    profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27),
     layer=policy.INTERFACE_LAYER,
 )

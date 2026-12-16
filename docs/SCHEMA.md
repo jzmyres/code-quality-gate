@@ -283,18 +283,6 @@ counts of findings verified by a declared payload digest and by the digest of a 
 file. Both proofs are recomputed, so they apply in every run.
 See [Public digests](checks/secrets.md#public-digests).
 
-Detector rules require enforced coverage when `ALARMS` records reviews for that adapter on at least
-two distinct repositories and none of its reviews is open. Until then, any configured advisory or
-enforced check of that adapter satisfies the coverage requirement. If no check is configured, the
-load error says the profile requires `a {adapter} check`.
-
-Each `ALARMS` record is a review of one detector on one repository. It gives the adapter, repository
-name, review date, `findings`, `false_alarms`, and `fixes`. Each fix gives the gate commit and the
-unittest ID that reproduces the false alarm, such as `test_x.Class.test_name`. A review is open when
-`false_alarms` is positive and `fixes` is empty. A nonempty `fixes` list marks the review's false
-alarms fixed. Add a record when a new false alarm is found and leave it open until a fix with a
-reproducing test is recorded. The gate's tests verify that every recorded test ID resolves.
-
 For an enforced coverage requirement, a missing check, an advisory check, or a class assignment
 that covers none of a detected language's files causes a load error naming the adapter and, when
 applicable, the language and file count. A threshold looser than the standard causes a load error

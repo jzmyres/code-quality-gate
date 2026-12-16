@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import json
-import sys
 import unittest
 from dataclasses import replace
-from unittest import mock
 
 from support import (
     BASE_CONFIG,
@@ -50,38 +48,6 @@ class ProfileReasonsTests(unittest.TestCase):
                         self.assertTrue(rule.limit_reasons.get(key, "").strip(), key)
 
 
-class AlarmFixTests(unittest.TestCase):
-    """Verify that detector fix records name existing regression tests."""
-
-    def assert_fix_tests_resolve(self, review: profile._AlarmReview) -> None:
-        """Require each fix ID to load one test case from the gate's tests directory."""
-        with mock.patch.object(sys, "path", [str(GATE / "tests"), *sys.path]):
-            for fix in review.fixes:
-                message = f"{review.adapter} fix {fix.commit}: cannot resolve {fix.test_id}"
-                try:
-                    suite = unittest.TestLoader().loadTestsFromName(fix.test_id)
-                except (TypeError, ValueError) as error:
-                    raise AssertionError(message) from error
-                test_ids = [test.id() for test in suite if isinstance(test, unittest.TestCase)]
-                self.assertEqual(test_ids, [fix.test_id], message)
-
-    def test_seeded_alarm_fix_tests_resolve(self) -> None:
-        for review in profile.ALARMS:
-            self.assert_fix_tests_resolve(review)
-
-    def test_missing_alarm_fix_test_reports_adapter_commit_and_id(self) -> None:
-        review = profile._AlarmReview(
-            adapter="variant_dispatch", repository="editor", date="2026-12-01", findings=1, false_alarms=1,
-            fixes=(profile._AlarmFix(
-                commit="2afb8a8", test_id="test_profile.AlarmFixTests.test_missing_fixture",
-            ),),
-        )
-        with self.assertRaisesRegex(
-            AssertionError, r"variant_dispatch.*2afb8a8.*test_profile\.AlarmFixTests\.test_missing_fixture",
-        ):
-            self.assert_fix_tests_resolve(review)
-
-
 API_SHAPE_CHECK = """
 [api_shape]
 error_root = "errors.PackageError"
@@ -113,7 +79,7 @@ PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
     '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", '
     '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner", '
-    '"module-graph"]',
+    '"module-graph", "test-only", "path-scope"]',
 ) + r'''
 [names]
 banned = ["data"]
@@ -124,7 +90,7 @@ code = true
 description = "Shell source"
 checks = [
     "smoke", "comments", "swallowed", "shims", "generality", "env", "variants", "shape",
-    "tests", "shell-crap", "module-graph",
+    "tests", "shell-crap", "module-graph", "test-only", "path-scope",
 ]
 
 [classes.empty]
@@ -233,9 +199,19 @@ adapter = "verification"
 enforcement = "enforced"
 requires = "tests"
 
-[checks.unused]
+[checks.test-only]
+adapter = "test_only"
+enforcement = "enforced"
+
+[checks.path-scope]
 adapter = "path_scope"
+enforcement = "enforced"
+
+[checks.unused]
+adapter = "command"
 enforcement = "advisory"
+layer = "detail"
+run = ["missing-command", "{files}"]
 ''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
 
 
@@ -356,26 +332,29 @@ class ProfileTests(FixtureCase):
         with self.assertRaisesRegex(ConfigError, r"enforced crap.*python.*1 file"):
             load_config(self.repo)
 
-    def test_advisory_variant_dispatch_satisfies_profile_without_evidence(self) -> None:
+    def test_advisory_variant_dispatch_does_not_satisfy_profile(self) -> None:
         self.write_config(ADVISORY_VARIANT_POLICY)
-        self.assertEqual(load_config(self.repo).checks["variants"].enforcement, "advisory")
-        self.write_config(ADVISORY_VARIANT_POLICY.replace(', "variants"', "").replace(
-            '[checks.variants]\nadapter = "variant_dispatch"\nenforcement = "advisory"\n', "",
-        ))
-        with self.assertRaisesRegex(ConfigError, r"requires a variant_dispatch check"):
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced variant_dispatch.*a\.py in class 'python' is not selected",
+        ):
             load_config(self.repo)
 
-    def test_variant_dispatch_requires_enforcement_with_two_reviewed_repositories(self) -> None:
-        self.write_config(ADVISORY_VARIANT_POLICY)
-        editor = profile._AlarmReview(
-            adapter="variant_dispatch", repository="editor", date="2026-12-01", findings=1, false_alarms=0,
-        )
-        gate = replace(editor, repository="gate")
-        with mock.patch.object(profile, "ALARMS", (editor, gate)):
-            with self.assertRaisesRegex(ConfigError, r"requires an enforced variant_dispatch check"):
-                load_config(self.repo)
-        with mock.patch.object(profile, "ALARMS", (editor, replace(gate, false_alarms=1))):
-            self.assertEqual(load_config(self.repo).checks["variants"].enforcement, "advisory")
+    def test_test_only_must_select_python(self) -> None:
+        self.write_config(PROFILE_POLICY.replace(', "test-only"', ""))
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced test_only.*python.*1 file.*a\.py in class 'python' is not selected",
+        ):
+            load_config(self.repo)
+
+    def test_advisory_path_scope_does_not_satisfy_profile(self) -> None:
+        self.write_config(PROFILE_POLICY.replace(
+            'adapter = "path_scope"\nenforcement = "enforced"',
+            'adapter = "path_scope"\nenforcement = "advisory"',
+        ))
+        with self.assertRaisesRegex(
+            ConfigError, r"enforced path_scope check for the repository \(\d+ files detected\)",
+        ):
+            load_config(self.repo)
 
     def test_looser_crap_threshold_is_rejected(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 8"))

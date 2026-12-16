@@ -31,8 +31,6 @@ class CheckDocsTests(unittest.TestCase):
             with self.subTest(adapter=adapter):
                 rule = descriptor.profile_rule
                 requirement = "required" if rule.required else "optional"
-                if rule.detector:
-                    requirement += ", detector"
                 threshold = "no threshold" if rule.threshold is None else f"threshold {rule.threshold}"
                 parts = [requirement, threshold]
                 parts.extend(f"`{key}` at most {value}" for key, value in rule.limits)

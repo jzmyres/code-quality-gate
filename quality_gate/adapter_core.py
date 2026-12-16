@@ -43,7 +43,6 @@ class ProfileRule:
     threshold: int | None = None
     driver: str | None = None
     repository_wide: bool = field(default=False, kw_only=True)
-    detector: bool = field(default=False, kw_only=True)
     limits: tuple[tuple[str, int | float], ...] = ()
     threshold_reason: str | None = field(default=None, kw_only=True)
     limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)

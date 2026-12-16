@@ -1,6 +1,6 @@
 # shape
 
-Standard profile: required, detector; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95; skips test files; skips `code = false` files.
+Standard profile: required; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95; skips test files; skips `code = false` files.
 
 ## Function shape
 

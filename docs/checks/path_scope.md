@@ -1,6 +1,6 @@
 # path_scope
 
-Standard profile: optional; threshold 0; judges test files; judges `code = false` files.
+Standard profile: required; threshold 0; judges test files; judges `code = false` files.
 
 ## Path scope
 
@@ -18,7 +18,9 @@ are URLs with a scheme.
 In test-flagged classes (`test = true`), only absolute checkout paths fail. Fixtures may
 use home-root paths and escaping relative paths.
 With `--diff-base REV`, the check judges added lines. Without a diff base, it scans the whole
-selected tree. The standard profile leaves this check optional.
+selected tree. The standard profile requires this check enforced. Selected files under
+`.github/workflows/` are not measured: the check prints each such path as `not measured`
+instead of scanning it, because CI workflows declare paths in their own container layout.
 
 The diagnostic reads `FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable`.
 See the [policy and finding fields](#path-scope-1).
@@ -28,7 +30,8 @@ See the [policy and finding fields](#path-scope-1).
 Declare a check such as `[checks.path-scope]` with `adapter = "path_scope"`,
 `enforcement = "enforced"`. Assign its ID through `[classes.NAME].checks`.
 The adapter supplies static evidence in the detail layer with metric version `path-scope/1`
-and a zero-finding threshold. The standard profile makes it optional.
+and a zero-finding threshold. The standard profile requires it enforced. Selected files
+under `.github/workflows/` print as `not measured` and are not scanned.
 
 The check scans regular text files in the selected inventory classes. Paths in a user
 directory under Linux's `/home` or macOS's `/Users`, or in the Linux root user's home, fail.

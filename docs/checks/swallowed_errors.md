@@ -1,6 +1,6 @@
 # swallowed_errors
 
-Standard profile: required, detector; threshold 0; judges test files; skips `code = false` files.
+Standard profile: required; threshold 0; judges test files; skips `code = false` files.
 
 ## Swallowed errors
 

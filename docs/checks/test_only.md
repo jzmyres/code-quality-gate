@@ -1,6 +1,6 @@
 # Test-only definitions
 
-Standard profile: optional, detector; threshold 0; skips test files; skips `code = false` files.
+Standard profile: required; threshold 0; skips test files; skips `code = false` files.
 
 The `test_only` adapter belongs to the elimination layer. It reports definitions reached from
 policy-selected tests whose production calls and value references come only from other reported
@@ -20,8 +20,7 @@ Python methods on classes with a base defined outside the repository are protoco
 alongside data-model methods such as `__enter__`. Overrides of repository base classes are
 measured by their callers.
 
-The gate enforces the check on its own repository: a test-only definition fails the gate. Consumers
-choose their own enforcement.
+The standard profile requires this check enforced: a test-only definition fails the gate.
 
 ```toml
 [checks.test-only]

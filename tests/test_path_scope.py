@@ -116,6 +116,21 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
         self.commit_all()
         self.assert_paths([])
 
+    def test_ci_workflow_paths_are_not_measured(self) -> None:
+        workflow = ".github/workflows/check.yml"
+        self.add_file(workflow, "cache: /home/gate/tools\n")
+        policy = self.config_path.read_text(encoding="utf-8") + (
+            '\n[[rule]]\npattern = ".github/workflows/*.yml"\nclass = "doc"\nreason = "CI workflows"\n'
+        )
+        self.write_config(policy)
+        self.commit_all()
+        result, document = self.run_json("--only", CHECK)
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, CHECK)
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(report_rows(check, "findings"), [])
+        self.assertIn(f"{workflow}: not measured", result.stderr)
+
     def test_measurement_errors_mark_configuration_errors_by_kind(self) -> None:
         check = fixture_check(CHECK, "path_scope", None)
         context = fixture_context(check=check)

@@ -96,6 +96,7 @@ class RemovedOptionTests(FixtureCase):
 
 PROFILE_CHECKS = (
     "lint", "comments", "clones", "source_chars", "compat_shims", "swallowed_errors", "variant_dispatch",
+    "path_scope",
 )
 JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml").replace(
     'patterns = ["*.py", "*.sh", "*.el"]', 'patterns = ["*.sh"]',

@@ -231,7 +231,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
-        0, "speculative_generality", required=True, coverage_priority=23, detector=True,
+        0, "speculative_generality", required=True, coverage_priority=23,
     ),
     layer=policy.SHAPE_LAYER,
 )

@@ -1,6 +1,6 @@
 # variant_dispatch
 
-Standard profile: required, detector; threshold 0; skips test files; skips `code = false` files.
+Standard profile: required; threshold 0; skips test files; skips `code = false` files.
 
 ## Variant dispatch
 

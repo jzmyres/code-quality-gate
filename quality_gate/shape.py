@@ -1485,7 +1485,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
-        0, "shape_facts", required=True, coverage_priority=16, detector=True,
+        0, "shape_facts", required=True, coverage_priority=16,
         limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
         limit_reasons={
             "max_chain": _SHAPE_REASON,

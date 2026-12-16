@@ -95,14 +95,6 @@ the language and file count, and the first unselected file with its class. A thr
 names the check, configured threshold and standard.
 Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
 
-For `variant_dispatch`, `speculative_generality`, `shape`, `swallowed_errors`, and `compat_shims`,
-an advisory or enforced check satisfies the profile until the detector has reviews on at least two
-distinct repositories and no open review. Once it has that evidence, the profile requires enforced
-coverage. The `ALARMS` table beside `PROFILE` records the detector, repository, date, finding count,
-false-alarm count, and fixes for each review. When a new false alarm is found, add a review record.
-It stays open until a fix records the gate commit and the ID of a unittest that reproduces the
-false alarm.
-
 The candidate policy must cover the candidate tree.
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `types` check assigned

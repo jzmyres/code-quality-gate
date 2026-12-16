@@ -24,6 +24,7 @@ _TOKEN = re.compile(
     r"""|(?<![\w./~${}\\+@%-])(?P<bare>[\w.~$+@%-]*/[\w./~$+@%-]*)"""
 )
 _EXPECTED = "a path relative to the checkout, or a location from $HOME, XDG or a named variable"
+_CI_WORKFLOWS = ".github/workflows/"
 
 
 def _parse_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
@@ -78,6 +79,9 @@ def _occurrences(
 ) -> Iterator[static_findings.Occurrence]:
     root = context.root.resolve()
     for relative in selected:
+        if relative.startswith(_CI_WORKFLOWS):
+            print(f"{context.prefix}: {relative}: not measured (CI workflow)", file=sys.stderr)
+            continue
         if diff is None or relative in diff.whole:
             added = None
         elif not (added := diff.added.get(relative)):
@@ -131,7 +135,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=True,
     measures="tree",
-    profile_rule=ProfileRule(0, required=False, repository_wide=True),
+    profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=19),
     can_skip_empty_selection=lambda _context: True,
     layer=policy.DETAIL_LAYER,
 )

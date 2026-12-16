@@ -12,101 +12,6 @@ from .module_graph import validate_contract_selection
 from .policy import CheckDef, Config, ConfigError, check_language, test_class_names
 
 
-@dataclass(frozen=True, kw_only=True)
-class _AlarmFix:
-    """Name a gate commit and the unittest that reproduces its false alarm."""
-
-    commit: str
-    test_id: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class _AlarmReview:
-    """Record a review of one detector on one repository."""
-
-    adapter: str
-    repository: str
-    date: str
-    findings: int
-    false_alarms: int
-    fixes: tuple[_AlarmFix, ...] = ()
-
-
-ALARMS = (
-    _AlarmReview(
-        adapter="variant_dispatch", repository="spacemacs-config", date="2026-12-01",
-        findings=143, false_alarms=76,
-        fixes=(
-            _AlarmFix(
-                commit="2afb8a8",
-                test_id="test_variant_dispatch.VocabularyLiteralTests."
-                "test_a_module_without_a_dependency_cannot_copy_the_table",
-            ),
-            _AlarmFix(
-                commit="812d9f6",
-                test_id="test_variant_dispatch.LispDispatchTests."
-                "test_fixed_arguments_preserve_a_dependent_copy",
-            ),
-        ),
-    ),
-    _AlarmReview(
-        adapter="speculative_generality", repository="spacemacs-config", date="2026-12-01",
-        findings=37, false_alarms=18,
-        fixes=(_AlarmFix(
-            commit="0b638c0",
-            test_id="test_speculative_generality.SpeculativeGeneralityTests."
-            "test_elisp_revert_callback_signature_is_not_speculative",
-        ),),
-    ),
-    _AlarmReview(
-        adapter="shape", repository="spacemacs-config", date="2026-12-01",
-        findings=10, false_alarms=9,
-        fixes=(_AlarmFix(
-            commit="0b638c0",
-            test_id="test_shape.SharedShapeTests.test_elisp_pcase_predicate_is_used",
-        ),),
-    ),
-    _AlarmReview(
-        adapter="speculative_generality", repository="code-quality-gate", date="2026-12-06",
-        findings=1, false_alarms=1,
-        fixes=(_AlarmFix(
-            commit="dbb0749",
-            test_id="test_speculative_generality.SpeculativeGeneralityTests."
-            "test_protocol_method_parameters_are_not_judged",
-        ),),
-    ),
-    _AlarmReview(
-        adapter="shape", repository="code-quality-gate", date="2026-12-06",
-        findings=1, false_alarms=1,
-        fixes=(_AlarmFix(
-            commit="4572b61",
-            test_id="test_shape.SharedShapeTests.test_python_protocol_method_is_not_uncalled",
-        ),),
-    ),
-    _AlarmReview(
-        adapter="swallowed_errors", repository="code-quality-gate", date="2026-12-12",
-        findings=3, false_alarms=3,
-        fixes=(
-            _AlarmFix(
-                commit="315652e",
-                test_id="test_swallowed_errors.SwallowedErrorsTests."
-                "test_python_logging_exception_and_exc_info_preserve_errors",
-            ),
-            _AlarmFix(
-                commit="315652e",
-                test_id="test_swallowed_errors.SwallowedErrorsTests."
-                "test_python_suppress_requires_a_genuine_import",
-            ),
-            _AlarmFix(
-                commit="315652e",
-                test_id="test_swallowed_errors.SwallowedErrorsTests."
-                "test_elisp_success_clause_and_named_handlers",
-            ),
-        ),
-    ),
-)
-
-
 def _threshold_error(
     config: Config, check: CheckDef, key: str, value: str | int | float | None, standard: str | int | float,
 ) -> ConfigError:
@@ -139,27 +44,6 @@ def _configured_coverage(config: Config) -> dict[str, dict[str | None, set[str]]
     return adapters
 
 
-def _detector_has_evidence(adapter: str) -> bool:
-    repositories: set[str] = set()
-    for review in ALARMS:
-        if review.adapter != adapter:
-            continue
-        if review.false_alarms > 0 and not review.fixes:
-            return False
-        repositories.add(review.repository)
-    return len(repositories) >= 2
-
-
-def _requires_enforced_check(config: Config, adapter: str, rule: ProfileRule, *, configured: bool) -> bool:
-    if not rule.required:
-        return False
-    if not rule.detector or _detector_has_evidence(adapter):
-        return True
-    if not configured:
-        raise ConfigError(f"{config.path}: standard profile requires a {adapter} check")
-    return False
-
-
 def _require_coverage(
     config: Config, inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
 ) -> None:
@@ -167,7 +51,7 @@ def _require_coverage(
     coverage = _configured_coverage(config)
     for descriptor in sorted(ADAPTERS.values(), key=lambda item: item.profile_rule.coverage_priority):
         adapter, rule = descriptor.name, descriptor.profile_rule
-        if not _requires_enforced_check(config, adapter, rule, configured=adapter in coverage):
+        if not rule.required:
             continue
         requirement = f"{config.path}: standard profile requires an enforced {adapter} check"
         selected = coverage.get(adapter, {})

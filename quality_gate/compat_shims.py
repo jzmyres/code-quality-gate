@@ -105,6 +105,6 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
-    profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5, detector=True),
+    profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5),
     layer=policy.INTERFACE_LAYER,
 )
