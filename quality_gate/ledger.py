@@ -139,17 +139,23 @@ def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Ga
 
 
 def _rows(
-    context: AdapterContext, judged: Sequence[str], read: Sequence[str], verdict: tuple[str, str],
-) -> Mapping[tuple[str, str], list[str]]:
-    """Group a language's judged files into those the check read and those each excluded class holds."""
-    rows: dict[tuple[str, str], list[str]] = defaultdict(list)
+    context: AdapterContext, language: str | None, judged: Sequence[str], read: Sequence[str],
+    verdict: tuple[str, str],
+) -> list[LedgerEntry]:
+    """Split a language's judged files into those the check read and those each excluded class holds."""
+    groups: dict[tuple[str, str], list[str]] = defaultdict(list)
     if not judged:
-        rows[verdict] = []
+        groups[verdict] = []
     selected = frozenset(read)
     for path in sorted(judged):
         reason = f"the policy of checks.{context.check.id} leaves out class {context.classes[path]}"
-        rows[verdict if path in selected else ("excluded", reason)].append(path)
-    return rows
+        groups[verdict if path in selected else ("excluded", reason)].append(path)
+    return [
+        LedgerEntry(
+            check=context.check.id, rule=context.check.adapter, language=language, status=status,
+            reason=reason, paths=paths,
+        ) for (status, reason), paths in groups.items()
+    ]
 
 
 def _entries(
@@ -162,12 +168,7 @@ def _entries(
     judged = {**dict.fromkeys(filterfalse(read.get, read), ()), **_judged_code(context)}
     for language in sorted(judged, key=_by_name):
         verdict = _verdict(result, context.check.id, language, gaps)
-        rows = _rows(context, judged[language], read.get(language, ()), verdict)
-        for (status, reason), paths in rows.items():
-            yield LedgerEntry(
-                check=context.check.id, rule=descriptor.name, language=language, status=status,
-                reason=reason, paths=paths,
-            )
+        yield from _rows(context, language, judged[language], read.get(language, ()), verdict)
 
 
 def _unmeasured(context: AdapterContext, entries: Sequence[LedgerEntry]) -> list[str]:
