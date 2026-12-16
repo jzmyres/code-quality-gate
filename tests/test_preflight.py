@@ -241,9 +241,8 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
                 self.delta.seed_suite_selection(policy + CRAP)
                 self.add_file("pkg/d.py", "value = 5\n")
                 result, document = self._preflight()
-                self.assertEqual(
-                    self._outcomes(document, "tests", "crap"), {"tests": "pass", "crap": "pass"}, output(result),
-                )
+                outcomes = self._outcomes(document, "tests", "crap")
+                self.assertEqual(outcomes, {"tests": "pass", "crap": "pass"}, output(result))
                 self.assertEqual(
                     report_value(document, "preflight", "selected"), [{"id": "tests", "files": selected}],
                 )

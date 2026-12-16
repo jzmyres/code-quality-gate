@@ -707,10 +707,11 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     check, spec = context.check, context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     status = _PythonTestStatus(check=check, spec=spec, start=time.monotonic(), prefix=context.prefix)
-    coverage = _needs_coverage(context)
+    scored = policy.scored_languages(context.config, check)
+    coverage = languages.PYTHON in scored
     setup = _tests_setup(
         context.root, context.evidence_dir, status=status,
-        trace_shell=_traces_shell(context), coverage=coverage,
+        trace_shell=languages.BASH in scored, coverage=coverage,
     )
     if isinstance(setup, CheckResult):
         return setup
@@ -720,7 +721,8 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
         data_dir, _ = setup
         settings = coverage_config_text(context.root, spec.coverage)
         combined = context.evidence_dir / "combined" / ".coverage"
-        write_unexecuted_coverage(combined, settings, [str(context.root / path) for path in sorted(reached)])
+        unexecuted = [str(context.root / path) for path in sorted(reached)]
+        write_unexecuted_coverage(combined, settings, unexecuted)
         result.evidence_path = combined
         result.adapter_data = test_results.CoverageEvidence(combined, coverage_config_path(data_dir), settings)
     return result
@@ -760,10 +762,6 @@ def _needs_coverage(context: AdapterContext) -> bool:
     return languages.PYTHON in kinds.values()
 
 
-def _traces_shell(context: AdapterContext) -> bool:
-    return languages.BASH in policy.scored_languages(context.config, context.check)
-
-
 def _run_suite(
     context: AdapterContext, sampler: resources.Sampler, *, selection: tuple[str, ...] = (),
 ) -> CheckResult:
@@ -790,7 +788,7 @@ def _run_suite(
     if shards:
         sampler.worker_argument = b"--worker"
     coverage = _needs_coverage(context)
-    trace_shell = _traces_shell(context)
+    trace_shell = languages.BASH in policy.scored_languages(context.config, check)
     setup = _tests_setup(
                 root,
                 evidence_dir,
