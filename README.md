@@ -642,8 +642,8 @@ layer in policy. [Layer ledger](docs/SCHEMA.md#fixed-debt-burn-down-order)
 specified checks. It runs selected checks and their prerequisites in the repository, in policy
 order. `--json` writes one structured report. See the [worklist result schema](docs/SCHEMA.md#result-worklist---json).
 
-The command exits 0 after writing the report, 1 when a required check fails, and 2 when a check
-ID is unknown or repeated.
+The command exits 0 after writing the report, 1 when a prerequisite fails or a reported check could
+not be measured, and 2 when a check ID is unknown or repeated.
 
 ### Locations
 

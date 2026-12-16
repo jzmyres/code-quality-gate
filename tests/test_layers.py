@@ -157,28 +157,18 @@ class LayerOrderTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("detail: check: command exited 1", result.stdout)
 
-    def test_worklist_refuses_an_explicit_check_it_could_not_measure(self) -> None:
+    def test_worklist_refuses_a_check_it_could_not_measure(self) -> None:
         missing = DETAIL_COMMAND.replace('run = ["python3"', 'run = ["missing-command"')
         self.write_config(self.config + missing)
-        result = self.run_qg("worklist", "detail")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("worklist: detail: expected a passing check, got error", result.stderr)
-        self.assertEqual(result.stdout.count("worklist: findings"), 0)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        for arguments, message in (
+            (["detail"], "worklist: detail: expected a passing check, got error"),
+            ([], "worklist: findings unavailable for detail"),
+        ):
+            with self.subTest(arguments=arguments):
+                result = self.run_qg("worklist", *arguments, env=self.default_tool_env())
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("worklist: findings\n", result.stdout)
 
 
 class LayerRegistryTests(FixtureCase):

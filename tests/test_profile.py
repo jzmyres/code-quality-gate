@@ -371,18 +371,16 @@ run = ["missing-command", "{files}"]
         self.assertFalse(fails_first.supports(languages.BASH, drivers))
 
     def test_missing_tests_are_reported_before_other_required_checks(self) -> None:
-        uncovered = load_config(self.repo)
-        for candidate, missing, first, language in (
-            (uncovered, {"env", "fails-first"}, "tests", "python"),
-            (uncovered, {"comments", "env"}, "comments", "python"),
+        for missing, first in (
+            ({"tests", "env", "fails-first"}, "tests"),
+            ({"tests", "comments", "env"}, "comments"),
         ):
-            with self.subTest(first=first, language=language):
-                incomplete = replace(candidate, checks={
-                    name: check for name, check in candidate.checks.items() if name not in missing | {"tests"}
-                })
-                with self.assertRaisesRegex(
-                    ConfigError, rf"requires a {first} check selecting {language}",
-                ):
+            with self.subTest(first=first):
+                with self.assertRaisesRegex(ConfigError, rf"requires a {first} check selecting python"):
+                    config = load_config(self.repo)
+                    incomplete = replace(config, checks={
+                        name: check for name, check in config.checks.items() if name not in missing
+                    })
                     profile.validate(self.repo, incomplete, adapters.language_drivers())
 
     def test_fails_first_must_select_python(self) -> None:
