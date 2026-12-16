@@ -86,10 +86,6 @@ class _Dependencies:
         """Collect the files another module's file reaches."""
         return {target for targets in self.reach.values() for target in targets}
 
-    def _extended(self, part: set[str]) -> set[str]:
-        """Add the files the part depends on and then every file that depends on one of them."""
-        return self.links.reachable(self.links.reachable(part, Direction.FORWARD), Direction.REVERSE)
-
     def parts(self, paths: list[str]) -> list[_Part]:
         """Group a module's production files into parts joined by its own dependency edges, used first."""
         unvisited = set(paths)
@@ -97,9 +93,12 @@ class _Dependencies:
         for path in sorted(paths):
             if path not in unvisited:
                 continue
-            part = {path}
-            while (grown := self._extended(part)) != part:
+            part: set[str] = set()
+            grown = {path}
+            while grown != part:
                 part = grown
+                dependencies = self.links.reachable(part, Direction.FORWARD)
+                grown = self.links.reachable(dependencies, Direction.REVERSE)
             unvisited.difference_update(part)
             parts.append(_Part(tuple(sorted(part)), not part.isdisjoint(self.used)))
         return sorted(parts, key=lambda part: not part.used)
