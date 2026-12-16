@@ -1702,7 +1702,10 @@ class ContractTests(unittest.TestCase):
             syntax_node(ast.parse("flag", mode="eval").body, ast.Name)
         )
         self.assertEqual(change.operator, "not")
-        self.assertEqual(change.replacement, "not (flag)")
+        self.assertNotIn("replacement", vars(change))
+        self.assertEqual(
+            ast.unparse(syntax_node(change.replacement_node, ast.AST)), "not flag"
+        )
 
     def test_signed_constant_and_its_change(self) -> None:
         signed = syntax_node(ast.parse("-1", mode="eval").body, ast.UnaryOp)
@@ -1713,8 +1716,10 @@ class ContractTests(unittest.TestCase):
         changes = python_lang._signed_constant_changes(signed)
         self.assertEqual(len(changes), 1)
         self.assertEqual(
-            (changes[0].operator, changes[0].replacement), ("n+1", "0")
+            (changes[0].operator, ast.unparse(syntax_node(changes[0].replacement_node, ast.AST))),
+            ("n+1", "0"),
         )
+        self.assertNotIn("replacement", vars(changes[0]))
 
     def test_node_changes_adds_a_delete_for_a_statement(self) -> None:
         change = python_lang._node_changes(
@@ -1820,7 +1825,7 @@ class ContractTests(unittest.TestCase):
             "constant statement",
         )
         rule = python_lang._Change(
-            "delete", function.body[0], "", rule="a rule"
+            "delete", function.body[0], rule="a rule"
         )
         self.assertEqual(
             python_lang._suppression(function, rule, parents), "a rule"

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+import json
+import subprocess
 import unittest
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_text
@@ -179,6 +181,37 @@ class PythonReadTests(FixtureCase):
         self.add_file(_BROKEN_PATH, "x = " + "-" * _TERMS + "1\n")
         self.git("add", _BROKEN_PATH)
         self.assertIn("Parser stack overflowed", self.assert_read_error("comments"))
+
+    def test_python_surface_analysis_does_not_need_the_environment_detector(self) -> None:
+        surface_gate = self.fixture_gate()
+        (surface_gate / "quality_gate/env_surface.py").rename(
+            surface_gate / "quality_gate/environment.py"
+        )
+        self.add_file("a.py", """from subprocess import run as launch
+
+def caller():
+    def nested():
+        from os import environ as launch
+    launch(["program"])
+""")
+        surface_probe = self.base / "surface_probe.py"
+        surface_probe.write_text(
+            "import json\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from quality_gate.python_lang import measure_surfaces\n"
+            "records = measure_surfaces(Path(sys.argv[2]), ['a.py'])\n"
+            "values = [[item.path, item.line, item.role.value, item.literal] for item in records]\n"
+            "print(json.dumps(values))\n",
+            encoding="utf-8",
+        )
+        surface_run = subprocess.run(
+            [*self.python_prefix(), str(surface_probe), str(surface_gate), str(self.repo)],
+            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(surface_run.returncode, 0, output(surface_run))
+        self.assertEqual(json.loads(surface_run.stdout), [["a.py", 6, "command", "program"]])
 
     def test_types_refuses_the_file_its_escape_pass_cannot_read(self) -> None:
         self.write_config(

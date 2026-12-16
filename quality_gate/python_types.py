@@ -8,12 +8,11 @@ import re
 from os.path import abspath
 from pathlib import Path
 
-from .env_surface import PythonImports
 from .gate_result import LINE_FIELD
 from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
-from .python_syntax import read_python
+from .python_syntax import PythonImports, read_python
 from .python_crap import TYPING_MODULES
 from .runner import COMPLETED, EXECUTION_ERROR, RunLimits, RunResult, mark_step, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD

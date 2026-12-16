@@ -11,6 +11,42 @@ from typing import NamedTuple
 from .graph_evidence import SourceReadError
 
 
+DICT_GET = dict.get.__name__
+SUBPROCESS_LAUNCHES = frozenset({
+    "subprocess.Popen", "subprocess.run", "subprocess.call",
+    "subprocess.check_call", "subprocess.check_output",
+})
+PYTHON_NAMESPACE_FIELDS = frozenset({
+    "__builtins__", "__dict__", "__getattribute__", "__globals__", "f_globals", "modules",
+})
+
+
+class PythonImports(ast.NodeVisitor):
+    """Collect import bindings in a lexical scope."""
+
+    def __init__(self, body: list[ast.stmt]) -> None:
+        self.names: dict[str, str] = {}
+        for statement in body:
+            self.visit(statement)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        """Record direct module imports and their bound local names."""
+        for alias in node.names:
+            module = alias.name.split(".")[0]
+            self.names[alias.asname or module] = alias.name if alias.asname else module
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        """Record imported members and their bound local names."""
+        for alias in node.names:
+            self.names[alias.asname or alias.name] = f"{'.' * node.level}{node.module}.{alias.name}"
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+        """Leave nested imports to their own scope."""
+        return None
+
+    visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
+
+
 class _PythonSource(NamedTuple):
     """Keep syntax and the decoded text used to produce it."""
 

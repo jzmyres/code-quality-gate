@@ -26,7 +26,13 @@ from .files import ELISP_SUFFIX, PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, sourc
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, check_keys, config_error, describe, string
-from .python_syntax import read_python
+from .python_syntax import (
+    DICT_GET,
+    PYTHON_NAMESPACE_FIELDS,
+    SUBPROCESS_LAUNCHES,
+    PythonImports as PythonImports,
+    read_python,
+)
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
 
@@ -37,33 +43,6 @@ def _access_signature(node: ast.AST, key: ast.AST | str | None, access: str) -> 
     operand = ast.dump(key) if isinstance(key, ast.AST) else key
     value = json.dumps([access, ast.dump(node), operand], ensure_ascii=True)
     return hashlib.sha256(value.encode("ascii")).hexdigest()
-
-
-
-class PythonImports(ast.NodeVisitor):
-    """Collect import bindings in a lexical scope."""
-
-    def __init__(self, body: list[ast.stmt]) -> None:
-        self.names: dict[str, str] = {}
-        for statement in body:
-            self.visit(statement)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        """Record direct module imports so environment calls can be recognized through aliases."""
-        for alias in node.names:
-            module = alias.name.split(".")[0]
-            self.names[alias.asname or module] = alias.name if alias.asname else module
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        """Record imported environment operations and their bound local names."""
-        for alias in node.names:
-            self.names[alias.asname or alias.name] = f"{'.' * node.level}{node.module}.{alias.name}"
-
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        """Leave nested imports to their own scope."""
-        return None
-
-    visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
 
 
 def _argument(call: ast.Call, position: int, keyword: str) -> ast.expr | None:
@@ -102,20 +81,10 @@ def _process_environment(call: ast.Call, target: str) -> ast.expr | None:
     return _os_process_environment(call, target)
 
 
-DICT_GET = dict.get.__name__
 _KEYED_METHODS = {
     DICT_GET: "read", "__getitem__": "read",
     "pop": "write", "setdefault": "write", "__setitem__": "write", "__delitem__": "write",
 }
-
-
-SUBPROCESS_LAUNCHES = frozenset({
-    "subprocess.Popen", "subprocess.run", "subprocess.call",
-    "subprocess.check_call", "subprocess.check_output",
-})
-PYTHON_NAMESPACE_FIELDS = frozenset({
-    "__builtins__", "__dict__", "__getattribute__", "__globals__", "f_globals", "modules",
-})
 _NAMESPACE_FIELDS = PYTHON_NAMESPACE_FIELDS | {"__setattr__", "__delattr__", "f_builtins", "f_locals"}
 _MODULE_LOADS = frozenset(function.__name__ for function in (eval, exec, globals))
 _LOCAL_LOADS = frozenset(function.__name__ for function in (locals, vars))

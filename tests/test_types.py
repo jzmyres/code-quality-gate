@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
 import tomllib
 import unittest
 
@@ -60,6 +61,35 @@ def number() -> int:
         self.assertEqual([(row["path"], row["line"], row["rule"]) for row in rows],
                          [("a.py", 6, "cast")] * 3)
         self.assertTrue(all(row["blocking"] for row in report_rows(check, "findings")))
+
+    def test_cast_alias_binding_does_not_need_the_environment_detector(self) -> None:
+        gate = self.fixture_gate()
+        (gate / "quality_gate/env_surface.py").rename(gate / "quality_gate/environment.py")
+        self.add_file("a.py", """from typing import cast as assume
+
+def shadowed(value: object, assume: object) -> int:
+    return assume(int, value)
+
+def aliased(value: object) -> int:
+    return assume(int, value)
+""")
+        script = self.base / "types_probe.py"
+        script.write_text(
+            "import json\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from quality_gate.python_types import _escape_diagnostics\n"
+            "rows = _escape_diagnostics(Path(sys.argv[2]), ['a.py'])\n"
+            "print(json.dumps([[row.path, row.line, row.rule] for row in rows]))\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [*self.python_prefix(), str(script), str(gate), str(self.repo)],
+            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(completed.returncode, 0, output(completed))
+        self.assertEqual(json.loads(completed.stdout), [["a.py", 7, "cast"]])
 
     def test_literal_dynamic_attributes_are_findings(self) -> None:
         self.add_file("a.py", """import builtins as core

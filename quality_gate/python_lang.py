@@ -40,8 +40,6 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
-from .env_surface import PythonImports as ScopedImports
 from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, load_json
@@ -95,7 +93,15 @@ from .python_crap import (
     literal_flags,
     start_line,
 )
-from .python_syntax import assignment_names, declared_exports, read_python
+from .python_syntax import (
+    DICT_GET,
+    PYTHON_NAMESPACE_FIELDS,
+    SUBPROCESS_LAUNCHES,
+    PythonImports as ScopedImports,
+    assignment_names,
+    declared_exports,
+    read_python,
+)
 from .runner import (
     BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, copy_environment, default_workers,
     execution_outcome, mark_step, run,
@@ -4213,7 +4219,6 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
 class _Change:
     operator: str
     target: ast.stmt | ast.expr
-    replacement: str
     replacement_node: ast.AST | None = None
     delete: bool = False
     rule: str | None = None
@@ -4265,7 +4270,7 @@ def _comparison_changes(node: ast.Compare) -> list[_Change]:
             if _self_comparison(left, right) else None
         )
         changes.append(_Change(
-            text, node, ast.unparse(changed), changed, rule=rule,
+            text, node, changed, rule=rule,
         ))
     return changes
 
@@ -4276,12 +4281,12 @@ def _boolean_changes(node: ast.BoolOp) -> list[_Change]:
     changed = copy.deepcopy(node)
     changed.op = flipped()
     name = "or" if flipped is ast.Or else "and"
-    return [_Change(name, node, ast.unparse(changed), changed)]
+    return [_Change(name, node, changed)]
 
 
 def _negation(target: ast.expr) -> _Change:
     changed = ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(target))
-    return _Change("not", target, f"not ({ast.unparse(target)})", changed)
+    return _Change("not", target, changed)
 
 
 @_expression_changes.register
@@ -4300,18 +4305,18 @@ def _return_changes(node: ast.Return) -> list[_Change]:
     if value is None:
         changed_return = ast.Return(value=ast.Constant(value=None))
         return [_Change(
-            "return None", node, "return None", changed_return, rule="return None"
+            "return None", node, changed_return, rule="return None"
         )]
     if isinstance(value, ast.Constant) and isinstance(value.value, bool):
         changed = ast.Constant(value=not value.value)
         return [_Change(
-            f"return {not value.value}", value, ast.unparse(changed), changed
+            f"return {not value.value}", value, changed
         )]
     changed = ast.Constant(value=None)
     rule = "return None" if (
         isinstance(value, ast.Constant) and value.value is None
     ) else None
-    return [_Change("return None", value, "None", changed, rule=rule)]
+    return [_Change("return None", value, changed, rule=rule)]
 
 
 def _integer_literal(value: int) -> ast.expr:
@@ -4342,7 +4347,7 @@ def _signed_constant_changes(node: ast.UnaryOp) -> list[_Change]:
         return []
     value = signed + 1
     return [
-        _Change("n+1", node, str(value), _integer_literal(value))
+        _Change("n+1", node, _integer_literal(value))
     ]
 
 
@@ -4352,15 +4357,15 @@ def _constant_changes(node: ast.Constant) -> list[_Change]:
         return []
     if isinstance(node.value, int):
         changed = _integer_literal(node.value + 1)
-        return [_Change("n+1", node, str(node.value + 1), changed)]
+        return [_Change("n+1", node, changed)]
     if isinstance(node.value, str):
         changed = ast.Constant(value="")
-        return [_Change("empty string", node, "''", changed)]
+        return [_Change("empty string", node, changed)]
     return []
 
 
 def _node_changes(node: ast.AST) -> list[_Change]:
-    changes = [_Change("delete", node, "", delete=True)] if isinstance(node, ast.stmt) else []
+    changes = [_Change("delete", node, delete=True)] if isinstance(node, ast.stmt) else []
     return changes + _expression_changes(node)
 
 
