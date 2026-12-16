@@ -150,8 +150,8 @@ reported line. A bare carriage return or a syntax warning rules out the
 Python proof. Each dictionary key and value must occupy a single physical line.
 The gate parses the source without executing it and compares
 the literal's byte span against the scanner's match. The proof covers that
-literal occurrence. Findings on later dictionary mutations follow the standard
-check outcome.
+literal occurrence. Findings on later dictionary mutations fail the check
+as usual.
 
 For a Git-tracked `.json.gz` record, add `compressed_sha256` for the exact
 captured gzip bytes and `decoded_sha256` for the exact UTF-8 JSON bytes. Both
@@ -182,7 +182,7 @@ same number of identical findings at that coordinate, and no more than the
 finding has candidates. Otherwise every finding at that coordinate remains.
 The standard scan retains its usual archive and decoding settings. Other
 findings, including adjacent credentials and findings in secondary decoded
-content, retain their normal findings.
+content, still fail the check.
 
 Missing payloads, changed bytes, duplicate JSON member names, and findings
 whose location cannot be verified leave the scanner finding in place. A

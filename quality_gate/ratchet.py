@@ -197,8 +197,6 @@ def _validate_inputs(
 class _Verdict:
     result: FindingResult
     failure: str | None = None
-    raw_failure: bool = False
-    blocking_failure: bool = False
 
 
 @dataclass
@@ -206,8 +204,7 @@ class _Evaluation:
     measured: dict[str, float]
     results: list[FindingResult]
     failures: list[str]
-    raw_failure: bool
-    blocking_failure: bool
+    failed: bool
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -225,12 +222,11 @@ def _verdict(
     descriptor: _RatchetDescriptor | None,
 ) -> _Verdict:
     outside = finding.value > threshold
-    blocking = outside
     result = FindingResult(
         subject=finding.subject,
         value=finding.value,
         threshold=threshold,
-        blocking=blocking,
+        blocking=outside,
         location=finding.location,
         measurement=finding.measurement,
         locations=finding.locations,
@@ -239,9 +235,7 @@ def _verdict(
     failure = None
     if outside:
         failure = _format_failure(prefix, finding, threshold, descriptor)
-    return _Verdict(
-        result=result, failure=failure, raw_failure=outside, blocking_failure=blocking,
-    )
+    return _Verdict(result=result, failure=failure)
 
 
 def _evaluate_all(
@@ -249,8 +243,7 @@ def _evaluate_all(
     descriptor: _RatchetDescriptor | None,
 ) -> _Evaluation:
     failures: list[str] = []
-    raw_failure = False
-    blocking_failure = False
+    failed = False
     measured: dict[str, float] = {}
     results: list[FindingResult] = []
     for finding in findings:
@@ -264,12 +257,8 @@ def _evaluate_all(
         results.append(verdict.result)
         if verdict.failure is not None:
             failures.append(verdict.failure)
-        raw_failure |= verdict.raw_failure
-        blocking_failure |= verdict.blocking_failure
-    return _Evaluation(
-        measured=measured, results=results, failures=failures,
-        raw_failure=raw_failure, blocking_failure=blocking_failure,
-    )
+        failed |= verdict.result.blocking
+    return _Evaluation(measured=measured, results=results, failures=failures, failed=failed)
 
 
 def _report(criteria: RatchetCriteria, failures: list[str]) -> None:
@@ -294,6 +283,6 @@ def evaluate(
     return RatchetResult(
         findings=evaluation.results,
         measured=evaluation.measured,
-        outcome="fail" if evaluation.raw_failure else "pass",
-        satisfied=not evaluation.blocking_failure,
+        outcome="fail" if evaluation.failed else "pass",
+        satisfied=not evaluation.failed,
     )

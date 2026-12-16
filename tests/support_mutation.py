@@ -19,7 +19,6 @@ __all__ = ()
 TEST_CHECK = (
     "\n[checks.tests]\n"
     'adapter = "tests"\n'
-    ''
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran ([0-9]+) tests? in"\n'

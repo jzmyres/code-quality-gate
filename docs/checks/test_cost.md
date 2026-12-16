@@ -46,7 +46,7 @@ test ID and outcome in the reason. A candidate from an adapter without single-te
 also leaves the check `not measured` and names the adapter. Once the
 test-cost budget has elapsed, remaining candidates are reported as `not measured`.
 
-Advisory mode reports over-budget tests without enforcing their ceilings. A zero median leaves the
+A zero median leaves the
 check `not measured` with a reason naming the check. A suite with no measured tests reports
 `not measured` with a reason naming the suite.
 

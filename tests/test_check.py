@@ -97,7 +97,6 @@ REQUIRES_STUB = adapters.AdapterDescriptor(
 def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
     return BASE_CONFIG + (
         '\n[checks.lint]\nadapter = "command"\n'
-        ''
         f"run = {lint_run}\n"
         "tests_pattern = '(\\d+)'\n"
     )
@@ -106,7 +105,6 @@ def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
 def _prerequisite_config() -> str:
     return BASE_CONFIG + (
         '\n[checks.tests]\nadapter = "command"\n'
-        ''
         'run = ["python3", "-c", "print(1)"]\n'
         "tests_pattern = '(\\d+)'\n\n"
         '[checks.verify]\nadapter = "requires-stub"\n'

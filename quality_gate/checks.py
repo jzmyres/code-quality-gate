@@ -706,7 +706,7 @@ class CheckProgress:
         """Report the completed check's state and elapsed time."""
         if self._pending is not None:
             state = "not measured"
-            if result.completed_with_verdict() or result.outcome == NOT_APPLICABLE:
+            if result.is_measured():
                 state = result.outcome.replace("_", " ")
             self._complete(result.id, state)
 
@@ -1139,8 +1139,7 @@ def _check_failures(results: list[CheckResult]) -> list[str]:
     return [
         result.id
         for result in results
-        if result.kind == "check"
-        and not result.is_satisfied()
+        if result.kind == "check" and not result.is_satisfied()
     ]
 
 
@@ -1600,7 +1599,7 @@ def layered_results(
     base_override.pin(root, _policy_diff_references(config, order))
     _, files, classes, code = inventory_check(root, config)
     if code:
-        raise GateError(f"findings: cannot measure {root}: inventory failed")
+        raise GateError(f"worklist findings: cannot measure {root}: inventory failed")
     return run_policy_checks(
         workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
         selection=CheckSelectionPlan(selected_ids=order, base_override=base_override),

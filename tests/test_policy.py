@@ -489,7 +489,6 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.tests]\nadapter = "tests"\n'
-            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest", "discover"]\n'
             "tests_pattern = 'Ran (\\d+) tests'\n"
@@ -504,7 +503,6 @@ allowed_dependencies = []
                 self.config_error(
                     BASE_CONFIG
                     + '\n[checks.tests]\nadapter = "tests"\n'
-                    ''
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest", "discover"]\n'
                     "tests_pattern = 'Ran (\\d+) tests'\n"
@@ -518,7 +516,6 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.tests]\nadapter = "tests"\n'
-            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n',
             "checks.tests.python.tests_pattern",
@@ -529,7 +526,6 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.tests]\nadapter = "tests"\n'
-            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
             'tests_pattern = "Ran \\\\d+ tests"\n',
@@ -562,7 +558,6 @@ allowed_dependencies = []
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
             'requires = "tests"\n'
             '\n[checks.tests]\nadapter = "tests"\n'
-            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
             'tests_pattern = "Ran (\\\\d+) tests"\n',
@@ -577,12 +572,10 @@ allowed_dependencies = []
                 self.config_error(
                     BASE_CONFIG
                     + '\n[checks.tests]\nadapter = "tests"\n'
-                    ''
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest"]\n'
                     'tests_pattern = "Ran (\\\\d+) tests"\n'
                     '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-                    ''
                     'requires = "tests"\n'
                     f"threshold = {value}\n",
                     "checks.crap.threshold",
@@ -912,7 +905,6 @@ error_root = "app.errors.AppError"
         self.config_error(
             BASE_CONFIG
             + '\n[checks.duplicates]\nadapter = "clones"\n'
-            ''
             '\n[checks.verification]\nadapter = "verification"\n'
             'requires = "duplicates"\n',
             "checks.verification.requires",

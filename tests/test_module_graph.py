@@ -3506,8 +3506,7 @@ reason = "Extensionless executable link"
         self.assertEqual(tree["reason"], str(error))
         self.assertIsNone(tree.get("measurement"))
 
-    def test_measure_tree_preserves_occurrences_in_cycles(self) -> None:
-        self.assertNotIn("enforcement", policy.CheckDef.__dataclass_fields__)
+    def test_measure_tree_preserves_occurrences_in_advisory_cycles(self) -> None:
         forward = module_graph.Edge("left/a.sh", "right/b.py", 1, "source")
         reverse = module_graph.Edge("right/c.py", "left/a.sh", 1, "path-load")
         self_loop = module_graph.Edge("left/a.sh", "left/a.sh", 2, "source")

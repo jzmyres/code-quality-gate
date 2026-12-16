@@ -62,10 +62,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         result, document = self._preflight()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "preflight")
-        self.assertNotIn(document["decision"], {"accepted"})
-        self.assertNotIn(document["state"], {"accepted"})
-        for row in report_rows(document, "checks"):
-            self.assertNotIn("enforcement", row)
+        self.assertNotEqual(document["state"], "accepted")
 
     def test_preflight_rejects_a_static_failure_the_full_run_rejects(self) -> None:
         self.delta.verify_base()

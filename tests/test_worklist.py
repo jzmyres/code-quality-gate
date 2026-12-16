@@ -97,15 +97,9 @@ DEBT_TEST = (
 
 
 
-def layered_crap_config() -> str:
-    return crap_config()
-
-
-
-
-def write_layered_fixture(case: FixtureCase) -> None:
+def write_churn_fixture(case: FixtureCase) -> None:
     (case.repo / "a.py").unlink()
-    case.write_config(layered_crap_config())
+    case.write_config(crap_config())
     case.add_file("pkg/alpha.py", ALPHA)
     case.add_file("pkg/beta.py", BETA)
     case.add_file("tests/test_sample.py", DEBT_TEST)
@@ -201,7 +195,7 @@ def snapshot_tree(repo: Path) -> dict[str, bytes]:
 class WorklistOrderTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_layered_fixture(self)
+        write_churn_fixture(self)
 
 
 
@@ -223,7 +217,7 @@ class WorklistUnreliableTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(layered_crap_config())
+        self.write_config(crap_config())
         self.add_file("pkg/alpha.py", ALPHA)
         self.add_file("tests/test_sample.py", FAILING_TEST)
         self.commit_all()
@@ -402,7 +396,7 @@ class WorklistProducerTests(FixtureCase):
 class WorklistInPlaceTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_layered_fixture(self)
+        write_churn_fixture(self)
         self.second = self.base / "second"
         self.git("clone", "-q", str(self.repo), str(self.second))
 
@@ -441,7 +435,7 @@ class WorklistInPlaceTests(FixtureCase):
 class WorklistCheckErrorTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_layered_fixture(self)
+        write_churn_fixture(self)
 
     def test_an_error_running_the_selected_checks_ranks_nothing(self) -> None:
         config = load_config(self.repo)
@@ -460,6 +454,7 @@ class WorklistCheckErrorTests(FixtureCase):
             self.assertNotIn("worklist: churn x current value", stdout.getvalue())
             self.assertNotIn("CHURNxVALUE", stdout.getvalue())
             self.assertEqual(stderr.getvalue(), f"worklist: {error}\n")
+
 
 
 class WorklistRunLimitTests(FixtureCase):

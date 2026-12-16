@@ -9,7 +9,7 @@ principles = [
     "Every fix passes three tests: Principled (it addresses the cause), Simplest (no smaller change works) and General (it is not tuned to one case).",
     "Simpler wins, all else equal: removing code with equal results is a keep.",
     "Rely on what components guarantee, never on their versions, output formats or internals.",
-    "Every fix is backed by code, so it cannot recur silently: a check, a validating writer, a test that fails on the original defect, or a runtime refusal. Show the failure on the original case.",
+    "Every fix is enforced by code, so it cannot recur silently: a check, a validating writer, a test that fails on the original defect, or a runtime refusal. Show the enforcement failing on the original case.",
     "Scope found while fixing that the goal does not need becomes its own item.",
     "A behaviour-preserving refactor keeps semantics, defaults, ordering, side effects, return values and error messages. Behaviour changes go in separate commits.",
 ]
@@ -38,7 +38,7 @@ refused = ["Ignoring a nonzero exit or making the command always succeed.", "Cou
 
 [adapters.comments]
 principle = "Express intent through code, names, types or tests so it stays tied to behavior."
-fixes = ["Delete comments that repeat the code or describe obsolete behavior.", "Rename or simplify the code to express its intent directly.", "Encode a guarantee in a type, validation or test where it can be checked."]
+fixes = ["Delete comments that repeat the code or describe obsolete behavior.", "Rename or simplify the code to express its intent directly.", "Encode a guarantee in a type, validation or test where it can be enforced."]
 refused = ["Moving the same comment to another place to avoid the check.", "Preserving disabled code in comments."]
 
 [adapters.compat_shims]

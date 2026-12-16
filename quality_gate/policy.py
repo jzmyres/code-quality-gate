@@ -1060,10 +1060,9 @@ def _check_header(
 def _command_layer(raw: dict[str, object], path: Path, key: str) -> str | None:
     if "layer" not in raw:
         return None
-    layer = raw.get("layer")
+    layer = raw["layer"]
     if not isinstance(layer, str) or layer not in LAYER_ORDER:
-        actual = repr(layer) if "layer" in raw else "missing"
-        raise config_error(path, f"{key}.layer", f"one of {', '.join(LAYER_ORDER)}", actual)
+        raise config_error(path, f"{key}.layer", f"one of {', '.join(LAYER_ORDER)}", repr(layer))
     return layer
 
 
@@ -1072,9 +1071,7 @@ def _check_layer(
 ) -> str | None:
     if declared == "configured":
         return _command_layer(raw, path, key)
-    if declared != "unlayered":
-        return declared
-    return None
+    return None if declared == "no_debt" else declared
 
 
 def _parse_check_inputs(
@@ -1474,7 +1471,7 @@ def _require_module_contract_check(
     check = read_scalar(path, "checks.module-graph", raw_check, POLICY_TABLE)
     adapter = check.get(ADAPTER_FIELD)
     descriptor = adapters.get(adapter) if isinstance(adapter, str) else None
-    if descriptor is None or not descriptor.validates_module_contracts:
+    if descriptor is None or not descriptor.enforces_module_contracts:
         raise config_error(path, "checks.module-graph.adapter", "module_graph", describe(adapter))
 
 

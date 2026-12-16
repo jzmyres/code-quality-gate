@@ -324,7 +324,7 @@ class GateDeltaFixture:
         run_gate = run or self.run_gate
         result, document = run_gate("--full", "--diff-base", judged or self.revision)
         self.test.assertEqual(result.returncode, 0, output(result))
-        self.test.assertIn(document["decision"], {"accepted"})
+        self.test.assertEqual(document["decision"], "accepted")
         self.test.assertEqual(document["scope"], "full")
         self.test.assertIs(document["dirty"], expr2=False)
         return document

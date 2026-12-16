@@ -98,7 +98,7 @@ Bash requires the available shell checks, and lint is required for Python and Em
 The candidate policy must cover the candidate tree.
 When upgrading the gate pin, add a `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need a `types` check assigned
-to their Python classes. They also need a [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-boundaries)
+to their Python classes. They also need an [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-boundaries)
 selecting Python. Consumers with Python or Emacs Lisp must configure
 the [naming policy](docs/checks/names.md#source-names), assign `names` and `api_shape` checks
 to their source classes, and declare the package error root under `[api_shape]`.
@@ -296,7 +296,7 @@ Each entry must be a unique, literal repository-relative subdirectory path with 
 components and no leading or trailing slash, `.`, or `..` components. Inventory reports every code
 file outside the declared directories, including stageable code, and every declaration with no
 tracked or staged file under it. A tracked non-code file counts toward using a declaration, and
-non-code files can live anywhere. Omit `module_dirs` to disable placement checks. An empty
+non-code files can live anywhere. Omit `module_dirs` to disable placement enforcement. An empty
 list disallows all code files.
 
 ### hygiene
@@ -857,7 +857,7 @@ a guidance table for the gate to run.
 
 ### Exit codes
 
-* `0` - the command passed, possibly with exceptions;
+* `0` - the command passed;
 * `1` - a check failed or a missing tool made a check unsupported;
 * `2` - missing or invalid configuration, invalid command line, a repository that is not the top
   level of a git work tree, an unknown inventory class, a malformed tool lock, an
@@ -1118,7 +1118,7 @@ evidence-cleanup helpers `run_evidence_check` and
 gate copy directly. The `run_qg_process` and evidence-cleanup subprocesses reuse the coverage
 launcher's arguments so the `crap` check measures them. Clone-gate tests use a fake jscpd in a
 temporary cache. One test requires the real pinned jscpd. Command-check tests use the real command; the real ruff test runs only when the pinned
-ruff binary exists and proves the check rejects: an unused import is rejected with F401, then the repaired
+ruff binary exists and proves enforcement: an unused import is rejected with F401, then the repaired
 fixture is accepted, including files whose names contain a space and begin with `-`. `tools fetch`
 tests build local tarballs, wheels, and conda archives and fetch them via `file://`
 URLs. They cover wrong hashes, unknown keys, archive reader failures, unsafe members, and payload

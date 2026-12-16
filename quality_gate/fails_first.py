@@ -877,6 +877,6 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "suite", required=True, coverage_priority=9),
     read_languages=_read_languages,
     location_coverage="partial",
-    layer="unlayered",
+    layer="no_debt",
     change_check=True,
 )

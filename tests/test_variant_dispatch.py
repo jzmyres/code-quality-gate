@@ -53,7 +53,6 @@ def variant_config(
     table = (
         "\n[checks.variant-dispatch]\n"
         'adapter = "variant_dispatch"\n'
-        ''
         f'scope = "{scope}"\n'
     )
     if base is not None:

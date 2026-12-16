@@ -88,5 +88,5 @@ For a strict change that deliberately documents existing behavior, add the Git t
 exact native ID, for example `test_parser.ParserTests.test_empty` for unittest,
 `tests/test_parser.py::test_empty` for pytest, or `tests/shell-tests.txt::2`
 for the second example in a doctest text file. Use one trailer per exempt
-test. The report names the test and the exempting commit. The check is
-and has no layer.
+test. The report names the test and the exempting commit. The check
+has no layer.

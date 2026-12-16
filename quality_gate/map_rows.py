@@ -1317,10 +1317,7 @@ def _plan_reason(reason: _Data) -> str:
     description = reason.get("reason").text()
     if count == 0:
         return f"{reason.get('kind').text()}  {description}"
-    singular = {
-        "blocking findings": "blocking finding",
-    }.get(description, description)
-    return _count(count, singular, description)
+    return _count(count, "blocking finding", description)
 
 
 def _plan_checks(view: _View, entries: _Data) -> None:

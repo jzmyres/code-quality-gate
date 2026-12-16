@@ -326,13 +326,15 @@ class CheckResult:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""
         if self.satisfied is not None:
             return self.satisfied
-        if self.outcome in (PASS, NOT_APPLICABLE):
-            return True
-        return False
+        return self.outcome in (PASS, NOT_APPLICABLE)
 
     def completed_with_verdict(self) -> bool:
         """Indicate whether execution produced a usable pass or fail measurement."""
         return self.execution == COMPLETED and self.outcome in (PASS, FAIL)
+
+    def is_measured(self) -> bool:
+        """Indicate whether the check judged its inputs or had none to judge."""
+        return self.completed_with_verdict() or self.outcome == NOT_APPLICABLE
 
     def to_json(self) -> _CheckReport:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
@@ -381,22 +383,18 @@ def _configured_layers(config: Config) -> dict[str, str]:
     return {check.id: check.layer for check in config.checks.values() if check.layer is not None}
 
 
-def _is_finding(finding: ResultFinding) -> bool:
+def _remains(finding: ResultFinding) -> bool:
     if not isinstance(finding, FindingResult) or finding.error is not None:
         return True
     return finding.value > finding.threshold
 
 
-def findings(result: CheckResult) -> list[FindingDocument]:
+def remaining_findings(result: CheckResult) -> list[FindingDocument]:
     """Count measured debt in a result without treating failed execution as a pass."""
-    found = [item for item in result.findings if _is_finding(item)]
-    if not found and (result.execution, result.outcome) == (COMPLETED, FAIL):
+    remaining = [item for item in result.findings if _remains(item)]
+    if not remaining and (result.execution, result.outcome) == (COMPLETED, FAIL):
         return [{SUBJECT_FIELD: "check", "message": result.reason}]
-    return _finding_documents(found)
-
-
-def _finding_documents(found: list[ResultFinding]) -> list[FindingDocument]:
-    return [_finding_json(item) for item in found]
+    return [_finding_json(item) for item in remaining]
 
 
 class _LayerDebtReport(TypedDict):
@@ -427,15 +425,13 @@ class LayerDebt:
         """Expose layer totals, assigned checks and unmeasured IDs."""
         return _LayerDebtReport(
             name=self.name, checks=list(self.checks), debt=self.debt,
-            findings=self.findings,
-            unmeasured=list(self.unmeasured), failing=list(self.failing),
+            findings=self.findings, unmeasured=list(self.unmeasured), failing=list(self.failing),
         )
 
 
 def _finding_counts(results: list[CheckResult]) -> dict[str, int]:
     return {
-        result.id: len(findings(result)) for result in results
-        if result.completed_with_verdict() or result.outcome == NOT_APPLICABLE
+        result.id: len(remaining_findings(result)) for result in results if result.is_measured()
     }
 
 
@@ -511,19 +507,13 @@ def _layer_row(
     )
 
 
-def _unmeasured_checks(config: Config, found: dict[str, int]) -> set[str]:
-    return {
-        check.id for check in config.checks.values() if check.layer is not None
-    } - found.keys()
-
-
 def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[LayerDebt, ...]:
     """Report current measured debt by policy layer."""
     assigned = _configured_layers(config)
     found = _finding_counts(results)
     counts = _LayerCounts(
         assigned=assigned, findings=found,
-        unmeasured=_unmeasured_checks(config, found), failing=_failed_with_findings(results),
+        unmeasured=assigned.keys() - found.keys(), failing=_failed_with_findings(results),
     )
     return tuple(_layer_row(name, counts=counts) for name in LAYER_ORDER)
 
@@ -656,7 +646,7 @@ def ratchet_result(
     *,
     evidence: RatchetEvidence = _DEFAULT_RATCHET_EVIDENCE,
 ) -> CheckResult:
-    """Publish measured findings and exceptions together with the adapter's execution state."""
+    """Publish measured findings together with the adapter's execution state."""
     ratchet = evidence.ratchet
     return check_result(
         check,
@@ -2154,17 +2144,6 @@ def _plan_rankings(
     ])
 
 
-def _plan_counted_reasons(
-    identifier: str, counts: dict[str, int], layer: JsonObject,
-) -> list[PlanReason]:
-    blocking = counts[_BLOCKING]
-    return [
-        PlanReason(kind=kind, count=count, reason=reason)
-        for kind, count, reason in ((_BLOCKING, blocking, "blocking findings"),)
-        if count > 0
-    ]
-
-
 def _plan_failed_check(identifier: str, check: _MapCheck | None, layer: JsonObject) -> bool:
     failing = _map_list(layer.get("failing", []), str, "layers.failing")
     return identifier in failing or (check is not None and not check["satisfied"])
@@ -2188,12 +2167,13 @@ def _plan_status_reason(
 def _plan_reasons(
     identifier: str, check: _MapCheck | None, counts: dict[str, int], layer: JsonObject,
 ) -> list[PlanReason]:
-    reasons = _plan_counted_reasons(identifier, counts, layer)
+    blocking = counts[_BLOCKING]
+    reasons = [PlanReason(kind=_BLOCKING, count=blocking, reason="blocking findings")] if blocking else []
     failed = _plan_failed_check(identifier, check, layer)
     unmeasured = _map_list(layer.get("unmeasured", []), str, "layers.unmeasured")
     status = _plan_status_reason(
         identifier, check, required=bool(reasons) or failed or identifier in unmeasured,
-        unexplained_failure=failed and not counts[_BLOCKING],
+        unexplained_failure=failed and not blocking,
     )
     if status is not None:
         reasons.append(status)

@@ -849,7 +849,6 @@ class PackageOrigin(unittest.TestCase):
         config += PRODUCTION_SOURCE + (
             "\n[checks.crap]\n"
             'adapter = "crap"\npython = {}\n'
-            ''
             'requires = "tests"\n'
             'classes = ["python"]\n'
             "threshold = 6\n"

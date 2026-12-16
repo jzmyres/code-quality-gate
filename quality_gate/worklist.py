@@ -1,4 +1,4 @@
-"""The worklist."""
+"""Report the findings that remain in selected checks."""
 from __future__ import annotations
 
 import contextlib
@@ -12,8 +12,8 @@ from . import gate_result
 from .checks import (
     CheckInventory,
     CheckSelectionPlan,
-    layered_results,
     inventory_check,
+    layered_results,
     needed_order,
     require_distinct,
     run_policy_checks,
@@ -63,9 +63,12 @@ def _failure_message(result: CheckResult) -> str:
 def _first_failure(
     results: dict[str, CheckResult], order: list[str], selected_ids: set[str],
 ) -> CheckResult | None:
+    """Find the first selected check without a measurement or prerequisite that did not pass."""
     for identifier in order:
-        if identifier not in selected_ids and not _passes(results[identifier]):
-            return results[identifier]
+        result = results[identifier]
+        usable = result.is_measured() if identifier in selected_ids else _passes(result)
+        if not usable:
+            return result
     return None
 
 
@@ -119,7 +122,7 @@ def _worklist_findings(
 ) -> list[_Finding]:
     rows = []
     for check in selected:
-        for finding in gate_result.findings(measured[check.id]):
+        for finding in gate_result.remaining_findings(measured[check.id]):
             report = {"check": check.id, **finding}
             rows.append(_Finding(str(report["check"]), str(report.get(SUBJECT_FIELD, "finding")),
                                  str(report.get("message") or ""), report))

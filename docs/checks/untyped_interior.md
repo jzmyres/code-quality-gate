@@ -4,7 +4,7 @@ Standard profile: required; threshold 0; skips test files; skips files the inven
 
 ## Untyped data boundaries
 
-List a `untyped_interior` check in the Python classes it should measure.
+List an `untyped_interior` check in the Python classes it should measure.
 Use boundary modules to parse external data into typed records before passing it
 to the rest of the program.
 

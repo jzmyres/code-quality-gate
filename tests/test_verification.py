@@ -49,7 +49,6 @@ def verification_with_crap_config() -> str:
     block = (
         "[checks.crap]\n"
         'adapter = "crap"\n'
-        ''
         'requires = "tests"\n'
         "[checks.crap.python]\n"
         "\n"
@@ -61,7 +60,6 @@ def crap_check_block(identifier: str) -> str:
     return (
         f"[checks.{identifier}]\n"
         'adapter = "crap"\n'
-        ''
         'requires = "tests"\n'
         f"[checks.{identifier}.python]\n"
         "\n"
@@ -86,7 +84,6 @@ def verification_with_later_tests_and_crap_config() -> str:
     tests2 = (
         "[checks.tests2]\n"
         'adapter = "tests"\n'
-        ''
         "[checks.tests2.python]\n"
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
         f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}\n"

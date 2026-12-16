@@ -26,7 +26,6 @@ __all__ = ()
 SOURCE_CHECK = (
     "\n[checks.source-chars]\n"
     'adapter = "source_chars"\n'
-    ''
     'scope = "changed"\n'
     'base = "HEAD"\n'
 )
@@ -34,19 +33,16 @@ SOURCE_CHECK = (
 SHAPE_CHECKS = (
     "\n[checks.tests]\n"
     'adapter = "tests"\n'
-    ''
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
     "\n[checks.crap]\n"
     'adapter = "crap"\npython = {}\n'
-    ''
     'requires = "tests"\n'
     "threshold = 6\n"
     'reasons.threshold = "exercise CRAP at the standard threshold"\n'
     "\n[checks.shape]\n"
     'adapter = "shape"\n'
-    ''
     'scope = "changed"\n'
     'base = "HEAD"\n'
     'crap_check = "crap"\n'

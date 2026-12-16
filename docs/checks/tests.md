@@ -3,7 +3,7 @@
 Standard profile: required; no threshold; skips test files; skips files the inventory does not decide are code.
 
 The standard profile requires a test check for every detected language with a suite driver.
-Each test check check names exactly one runner
+Each test check names exactly one runner
 in a sub-table, either `[checks.<id>.python]` or `[checks.<id>.lisp]`. Runner settings and any
 reasons for numeric settings go inside that sub-table.
 

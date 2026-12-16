@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 import unittest
 from dataclasses import replace
 
@@ -519,6 +520,8 @@ run = ["missing-command", "{files}"]
         for check in config.checks.values():
             for setting, standard in adapters.ADAPTERS[check.adapter].profile_rule.limits:
                 self.assertEqual(getattr(check.spec, setting), standard, setting)
+        tables = tomllib.loads(config.path.read_text(encoding="utf-8"))["checks"]
+        self.assertEqual([name for name, table in tables.items() if "enforcement" in table], [])
         self.assertEqual(
             {
                 descriptor.name: descriptor.profile_rule.threshold
