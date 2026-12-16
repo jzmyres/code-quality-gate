@@ -391,13 +391,27 @@ def _problem_count(counts: dict[str, int]) -> _Metric:
 NEAR_FRACTION = 0.8
 
 
+def _finding_direction(finding: JsonObject) -> str:
+    raw = finding.get("direction", "max")
+    if not isinstance(raw, str) or raw not in ("max", "min"):
+        raise ValueError(
+            f"checks.findings.direction: finding {finding.get('subject')!r} "
+            f"expected max or min, got {raw!r}"
+        )
+    return raw
+
+
 def _headroom_band(finding: JsonObject) -> str | None:
+    direction = _finding_direction(finding)
     value, threshold = finding.get("value"), finding.get("threshold")
     if not isinstance(value, (int, float)) or not isinstance(threshold, (int, float)):
         return None
     if value == threshold:
         return "at"
-    near = NEAR_FRACTION * threshold <= value < threshold
+    if direction == "min":
+        near = threshold < value <= threshold / NEAR_FRACTION
+    else:
+        near = NEAR_FRACTION * threshold <= value < threshold
     return "near" if near else None
 
 

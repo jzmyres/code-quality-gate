@@ -1056,6 +1056,26 @@ run = ["true"]
              "interface not measured", "shape 1 of 1 passed", "detail not measured"],
         )
 
+    def test_minimum_floor_direction_uses_its_slack_band(self) -> None:
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        path = "pkg/loader.py"
+        span = located_span(path)
+        finding = {
+            "subject": "floor", "value": 12, "threshold": 10, "direction": "min",
+            "blocking": True, "locations": span,
+        }
+        self.check_by_id(document, "tree")["findings"] = [finding]
+        snapshot = self._map_document(document)
+        modules = {module["name"]: module for module in report_rows(snapshot, "modules")}
+        loader = next(
+            file for file in report_rows(modules["pkg"], "files") if file["path"] == path
+        )
+        self.assertEqual(report_value(loader, "headroom", "near"), 1)
+        self.assertEqual(report_value(modules["pkg"], "headroom", "near"), 1)
+        bad = report_object(json.loads(json.dumps(document)))
+        self.check_by_id(bad, "tree")["findings"] = [{**finding, "direction": "sideways"}]
+        self.assertIn("direction", self.projection_error(bad))
+
     def test_headroom_texts_total_known_values_and_mark_unmeasured_totals(self) -> None:
         from quality_gate.map_rows import _Board, _headroom_texts
 
@@ -1080,6 +1100,15 @@ run = ["true"]
         source = self.base / "saved.json"
         source.write_text(json.dumps(document), encoding="utf-8")
         return self._map_saved(source)
+
+    def set_ledger_count(
+        self, document: dict[str, object], identifier: str, count: int,
+    ) -> None:
+        layer = next(
+            row for row in report_rows(document, "layers")
+            if identifier in report_array(row, "checks")
+        )
+        layer["findings"] = {**report_object(layer, "findings"), identifier: count}
 
     def projection_error(self, document: dict[str, object]) -> str:
         with self.assertRaises(ValueError) as raised:
@@ -1114,6 +1143,7 @@ run = ["true"]
         self.add_guidance(document)
         ledger = report_rows(document, "layers")
         ledger[-2]["checks"] = ["shape", "shape-limits"]
+        ledger[-2]["findings"] = {"shape": 0, "shape-limits": 1}
         ledger[-1]["checks"] = ["crap"]
         document["active_layer"] = "architecture"
         return report_object(self._map_document(document), "plan"), shape
@@ -1315,6 +1345,7 @@ run = ["true"]
             {"subject": "unlocated", "value": 3, "blocking": True, "location": path, "locations": []},
         ]
         document["worklist_churn"] = {"files": {path: 2}, "errors": {}}
+        self.set_ledger_count(document, "tree", 2)
         document["active_layer"] = next(
             row["name"] for row in report_rows(document, "layers") if "tree" in report_array(row, "checks")
         )
@@ -1341,6 +1372,7 @@ run = ["true"]
             {"subject": "located", "value": 4, "blocking": True, "locations": [span, span]},
             {"subject": "unlocated", "value": 3, "blocking": True, "location": path, "locations": []},
         ]
+        self.set_ledger_count(document, "tree", 2)
         snapshot = self._map_document(document)
 
         entry = next(check for layer in report_rows(snapshot, "plan", "layers")
@@ -1381,6 +1413,7 @@ run = ["true"]
             {"subject": "lower", "value": 2.01, "blocking": True, "locations": [span]},
             {"subject": "higher", "value": 2.02, "blocking": True, "locations": [span]},
         ]
+        self.set_ledger_count(document, "tree", 2)
         snapshot = self._map_document(document)
         entry = next(
             check for layer in report_rows(snapshot, "plan", "layers")
@@ -1401,6 +1434,7 @@ run = ["true"]
             {"subject": path, "value": value, "blocking": True, "locations": located_span(path)}
             for path, value in ((second, 4.0), (first, 3.0))
         ]
+        self.set_ledger_count(run, "tree", 2)
         entries = (entry for layer in report_rows(self._map_document(run), "plan", "layers")
                    for entry in report_rows(layer, "checks"))
         tree = next(entry for entry in entries if entry["check"] == "tree")
@@ -1412,6 +1446,56 @@ run = ["true"]
         )
         for row in rows:
             self.assertTrue(report_text(row, "location").startswith(report_text(row, "subject")))
+
+    def test_plan_counts_debt_from_the_layer_ledger(self) -> None:
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        evidence = self.check_by_id(document, "tree")
+        evidence.update(outcome="fail", satisfied=False, reason="opaque failure", findings=[])
+        layer = next(
+            row for row in report_rows(document, "layers") if "tree" in report_array(row, "checks")
+        )
+        layer["findings"] = {"tree": 1}
+        snapshot = self._map_document(document)
+        entry = next(
+            row
+            for plan_layer in report_rows(snapshot, "plan", "layers")
+            for row in report_rows(plan_layer, "checks")
+            if row["check"] == "tree"
+        )
+        self.assertEqual(entry["count"], 1)
+        self.assertEqual(entry["reasons"], [
+            {"kind": "blocking", "count": 1, "reason": "blocking findings"},
+        ])
+
+    def test_ranking_rule_uses_direction_and_threshold(self) -> None:
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        path = "pkg/loader.py"
+        document["worklist_churn"] = {"files": {path: 2}, "errors": {}}
+        evidence = self.check_by_id(document, "tree")
+        span = located_span(path)
+        evidence.update(outcome="fail", satisfied=False, findings=[
+            {"subject": "ordinary", "value": 4, "threshold": 2, "blocking": True, "locations": span},
+            {"subject": "bound", "value": 6, "threshold": 2, "bound": 4, "blocking": True,
+             "locations": span},
+            {"subject": "floor", "value": 5, "threshold": 2, "direction": "min", "blocking": True,
+             "locations": span},
+            {"subject": "at-threshold", "value": 5, "threshold": 2, "bound": 2, "blocking": True,
+             "locations": span},
+        ])
+        layer = next(
+            row for row in report_rows(document, "layers") if "tree" in report_array(row, "checks")
+        )
+        layer["findings"] = {"tree": 2}
+        snapshot = self._map_document(document)
+        entry = next(
+            row
+            for plan_layer in report_rows(snapshot, "plan", "layers")
+            for row in report_rows(plan_layer, "checks")
+            if row["check"] == "tree"
+        )
+        self.assertEqual(
+            [row["subject"] for row in report_rows(entry, "top_items")], ["bound", "ordinary"],
+        )
 
     def test_saved_result_rejects_an_unknown_decision(self) -> None:
         source = self.base / "result.json"

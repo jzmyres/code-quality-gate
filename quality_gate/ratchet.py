@@ -85,6 +85,8 @@ class FindingResult:
     threshold: float
     blocking: bool = field(kw_only=True)
     location: str
+    accepted: bool = field(default=False, kw_only=True)
+    expired: bool = field(default=False, kw_only=True)
     error: str | None = None
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
@@ -100,6 +102,10 @@ class FindingResult:
             "blocking": self.blocking,
             "location": self.location,
         }
+        if self.accepted:
+            result["accepted"] = True
+        if self.expired:
+            result["expired"] = True
         if self.error is not None:
             result["error"] = self.error
         if self.measurement is not None:
@@ -220,15 +226,20 @@ class RatchetCriteria:
 
 def _verdict(
     finding: Finding, threshold: float, prefix: str,
-    descriptor: _RatchetDescriptor | None,
+    descriptor: _RatchetDescriptor | None, policy_threshold: float,
 ) -> _Verdict:
     outside = finding.value > threshold
+    accepted = (
+        not outside and finding.threshold is not None
+        and finding.threshold > policy_threshold and finding.value > policy_threshold
+    )
     result = FindingResult(
         subject=finding.subject,
         value=finding.value,
         threshold=threshold,
         blocking=outside,
         location=finding.location,
+        accepted=accepted,
         measurement=finding.measurement,
         locations=finding.locations,
         kind=finding.kind,
@@ -254,7 +265,7 @@ def _evaluate_all(
             )
         measured[finding.subject] = finding.value
         effective = finding.threshold if finding.threshold is not None else threshold
-        verdict = _verdict(finding, effective, prefix, descriptor)
+        verdict = _verdict(finding, effective, prefix, descriptor, threshold)
         results.append(verdict.result)
         if verdict.failure is not None:
             failures.append(verdict.failure)

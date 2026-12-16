@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from support import (
     PYTHON_TEST_HEADER,
     FixtureCase,
     output,
+    report_object,
     report_rows,
 )
 from support_adapters import SLEEP_STUB, STUB_PROFILE_RULE
@@ -31,6 +33,7 @@ from quality_gate.adapters import load_config
 from quality_gate.gate_result import (
     CheckResult, check_result,
 )
+from quality_gate.ratchet import Finding, Location
 
 __all__ = ()
 
@@ -114,6 +117,78 @@ def write_churn_fixture(case: FixtureCase) -> None:
 
 
 
+
+
+@dataclass(frozen=True)
+class _CeilingSpec:
+    count: int
+
+
+def _parse_ceiling(
+    raw: dict[str, object], root: Path, path: Path, full_key: str,
+) -> policy.ParsedSpec:
+    count = policy.integer(raw, "count", path, f"{full_key}.count")
+    threshold = policy.policy_number(raw, "threshold", path, f"{full_key}.threshold")
+    return policy.ParsedSpec(_CeilingSpec(count), "ceiling/1", ("tests",), threshold=threshold)
+
+
+def _run_ceiling(context: AdapterContext) -> CheckResult:
+    check = context.check
+    spec = check.spec
+    assert isinstance(spec, _CeilingSpec)
+    findings = [
+        Finding(
+            "pkg/beta.py:beta", 3, "pkg/beta.py:1",
+            locations=(Location("pkg/beta.py", 1, 1),), threshold=10,
+        ),
+    ]
+    if spec.count > 1:
+        findings.append(Finding(
+            "pkg/alpha.py:alpha", 5, "pkg/alpha.py:1",
+            locations=(Location("pkg/alpha.py", 1, 1),),
+        ))
+    return gate_result.finish_ratchet(
+        check, context.prefix, time.monotonic(), "ceiling fixture measured",
+        record=gate_result.RatchetRecord(findings=findings),
+    )
+
+
+CEILING_ADAPTER = adapters.AdapterDescriptor(
+    "ceiling-stub",
+    ("count", "threshold"),
+    _parse_ceiling,
+    _run_ceiling,
+    runs_suite=False,
+    judges_tests=True,
+    judges_non_code=True,
+    measures="tree",
+    profile_rule=STUB_PROFILE_RULE,
+    layer=policy.DETAIL_LAYER,
+)
+
+
+def ceiling_config(count: int) -> str:
+    return BASE_CONFIG.replace(
+        '[checks.smoke]\nadapter = "command"\nclasses = ["python"]\n'
+        'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'',
+        '[checks.ceiling]\nadapter = "ceiling-stub"\n'
+        f'count = {count}\nthreshold = 2\n'
+        'reasons.count = "exercise accepted ceiling fixture"\n'
+        'reasons.threshold = "exercise accepted ceiling fixture"',
+    )
+
+
+def write_ceiling_fixture(case: FixtureCase, count: int) -> None:
+    (case.repo / "a.py").unlink()
+    case.write_config(ceiling_config(count))
+    case.add_file("pkg/alpha.py", ALPHA)
+    case.add_file("pkg/beta.py", BETA)
+    case.add_file("tests/test_sample.py", DEBT_TEST)
+    case.commit_all("initial")
+    case.add_file("pkg/alpha.py", ALPHA + "# alpha churn\n")
+    case.commit_all("alpha change")
+    case.add_file("pkg/beta.py", BETA + "# beta churn\n")
+    case.commit_all("beta change one")
 
 
 @dataclass(frozen=True)
@@ -212,6 +287,98 @@ class WorklistOrderTests(FixtureCase):
 
 
 
+
+class AcceptedCeilingTests(FixtureCase):
+    def ceiling_worklist(self, count: int) -> dict[str, object]:
+        write_ceiling_fixture(self, count)
+        with mock.patch.dict(adapters.ADAPTERS, {CEILING_ADAPTER.name: CEILING_ADAPTER}):
+            result = run_worklist(self, "--json")
+        self.assertEqual(result.returncode, 0, output(result))
+        return self.parse_json(result)
+
+    def ceiling_maps(self) -> tuple[dict[str, object], dict[str, object]]:
+        live_path = self.base / "ceiling-live.json"
+        with mock.patch.dict(adapters.ADAPTERS, {CEILING_ADAPTER.name: CEILING_ADAPTER}):
+            result = self.run_qg(
+                "check", "--json", "--only", "ceiling", "--map", str(live_path),
+                env=self.default_tool_env(),
+            )
+            self.assertTrue(live_path.is_file(), output(result))
+            saved = gate_result.project_repository_map(
+                result.stdout, checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+            )
+        live = report_object(json.loads(live_path.read_text(encoding="utf-8")))
+        return live, saved
+
+    def test_ledger_distinguishes_accepted_and_debt_evidence(self) -> None:
+        self.write_config(ceiling_config(1))
+        with mock.patch.dict(adapters.ADAPTERS, {CEILING_ADAPTER.name: CEILING_ADAPTER}):
+            config = load_config(self.repo)
+        findings: list[object] = [
+            {"subject": "covered", "value": 3, "blocking": False, "accepted": True},
+            {"subject": "expired", "value": 3, "blocking": True, "accepted": True, "expired": True},
+            {"subject": "lapsed", "value": 3, "blocking": False, "accepted": True, "expired": True},
+            {"subject": "error", "blocking": False, "error": "failed"},
+            {"subject": "raw", "value": 1},
+            gate_result.FindingResult(
+                "expired-result", 3, 2, blocking=False, location="expired:1",
+                accepted=True, expired=True,
+            ),
+        ]
+        result = gate_result.check_result(
+            config.checks["ceiling"], None, "fail", findings=findings, satisfied=False,
+        )
+        detail = next(row for row in gate_result.layer_ledger(config, [result]) if row.name == "detail")
+        self.assertEqual(detail.accepted, {"ceiling": 1})
+        self.assertEqual(detail.findings, {"ceiling": 3})
+
+    def assert_no_work(self, snapshot: dict[str, object]) -> None:
+        plan = report_object(snapshot, "plan")
+        self.assertIsNone(plan["active_layer"])
+        for layer in report_rows(plan, "layers"):
+            self.assertEqual(report_rows(layer, "checks"), [])
+            self.assertEqual(report_rows(layer, "worklist") if "worklist" in layer else [], [])
+
+    def test_accepted_ceiling_records_acceptance_and_creates_no_cleanup_work(self) -> None:
+        report = self.ceiling_worklist(1)
+        layer = next(row for row in report_rows(report, "layers") if row["name"] == "detail")
+        self.assertEqual(layer["debt"], 0)
+        self.assertEqual(layer.get("accepted"), {"ceiling": 1})
+        self.assertEqual(report_rows(report, "findings"), [])
+        self.assertIsNone(report["active_layer"])
+        live, saved = self.ceiling_maps()
+        for snapshot in (live, saved):
+            self.assert_no_work(snapshot)
+
+    def test_only_the_ordinary_entry_is_debt_and_ranked_once(self) -> None:
+        report = self.ceiling_worklist(2)
+        layer = next(row for row in report_rows(report, "layers") if row["name"] == "detail")
+        self.assertEqual(layer["debt"], 1)
+        self.assertEqual(layer.get("accepted"), {"ceiling": 1})
+        self.assertEqual(report["active_layer"], "detail")
+        self.assertEqual(
+            [row["subject"] for row in report_rows(report, "findings")],
+            ["pkg/alpha.py:alpha"],
+        )
+        live, saved = self.ceiling_maps()
+        for snapshot in (live, saved):
+            plan = report_object(snapshot, "plan")
+            active = next(
+                row for row in report_rows(plan, "layers") if row["status"] == "active"
+            )
+            check, = report_rows(active, "checks")
+            self.assertEqual(check["check"], "ceiling")
+            self.assertEqual(check["reasons"], [
+                {"kind": "blocking", "count": 1, "reason": "blocking findings"},
+            ])
+            self.assertEqual(
+                [row["subject"] for row in report_rows(check, "top_items")],
+                ["pkg/alpha.py:alpha"],
+            )
+            self.assertEqual(
+                [row["subject"] for row in report_rows(active, "worklist")],
+                ["pkg/alpha.py:alpha"],
+            )
 
 class WorklistUnreliableTests(FixtureCase):
     def setUp(self) -> None:
