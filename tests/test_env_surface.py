@@ -618,8 +618,8 @@ def local(argv):
         self.write_config(self.config_path.read_text().replace('pattern = "*.py"', 'pattern = "a.*"'))
         self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
         self.add_file("a.unknown", "data\n")
-        check = self.inventory(0)
-        self.assertEqual(check["outcome"], "pass")
+        check = self.inventory(1)
+        self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
             {"language": None, "driver": "environment_reads", "paths": ["a.unknown"]},
         ])

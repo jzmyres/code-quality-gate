@@ -92,7 +92,9 @@ adapter = "module_depth"
         expected_code = 0 if outcome == "pass" else 1
         self.assertEqual(result.returncode, expected_code, output(result))
         check = self.check_by_id(self.parse_json(result), "module-depth")
-        for line in (check["reason"], *diagnostics):
+        if outcome != "unsupported":
+            self.assertIn(f"module-depth: {check['reason']}", output(result))
+        for line in diagnostics:
             self.assertIn(f"module-depth: {line}", output(result))
         self.assertEqual(check["outcome"], outcome)
         self.assertNotIn("enforcement", check)
@@ -146,7 +148,7 @@ adapter = "module_depth"
         ])
 
         files["b/unread.js"] = "function unread() {}\n"
-        check = self._measure(files, verifier_is_test=True, outcome="error")
+        check = self._measure(files, verifier_is_test=True, outcome="unsupported")
         producer_row, consumer_row = report_rows(check, "measurement", "modules")
         self.assertEqual(producer_row, producer)
         self.assertIsNone(consumer_row["interface"])
@@ -268,8 +270,8 @@ allowed_dependencies = ["lib"]
         caller = "from a.defs import *\n" + "".join(f"{name}()\n" for name in names)
         check = self._measure({
             "a/defs.py": source, "b/user.py": caller, "b/unread.js": "function unread() {}\n",
-        }, outcome="error")
-        self.assertIn("cannot read b/unread.js", str(check["reason"]))
+        }, outcome="unsupported")
+        self.assertEqual(check["reason"], "javascript: no shape_facts reader")
         rows = report_rows(check, "measurement", "modules")
         self.assertEqual(rows[0]["interface"], len(names))
         self.assertEqual(rows[1], {
@@ -360,7 +362,7 @@ allowed_dependencies = ["lib"]
             "a/bad.el": "(provide 'bad)\n(defun broken (\n",
             "b/user.py": "from a.one import one\none()\n",
         }
-        check = self._measure(files, diagnostics=("module a not measured: a/bad.el:",), outcome="pass")
+        check = self._measure(files, diagnostics=("module a not measured: a/bad.el:",), outcome="error")
         usable, refused = report_rows(check, "measurement", "modules")
         self.assertEqual(usable, {
             "module": "b", "interface": 0, "definitions": 0, "lines": 2, "files": 1,

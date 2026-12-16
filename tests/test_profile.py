@@ -405,16 +405,16 @@ run = ["missing-command", "{files}"]
         with self.assertRaisesRegex(ConfigError, r"secrets check.*repository.*files detected"):
             load_config(self.repo)
 
-    def test_empty_lint_is_not_applicable_when_shell_is_the_only_code(self) -> None:
+    def test_lint_is_not_measured_when_shell_is_the_only_code(self) -> None:
         (self.repo / "a.py").unlink()
         policy = PROFILE_POLICY.replace(
             '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n', "",
         )
         self.write_config(policy.replace('files = ["*.py", "*.sh"]', 'files = ["*.sh"]'))
         result, document = self.run_json("--only", "lint")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
-        self.assertEqual(check["outcome"], "not_applicable")
+        self.assertEqual((check["outcome"], check["reason"]), ("unsupported", "bash: no lint reader"))
         self.assertEqual(check["measurement"], {
             "files": 0,
             "missing_readers": [{"driver": "lint", "language": "bash", "paths": ["entry.sh"]}],

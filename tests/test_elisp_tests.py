@@ -973,8 +973,8 @@ classes = ["module"]
 
     def test_verification_consumes_ert_counts_and_test_files(self) -> None:
         result, check = self.verify_ert()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual((result.returncode, check["outcome"]), (1, "unsupported"), output(result))
+        self.assertEqual(check["reason"], "lisp: no suppressions reader")
         self.assertEqual(
             sorted(item["subject"] for item in report_rows(check, "findings")),
             ["tests:legacy-tests:skipped"],
@@ -1006,7 +1006,7 @@ classes = ["module"]
         )
         self.add_file("tests/support.el", "(defvar fixture-support-marker t)\n")
         result, check = self.verify_ert(suite="tests/runner.el")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["reason"], "lisp: no suppressions reader", output(result))
         findings = [item["subject"] for item in report_rows(check, "findings")]
         self.assertEqual(findings, ["tests:legacy-tests:skipped"])
 
@@ -1033,7 +1033,7 @@ classes = ["module"]
         )
         self.add_file("tests/missed.el", "(require 'ert)\n(ert-deftest missed () (should t))\n")
         result, check = self.verify_ert(suite="tests/runner.el", test=False)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["reason"], "lisp: no suppressions reader", output(result))
         self.assertNotIn(":not-run:", json.dumps(check["findings"]))
         self.assertIn("check: verification: legacy-tests: not measured (no suite file)", result.stderr)
         self.assertIn(

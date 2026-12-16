@@ -916,7 +916,8 @@ adapter = "module_contracts"
             "library/private.py": "library",
             "library/z.py": "library",
         })
-        _, _, check = self.contract(0, stage=False)
+        _, _, check = self.contract(1, stage=False)
+        self.assertEqual(check["reason"], "lua: no module_edges reader")
         self.assertEqual(report_rows(check, "findings"), [])
 
     def test_residual_preserves_unused_patterns_and_explicit_overlap(self) -> None:
@@ -1046,7 +1047,8 @@ adapter = "module_contracts"
         self.assertEqual(findings[0]["file"], "app/data.lua")
         self.write_config(config.replace('files = ["app/*.py"]', 'files = ["app/*"]'))
         with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
-            self.contract(0)
+            _, _, check = self.contract(1)
+        self.assertEqual((check["outcome"], check["findings"]), ("unsupported", []))
         self.assertNotIn("app/data.lua", extract.call_args.args[1])
 
     def test_empty_map_requires_a_code_free_tree(self) -> None:
@@ -1429,7 +1431,7 @@ reason = "Lisp source"
             self.assertEqual(call.kwargs["execution"].partial.reader_refusals, [refusal])
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
-            self.assertTrue(check["satisfied"])
+            self.assertEqual((check["outcome"], check["satisfied"]), ("error", False))
             self.assertEqual(report_rows(check, "measurement", "reader_refusals"), [refusal])
         eligible = ["app/helper.py", "app/main.py", "app/use.el", "library/api.py",
                     "library/fixture.el", "library/private.py", "library/z.py"]

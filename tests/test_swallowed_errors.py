@@ -367,9 +367,9 @@ class SwallowedErrorsTests(FixtureCase):
         self.add_file("sample.js", "let value = 1;\n")
         self.git("add", "-A")
         result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(report, CHECK)
-        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
             {"language": "javascript", "driver": "swallowed_errors", "paths": ["sample.js"]},
         ])

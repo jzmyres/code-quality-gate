@@ -32,9 +32,9 @@ def _source_text(path: str, source: bytes | Path | str) -> tuple[str, str]:
         with io.TextIOWrapper(buffer, encoding=encoding) as stream:
             return stream.read(), encoding
     except OSError as error:
-        raise SourceReadError(f"{path}: {error}", stage="preparation", python=True) from error
+        raise SourceReadError(f"{path}: {error}", stage="preparation") from error
     except (SyntaxError, ValueError, LookupError) as error:
-        raise SourceReadError(f"{path}: {error}", python=True) from error
+        raise SourceReadError(f"{path}: {error}") from error
 
 
 def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
@@ -43,10 +43,10 @@ def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
     try:
         tree = ast.parse(text, filename=path)
     except SyntaxError as error:
-        raise SourceReadError(f"{path}: {error}", line=error.lineno or 1, python=True) from error
+        raise SourceReadError(f"{path}: {error}", line=error.lineno or 1) from error
     except (ValueError, RecursionError, MemoryError) as error:
         reason = str(error) or type(error).__name__
-        raise SourceReadError(f"{path}: {reason}", python=True) from error
+        raise SourceReadError(f"{path}: {reason}") from error
     return _PythonSource(tree, text, encoding)
 
 

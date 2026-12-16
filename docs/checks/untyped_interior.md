@@ -22,7 +22,8 @@ or variable annotation, including `dict[str, object]`, `list[object]` and
 `Mapping[str, object]`. `untyped-source` flags calls to a listed source. The Python
 reader resolves direct dotted calls, import aliases and method receivers with
 visible constructors or type annotations. Each diagnostic names the file, line,
-expression and policy key. Emacs Lisp and shell report `not measured`.
+expression and policy key. Emacs Lisp and shell report `not measured`, and the check
+does not pass until its `classes` key leaves them out.
 
 The check belongs to the `interface` layer and has a fixed threshold of zero.
 
@@ -47,4 +48,4 @@ sources = ["json.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
 Both lists are required and may be empty. Omitting either produces a configuration
 error identifying the missing key. `object-annotation` flags a parameter, return
 or variable annotation containing bare `object`. `untyped-source` flags a call
-to a configured source. Emacs Lisp and Bash report `not measured`.
+to a configured source. Emacs Lisp and Bash have no reader.

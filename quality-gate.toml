@@ -232,6 +232,7 @@ files = [
     "quality_gate/outline.py",
     "quality_gate/survey.py",
     "quality_gate/identity.py",
+    "quality_gate/ledger.py",
     "quality_gate/worklist.py",
 ]
 entry_points = ["quality_gate/cli.py"]
@@ -461,22 +462,28 @@ adapter = "module_depth"
 
 [checks.surface-owner]
 adapter = "surface_owner"
+classes = ["python", "entry", "elisp"]
 
 [checks.api-shape]
 adapter = "api_shape"
+classes = ["python", "entry", "elisp"]
 
 [checks.lint]
 adapter = "lint"
+classes = ["python", "entry", "test", "elisp", "elisp-suite"]
 load_path = ["quality_gate/elisp"]
 
 [checks.names]
 adapter = "names"
+classes = ["python", "entry", "test", "elisp", "elisp-suite"]
 
 [checks.types]
 adapter = "types"
+classes = ["python", "entry", "test"]
 
 [checks.untyped-interior]
 adapter = "untyped_interior"
+classes = ["python", "entry"]
 boundary = [
     "quality_gate/cli.py",
     "quality_gate/elisp_lang.py",
@@ -580,6 +587,7 @@ scope = "tree"
 
 [checks.verification]
 adapter = "verification"
+classes = ["python", "entry", "test"]
 requires = "tests"
 
 [checks.elisp-tests]

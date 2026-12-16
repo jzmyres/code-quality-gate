@@ -283,7 +283,7 @@ def _read_shell_file(root: Path, source: str, parse_shell: ShellParser) -> tuple
     try:
         content = (root / source).read_bytes()
     except OSError as error:
-        raise SourceReadError(f"cannot read {source}: {error}", stage="preparation") from error
+        raise SourceReadError(f"{source}: {error}", stage="preparation") from error
     return _ShellFields(source, content), parse_shell(content, source)
 
 

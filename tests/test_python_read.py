@@ -128,7 +128,7 @@ class ParseBoundaryTests(unittest.TestCase):
 
         result = configuration_error(
             fixture_check("fixture"), 0.0, "check: fixture",
-            SourceReadError("bad.sh: broken shell", python=False),
+            SourceReadError("bad.sh: broken shell"),
         )
         self.assertEqual(result.outcome, "error")
         self.assertEqual(result.diagnostics.error, "cannot read bad.sh: broken shell")
@@ -200,15 +200,12 @@ class PythonReadTests(FixtureCase):
         self.write_config(BASE_CONFIG + """
 [checks.comments]
 adapter = "comments"
-enforcement = "enforced"
 
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 
 [checks.module-depth]
 adapter = "module_depth"
-enforcement = "enforced"
 
 [modules.pkg]
 files = ["pkg/*.py"]
@@ -230,7 +227,7 @@ allowed_dependencies = []
                 entry, = [
                     row for row in report_array(report, "ledger")
                     if isinstance(row, dict) and row.get("check") == check_id
-                    and row.get("language") == "python"
+                    and row.get("language") == "python" and "pkg/bad.py" in row["paths"]
                 ]
                 self.assertEqual(entry["status"], "not measured", entry)
                 self.assertIn("cannot read pkg/bad.py", entry["reason"], entry)
@@ -244,11 +241,9 @@ reason = "Shell source"
 
 [checks.comments]
 adapter = "comments"
-enforcement = "enforced"
 
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 """)
         self.commit_all("base")
         self.add_file("bad.sh", b"if true; then\n\xff\n")

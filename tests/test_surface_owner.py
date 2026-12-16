@@ -58,11 +58,16 @@ reason = "Selected Emacs Lisp source"
 
 [[rule]]
 pattern = "*.sh"
-class = "python"
-reason = "Selected shell source"
+class = "shell"
+reason = "Shell source the check has no reader for"
+
+[classes.shell]
+code = true
+description = "Shell source"
 
 [checks.surface-owner]
 adapter = "surface_owner"
+classes = ["python"]
 """
 
 
@@ -189,7 +194,10 @@ class SurfaceOwnerTests(FixtureCase):
             'launch(args=["shared"])\nexecv("shared", ["shared"])\nopen("shared")\n',
         )
         self.add_file("second.el", "(make-process :name \"worker\" :command '(\n  \"shared\"))\n")
-        check = self._check_surfaces(1)
+        self.git("add", "-A")
+        result, report = self.run_json("--only", "surface-owner")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(report, "surface-owner")
         duplicate = "duplicate launch ('shared',)"
         self.assertEqual(self._subjects(check), ["command 'shared'", duplicate])
         finding = self._by_subject(check, "command 'shared'")
@@ -201,9 +209,10 @@ class SurfaceOwnerTests(FixtureCase):
             {"path": "second.el", "start_line": 2, "end_line": 2},
         ])
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
-        self.assertEqual(report_array(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "surfaces", "paths": ["example.sh"]},
-        ])
+        self.assertIn({
+            "check": "surface-owner", "rule": "surface_owner", "language": "bash", "status": "excluded",
+            "reason": "the policy of checks.surface-owner leaves out class shell", "paths": ["example.sh"],
+        }, report_rows(report, "ledger"))
 
     def test_python_reads_definition_headers_and_respects_parameter_shadowing(self) -> None:
         self.write_config(_POLICY)

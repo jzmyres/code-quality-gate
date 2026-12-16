@@ -40,11 +40,11 @@ adapter = "lint"
 
 
 class NamesTests(FixtureCase):
-    def check_names(self, expected_code: int) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+    def check_names(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         self.add_file("sample.sh", "#!/bin/bash\nx=1\n")
         self.write_config(NAMES_POLICY)
         result, document = self.run_json("--only", "names")
-        self.assertEqual(result.returncode, expected_code, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         return result, self.check_by_id(document, "names")
 
     def test_ruff_rejects_a_mixed_case_python_function(self) -> None:
@@ -63,7 +63,7 @@ class NamesTests(FixtureCase):
         self.add_file("a.py", "\ndef calculate(data):\n    return data\n")
         self.add_file("sample.el", "(defun sample-compute (data) data)\n(setq x 1)\n")
 
-        _, check = self.check_names(1)
+        _, check = self.check_names()
 
         self.assertTrue(
             all(row["blocking"] and row["threshold"] == 0 for row in report_rows(check, "findings"))
@@ -81,7 +81,7 @@ class NamesTests(FixtureCase):
         self.add_file("a.py", "q = 1\n")
         self.add_file("sample.el", "(defvar sample-count (let ((q 1)) q))\n")
 
-        _, check = self.check_names(1)
+        _, check = self.check_names()
 
         self.assertEqual([
             (row["path"], row["line"], row["name"], row["rule"])
@@ -91,7 +91,7 @@ class NamesTests(FixtureCase):
     def test_rejects_an_elisp_global_without_the_file_prefix(self) -> None:
         self.add_file("sample.el", "(eval-and-compile\n  (defalias 'calculate #'identity))\n")
 
-        result, check = self.check_names(1)
+        result, check = self.check_names()
 
         finding, = report_rows(check, "measurement", "findings")
         self.assertEqual((finding["path"], finding["line"], finding["name"], finding["rule"]),
@@ -101,13 +101,13 @@ class NamesTests(FixtureCase):
     def test_rejects_an_elisp_private_global_with_a_single_dash(self) -> None:
         self.add_file("sample.el", "(defun sample-internal-compute () 1)\n")
 
-        result, check = self.check_names(1)
+        result, check = self.check_names()
 
         finding, = report_rows(check, "measurement", "findings")
         self.assertEqual((finding["name"], finding["rule"]), ("sample-internal-compute", "private_prefix"))
         self.assertIn("expected prefix 'sample--'", result.stderr)
 
-    def test_clean_names_pass_and_shell_is_reported_as_unmeasured(self) -> None:
+    def test_clean_names_with_unmeasured_shell_do_not_pass(self) -> None:
         self.add_file(
             "a.py", "from math import prod\n\n"
             "def calculate(values):\n"
@@ -123,7 +123,8 @@ class NamesTests(FixtureCase):
             "  (dolist (x values) (identity x))\n"
             "  '(defvar data 1))\n",
         )
-        result, check = self.check_names(0)
+        result, check = self.check_names()
+        self.assertEqual((check["outcome"], check["reason"]), ("unsupported", "bash: no names reader"))
 
         self.assertEqual(check["measurement"], {
             "findings": [],

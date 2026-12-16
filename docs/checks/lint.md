@@ -28,7 +28,8 @@ byte-compile output in full. Each file compiles in a fresh Emacs process, with w
 errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
 selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
 contains Emacs Lisp files. The runner reports `bash: not measured (no lint reader)`
-once when the selection contains shell files.
+once when the selection contains shell files, and the check does not pass until its `classes` key
+leaves them out.
 
 Lint uses a threshold of zero and metric version `lint/1`. The gate
 validates `load_path` against the candidate tree.

@@ -2022,7 +2022,7 @@ reason = "Elisp measured by the graph"
             "  (require 'b))\n"
         ))
         self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(0), "measurement"), "a.el", 2, [])
+        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
 
     def test_module_graph_elisp_shared_require_head(self) -> None:
         self.assert_labelled_require_refused(
@@ -2054,7 +2054,7 @@ reason = "Elisp measured by the graph"
         context = self.graph_context(["a.el", "fixture.el"], ("fixture.el",))
         result = module_graph._run_module_graph(context)
         self.assert_reader_label_refused(_measurement(result), "a.el", 2, [])
-        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(result.outcome, "error")
         self.assertEqual(result.findings, [])
 
     def test_module_graph_elisp_compile_time_bare_list_reader_label(self) -> None:
@@ -2066,7 +2066,7 @@ reason = "Elisp measured by the graph"
             "  (require 'b))\n"
         ))
         self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(0), "measurement"), "a.el", 2, [])
+        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
 
     def test_module_graph_elisp_compile_time_symbol_reader_label(self) -> None:
         self.configure_graph(elisp=True)
@@ -2077,7 +2077,7 @@ reason = "Elisp measured by the graph"
             "  (require 'b))\n"
         ))
         self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(0), "measurement"), "a.el", 2, [])
+        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
 
     def test_module_graph_elisp_compile_time_character_literal(self) -> None:
         self.configure_graph(elisp=True)
@@ -2318,7 +2318,7 @@ reason = "Elisp measured by the graph"
         self.add_file("consumer.el", "(require 'a)\n(require 'fixture)\n")
         context = self.graph_context(["a.el", "consumer.el", "fixture.el"], ("fixture.el",))
         result = module_graph._run_module_graph(context)
-        self.assertEqual(result.outcome, "fail", result.diagnostics.error)
+        self.assertEqual(result.outcome, "error", result.diagnostics.error)
         expected_edge = edge("consumer.el", "fixture.el", 2, "require")
         outside = report_rows(_measurement(result), "outside_extractor")
         refusal, = report_rows(_measurement(result), "reader_refusals")
@@ -2345,7 +2345,7 @@ reason = "Elisp measured by the graph"
         self.add_file("consumer.el", "(require 'a)\n")
         context = self.graph_context(["a.el", "consumer.el", "fixture.el"], ("fixture.el",))
         result = module_graph._run_module_graph(context)
-        self.assertEqual(result.outcome, "pass", result.diagnostics.error)
+        self.assertEqual(result.outcome, "error", result.diagnostics.error)
         self.assertEqual(result.findings, [])
         self.assertEqual(_measurement(result)["edges"], [])
         outside, missing = report_rows(_measurement(result), "outside_extractor")
@@ -2383,13 +2383,13 @@ reason = "Elisp measured by the graph"
         self.configure_graph(elisp=True)
         self.add_file("a.el", "(defconst fixture '#1=(alpha beta))\n(require 'b)\n")
         self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(0), "measurement"), "a.el", 1, [])
+        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 1, [])
 
     def test_module_graph_elisp_top_level_labelled_require(self) -> None:
         self.configure_graph(elisp=True)
         self.add_file("a.el", "\n#1=\n(require 'b)\n")
         self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(0), "measurement"), "a.el", 2, [])
+        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
 
     def test_module_graph_elisp_reader_label_in_char_table(self) -> None:
         self.add_file("other.el", "(provide 'other)\n")
@@ -2417,7 +2417,7 @@ reason = "Elisp measured by the graph"
         result = module_graph._run_module_graph(context)
         expected_edge = edge("a.el", "fixture.el", 1, "require")
         self.assert_reader_label_refused(_measurement(result), "decoy.el", label_line, [expected_edge])
-        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.outcome, "error")
         finding, = _ratchet_rows(result)
         self.assertIn("a.el -> fixture.el", finding.subject)
         self.assertEqual(finding.location, "a.el:1")

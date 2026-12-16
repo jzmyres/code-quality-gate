@@ -10,8 +10,8 @@ from quality_gate.policy import ConfigError
 __all__ = ()
 
 
-def config() -> str:
-    return BASE_CONFIG + LINT_CONFIG + """
+def config(options: str = "") -> str:
+    return BASE_CONFIG + LINT_CONFIG + options + """
 [classes.elisp]
 code = true
 description = "Elisp fixture"
@@ -161,16 +161,27 @@ _label(enabled=_Ticket(enabled=True).enabled)
             (row["path"], row["rule"]) for row in report_rows(check, "measurement", "diagnostics")
         ], [("other.py", "D103")], output(result))
 
-    def test_clean_tools_pass_with_shell_reported_as_unmeasured(self) -> None:
-        from support import report_value
+    def test_clean_tools_pass_only_when_the_policy_leaves_shell_out(self) -> None:
+        from support import report_rows, report_value
 
         self.add_file("lint-sample.el", LISP_SOURCE.replace('value"', 'value."')
                       .replace("lint-sample-missing-value)", "42)"))
         result, document = self.run_json(env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
+        self.assertEqual((check["outcome"], check["reason"]), ("unsupported", "bash: no lint reader"))
         self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
         self.assertIn("bash: not measured (no lint reader)", result.stderr)
+
+        self.write_config(config('classes = ["elisp", "python"]\n'))
+        result, document = self.run_json(env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        excluded = {
+            "check": "lint", "rule": "lint", "language": "bash", "status": "excluded",
+            "reason": "the policy of checks.lint leaves out class shell", "paths": ["sample.sh"],
+        }
+        self.assertIn(excluded, report_rows(document, "ledger"))
+        self.assertIn(f"check: lint: ledger lint/bash: excluded ({excluded['reason']})", result.stderr)
 
 
     def test_missing_ruff_is_a_python_gap(self) -> None:

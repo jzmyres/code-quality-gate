@@ -1,9 +1,10 @@
 """Validate the gate's fix guidance against its adapter registry."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import re
+from collections.abc import Iterable
 from pathlib import Path
-from typing import NamedTuple, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
 from .json_input import JsonObject, array, field, mapping
 from .policy import (
@@ -17,7 +18,7 @@ from .policy import (
     string,
     string_list,
 )
-from .runner import EXECUTION_ERROR, Diagnostics
+from .runner import EXECUTION_ERROR
 
 _GUIDANCE_PATH = Path(__file__).with_suffix(".toml")
 _GENERAL = "general"
@@ -30,6 +31,9 @@ _REFUSED = "refused"
 _GENERAL_KEYS = (_ORDER, _PRINCIPLES, _REFUSED)
 _ADAPTER_KEYS = (_PRINCIPLE, _FIXES, _REFUSED)
 _FIELD = "guidance"
+_GAMING = re.compile(
+    r"baseline|threshold|suppress|exclu|reclassif|\bskip|test.only|only to satisfy", re.IGNORECASE,
+)
 
 
 class _GeneralGuidance(TypedDict):
@@ -102,13 +106,27 @@ def _read_guidance(
     return Guidance(general=general, adapters=entries)
 
 
+def _refuse_gaming(guidance: Guidance, path: Path) -> None:
+    """Refuse advice to pass a check without fixing its finding; only a refused list names those remedies."""
+    general = guidance["general"]
+    advised = {_GENERAL: (*general["order"], *general["principles"])}
+    for name, advice in guidance["adapters"].items():
+        advised[f"{_ADAPTERS}.{name}"] = (advice["principle"], *advice["fixes"])
+    for label, texts in advised.items():
+        for text in texts:
+            if _GAMING.search(text):
+                raise config_error(path, label, "a remedy that fixes the finding", repr(text))
+
+
 def load_guidance(adapters: Iterable[str], *, path: Path = _GUIDANCE_PATH) -> Guidance:
     """Read bundled guidance once and require a complete, matching adapter catalog."""
     try:
         document = read_policy(path).document
     except FileNotFoundError as error:
         raise config_error(path, _FIELD, "a guidance file", "missing") from error
-    return _read_guidance(document, path, (*adapters, *STANDALONE_BUILTINS))
+    guidance = _read_guidance(document, path, (*adapters, *STANDALONE_BUILTINS))
+    _refuse_gaming(guidance, path)
+    return guidance
 
 
 def run_guidance(catalog: Guidance, adapters: Iterable[str]) -> Guidance:
@@ -122,13 +140,14 @@ def run_guidance(catalog: Guidance, adapters: Iterable[str]) -> Guidance:
 class _Check(Protocol):
     id: str
     adapter: str
-    outcome: str
-    execution: str
-    reason: str | None
-    configuration_error: bool
-    diagnostics: Diagnostics
+
+    def gap_lines(self) -> list[str]:
+        ...
 
     def is_satisfied(self) -> bool:
+        ...
+
+    def severity(self) -> tuple[bool, bool, bool]:
         ...
 
 
@@ -136,71 +155,22 @@ def _refusal_lines(items: Iterable[str], indent: str = "") -> list[str]:
     return [f"{indent}Never:", *(f"{indent}  - {item}" for item in items)]
 
 
-class _Outcome(NamedTuple):
-    """Carry one outcome's failure rank, printed label and whether it is a finding."""
-
-    rank: int
-    label: str
-    finding: bool
-
-
-_OUTCOMES: dict[str, _Outcome] = {
-    EXECUTION_ERROR: _Outcome(rank=0, label=EXECUTION_ERROR, finding=False),
-    "unsupported": _Outcome(rank=1, label="not measured", finding=False),
-    "fail": _Outcome(rank=2, label="fail", finding=True),
-}
-
-
-def severity(check: _Check) -> int:
-    """Rank an unsatisfied check so operational errors precede unmeasured checks and findings."""
-    if check.configuration_error:
-        return 0
-    if check.execution == "not_run":
-        return _OUTCOMES["unsupported"].rank
-    entry = _OUTCOMES.get(check.outcome)
-    return entry.rank if entry is not None else 3
-
-
-_RESOLVE = (
-    "fix the cause above (repair, remove, or reclassify the input, or install the missing "
-    "reader or tool), then run: python3 -I qg.py check --full"
-)
-
-
-def _unmeasured_lines(_guidance: Guidance, check: _Check, entry: _Outcome | None) -> list[str]:
-    """Name one check that could not measure, its cause, and the one command that resolves it."""
-    label = entry.label if entry is not None else check.outcome
-    cause = check.reason or check.diagnostics.error or f"execution {check.execution}, outcome {check.outcome}"
-    return [f"{check.id}: {label}: {cause}", f"  Command: {_RESOLVE}"]
-
-
-def _finding_lines(guidance: Guidance, check: _Check, _entry: _Outcome | None) -> list[str]:
-    """Give the fix guidance for one check that measured a genuine finding."""
-    advice = guidance["adapters"][check.adapter]
-    return [
-        f"{check.id}: {advice['principle']}",
-        *[f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1)],
-        *_refusal_lines(advice["refused"], "  "),
-    ]
-
-
-_LINES_BY_FINDING: dict[bool, Callable[[Guidance, _Check, _Outcome | None], list[str]]] = {
-    True: _finding_lines,
-    False: _unmeasured_lines,
-}
-
-
 def fix_lines(guidance: Guidance, failures: Iterable[_Check]) -> list[str]:
-    """Format the general fix order and guidance for each unsatisfied check."""
+    """Format the general fix order, then each unsatisfied check's fixes or the command for its gap."""
     general = guidance["general"]
     lines = [
         "Fix order:", *general["order"], "Principles:", *general["principles"],
         *_refusal_lines(general["refused"]),
     ]
     unsatisfied = [check for check in failures if not check.is_satisfied()]
-    for check in sorted(unsatisfied, key=severity):
-        entry = _OUTCOMES.get(check.outcome)
-        lines.extend(_LINES_BY_FINDING[entry is not None and entry.finding](guidance, check, entry))
+    for check in sorted(unsatisfied, key=lambda check: check.severity()):
+        if gap := check.gap_lines():
+            lines.extend(gap)
+            continue
+        advice = guidance["adapters"][check.adapter]
+        lines.append(f"{check.id}: {advice['principle']}")
+        lines.extend(f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1))
+        lines.extend(_refusal_lines(advice["refused"], "  "))
     return lines
 
 

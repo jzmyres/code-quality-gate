@@ -488,8 +488,8 @@ class PythonTestsTests(FixtureCase):
             [line for line in result.stderr.splitlines() if "assertion" in line],
             [
                 "check: tests: python: not measured (no test assertions reader)",
-                "check: tests: ledger suite_translation/python: not measured "
-                "(no test assertions reader or evidence for python)",
+                "check: tests: ledger tests/python: measured "
+                "(read by checks.tests, except no test assertions reader)",
             ],
         )
 

@@ -250,8 +250,8 @@ classes = ["python"]
 
     def test_comments_names_language_without_a_measurement(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
-        check = self.check_comments_none(0)
-        self.assertEqual(check["outcome"], "pass")
+        check = self.check_comments_none(1)
+        self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
             {"language": "javascript", "driver": "comments", "paths": ["sample.js"]},
         ])

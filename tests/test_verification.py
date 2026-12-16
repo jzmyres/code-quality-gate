@@ -581,9 +581,11 @@ class VerificationTests(FixtureCase):
         notice = "bash: not measured (no suppressions reader)"
         notice_line = f"check: verification: {notice}"
         missing = [{"language": "bash", "driver": "suppressions", "paths": ["one.sh", "two.sh"]}]
-        with self.subTest(outcome="pass"):
+        with self.subTest(outcome="unsupported"):
             result, _document, check = self.run_verification()
-            self.assertEqual(result.returncode, 0, output(result))
+            self.assertEqual(result.returncode, 1, output(result))
+            self.assertEqual(check["outcome"], "unsupported")
+            self.assertEqual(check["reason"], "bash: no suppressions reader")
             self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
             self.assertEqual(report_array(check, "measurement", "missing_readers"), missing)
 
@@ -651,6 +653,15 @@ class VerificationTests(FixtureCase):
                 self.assertEqual(counts[f"exclusions:{name}:noqa"], 1)
                 self.assertIn(f"exclusions:{name}:noqa", result.stderr)
 
+    def assert_not_scanned(self, *names: str) -> None:
+        """Require the files to leave the check unmeasured without any finding about them."""
+        result, _document, check = self.run_verification()
+        self.assertEqual((result.returncode, check["outcome"]), (1, "unsupported"), output(result))
+        subjects = [item["subject"] for item in _rows(check["findings"], dict)]
+        self.assertFalse(
+            [subject for subject in subjects if any(name in subject for name in names)], output(result),
+        )
+
     def test_a_selected_shell_script_is_not_scanned(self) -> None:
         self.add_test()
         self.add_file(
@@ -658,16 +669,7 @@ class VerificationTests(FixtureCase):
             "#!/bin/sh\n# noqa: E501\nVALUE=1\n",
         )
         self.add_rule("harness.sh")
-        result, _document, check = self.run_verification()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertFalse(
-            [
-                item["subject"]
-                for item in _rows(check["findings"], dict)
-                if "harness.sh" in item["subject"]
-            ],
-            output(result),
-        )
+        self.assert_not_scanned("harness.sh")
 
     def test_a_selected_shell_polyglot_with_a_python_suffix_is_not_scanned(self) -> None:
         self.add_test()
@@ -679,7 +681,7 @@ class VerificationTests(FixtureCase):
         result, _document, check = self.run_verification()
         subjects = {item["subject"] for item in _rows(check["findings"], dict)}
         self.assertNotIn("exclusions:pkg/polyglot.py:noqa", subjects)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual((result.returncode, check["outcome"]), (1, "unsupported"), output(result))
 
     def test_a_config_interpreter_is_not_a_python_program(self) -> None:
         self.add_test()
@@ -692,16 +694,7 @@ class VerificationTests(FixtureCase):
             "#!/usr/bin/env pythonw\nimport os  # noqa: F401\nVALUE = 1\n",
         )
         self.add_rule("configure", "windowed")
-        result, _document, check = self.run_verification()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertFalse(
-            [
-                item["subject"]
-                for item in _rows(check["findings"], dict)
-                if "configure" in item["subject"] or "windowed" in item["subject"]
-            ],
-            output(result),
-        )
+        self.assert_not_scanned("configure", "windowed")
 
     def test_an_unreadable_selected_program_is_an_error_naming_it(self) -> None:
         self.add_test()

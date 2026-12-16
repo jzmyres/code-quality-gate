@@ -293,9 +293,7 @@ class LedgerEntry(TypedDict):
     """Record whether one check measured one detected language, and why not when it did not."""
 
     check: str
-    adapter: str
     rule: str
-    driver: str
     language: str | None
     status: str
     reason: str
@@ -347,6 +345,31 @@ class CheckResult:
     def completed_with_verdict(self) -> bool:
         """Indicate whether execution produced a usable pass or fail measurement."""
         return self.execution == COMPLETED and self.outcome in (PASS, FAIL)
+
+    def cause(self) -> str:
+        """Name why the check reached its outcome, or the bare outcome when nothing else is recorded."""
+        return (
+            self.reason or self.diagnostics.error or f"execution {self.execution}, outcome {self.outcome}"
+        )
+
+    def _is_broken(self) -> bool:
+        """Tell a judge that could not run apart from one without evidence or with a finding."""
+        return self.outcome == ERROR or self.execution not in (COMPLETED, "not_run")
+
+    def severity(self) -> tuple[bool, bool, bool]:
+        """Order failures: roots before consequences, then errors, unmeasured checks and findings."""
+        return self.caused_by is not None, not self._is_broken(), self.outcome == FAIL
+
+    def gap_lines(self) -> list[str]:
+        """Give a check without a verdict its cause and the one command to resolve it."""
+        broken = self._is_broken()
+        if self.outcome == FAIL and not broken:
+            return []
+        command = f"check --only {self.id}" if self.kind == "check" else "check --full"
+        if "missing_tools" in (self.measurement or {}):
+            command = "tools fetch"
+        label = ERROR if broken else "not measured"
+        return [f"{self.id}: {label}: {self.cause()}", f"  Command: python3 -I qg.py {command}"]
 
     def is_measured(self) -> bool:
         """Indicate whether the check judged its inputs or had none to judge."""
@@ -725,18 +748,16 @@ def finish_crap_ratchet(
     return result
 
 
-def _source_refused(error: Exception) -> bool:
-    return isinstance(error, SourceReadError)
-
-
-def cannot_read(message: str) -> str:
-    """Name a read failure once, without doubling an existing cannot-read prefix."""
-    return f"cannot read {message.removeprefix('cannot read ')}"
-
-
-def _read_message(error: Exception) -> str:
-    text = str(error)
-    return cannot_read(text) if _source_refused(error) else text
+def refuse_sources(result: CheckResult, prefix: str, refusals: Sequence[str]) -> None:
+    """Make a check whose reader refused a source file an error, keeping what it did measure."""
+    if not refusals:
+        return
+    message = f"cannot read {'; '.join(refusals)}"
+    print(f"{prefix}: {message}", file=sys.stderr)
+    result.outcome = result.execution = ERROR
+    result.satisfied = False
+    result.reason = message
+    result.diagnostics = tail_diagnostics([message], argv=None, exit_code=1)
 
 
 def ratchet_error(
@@ -746,7 +767,7 @@ def ratchet_error(
     error: Exception,
 ) -> CheckResult:
     """Publish a failed measurement with the underlying error as its reason."""
-    message = _read_message(error)
+    message = f"cannot read {error}" if isinstance(error, SourceReadError) else str(error)
     print(f"{prefix}: {message}", file=sys.stderr)
     return ratchet_result(
         check,
@@ -763,7 +784,7 @@ def configuration_error(
 ) -> CheckResult:
     """The check could not measure because its configuration or input is unusable."""
     result = ratchet_error(check, start, prefix, error)
-    result.configuration_error = not _source_refused(error)
+    result.configuration_error = not isinstance(error, SourceReadError)
     return result
 
 
@@ -944,10 +965,10 @@ def _check_causes(
     config: Config, identifier: str, by_id: dict[str, CheckResult]
 ) -> list[str] | None:
     """A check's root causes: ids for a consequence, null for a root."""
-    if config.checks_module_contracts(identifier) and check_unsatisfied(by_id.get("inventory")):
-        return ["inventory"]
     if identifier not in config.checks:
         return None
+    if check_unsatisfied(by_id.get("inventory")):
+        return ["inventory"]
     roots = _root_causes(config, identifier, by_id)
     return None if roots == [identifier] else roots
 

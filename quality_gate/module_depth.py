@@ -17,8 +17,8 @@ from .graph_evidence import UnresolvedDiagnostic
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import InventoryClasses, MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
-    ERROR, FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, cannot_read, check_result,
-    measurement_payload, ratchet_error, tail_diagnostics,
+    FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, ratchet_error,
+    refuse_sources,
 )
 
 _SUMMARY = "no limits set; measurement only"
@@ -49,18 +49,9 @@ class _GapRow(TypedDict):
     withheld: list[str]
 
 
-class _RefusalRow(TypedDict):
-    """Record one refused file and whether the reader refused the whole file."""
-
-    file: str
-    message: str
-    whole_file: bool
-
-
 class _DepthPayload(TypedDict):
     modules: list[_ModuleDepth]
     gaps: NotRequired[list[_GapRow]]
-    reader_refusals: NotRequired[list[_RefusalRow]]
 
 
 class _Withheld(StrEnum):
@@ -122,14 +113,6 @@ class _ModuleSize:
     measured: bool = True
     values: int = 0
     withheld: set[_Withheld] = field(default_factory=set)
-
-    def record(self, path: str, facts: _ProductionFile, interface: int) -> None:
-        """Add one measured production file's size and interface reach to this module."""
-        self.paths.append(path)
-        self.lines += facts.lines
-        self.definitions += len(facts.definitions)
-        self.interface += interface
-        self.values += facts.value_count
 
     def visible[Measurement](self, measurement: _Withheld, value: Measurement) -> Measurement | None:
         """Return a measurement only when every resolution gives it the same value."""
@@ -387,8 +370,9 @@ def _withhold(
 
 def _collect_shapes(
     context: AdapterContext, owners: Mapping[str, str], refusals: dict[str, str],
+    unsupported: dict[str, str],
 ) -> dict[str, _ProductionFile]:
-    """Read production shapes and record the sources no reader can measure."""
+    """Read production shapes, recording refused files apart from those whose language has no reader."""
     classified = source_languages(context.root, sorted(owners), context.classes)
     suites = languages.shape_test_paths(context)
     driver_for = languages.driver_lookup(
@@ -397,11 +381,13 @@ def _collect_shapes(
     edge_driver_for = module_graph.edge_driver(context.language_drivers)
     files: dict[str, _ProductionFile] = {}
     for language, paths in partition_languages(classified).items():
+        missing = unsupported
         try:
             reader = driver_for(language)
+            missing = refusals
             edge_driver_for(language)
         except MeasurementUnavailableError as error:
-            refusals.update({path: f"{path}: {error}" for path in paths})
+            missing.update({path: f"{path}: {error}" for path in paths})
             continue
         assert language is not None
         sources = _read_sources(context.root, paths, refusals)
@@ -443,7 +429,7 @@ def _gap_rows(
 
 def _measure(
     context: AdapterContext, owners: Mapping[str, str],
-) -> tuple[list[_ModuleDepth], list[FindingDocument], list[_GapRow], dict[str, str], set[str]]:
+) -> tuple[list[_ModuleDepth], list[FindingDocument], list[_GapRow], list[str]]:
     sizes = {name: _ModuleSize() for name in context.config.modules}
     sources = languages.registered_languages(context, sorted(owners))
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
@@ -453,25 +439,27 @@ def _measure(
         row["file"]: f"{row['file']}:{row['line']}: {row['message']}"
         for row in extraction.evidence.reader_refusals
     }
-    reader_files = set(refusals)
-    files = _collect_shapes(context, owners, refusals)
-    whole_file = {row["file"] for row in extraction.evidence.whole_file_refusals} | (
-        set(refusals) - reader_files
-    )
-    for path, reason in sorted(refusals.items()):
+    unsupported: dict[str, str] = {}
+    files = _collect_shapes(context, owners, refusals, unsupported)
+    for path, reason in sorted((refusals | unsupported).items()):
         print(f"{context.prefix}: module {owners[path]} not measured: {reason}", file=sys.stderr)
         sizes[owners[path]].measured = False
     dependencies = _resolved_dependencies(extraction.edges, owners, files)
     graph = _MeasuredGraph(files, owners, sizes, dependencies)
     for path, facts in files.items():
-        sizes[owners[path]].record(path, facts, len(graph.reached.get(path, ())))
+        size = sizes[owners[path]]
+        size.paths.append(path)
+        size.lines += facts.lines
+        size.definitions += len(facts.definitions)
+        size.interface += len(graph.reached.get(path, ()))
+        size.values += facts.value_count
     references = extraction.evidence.unresolved
     gaps = _gap_rows(references, owners, context.prefix, _withhold(graph, references))
     rows, findings = _report(graph)
-    return rows, findings, gaps, refusals, whole_file
+    return rows, findings, gaps, [reason for _, reason in sorted(refusals.items())]
 
 
-def _print_rows(rows: list[_ModuleDepth], findings: list[FindingDocument], prefix: str) -> None:
+def _print_rows(rows: list[_ModuleDepth]) -> None:
     for row in rows:
         depth = row["depth"]
         depth_text = "null" if depth is None else f"{depth:g}"
@@ -484,28 +472,13 @@ def _print_rows(rows: list[_ModuleDepth], findings: list[FindingDocument], prefi
             f"{lines} lines in {files} files, depth {depth_text}",
             file=sys.stderr,
         )
-    for finding in findings:
-        print(f"{prefix}: {finding['message']}", file=sys.stderr)
 
 
-def _depth_payload(
-    rows: list[_ModuleDepth], gaps: list[_GapRow], refusals: Mapping[str, str] | None = None,
-    whole_file: AbstractSet[str] = frozenset(),
-) -> _DepthPayload:
+def _depth_payload(rows: list[_ModuleDepth], gaps: list[_GapRow]) -> _DepthPayload:
     payload = _DepthPayload(modules=rows)
     if gaps:
         payload["gaps"] = gaps
-    if refusals:
-        payload["reader_refusals"] = [
-            _RefusalRow(file=path, message=reason, whole_file=path in whole_file)
-            for path, reason in sorted(refusals.items())
-        ]
     return payload
-
-
-def _depth_order(row: _ModuleDepth) -> tuple[bool, int, str]:
-    """Order depth rows by measured interface descending, unmeasured last."""
-    return (row["interface"] is None, -(row["interface"] or 0), row["module"])
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -514,28 +487,22 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(classes, InventoryClasses)
     owners = _owners(context, classes)
     try:
-        rows, findings, gaps, refusals, whole_file = _measure(context, owners)
+        rows, findings, gaps, refusals = _measure(context, owners)
     except (policy.GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
-    rows.sort(key=_depth_order)
-    _print_rows(rows, findings, context.prefix)
-    payload = _depth_payload(rows, gaps, refusals, whole_file)
-    if whole_file:
-        reason = "; ".join(map(refusals.__getitem__, sorted(whole_file)))
-        message = cannot_read(reason)
-        print(f"{context.prefix}: {message}", file=sys.stderr)
-        return check_result(
-            context.check, start, ERROR, execution=ERROR, findings=findings,
-            satisfied=False, reason=message,
-            diagnostics=tail_diagnostics([message], argv=None, exit_code=1),
-            measurement=measurement_payload(payload),
-        )
+    rows.sort(key=lambda row: (row["interface"] is None, -(row["interface"] or 0), row["module"]))
+    _print_rows(rows)
+    for finding in findings:
+        print(f"{context.prefix}: {finding['message']}", file=sys.stderr)
     outcome, reason = (FAIL, f"{len(findings)} modules split into parts") if findings else (PASS, _SUMMARY)
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return check_result(
+    payload = _depth_payload(rows, gaps)
+    result = check_result(
         context.check, start, outcome, findings=findings, reason=reason,
         measurement=measurement_payload(payload),
     )
+    refuse_sources(result, context.prefix, refusals)
+    return result
 
 
 ADAPTER = AdapterDescriptor(

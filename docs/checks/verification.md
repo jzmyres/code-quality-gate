@@ -60,7 +60,8 @@ Verification uses the language's reader for each selected source file to count
 line and file-wide lint suppressions. Python supplies a reader. Emacs Lisp and
 Bash have no suppression reader. For each detected language without one,
 verification reports `<language>: suppressions not measured (no suppressions
-reader)` once. All exclusion metrics have direction `max`.
+reader)` once and does not pass until its `classes` key leaves that language out.
+All exclusion metrics have direction `max`.
 
 Python records `exclusions:FILE:noqa` for inline `# noqa` comments and
 `exclusions:FILE:file-suppression` for file-wide directives. File-wide directives include Ruff's `# ruff: noqa`,

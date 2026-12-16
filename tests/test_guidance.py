@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from collections.abc import Iterable
 from unittest import mock
@@ -61,51 +60,50 @@ class GuidanceTests(FixtureCase):
         ]
         self.assertEqual(fix_lines(catalog, failures), lines[lines.index("Fix order:"):-1])
 
-    def test_operational_failures_rank_first_with_cause_and_one_command(self) -> None:
+    def test_failures_rank_by_severity_with_one_command_for_each_unmeasured_check(self) -> None:
         from dataclasses import replace
 
         from quality_gate.guidance import fix_lines, load_guidance, run_guidance
 
-        catalog = load_guidance(ADAPTERS)
-        banned = re.compile(
-            r"baseline|threshold|suppress|exclud|\bskip|test.only|only to satisfy", re.IGNORECASE,
+        def unsatisfied(name: str) -> gate_result.CheckResult:
+            return stub_check_result(fixture_check(name), 1, satisfied=False)
+
+        catalog = run_guidance(load_guidance(ADAPTERS), ("command",))
+        finding = replace(unsatisfied("finding"), outcome="fail")
+        lines = fix_lines(catalog, [
+            replace(
+                unsatisfied("later"), outcome="unsupported", reason="skipped because first failed",
+                caused_by=["first"],
+            ),
+            finding,
+            replace(
+                unsatisfied("tool"), outcome="unsupported", reason="missing ruff",
+                measurement={"missing_tools": []},
+            ),
+            replace(unsatisfied("reader"), outcome="unsupported", reason="javascript: no lint reader"),
+            replace(
+                unsatisfied("first"), outcome="error", execution="error", reason="cannot read bad.py: boom",
+            ),
+        ])
+        advice = catalog["adapters"]["command"]
+        self.assertEqual(lines[lines.index("first: error: cannot read bad.py: boom"):], [
+            "first: error: cannot read bad.py: boom",
+            "  Command: python3 -I qg.py check --only first",
+            "tool: not measured: missing ruff",
+            "  Command: python3 -I qg.py tools fetch",
+            "reader: not measured: javascript: no lint reader",
+            "  Command: python3 -I qg.py check --only reader",
+            f"finding: {advice['principle']}",
+            *(f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1)),
+            "  Never:", *(f"    - {item}" for item in advice["refused"]),
+            "later: not measured: skipped because first failed",
+            "  Command: python3 -I qg.py check --only later",
+        ])
+        self.assertEqual(finding.gap_lines(), [])
+        self.assertEqual(
+            replace(finding, execution="error", reason="boom").gap_lines(),
+            ["finding: error: boom", "  Command: python3 -I qg.py check --only finding"],
         )
-        texts = [*catalog["general"]["order"], *catalog["general"]["principles"]]
-        for advice in catalog["adapters"].values():
-            texts.append(advice["principle"])
-            texts.extend(advice["fixes"])
-        self.assertEqual([text for text in texts if banned.search(text)], [])
-        fail = replace(
-            stub_check_result(fixture_check("zfail"), 1, satisfied=False), outcome="fail",
-        )
-        error = replace(
-            stub_check_result(fixture_check("aerror"), 1, satisfied=False),
-            outcome="error", execution="error", reason="cannot read bad.py: boom",
-        )
-        unmeasured = replace(
-            stub_check_result(fixture_check("munmeasured"), 1, satisfied=False),
-            outcome="unsupported", reason="no lint reader for javascript",
-        )
-        lines = fix_lines(run_guidance(catalog, ("command",)), [fail, unmeasured, error])
-        positions = {
-            name: next(i for i, line in enumerate(lines) if line.startswith(f"{name}:"))
-            for name in ("zfail", "aerror", "munmeasured")
-        }
-        self.assertLess(positions["aerror"], positions["munmeasured"])
-        self.assertLess(positions["munmeasured"], positions["zfail"])
-        self.assertIn("aerror: error: cannot read bad.py: boom", lines)
-        self.assertIn("munmeasured: not measured: no lint reader for javascript", lines)
-        commands = [line for line in lines if line.startswith("  Command:")]
-        self.assertEqual(len(commands), 2, lines)
-        self.assertEqual(lines[positions["aerror"] + 1], commands[0])
-        self.assertEqual(lines[positions["munmeasured"] + 1], commands[1])
-        self.assertIn(
-            "zfail: Make the command verify a real guarantee and reliably signal success or failure.",
-            lines,
-        )
-        fail_block = lines[positions["zfail"]:]
-        self.assertTrue(any(line.startswith("  1. ") for line in fail_block), fail_block)
-        self.assertFalse(any(line.startswith("  Command:") for line in fail_block), fail_block)
 
     def test_finding_lines_and_json_name_kind_and_subject(self) -> None:
         from quality_gate.ratchet import Finding, FindingResult, _format_failure
@@ -223,3 +221,17 @@ class GuidanceTests(FixtureCase):
         ):
             with self.subTest(expected=expected):
                 self.assert_guidance_refused(text + defect, expected)
+
+    def test_guidance_that_suggests_a_gaming_remedy_is_refused(self) -> None:
+        text = _GENERAL + self.adapter_tables()
+        for remedy in (
+            "Add a baseline entry.", "Raise the threshold.", "Suppress the finding.",
+            "Exclude the file.", "Reclassify the input.", "Write a test only to satisfy the rule.",
+        ):
+            for defect, expected in (
+                (text.replace('["order"]', f'["{remedy}"]'), "general"),
+                (text.replace('principle = "principle"', f'principle = "{remedy}"'), "adapters."),
+            ):
+                with self.subTest(remedy=remedy, expected=expected):
+                    refusal = f"expected a remedy that fixes the finding, got '{remedy}'"
+                    self.assert_guidance_refused(defect, refusal)

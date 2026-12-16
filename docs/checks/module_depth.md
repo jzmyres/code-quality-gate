@@ -53,7 +53,8 @@ when some resolution would leave at least two used parts. A gap can change a spl
 wording even when every resolution still gives a split.
 
 When the graph reader or the shape reader refuses a file, or loading it for the shape reader
-raises a filesystem error, that file's evidence is unknown. The module's files, lines,
+raises a filesystem error, that file's evidence is unknown and the check is an error that
+names the file. The module's files, lines,
 definitions, interface, values, depth and parts are then all reported
 as not measured, and it yields no split finding. The refused file is not read further; every other
 module is still measured. A refused file contributes no dependency edge in either

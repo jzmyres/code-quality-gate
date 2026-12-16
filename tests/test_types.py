@@ -242,8 +242,9 @@ reason = "Mixed measurement fixture"
         self.add_file("sample.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("sample.el", "(message \"hi\")\n")
         result, document = self.run_json("--only", "types", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "types")
+        self.assertEqual(check["reason"], "bash: no types reader; lisp: no types reader")
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
         self.assertEqual(report_value(check, "measurement", "missing_readers"), [
             {"language": "bash", "driver": "types", "paths": ["sample.sh"]},

@@ -57,4 +57,5 @@ The batch reader inspects the source without evaluating it.
 
 The first violation fails the check. A reader error also fails and names the
 file. The runner reports `bash: not measured (no names reader)` once when the
-selection contains shell files and records the gap in `measurement.missing_readers`.
+selection contains shell files and records the gap in `measurement.missing_readers`. The check
+does not pass until its `classes` key leaves them out.

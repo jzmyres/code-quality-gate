@@ -191,7 +191,7 @@ base = "HEAD"
         self.base_commit()
         self.add_file("Makefile", "all:\n\t@echo changed\n")
         result, _document, check = self.run_mutation()
-        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(check["outcome"], "unsupported", output(result))
         self.assertEqual(report_value(check, "measurement", "mutants"), [])
         self.assertEqual(
             report_value(check, "measurement", "missing_readers"),

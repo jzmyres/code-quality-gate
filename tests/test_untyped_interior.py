@@ -129,7 +129,8 @@ reason = "Exercise the unsupported reader"
 """)
         self.add_file("demo.el", "(message \"hi\")\n")
         self.add_file("demo.sh", "#!/bin/sh\nexit 0\n")
-        check = self.measured(0)
+        check = self.measured(1)
+        self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertEqual(report_array(check, "measurement", "missing_readers"), [
             {"language": "bash", "driver": "untyped_interior", "paths": ["demo.sh"]},

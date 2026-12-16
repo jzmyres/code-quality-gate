@@ -101,10 +101,10 @@ def _module(sources: ApiSources, paths: PythonImports, path: str) -> _Module:
         content = read_regular(sources.root, path)
     except GateError as error:
         reason = str(error).removeprefix(f"cannot scan {path}: ")
-        raise SourceReadError(f"{path}: {reason}", stage="preparation", python=True) from error
+        raise SourceReadError(f"{path}: {reason}", stage="preparation") from error
     if content is None:
         raise SourceReadError(
-            f"{path}: expected a readable Python source file", stage="preparation", python=True,
+            f"{path}: expected a readable Python source file", stage="preparation",
         )
     tree = read_python(path, content).tree
     package = ".".join(paths.package(Path(path)))
