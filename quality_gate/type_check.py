@@ -15,9 +15,8 @@ from .adapter_core import (
     language_measurement,
     spec_budget,
 )
-from .gate_result import CheckResult, TimedCheck, ratchet_error, tests_result
-from .graph_evidence import SourceReadError
-from .lint import DiagnosticDriver, collect, finish_diagnostics
+from .gate_result import CheckResult, TimedCheck
+from .lint import DiagnosticDriver, collect, measure_diagnostics
 from .policy import GateError, ParsedSpec, RawTable
 
 
@@ -38,17 +37,7 @@ def _run(context: AdapterContext) -> CheckResult:
         raise GateError(f"{context.check.id}: expected a types specification")
     spec = replace(spec, python_import_roots=context.config.python_import_roots)
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
-    try:
-        batch = collect(context, spec, selected, driver_for)
-    except SourceReadError as error:
-        return ratchet_error(context.check, start, context.prefix, error)
-    except GateError as error:
-        return tests_result(str(error), source=source)
-    return finish_diagnostics(
-        source, batch,
-        summary=f"{len(batch.diagnostics)} type diagnostics measured",
-    )
-
+    return measure_diagnostics(source, "type", partial(collect, context, spec, selected, driver_for))
 
 
 def _types_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:

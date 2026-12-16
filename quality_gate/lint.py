@@ -197,11 +197,16 @@ def _report(prefix: str, diagnostics: list[Diagnostic]) -> Measurement:
     return measurement_payload(report)
 
 
-def finish_diagnostics(
-    source: TimedCheck, batch: _DiagnosticBatch, *,
-    summary: str,
+def measure_diagnostics(
+    source: TimedCheck, noun: str, measure: Callable[[], _DiagnosticBatch],
 ) -> CheckResult:
-    """Report tool diagnostics and evaluate their occurrences against the threshold."""
+    """Run the language tools and evaluate the occurrences of their diagnostics against the threshold."""
+    try:
+        batch = measure()
+    except SourceReadError as error:
+        return ratchet_error(source.check, source.start, source.prefix, error)
+    except GateError as error:
+        return tests_result(str(error), source=source)
     findings = static_findings.aggregate(
         source.check.adapter, (_occurrence(row) for row in batch.diagnostics),
     )
@@ -209,7 +214,7 @@ def finish_diagnostics(
         source.check,
         source.prefix,
         source.start,
-        summary,
+        f"{len(batch.diagnostics)} {noun} diagnostics measured",
         record=RatchetRecord(
             findings=findings,
             measurement=_report(source.prefix, batch.diagnostics),
@@ -225,17 +230,7 @@ def _run(context: AdapterContext) -> CheckResult:
     spec, start, selected, _ = adapter_selection(context)
     assert isinstance(spec, LintSpec)
     source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
-    try:
-        batch = collect(context, spec, selected, driver_for)
-    except SourceReadError as error:
-        return ratchet_error(context.check, start, context.prefix, error)
-    except GateError as error:
-        return tests_result(str(error), source=source)
-    return finish_diagnostics(
-        source, batch,
-        summary=f"{len(batch.diagnostics)} lint diagnostics measured",
-    )
-
+    return measure_diagnostics(source, "lint", partial(collect, context, spec, selected, driver_for))
 
 
 def _resolved_path(root: Path, target: Path, path: Path, key: str, kind: str) -> Path:

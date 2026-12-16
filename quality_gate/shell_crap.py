@@ -112,12 +112,13 @@ def _finish(
     report["unmeasured"] = _unmeasured_files(context, measured.unmeasured)
     result = _verdict(context, start, scores, measurement_payload(report))
     if measured.unmeasured:
-        result.partial_evidence = {BASH: "; ".join(f"{path}: {why}" for path, why in measured.unmeasured.items())}
+        untraced = (f"{path}: {reason}" for path, reason in measured.unmeasured.items())
+        result.partial_evidence = {BASH: "; ".join(untraced)}
     return result
 
 
 def _verdict(
-    context: AdapterContext, start: float, scores: crap.Scores, measurement: Measurement | None,
+    context: AdapterContext, start: float, scores: crap.Scores, measurement: Measurement,
 ) -> CheckResult:
     if scores.failures:
         for message in scores.failures:

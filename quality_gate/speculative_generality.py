@@ -75,7 +75,7 @@ class Finding:
 
 
 @dataclass(frozen=True)
-class Unmeasured:
+class _Unmeasured:
     """Retain source information for an unavailable measurement."""
     definition: Definition
     reason: str
@@ -89,12 +89,12 @@ class Unmeasured:
 class Measurement:
     """Collect known findings, unavailable subjects and source failures for one check."""
     findings: list[Finding] = field(default_factory=list)
-    unmeasured: list[Unmeasured] = field(default_factory=list)
+    unmeasured: list[_Unmeasured] = field(default_factory=list)
     errors: list[ReadError] = field(default_factory=list)
 
     def unavailable(self, definition: Definition, reason: str) -> None:
         """Record a definition whose evidence cannot establish its behavior."""
-        self.unmeasured.append(Unmeasured(definition, reason))
+        self.unmeasured.append(_Unmeasured(definition, reason))
 
     def definition_is_public(self, policy: Policy, definition: Definition) -> bool:
         """Recognize configured entry points whose use may fall outside the measured source tree."""

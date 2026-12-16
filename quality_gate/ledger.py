@@ -4,15 +4,17 @@ from __future__ import annotations
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import (
-    inventoried_source_languages, judged_code_files, partition_languages, select_files,
+    InventoryClasses, inventoried_source_languages, partition_languages, select_files, selection_classes,
 )
 from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
+from .policy import TOOLS_FETCH
 from .runner import COMPLETED
-from .tools import PINNED_TOOL_LANGUAGES, TOOLS_FETCH
+from .tools import PINNED_TOOL_LANGUAGES
 
 _NOT_MEASURED = "not measured"
 
@@ -46,6 +48,16 @@ def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> _Path
         return selected
     bound = descriptor.read_languages(context)
     return {language: paths or selected.get(language, ()) for language, paths in bound.items()}
+
+
+def _judged_code(context: AdapterContext) -> _Paths:
+    """Return the code of the classes the adapter judges by language, before the policy narrows them."""
+    classes = context.classes
+    assert isinstance(classes, InventoryClasses)
+    names = selection_classes(context.config, replace(context.check, classes=None), classes)
+    return _partition(context, [
+        path for path in context.files if path in classes.code_paths and classes[path] in names
+    ])
 
 
 def _unknown_language_reason(paths: list[str]) -> str:
@@ -128,7 +140,7 @@ def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Ga
 
 
 def _rows(
-    context: AdapterContext, judged: list[str], read: Sequence[str], verdict: tuple[str, str],
+    context: AdapterContext, judged: Sequence[str], read: Sequence[str], verdict: tuple[str, str],
 ) -> Mapping[tuple[str, str], list[str]]:
     """Group a language's judged files into those the check read and those each excluded class holds."""
     rows: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -148,12 +160,11 @@ def _entries(
     rule = descriptor.profile_rule
     if not rule.required and rule.driver is None:
         return
-    files = judged_code_files(context.config, context.check, context.files, context.classes)
-    judged = _partition(context, files)
+    judged = _judged_code(context)
     bound = {language for language, paths in read.items() if not paths}
     for language in sorted(judged.keys() | bound, key=_by_name):
         verdict = _verdict(result, context.check.id, language, gaps)
-        rows = _rows(context, judged.get(language, []), read.get(language, ()), verdict)
+        rows = _rows(context, judged.get(language, ()), read.get(language, ()), verdict)
         for (status, reason), paths in rows.items():
             yield LedgerEntry(
                 check=context.check.id, rule=descriptor.name, language=language, status=status,

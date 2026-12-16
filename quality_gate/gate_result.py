@@ -62,6 +62,7 @@ from .policy import (
     REASON_FIELD,
     RATCHET_BUDGET_SECONDS,
     RULE_FIELD,
+    TOOLS_FETCH,
     CheckDef,
     Config,
     GateError,
@@ -89,7 +90,6 @@ from .runner import (
     execution_outcome,
     mark_step,
 )
-from .tools import TOOLS_FETCH
 
 PASS = "pass"
 FAIL = "fail"

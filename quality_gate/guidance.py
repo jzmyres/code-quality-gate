@@ -147,7 +147,7 @@ class _Check(Protocol):
     def is_satisfied(self) -> bool:
         ...
 
-    def severity(self) -> tuple[bool, bool, bool]:
+    def severity(self) -> tuple[bool, int]:
         ...
 
 

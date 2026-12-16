@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import unittest
 from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest import mock

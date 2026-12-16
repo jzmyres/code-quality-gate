@@ -65,6 +65,9 @@ class GateError(Exception):
     exit_code = 1
 
 
+TOOLS_FETCH = "python3 -I qg.py tools fetch"
+
+
 class UnsupportedError(GateError):
     """The evidence a check needs is missing, so the check cannot pass."""
 

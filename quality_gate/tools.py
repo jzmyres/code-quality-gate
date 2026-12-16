@@ -31,12 +31,11 @@ from typing import IO, Literal, NamedTuple, TypeVar
 from .files import read_input
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
-from .policy import GateError, RawTable, UnsupportedError, UsageError, describe, string
+from .policy import TOOLS_FETCH, GateError, RawTable, UnsupportedError, UsageError, describe, string
 from .runner import (
     make_directories_writable, publication_directory, record_missing_tool, temporary_file,
 )
 
-TOOLS_FETCH = "python3 -I qg.py tools fetch"
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 _TOOL_DOWNLOAD_TIMEOUT_SECONDS = 60
 _TAR_FORMAT = "tar"

@@ -594,22 +594,6 @@ def _language_selected(
     return _bound_language_selected(check, language) and _driver_supported(check, language, drivers)
 
 
-def _is_code(path: str, class_def: ClassDef, classes: dict[str, str]) -> bool:
-    return path in classes.code_paths if isinstance(classes, InventoryClasses) else class_def.code
-
-
-def judged_code_files(
-    config: Config, check: CheckDef, files: list[str], classes: dict[str, str],
-) -> list[str]:
-    """Return the code files of the kinds a check's adapter judges, before any policy narrowing."""
-    return [
-        path for path in files
-        if (class_def := config.classes.get(classes.get(path, ""))) is not None
-        and _is_code(path, class_def, classes)
-        and _judges_kind(check.descriptor, test=class_def.test, code=True)
-    ]
-
-
 def _file_selected(
     config: Config, check: CheckDef, path: str, classes: dict[str, str],
     drivers: DriverRegistry | None,
@@ -619,8 +603,9 @@ def _file_selected(
     class_def = config.classes.get(name)
     if class_def is None or (check.classes is not None and name not in check.classes):
         return False
+    code = path in classes.code_paths if isinstance(classes, InventoryClasses) else class_def.code
     return (
-        _judges_kind(check.descriptor, test=class_def.test, code=_is_code(path, class_def, classes))
+        _judges_kind(check.descriptor, test=class_def.test, code=code)
         and _language_selected(check, path, classes, drivers)
     )
 
