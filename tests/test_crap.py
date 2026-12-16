@@ -15,7 +15,6 @@ __all__ = ()
 CRAP_CHECK = """
 [checks.crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "python-tests"
 """
 
@@ -43,14 +42,12 @@ class CrapCheckTests(FixtureCase):
         ) + r"""
 [checks.python-tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.python-tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = '^Ran (\d+) tests? in'
 
 [checks.lisp-tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.lisp-tests.lisp]
 suite = "tests/suite.el"
 
@@ -74,7 +71,6 @@ reason = "Test suites"
 
 [checks.lisp-crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "lisp-tests"
 [checks.lisp-crap.lisp]
 """)

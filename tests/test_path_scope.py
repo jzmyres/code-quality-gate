@@ -42,7 +42,6 @@ reason = "test fixtures"
 
 [checks.path-scope]
 adapter = "path_scope"
-enforcement = "enforced"
 """
         text = _add_check_to_class(text, "doc", CHECK)
         self.write_config(_add_check_to_class(text, "test-data", CHECK))

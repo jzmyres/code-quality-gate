@@ -20,12 +20,11 @@ Python methods on classes with a base defined outside the repository are protoco
 alongside data-model methods such as `__enter__`. Overrides of repository base classes are
 measured by their callers.
 
-The standard profile requires this check enforced: a test-only definition fails the gate.
+The standard profile requires this check: a test-only definition fails the gate.
 
 ```toml
 [checks.test-only]
 adapter = "test_only"
-enforcement = "enforced"
 ```
 
 The labelled Python sample's name search found six true positives among 24 candidates, for

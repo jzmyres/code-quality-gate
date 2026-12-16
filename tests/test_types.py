@@ -16,7 +16,6 @@ __all__ = ()
 TYPES_POLICY = BASE_CONFIG + """
 [checks.types]
 adapter = "types"
-enforcement = "enforced"
 """
 
 

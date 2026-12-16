@@ -89,7 +89,7 @@ The repository map still ranks blocking findings. Its worklist row types, rankin
 function and location helper became private when their other callers were removed.
 The Git churn reader now lives alongside the other Git readers in `quality_gate/files.py`.
 
-The enforced test-only check reaches a fixed point across Python, Emacs Lisp and shell.
+The test-only check reaches a fixed point across Python, Emacs Lisp and shell.
 The chain-and-cycle fixtures exercise two links and two mutually recursive definitions
 in each language. Running the same check on the gate’s own tree reports zero test-only
 definitions.

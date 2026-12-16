@@ -128,7 +128,7 @@ __all__ = ()
 SHAPE_TABLE = (
     "\n[checks.shape]\n"
     'adapter = "shape"\n'
-    'enforcement = "enforced"\n'
+    ''
     'scope = "changed"\n'
     'base = "HEAD^"\n'
     'crap_check = "crap"\n'
@@ -137,7 +137,7 @@ SHAPE_TABLE = (
 TEST_CHECK = (
     "\n[checks.tests]\n"
     'adapter = "tests"\n'
-    'enforcement = "enforced"\n'
+    ''
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
@@ -146,7 +146,7 @@ TEST_CHECK = (
 CRAP_CHECK = (
     "\n[checks.crap]\n"
     'adapter = "crap"\npython = {}\n'
-    'enforcement = "enforced"\n'
+    ''
     'requires = "tests"\n'
     "threshold = 6\n"
     'reasons.threshold = "exercise CRAP at the standard threshold"\n'
@@ -1392,10 +1392,10 @@ class DiffBaseTests(ShapeCase):
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "functions"), 0)
 
-    def test_an_advisory_shape_check_with_a_policy_alias_for_clean_head_is_unmeasured(self) -> None:
+    def test_a_shape_check_with_a_policy_alias_for_clean_head_is_unmeasured(self) -> None:
         self.write_config(shape_config(table=SHAPE_TABLE.replace(
             'base = "HEAD^"', 'base = "judged"'
-        ).replace('enforcement = "enforced"', 'enforcement = "advisory"')))
+        )))
         self.base_commit()
         self.git("branch", "judged")
         result, document, check = self.run_shape()

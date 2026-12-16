@@ -15,7 +15,6 @@ CONFIG = BASE_CONFIG.replace(
 ) + f"""
 [checks.{CHECK}]
 adapter = "{CHECK}"
-enforcement = "enforced"
 """
 
 PYTHON = (

@@ -4,12 +4,11 @@ Standard profile: required; no threshold; judges test files; judges files the in
 
 ## Secrets
 
-Every consumer policy requires an enforced `secrets` check. A minimal declaration is
+Every consumer policy requires a `secrets` check. A minimal declaration is
 
 ```toml
 [checks.secrets]
 adapter = "secrets"
-enforcement = "enforced"
 ```
 
 When included in a gate run, the check copies the working-tree contents of
@@ -91,7 +90,6 @@ of a four-byte payload containing `abc` and a newline.
 ```toml
 [checks.secrets]
 adapter = "secrets"
-enforcement = "enforced"
 
 [[checks.secrets.sha256_provenance]]
 record = "evidence/report.json"
@@ -152,8 +150,8 @@ reported line. A bare carriage return or a syntax warning rules out the
 Python proof. Each dictionary key and value must occupy a single physical line.
 The gate parses the source without executing it and compares
 the literal's byte span against the scanner's match. The proof covers that
-literal occurrence. Findings on later dictionary mutations follow standard
-enforcement.
+literal occurrence. Findings on later dictionary mutations follow the standard
+check outcome.
 
 For a Git-tracked `.json.gz` record, add `compressed_sha256` for the exact
 captured gzip bytes and `decoded_sha256` for the exact UTF-8 JSON bytes. Both
@@ -184,7 +182,7 @@ same number of identical findings at that coordinate, and no more than the
 finding has candidates. Otherwise every finding at that coordinate remains.
 The standard scan retains its usual archive and decoding settings. Other
 findings, including adjacent credentials and findings in secondary decoded
-content, retain their normal enforcement.
+content, retain their normal findings.
 
 Missing payloads, changed bytes, duplicate JSON member names, and findings
 whose location cannot be verified leave the scanner finding in place. A

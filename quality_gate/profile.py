@@ -40,9 +40,8 @@ def _configured_coverage(
     adapters: dict[str, dict[str | None, set[str]]] = {}
     for check in config.checks.values():
         selections = adapters.setdefault(check.adapter, {})
-        if check.enforcement == "enforced":
-            language = check_language(check)
-            selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
+        language = check_language(check)
+        selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
     return adapters
 
 
@@ -55,7 +54,7 @@ def _require_coverage(
         adapter, rule = descriptor.name, descriptor.profile_rule
         if not rule.required:
             continue
-        requirement = f"{config.path}: standard profile requires an enforced {adapter} check"
+        requirement = f"{config.path}: standard profile requires a {adapter} check"
         selected = coverage.get(adapter, {})
         if not rule.repository_wide:
             _require_language_coverage(
@@ -143,8 +142,6 @@ def _validate_required_checks(config: Config) -> None:
         descriptor = adapter_for(check.adapter)
         if descriptor is None or not descriptor.profile_rule.required:
             continue
-        if check.enforcement != "enforced":
-            raise _threshold_error(config, check, "enforcement", check.enforcement, "enforced")
         rule = descriptor.profile_rule
         if rule.threshold is not None:
             _validate_thresholds(config, check, rule)

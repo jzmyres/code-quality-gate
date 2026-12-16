@@ -4,13 +4,12 @@ Standard profile: required; threshold 0; skips test files; skips files the inven
 
 ## Untyped data boundaries
 
-List an enforced `untyped_interior` check in the Python classes it should measure.
+List a `untyped_interior` check in the Python classes it should measure.
 Use boundary modules to parse external data into typed records before passing it
 to the rest of the program.
 
     [checks.untyped-interior]
     adapter = "untyped_interior"
-    enforcement = "enforced"
     boundary = ["src/input.py"]
     sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load"]
 
@@ -37,7 +36,6 @@ threshold of zero.
 ```toml
 [checks.untyped-interior]
 adapter = "untyped_interior"
-enforcement = "enforced"
 boundary = ["src/input.py"]
 sources = ["json.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
 ```

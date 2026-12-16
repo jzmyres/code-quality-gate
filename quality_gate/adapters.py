@@ -450,7 +450,7 @@ def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.Che
     assert descriptor.parse is not None
     graph = descriptor.parse({}, root, path, "checks.module-graph")
     return policy.CheckDef(
-        id="module-graph", adapter=descriptor.name, enforcement="enforced",
+        id="module-graph", adapter=descriptor.name,
         metric_version=graph.metric_version, evidence=graph.evidence,
         spec=graph.spec,
         threshold=graph.threshold, descriptor=descriptor, layer=descriptor.layer,

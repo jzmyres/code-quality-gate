@@ -64,12 +64,10 @@ description = "Configuration"
 
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python"]
 
 [checks.lint]
 adapter = "lint"
-enforcement = "enforced"
 # load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
 # budget_seconds = 900                # optional
 
@@ -78,22 +76,18 @@ error_root = "app.errors.AppError"
 
 [checks.api-shape]
 adapter = "api_shape"
-enforcement = "enforced"
 
 [checks.types]
 adapter = "types"
-enforcement = "enforced"
 # budget_seconds = 900                # optional
 
 [checks.clones]
 adapter = "clones"
-enforcement = "enforced"
 min_tokens = 50               # optional
 reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
@@ -105,7 +99,6 @@ coverage = "line"             # optional; "line" (default) or "branch"
 
 [checks.legacy-tests]
 adapter = "tests"
-enforcement = "enforced"
 
 [checks.legacy-tests.lisp]
 suite = "tests/config-tests.el"     # required repository-relative regular file
@@ -115,7 +108,6 @@ reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
 [checks.crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "tests"            # an earlier tests check with a Python runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
@@ -124,7 +116,6 @@ reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 
 [checks.legacy-crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "legacy-tests"     # an earlier tests check with a Lisp runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
@@ -133,7 +124,6 @@ reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 
 [checks.shell-crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "tests"            # an earlier tests check with a Python runner
 threshold = 6                 # optional; finite
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
@@ -142,7 +132,6 @@ reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 
 [checks.verification]
 adapter = "verification"
-enforcement = "enforced"
 requires = "tests"            # optional; defaults to every earlier test-producing check
 
 [[rule]]
@@ -160,8 +149,8 @@ Rules:
 * `schema = 2` is mandatory. Unknown keys are configuration errors.
 * Optional top-level `python_import_roots` configures Python import analysis. See
   [Python import roots](#python-import-roots).
-* `[modules]` requires `[checks.module-graph]` with `adapter = "module_graph"` and
-  `enforcement = "enforced"`. Its selection (see [Ordinary check selection](#standard-profile)) must include each owned code file.
+* `[modules]` requires `[checks.module-graph]` with `adapter = "module_graph"`.
+  Its selection (see [Ordinary check selection](#standard-profile)) must include each owned code file.
   A `[checks.module-contracts]` table is a configuration error.
 * Each `[modules.NAME]` requires `entry_points` and `allowed_dependencies` arrays of unique
   strings. It also requires a nonempty `files` array of unique patterns unless the module
@@ -175,8 +164,7 @@ Rules:
   required fields. `owner` is a nonblank string naming a declared module. `entry_points` is a
   nonempty array of distinct, exact, case-sensitive repository-relative paths. The paths reject
   glob syntax, empty, `.` and `..` components, and NUL characters. Declaring any capability
-  requires `[modules]` and the enforced graph check. An omitted or empty `[capabilities]` declares none.
-* `enforcement` is `enforced` or `advisory`.
+  requires `[modules]` and the module graph check. An omitted or empty `[capabilities]` declares none.
 * Each `[checks.ID]` table and the optional `[history]` table can declare a
   `reasons` table. Give each explicitly set nonzero numeric key a non-empty
   string explaining the value. A zero
@@ -190,8 +178,8 @@ Rules:
 ### Standard profile
 
 The gate validates the effective policy against the languages detected in the tree it measures.
-The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). An enforced
-coverage requirement means a check for the adapter must select, with enforcement set to `enforced`,
+The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). A coverage
+requirement means a check for the adapter must select
 every file of each applicable detected language that the adapter judges. The inventory alone decides
 which files are code: a file is code when its detected language is a programming language, or when it
 sits in a `code = true` class; the class flag can add code files but never remove them. The adapter's
@@ -292,17 +280,17 @@ counts of findings verified by a declared payload digest and by the digest of a 
 file. Both proofs are recomputed, so they apply in every run.
 See [Public digests](checks/secrets.md#public-digests).
 
-For an enforced coverage requirement, a missing check or a class assignment
+For a coverage requirement, a missing check or a class assignment
 that covers none of a detected language's files causes a load error naming the adapter and, when
-applicable, the language and file count. Advisory enforcement of a required adapter, or a
-threshold looser than the standard, causes a load error naming the check's key, its value and
+applicable, the language and file count. A
+threshold looser than the standard causes a load error naming the check's key, its value and
 the standard. The shell has no
 registered lint driver.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
-When upgrading the gate pin, every consumer must declare an enforced `secrets` check and install
+When upgrading the gate pin, every consumer must declare a `secrets` check and install
 the pinned Betterleaks scanner.
-Consumers with Python or Emacs Lisp must declare an enforced `names` check, assign it to
+Consumers with Python or Emacs Lisp must declare a `names` check, assign it to
 the relevant classes, and supply the shared `[names]` table. These requirements apply to the editor
 repository on its next pin bump.
 
@@ -312,7 +300,7 @@ the decision by itself. The success summary counts it separately, for example
 `check: passed with 1 not applicable`. A required check with an empty selection fails when its
 covered languages are present. The reason names the selected classes and the inventory file counts.
 Suite checks run their configured test commands or suite files. The profile still requires an
-enforced suite check assigned to each applicable suite language present in the inventory.
+suite check assigned to each applicable suite language present in the inventory.
 
 ### Hygiene path policy
 
@@ -474,12 +462,12 @@ no payload digest.
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
 Each adapter declares its layer and measurement source. The `test_only` adapter belongs to
 `elimination` and checks the current tree. Configure it as `[checks.test-only]` and assign it to
-the production classes it should measure. It uses the common enforcement key and has
+the production classes it should measure. It has
 a fixed threshold of zero. Each finding reports the definition's location and a test file that
 uses it. [Test-only check](checks/test_only.md)
 
-The `tests` and `secrets` adapters are correctness checks and require enforced mode. A command
-check with advisory enforcement requires a `layer` key set to one of the five layer names.
+The `tests` and `secrets` adapters are correctness checks with no layer. A command
+check may declare a `layer` key set to one of the five layer names.
 
 `check --json` and the default `worklist --json` report `active_layer` and `layers`.
 Each layer has the following fields.
@@ -488,9 +476,9 @@ Each layer has the following fields.
 | --- | --- |
 | `name` | Fixed layer name. |
 | `checks` | Configured check IDs in this layer. |
-| `advisory_findings` | Count of measured findings by advisory check ID. A completed opaque check failure counts as one finding. |
-| `unmeasured_advisory` | Advisory check IDs whose findings were unavailable, including checks omitted by a partial run. |
-| `debt` | Sum of the advisory finding counts. |
+| `findings` | Count of measured findings by check ID. A completed opaque check failure counts as one finding. |
+| `unmeasured` | Layered check IDs whose findings were unavailable, including checks omitted by a partial run. |
+| `debt` | Sum of the finding counts. |
 | `failing` | Check IDs with findings that failed the gate in this run. |
 
 `active_layer` names the first layer whose `debt` is positive, or null when none is recorded.
@@ -529,8 +517,8 @@ The example shows the configured tests result from the `checks` array.
   "revision": "8dbb703...",
   "dirty": false,
   "policy_sha256": "5a3781...",
-  "decision": "accepted_with_exceptions",
-  "state": "accepted_with_exceptions",
+  "decision": "accepted",
+  "state": "accepted",
   "classes": {
     "python": {"code": true, "checks": ["tests"], "description": "Python source"}
   },
@@ -538,7 +526,6 @@ The example shows the configured tests result from the `checks` array.
     {
       "id": "tests",
       "kind": "check",
-      "enforcement": "enforced",
       "adapter": "tests",
       "evidence": ["tests"],
       "metric_version": "test-count/1",
@@ -574,9 +561,9 @@ Top-level keys:
   CLI error documents can report null for both fields.
 * `policy_sha256` - the SHA-256 of the policy bytes the run read. It is null when the
   run ended before reading them, or when the policy is missing or refused.
-* `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
+* `decision` - the landing decision, `accepted`, `partial`,
   `preflight`, `rejected` or `error`.
-* `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
+* `state` - the tree compliance decision, `accepted`,
   `partial`, `preflight`, `rejected` or `error`. The same decision rule evaluates built-in results
   and checks without the adapter's change-check designation.
   Change checks are excluded. This field is required, including in error
@@ -689,7 +676,7 @@ stdout. The result does not publish the captures.
 
 Check keys:
 
-* `id`, `kind` (`inventory`, `hygiene` or `check`), `enforcement`, `adapter`, `evidence` (array),
+* `id`, `kind` (`inventory`, `hygiene` or `check`), `adapter`, `evidence` (array),
   `metric_version`.
 * `execution` - `completed`, `budget` (a budget expired),
   `signal`, `error` or `not_run` (the check could not measure). It says how the
@@ -700,8 +687,8 @@ Check keys:
 * `outcome` - the adapter's raw verdict: `pass`, `fail`, `not_applicable`,
   `unsupported` or `error`. Bounded and proof adapters later add `proved`, `no_counterexample`
   and `unknown`.
-* `satisfied` - whether the policy requirement is met. A completed advisory failure keeps
-  `outcome = "fail"` and allows the whole-tree judgement to pass. A `not_applicable` check has
+* `satisfied` - whether the policy requirement is met. A failed check has
+  `satisfied = false`. A `not_applicable` check has
   `satisfied = true` and contributes no evidence.
   When no `--diff-base` was requested, a change check reports `not_applicable`
   with the reason `no diff base: there is no change to judge`. Its result satisfies
@@ -816,7 +803,7 @@ locations are incomplete.
 
 #### Failing-first test evidence
 
-`fails_first` is an enforced adapter with no layer. Its metric
+`fails_first` is an adapter with no layer. Its metric
 version is `fails-first/1`. Its test classes are the classes whose `test` flag is
 `true`; the policy must declare at least one, or the check is a configuration
 error. The optional `preserving_subjects`
@@ -908,7 +895,7 @@ checkout, discovery and replay.
 
 #### Module depth measurement
 
-The advisory `module_depth` adapter records static evidence with metric version
+The `module_depth` adapter records static evidence with metric version
 `module-depth/1`. Without a split module its check result has the outcome `pass` and the reason
 `no limits set; measurement only`. Each module whose production files form two or more parts,
 at least two of them used by another module, adds one finding with `subject` (the module name),
@@ -1159,14 +1146,13 @@ the existing order. When consequences exist, the line before the verdict is
 `check: consequences (ENTRY because CAUSE[, CAUSE...]; ...)`, where each entry
 is spelled as the summary spells it: a check id. A consequence still rejects and still exits 1.
 
-The decision is `rejected` when inventory or hygiene fails, when an enforced
+The decision is `rejected` when inventory or hygiene fails, when a
 check is not satisfied, or when a check reports `execution: "not_run"`.
-A run scoped by `--only` is `rejected` when a built-in or an enforced check is unsatisfied or a check reports
+A run scoped by `--only` is `rejected` when a built-in or a check is unsatisfied or a check reports
 `execution: "not_run"`, and
-`partial` (exit 0) otherwise. `accepted_with_exceptions` means
-every enforced check is satisfied and a completed advisory check fails. Consumers requiring full
+`partial` (exit 0) otherwise. Consumers requiring full
 verification require `scope: full` and a
-`decision` of `accepted` or `accepted_with_exceptions`.
+`decision` of `accepted`.
 `error` (exit 2) is invalid policy, usage,
 configuration, a run that exceeds its limit, or an input, effective input, tool payload
 or gate file that changed during the run.
@@ -1177,19 +1163,19 @@ acceptance.
 ## Result: `worklist --json`
 
 Selected checks and their prerequisites run in the repository, in policy order. The default
-selection reports advisory findings in the first layer with findings. With explicit check IDs,
+selection reports findings in the first layer with findings. With explicit check IDs,
 the report covers those checks.
 
 | Field | Meaning |
 | --- | --- |
 | `schema` | Worklist result version, `1`. |
-| `advisory_findings` | Findings in check and measurement order, each carrying its `check` ID. |
+| `findings` | Findings in check and measurement order, each carrying its `check` ID. |
 | `active_layer`, `layers` | [Layer ledger](#fixed-debt-burn-down-order), present on the default selection. |
 
 ## History measurement
 
 The optional top-level `[history]` policy table configures the `history` report in the gate result.
-The report is independent of enforcement and the layer ledger. A survey measures
+The report is independent of the layer ledger. A survey measures
 history over up to 500 first-parent commits and uses the defaults below for the
 remaining measurement settings.
 
@@ -1231,7 +1217,7 @@ combined with `--json`. `check` writes a snapshot only when `--map` is supplied.
 A map projection or write failure exits 2, even if the check also failed. A write failure names `PATH`.
 
 `qg.py --repo DIR survey --map PATH` builds an in-memory policy from tracked
-files using supported language suffixes. It runs the enforced module graph
+files using supported language suffixes. It runs the module graph
 with its structural rules and declares no modules. The map assigns every tracked
 file to its top-level folder and uses `root` for top-level files. It records
 the derived policy digest and reports graph findings with the usual evidence.
@@ -1287,8 +1273,8 @@ recorded rows, with availability indicated by the corresponding check and overla
 Adapter descriptors declare the measurement fields read by the map.
 
 A finding with `blocking: true` has kind `blocking`. For raw findings without a `blocking`
-flag, a check’s `fail` outcome gives its findings kind `blocking`, including advisory findings
-whose check is satisfied. Remaining findings have kind `measurement`.
+flag, a check’s `fail` outcome gives its findings kind `blocking`.
+Remaining findings have kind `measurement`.
 
 | Node | Field | Contents |
 | --- | --- | --- |
@@ -1347,7 +1333,7 @@ fields from the result.
 | --- | --- |
 | `active_layer` | The gate result's active layer, or null. |
 | `layers` | Entries in gate order with `name`, `status`, and `checks`. The recorded active layer is `active`. Subsequent layers and earlier layers with issues are `waiting`. Earlier layers without issues are `done`. When the active layer is null, layers with issues are `waiting`, and the others are `done`. |
-| `layers[].checks` | Check entries in declared order, including failed checks, advisory findings, and unmeasured advisory checks. |
+| `layers[].checks` | Check entries in declared order, including failed checks, findings, and unmeasured checks. |
 | `layers[].worklist` | Ranked entries for the checks in the active layer. Only the active layer has this field. |
 | `plan.layers[].worklist[].findings`, `plan.layers[].checks[].top_items[].findings` | Items from the row's check in `check_findings` whose `subject` and `value` match the row and whose finding `location` or structured location path equals the row's `location`. The array follows result order and is empty when there are zero matches. |
 | `unlayered_checks` | Check entries for failures or debt among checks with no layer assignment. |
@@ -1355,7 +1341,7 @@ fields from the result.
 
 Each check entry gives the check ID in `check`, the sum of its reason counts in
 `count`, a `reasons` array, and up to five ranked `top_items`. Each reason has
-`kind`, `count`, and `reason`. Kinds are `blocking`, `advisory`, `not measured`, and `check failure`.
+`kind`, `count`, and `reason`. Kinds are `blocking`, `not measured`, and `check failure`.
 A check that fails without findings or could not measure can have a count of zero.
 For unavailable measurements the reason preserves the gate's diagnostic, which can
 name required inputs such as `--diff-base`.

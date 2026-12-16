@@ -80,7 +80,7 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
 
 def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.CheckResult:
     return gate_result.CheckResult(
-        id=policy.INVENTORY, kind=policy.INVENTORY, enforcement="enforced",
+        id=policy.INVENTORY, kind=policy.INVENTORY,
         adapter=policy.INVENTORY, evidence=(), metric_version="inventory/1",
         outcome=gate_result.PASS, execution=COMPLETED, duration_seconds=0, budget_seconds=None,
         measurement=gate_result.measurement_payload({

@@ -36,12 +36,10 @@ allowed_dependencies = []
 
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python"]
 
 [checks.module-depth]
 adapter = "module_depth"
-enforcement = "advisory"
 """)
         self.add_file("b.js", "function example() {}\n")
         result, document = self.run_json("--only", "module-depth")
@@ -68,7 +66,6 @@ enforcement = "advisory"
 
 [checks.fails-first]
 adapter = "fails_first"
-enforcement = "enforced"
 
 [[rule]]
 pattern = "tests/*.sh"
@@ -102,7 +99,6 @@ reason = "Shell input to the Python tests"
                           + LINT_CONFIG + """
 [checks.source-chars]
 adapter = "source_chars"
-enforcement = "enforced"
 
 [[rule]]
 pattern = "tests/*.sh"
@@ -179,11 +175,9 @@ class CheckProgressTests(FixtureCase):
         self.write_config(config + """
 [checks.source-chars]
 adapter = "source_chars"
-enforcement = "enforced"
 
 [checks.path-scope]
 adapter = "path_scope"
-enforcement = "enforced"
 """)
         self.git("add", "a.py")
         for skipped in (False, True):

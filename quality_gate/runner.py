@@ -538,7 +538,7 @@ def remaining_budget(seconds: float) -> float:
 
 
 def mark_step(step: str) -> None:
-    """Record the active operation so an enforced deadline identifies what it interrupted."""
+    """Record the active operation so a deadline identifies what it interrupted."""
     scope = _check_deadline.get()
     if scope is not None:
         scope.step = step

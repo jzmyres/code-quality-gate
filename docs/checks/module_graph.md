@@ -129,7 +129,6 @@ The optional `classes` key narrows that selection to a subset of classes.
 ```toml
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python", "test", "elisp"]  # optional: narrows the classes the graph selects from
 programs = ["tools/*.py"]
 ```
@@ -146,7 +145,7 @@ The JSON result includes all sorted edge occurrences with kind
 `execute`, or `sourcer-call`)
 and fan-in and fan-out counts of distinct neighboring files. A `sourcer-call` edge records
 the definition in `target_line`. Legacy findings use one representative per source,
-target, and line. Located unresolved rows are advisory.
+target, and line. Located unresolved rows do not fail the check.
 
 When a Python import names a symbol bound solely by a same-name relative import
 such as `from .origin import name as name`, the graph follows the re-export chain
@@ -197,7 +196,7 @@ module with the number of owned code files and how many are declared entry point
 
 ### Declared module contracts
 
-When policy declares `[modules]`, the enforced `module-graph` check also applies the
+When policy declares `[modules]`, the `module-graph` check also applies the
 following rules to its inventory and dependency graph. It reports the rule on each finding
 and includes the ownership map in `measurement.owners`. Ownership findings stop evaluation
 of cross-module edges. Class selection must include every owned code file.
@@ -357,7 +356,7 @@ interface and capability edge evaluation.
 The ownership rules are `unused-pattern`, `invalid-entry-point`, `ambiguous-ownership` and
 `uncovered-file`. Cross-module interface violations use `module-interface`. Required extraction
 failures, including Emacs preparation and reader errors, use `module-extraction`. The findings
-always reject. Ordinary unresolved dependency records are advisory.
+always reject. Ordinary unresolved dependency records do not fail the check.
 
 Only the declared owner can invoke a capability entry point. The `capability-owner` rule matches
 the exact resolved target on `path-load` edges from Python `runpy.run_path` and

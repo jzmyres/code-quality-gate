@@ -215,12 +215,12 @@ DECISIONS = (
         "Inventory and hygiene failures reject the gate.",
     ),
     Decision(
-        "gate_enforced_failure",
+        "gate_check_failure",
         "quality_gate/gate_result.py",
-        "CheckResult.enforces_policy",
+        "_checks_pass",
         "comparison",
-        'self.enforcement == "enforced"',
-        "Every enforced check must be satisfied.",
+        'result.kind == "check"',
+        "Every check must be satisfied.",
     ),
     Decision(
         "input_non_regular",
@@ -1047,7 +1047,7 @@ def _run_native_mutations(root: Path) -> bool:
                 root, config.path, f"checks.{check_id}",
             )
             check = policy.CheckDef(
-                check_id, native.name, "enforced", parsed.metric_version, parsed.evidence,
+                check_id, native.name, parsed.metric_version, parsed.evidence,
                 parsed.spec, parsed.threshold, required=(suite,), descriptor=native,
                 classes=(source_class,),
             )

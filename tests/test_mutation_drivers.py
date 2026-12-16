@@ -186,7 +186,6 @@ reason = "Detect Make as production code"
 
 [checks.mutation]
 adapter = "mutation"
-enforcement = "enforced"
 base = "HEAD"
 """)
         self.base_commit()

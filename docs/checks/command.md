@@ -10,7 +10,7 @@ Standard profile: optional; no threshold; judges test files; judges files the in
   The standalone argument `{workers}` expands to the gate's worker count, sized by
   logical CPUs by default or by physical cores with `check --cpu-unit physical`.
   Embedding `{workers}` inside a longer argument is a usage error.
-  A command with advisory enforcement requires
+  A command may declare
   `layer = "<name>"` from the [fixed order](../SCHEMA.md#fixed-debt-burn-down-order).
 * A command check may also declare `tests_pattern` and `skipped_pattern`.
   It then has `tests` evidence and counts executed tests the same way:

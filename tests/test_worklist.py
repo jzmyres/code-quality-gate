@@ -97,18 +97,15 @@ DEBT_TEST = (
 
 
 
-def advisory_crap_config() -> str:
-    return crap_config().replace(
-        '[checks.crap]\nadapter = "crap"\nenforcement = "enforced"',
-        '[checks.crap]\nadapter = "crap"\nenforcement = "advisory"',
-    )
+def layered_crap_config() -> str:
+    return crap_config()
 
 
 
 
-def write_advisory_fixture(case: FixtureCase) -> None:
+def write_layered_fixture(case: FixtureCase) -> None:
     (case.repo / "a.py").unlink()
-    case.write_config(advisory_crap_config())
+    case.write_config(layered_crap_config())
     case.add_file("pkg/alpha.py", ALPHA)
     case.add_file("pkg/beta.py", BETA)
     case.add_file("tests/test_sample.py", DEBT_TEST)
@@ -172,7 +169,7 @@ def slow_config() -> str:
     return BASE_CONFIG.replace(
         '[checks.smoke]\nadapter = "command"',
         '[checks.slow]\nadapter = "sleep-stub"',
-    ).replace('enforcement = "enforced"', 'enforcement = "advisory"').replace(
+    ).replace(
         'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'',
         'sleep_seconds = 30\nbudget_seconds = 1\n'
         'reasons.sleep_seconds = "run long enough to exercise interruption"\n'
@@ -204,7 +201,7 @@ def snapshot_tree(repo: Path) -> dict[str, bytes]:
 class WorklistOrderTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_advisory_fixture(self)
+        write_layered_fixture(self)
 
 
 
@@ -226,7 +223,7 @@ class WorklistUnreliableTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(advisory_crap_config())
+        self.write_config(layered_crap_config())
         self.add_file("pkg/alpha.py", ALPHA)
         self.add_file("tests/test_sample.py", FAILING_TEST)
         self.commit_all()
@@ -342,16 +339,16 @@ class WorklistArgumentTests(FixtureCase):
 
 
 class WorklistProducerTests(FixtureCase):
-    def test_advisory_worklist_runs_transitive_producers_first(self) -> None:
+    def test_worklist_runs_transitive_producers_first(self) -> None:
         bridge = adapters.AdapterDescriptor(
             "bridge", ("requires",), _bridge_parse, _bridge_run,
             runs_suite=False, judges_tests=True, judges_non_code=True, measures="tree",
             requires_adapter="tests", profile_rule=STUB_PROFILE_RULE,
         )
         config = verification_config(requires="bridge").replace(
-            '[checks.verification]\nadapter = "verification"\nenforcement = "enforced"',
-            '[checks.bridge]\nadapter = "bridge"\nenforcement = "enforced"\nrequires = "tests"\n\n'
-            '[checks.verification]\nadapter = "verification"\nenforcement = "advisory"',
+            '[checks.verification]\nadapter = "verification"',
+            '[checks.bridge]\nadapter = "bridge"\nrequires = "tests"\n\n'
+            '[checks.verification]\nadapter = "verification"',
         )
         (self.repo / "a.py").unlink()
         self.add_file("tests/test_sample.py", ALPHA_TEST)
@@ -363,14 +360,14 @@ class WorklistProducerTests(FixtureCase):
         runs = [line.split()[1] for line in completed.stderr.splitlines()
                 if line in ("check: tests (tests)", "check: bridge (bridge)")]
         self.assertEqual(runs, ["tests", "bridge"])
-        findings = report_rows(self.parse_json(completed), "advisory_findings")
+        findings = report_rows(self.parse_json(completed), "findings")
         self.assertEqual(
             [(row["subject"], row["value"]) for row in findings], [("exclusions:pkg/alpha.py:noqa", 1)],
         )
 
-    def test_advisory_verification_uses_all_earlier_producers_or_its_named_one(self) -> None:
+    def test_verification_uses_all_earlier_producers_or_its_named_one(self) -> None:
         producer = (
-            '[checks.other]\nadapter = "tests"\nenforcement = "enforced"\n'
+            '[checks.other]\nadapter = "tests"\n'
             '[checks.other.python]\nrun = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
             'tests_pattern = "Ran ([0-9]+) test"\n\n'
         )
@@ -380,8 +377,8 @@ class WorklistProducerTests(FixtureCase):
         for required in (None, "tests"):
             with self.subTest(required=required):
                 config = verification_config(requires=required).replace(
-                    '[checks.verification]\nadapter = "verification"\nenforcement = "enforced"',
-                    producer + '[checks.verification]\nadapter = "verification"\nenforcement = "advisory"',
+                    '[checks.verification]\nadapter = "verification"',
+                    producer + '[checks.verification]\nadapter = "verification"',
                 )
                 self.write_config(config)
                 completed = run_worklist(self, "--json", "verification")
@@ -390,7 +387,7 @@ class WorklistProducerTests(FixtureCase):
                 self.assertEqual("check: other (tests)" in completed.stderr, required is None)
                 report = self.parse_json(completed)
                 self.assertEqual(
-                    [(row["subject"], row["value"]) for row in report_rows(report, "advisory_findings")],
+                    [(row["subject"], row["value"]) for row in report_rows(report, "findings")],
                     [("exclusions:pkg/alpha.py:noqa", 1)],
                 )
 
@@ -405,7 +402,7 @@ class WorklistProducerTests(FixtureCase):
 class WorklistInPlaceTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_advisory_fixture(self)
+        write_layered_fixture(self)
         self.second = self.base / "second"
         self.git("clone", "-q", str(self.repo), str(self.second))
 
@@ -444,7 +441,7 @@ class WorklistInPlaceTests(FixtureCase):
 class WorklistCheckErrorTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        write_advisory_fixture(self)
+        write_layered_fixture(self)
 
     def test_an_error_running_the_selected_checks_ranks_nothing(self) -> None:
         config = load_config(self.repo)

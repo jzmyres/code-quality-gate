@@ -73,7 +73,6 @@ description = "Configuration"
 
 [checks.smoke]
 adapter = "command"
-enforcement = "enforced"
 classes = ["python"]
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
@@ -102,7 +101,6 @@ reason = "Ignore rules"
 SECRETS_CHECK = """
 [checks.secrets]
 adapter = "secrets"
-enforcement = "enforced"
 """
 
 BASE_FILES = {
@@ -163,7 +161,6 @@ def tests_config_lines(tests_pattern: str) -> list[str]:
         "",
         "[checks.tests]",
         'adapter = "tests"',
-        'enforcement = "enforced"',
         "[checks.tests.python]",
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
         f"tests_pattern = {json.dumps(tests_pattern)}",
@@ -265,7 +262,7 @@ def with_clones(*, min_tokens: int = 50) -> str:
     return BASE_CONFIG + (
         "\n[checks.clones]\n"
         'adapter = "clones"\n'
-        'enforcement = "enforced"\n'
+        ''
         f"min_tokens = {min_tokens}\n"
         'reasons.min_tokens = "exercise the configured minimum clone size"\n'
     )
@@ -1063,7 +1060,7 @@ def fixture_check(name: str = "fixture", adapter: str = "command", spec: Adapter
     from quality_gate.adapters import adapter_for
     from quality_gate.policy import CheckDef
 
-    return CheckDef(name, adapter, "enforced", "fixture/1", (), spec, threshold, (),
+    return CheckDef(name, adapter, "fixture/1", (), spec, threshold, (),
                     descriptor=adapter_for(adapter))
 
 
@@ -1127,7 +1124,6 @@ def stub_check_result(
     return CheckResult(
         id=check.id,
         kind="check",
-        enforcement=check.enforcement,
         adapter=check.adapter,
         evidence=check.evidence,
         metric_version=check.metric_version,

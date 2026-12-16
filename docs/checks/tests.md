@@ -3,7 +3,7 @@
 Standard profile: required; no threshold; skips test files; skips files the inventory does not decide are code.
 
 The standard profile requires a test check for every detected language with a suite driver.
-A test check is enforced. Each check names exactly one runner
+Each test check check names exactly one runner
 in a sub-table, either `[checks.<id>.python]` or `[checks.<id>.lisp]`. Runner settings and any
 reasons for numeric settings go inside that sub-table.
 
@@ -38,7 +38,6 @@ are recorded independently of memory. Opaque Python commands still get run-level
 
     [checks.tests]
     adapter = "tests"
-    enforcement = "enforced"
 
     [checks.tests.python]
     run = ["{python}", "code-quality-gate/quality_gate/test_shards.py", "-s", "tests"]
@@ -232,7 +231,6 @@ for example through a subprocess or a data file, is not selected. The full gate 
 
     [checks.legacy-tests]
     adapter = "tests"
-    enforcement = "enforced"
 
     [checks.legacy-tests.lisp]
     suite = "tests/config-tests.el"       # required repository-relative file

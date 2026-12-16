@@ -37,13 +37,11 @@ __all__ = ()
 CHECK = """
 [checks.fails-first]
 adapter = "fails_first"
-enforcement = "enforced"
 """
 SHARDS = GATE / "quality_gate" / "test_shards.py"
 SUITE = r"""
 [checks.unit]
 adapter = "tests"
-enforcement = "enforced"
 [checks.unit.python]
 run = @RUN@
 tests_pattern = '^Ran (\d+) tests? in'
@@ -55,7 +53,6 @@ DOCTEST_FILE = "tests/shell-tests.txt"
 DOCTEST_SUITE = r"""
 [checks.unit]
 adapter = "tests"
-enforcement = "enforced"
 [checks.unit.python]
 run = @RUN@
 tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\.$'
@@ -102,7 +99,6 @@ TEST_ONLY_REASON = "test-only change: no production file changed, nothing to pro
 ERT_SUITE = """
 [checks.ert]
 adapter = "tests"
-enforcement = "enforced"
 [checks.ert.lisp]
 suite = "tests/suite.el"
 
@@ -1302,11 +1298,11 @@ new_value = 2
         self.assertEqual((process.returncode, document["decision"]), (1, "rejected"), process.stderr)
         self.assertEqual(document["state"], "accepted")
 
-    def test_invalid_diff_base_with_advisory_check_is_not_measured(self) -> None:
+    def test_invalid_diff_base_with_layered_check_is_not_measured(self) -> None:
         config = self.read_file("quality-gate.toml")
         config = config.replace(
-            '[checks.smoke]\nadapter = "command"\nenforcement = "enforced"',
-            '[checks.smoke]\nadapter = "command"\nenforcement = "advisory"\nlayer = "detail"',
+            '[checks.smoke]\nadapter = "command"',
+            '[checks.smoke]\nadapter = "command"\nlayer = "detail"',
         )
         self.write_config(config)
         self.test_invalid_diff_base_is_not_measured()

@@ -40,14 +40,12 @@ _OPTIONS = {
 _READER_POLICY = """
 [checks.fixture-tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.fixture-tests.python]
 run = ["{python}", "-m", "unittest"]
 tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.fixture-crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "fixture-tests"
 threshold = 6
 reasons.threshold = "Set the shape measurement's CRAP limit"
@@ -97,7 +95,7 @@ class PythonReadTests(FixtureCase):
     def configure(self, *checks: str) -> None:
         config = BASE_CONFIG
         tables = [
-            f'\n[checks.{check}]\nadapter = "{_CHECKS[check]}"\nenforcement = "enforced"\n'
+            f'\n[checks.{check}]\nadapter = "{_CHECKS[check]}"\n'
             + _OPTIONS.get(check, "")
             for check in checks
         ]
@@ -131,7 +129,7 @@ class PythonReadTests(FixtureCase):
     def test_types_refuses_the_file_its_escape_pass_cannot_read(self) -> None:
         self.write_config(
             BASE_CONFIG
-            + '\n[checks.types]\nadapter = "types"\nenforcement = "enforced"\n'
+            + '\n[checks.types]\nadapter = "types"\n'
         )
         self.commit_all("base")
         self.add_file("a.py", "def a(:\n")

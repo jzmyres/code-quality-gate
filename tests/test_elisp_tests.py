@@ -366,7 +366,6 @@ class ElispTests(FixtureCase):
         self.write_config(config() + '''
 [checks.consumer]
 adapter = "evidence_consumer"
-enforcement = "enforced"
 requires = "legacy-tests"
 ''')
         descriptor = adapters.AdapterDescriptor(
@@ -616,13 +615,11 @@ requires = "legacy-tests"
 [checks.crap]
 adapter = "crap"
 lisp = {}
-enforcement = "enforced"
 requires = "legacy-tests"
 '''
         text += """
 [checks.lint]
 adapter = "lint"
-enforcement = "enforced"
 classes = ["module"]
 """
         self.write_config(text)
@@ -964,12 +961,12 @@ classes = ["module"]
         )
         if not test:
             text = text.replace(
-                '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\n',
-                '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\nclasses = ["module"]\n',
+                '[checks.legacy-tests]\nadapter = "tests"\n',
+                '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["module"]\n',
                 1,
             )
         text += ('\n[checks.verification]\nadapter = "verification"\n'
-                 'enforcement = "enforced"\nrequires = "legacy-tests"\n')
+                 'requires = "legacy-tests"\n')
         self.write_config(text)
         result, document = self.run_json()
         return result, self.check_by_id(document, "verification")

@@ -73,7 +73,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(required=True, driver="suite_translation", coverage_priority=7),
     read_languages=_read_languages,
-    layer="no_debt",
+    layer="unlayered",
 )
 
 

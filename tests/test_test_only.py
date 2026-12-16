@@ -22,7 +22,6 @@ class TestOnlyTests(FixtureCase):
         config = config.replace('pattern = "*.py"', 'pattern = "[!t]*.py"') + """
 [checks.test-only]
 adapter = "test_only"
-enforcement = "advisory"
 
 [classes.suite]
 code = true
@@ -36,7 +35,6 @@ reason = "Explicit fixture suite class"
 
 [checks.suite]
 adapter = "tests"
-enforcement = "enforced"
 
 [checks.suite.python]
 run = ["{python}", "-m", "unittest"]
@@ -63,7 +61,6 @@ reason = "Production helper beside the discovered suite"
             config += """
 [checks.ert]
 adapter = "tests"
-enforcement = "enforced"
 
 [checks.ert.lisp]
 suite = "suite.el"
@@ -90,10 +87,11 @@ reason = "Shell suite companion selected by class"
 """
         self.write_config(config)
         result, document = self.run_json("--only", "test-only", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "test-only")
+        rows = report_rows(check, "findings")
+        self.assertEqual(result.returncode, 1 if rows else 0, output(result))
         self.assertEqual(check["execution"], "completed", output(result))
-        return report_rows(check, "findings")
+        return rows
 
     def test_a_definition_only_tests_call_is_reported(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n")

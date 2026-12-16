@@ -62,8 +62,10 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         result, document = self._preflight()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "preflight")
-        self.assertNotIn(document["decision"], {"accepted", "accepted_with_exceptions"})
-        self.assertNotIn(document["state"], {"accepted", "accepted_with_exceptions"})
+        self.assertNotIn(document["decision"], {"accepted"})
+        self.assertNotIn(document["state"], {"accepted"})
+        for row in report_rows(document, "checks"):
+            self.assertNotIn("enforcement", row)
 
     def test_preflight_rejects_a_static_failure_the_full_run_rejects(self) -> None:
         self.delta.verify_base()
@@ -130,7 +132,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
     def _file_local_policy(self, names: list[str]) -> str:
         policy = CONFIG
         return policy + "".join(
-            f'\n[checks.local-{name}]\nadapter = "{name}"\nenforcement = "enforced"\n'
+            f'\n[checks.local-{name}]\nadapter = "{name}"\n'
             + FILE_LOCAL[name][0]
             for name in names
         )

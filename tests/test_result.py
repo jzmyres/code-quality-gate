@@ -118,7 +118,6 @@ def _command_block(identifier: str, source: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "command"',
-        'enforcement = "enforced"',
         f"run = {json.dumps(['python3', '-c', source])}",
     ])
 
@@ -127,7 +126,6 @@ def _chain_block(identifier: str, requires: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "chain-stub"',
-        'enforcement = "enforced"',
         f'requires = "{requires}"',
     ])
 
@@ -154,7 +152,6 @@ def _test_chain_block(identifier: str, requires: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "test-chain-stub"',
-        'enforcement = "enforced"',
         f'requires = "{requires}"',
     ])
 
@@ -165,7 +162,6 @@ def _tests_command_block(
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "command"',
-        'enforcement = "enforced"',
         f"run = {json.dumps(['python3', '-c', source])}",
         "tests_pattern = '^Ran ([0-9]+) tests? in'",
     ])
@@ -175,7 +171,6 @@ def _verification_block() -> str:
     return "\n".join([
         "[checks.verification]",
         'adapter = "verification"',
-        'enforcement = "enforced"',
     ])
 
 
@@ -195,7 +190,7 @@ class ResultTests(FixtureCase):
         self.assertNotIn("obligations", document)
         smoke = self.check_by_id(document, "smoke")
         evidence = {
-            "id": "smoke", "kind": "check", "adapter": "command", "enforcement": "enforced",
+            "id": "smoke", "kind": "check", "adapter": "command",
             "execution": "completed", "outcome": "pass", "satisfied": True, "reason": None,
             "evidence": ["tests"], "caused_by": None, "budget_seconds": 600, "measurement": {"tests": 1},
         }
@@ -238,7 +233,7 @@ class ResultTests(FixtureCase):
             {"path": path, "start_line": start, "end_line": end} for path, start, end in ranges
         ])
 
-    def test_enforced_failure_is_rejected_and_exits_one(self) -> None:
+    def test_failure_is_rejected_and_exits_one(self) -> None:
         self.write_config(
             BASE_CONFIG.replace(
                 'run = ["python3", "-c", "print(1)"]',
@@ -253,21 +248,23 @@ class ResultTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail")
         self.assertNotIn("check:", result.stdout)
 
-    def test_advisory_failure_is_accepted_with_exceptions(self) -> None:
+    def test_layered_failure_is_rejected_and_exits_one(self) -> None:
         self.write_config(
             BASE_CONFIG.replace(
-                'enforcement = "enforced"', 'enforcement = "advisory"\nlayer = "detail"'
+                'adapter = "command"', 'adapter = "command"\nlayer = "detail"'
             ).replace(
                 'run = ["python3", "-c", "print(1)"]',
                 'run = ["python3", "-c", "import sys; sys.exit(1)"]',
             )
         )
         result = self.run_qg("check", "--json")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         document = self.parse_json(result)
-        self.assertEqual(document["decision"], "accepted_with_exceptions")
+        self.assertEqual(document["decision"], "rejected")
         check = self.check_by_id(document, "smoke")
         self.assertEqual(check["outcome"], "fail")
+        self.assertFalse(check["satisfied"])
+        self.assertNotIn("enforcement", check)
 
 
     def test_policy_error_with_json_is_one_error_document(self) -> None:
@@ -312,14 +309,13 @@ class ResultTests(FixtureCase):
         pattern = json.dumps(r"Ran (\d+) tests")
         tests = (
             "\n[checks.tests]\nadapter = \"tests\"\n"
-            "enforcement = \"enforced\"\n"
             "[checks.tests.python]\n"
             'run = ["{python}", "-m", "unittest"]\n'
             f"tests_pattern = {pattern}\n"
         )
         crap = (
             "\n[checks.crap]\nadapter = \"crap\"\npython = {}\n"
-            "enforcement = \"enforced\"\nrequires = \"tests\"\n"
+            "requires = \"tests\"\n"
         )
         return {
             "command": BASE_CONFIG,
@@ -361,7 +357,6 @@ class GateLedgerTests(FixtureCase):
     module_policy = """
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python"]
 
 [modules.source]
@@ -405,14 +400,12 @@ allowed_dependencies = []
         self.write_config(_policy_with([rf"""
 [checks.suite]
 adapter = "tests"
-enforcement = "enforced"
 [checks.suite.python]
 run = {json.dumps(argv)}
 tests_pattern = 'Ran (\d+) tests?'
 
 [checks.lint]
 adapter = "command"
-enforcement = "enforced"
 run = ["python3", "-c", "raise SystemExit(8)", "{{files}}"]
 """]))
         self.add_file("tests/test_discovery.py", PYTHON_TEST_HEADER + """
@@ -594,7 +587,6 @@ reason = "Submodule configuration"
         self.write_config(_policy_with(["""
 [checks.comments]
 adapter = "comments"
-enforcement = "enforced"
 """]) + self.module_policy.replace('"*.py"', '"missing/*.py"'))
         self.add_file("a.py", "print('a')\n# private comment marker\n")
         self.commit_all()
@@ -742,7 +734,7 @@ enforcement = "enforced"
         text = _policy_with([
             _chain_block("later", "smoke"), _chain_block("last", "later"),
             _command_block("outside", "raise SystemExit(1)"),
-            '[checks.comments]\nadapter = "comments"\nenforcement = "enforced"',
+            '[checks.comments]\nadapter = "comments"',
         ]) + self.module_policy
         self.write_config(text)
         self.commit_all()

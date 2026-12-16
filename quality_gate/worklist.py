@@ -1,4 +1,4 @@
-"""The advisory worklist."""
+"""The worklist."""
 from __future__ import annotations
 
 import contextlib
@@ -12,7 +12,7 @@ from . import gate_result
 from .checks import (
     CheckInventory,
     CheckSelectionPlan,
-    advisory_results,
+    layered_results,
     inventory_check,
     needed_order,
     require_distinct,
@@ -24,12 +24,6 @@ from .policy import CheckDef, Config, GateError, LAYER_ORDER, UsageError
 from .runner import COMPLETED
 
 
-def _worklist_check_problem(check: CheckDef) -> str | None:
-    if check.enforcement == "advisory":
-        return None
-    return f"expected advisory enforcement, got {check.enforcement}"
-
-
 def _requested_check(config: Config, identifier: str) -> CheckDef:
     check = config.checks.get(identifier)
     if check is None:
@@ -37,9 +31,6 @@ def _requested_check(config: Config, identifier: str) -> CheckDef:
         raise UsageError(
             f"qg.py worklist: unknown check {identifier!r}; known checks: {known}"
         )
-    problem = _worklist_check_problem(check)
-    if problem is not None:
-        raise UsageError(f"qg.py worklist: check {identifier!r}: {problem}")
     return check
 
 
@@ -70,16 +61,16 @@ def _failure_message(result: CheckResult) -> str:
 
 
 def _first_failure(
-    results: dict[str, CheckResult], order: list[str]
+    results: dict[str, CheckResult], order: list[str], selected_ids: set[str],
 ) -> CheckResult | None:
     for identifier in order:
-        if not _passes(results[identifier]):
+        if identifier not in selected_ids and not _passes(results[identifier]):
             return results[identifier]
     return None
 
 
 @dataclass(frozen=True)
-class _Advisory:
+class _Finding:
     check: str
     subject: str
     message: str
@@ -88,17 +79,17 @@ class _Advisory:
 
 class _WorklistReport(TypedDict):
     schema: int
-    advisory_findings: list[gate_result.FindingDocument]
+    findings: list[gate_result.FindingDocument]
 
 
 @dataclass
 class _Worklist:
-    advisory: list[_Advisory]
+    findings: list[_Finding]
 
     def to_json(self) -> _WorklistReport:
         return _WorklistReport(
             schema=1,
-            advisory_findings=[item.report for item in self.advisory],
+            findings=[item.report for item in self.findings],
         )
 
 
@@ -111,7 +102,7 @@ def _worklist_measurement(
         inventory, results, order = _run_selected(root, config, selected)
         if not _passes(inventory):
             raise GateError(_failure_message(inventory))
-    failure = _first_failure(results, order)
+    failure = _first_failure(results, order, {check.id for check in selected})
     if failure is not None:
         raise GateError(_failure_message(failure))
     return results
@@ -120,18 +111,18 @@ def _worklist_measurement(
 def _worklist_report(
     selected: list[CheckDef], results: dict[str, CheckResult],
 ) -> _Worklist:
-    return _Worklist(_worklist_advisories(selected, results))
+    return _Worklist(_worklist_findings(selected, results))
 
 
-def _worklist_advisories(
+def _worklist_findings(
     selected: list[CheckDef], measured: dict[str, CheckResult],
-) -> list[_Advisory]:
+) -> list[_Finding]:
     rows = []
     for check in selected:
-        for finding in gate_result.advisory_findings(measured[check.id]):
+        for finding in gate_result.findings(measured[check.id]):
             report = {"check": check.id, **finding}
-            rows.append(_Advisory(str(report["check"]), str(report.get(SUBJECT_FIELD, "finding")),
-                                  str(report.get("message") or ""), report))
+            rows.append(_Finding(str(report["check"]), str(report.get(SUBJECT_FIELD, "finding")),
+                                 str(report.get("message") or ""), report))
     return rows
 
 
@@ -143,8 +134,8 @@ def _print_report(
         return
     if status:
         print(f"active layer: {status['active_layer'] or 'none'}")
-    print("worklist: advisory findings")
-    for finding in report.advisory:
+    print("worklist: findings")
+    for finding in report.findings:
         print(f"{finding.check}: {finding.subject}: {finding.message}")
 
 
@@ -154,12 +145,12 @@ def _default_worklist(
     measured: dict[str, CheckResult] = {}
     rows = gate_result.layer_ledger(config, [])
     for index, layer in enumerate(LAYER_ORDER):
-        measured.update((result.id, result) for result in advisory_results(root, config, layer=layer))
+        measured.update((result.id, result) for result in layered_results(root, config, layer=layer))
         rows = gate_result.layer_ledger(config, list(measured.values()))
         row = rows[index]
-        if row.unmeasured_advisory:
-            missing = ", ".join(row.unmeasured_advisory)
-            raise GateError(f"advisory findings unavailable for {missing}")
+        if row.unmeasured:
+            missing = ", ".join(row.unmeasured)
+            raise GateError(f"findings unavailable for {missing}")
         if row.debt:
             break
     active = gate_result.active_layer(rows)
@@ -171,7 +162,7 @@ def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None
         return []
     return [
         check for check in config.checks.values()
-        if check.layer == active.name and _worklist_check_problem(check) is None
+        if check.layer == active.name
     ]
 
 
@@ -187,7 +178,7 @@ def _requested_selection(
 def command_worklist(
     root: Path, config: Config, check_ids: list[str], *, json_output: bool
 ) -> int:
-    """Print advisory findings from selected checks, with optional structured output."""
+    """Print findings from selected checks, with optional structured output."""
     output = contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
     try:
         with output:

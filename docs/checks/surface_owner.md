@@ -34,7 +34,6 @@ registered Python AST and batch Emacs Lisp readers.
 ```toml
 [checks.surface-owner]
 adapter = "surface_owner"
-enforcement = "enforced"
 ```
 
 | Role | Python | Emacs Lisp |

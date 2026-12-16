@@ -94,7 +94,6 @@ description = "Python source"
 
 [checks.stub]
 adapter = "stub"
-enforcement = "enforced"
 """ + STUB_COUNT
 
 
@@ -108,17 +107,14 @@ description = "Python source"
 
 [checks.stub]
 adapter = "stub"
-enforcement = "enforced"
 {STUB_COUNT}
 [checks.verification]
 adapter = "verification"
-enforcement = "enforced"
 """
 
 COVERAGE_CONFIG = STUB_CONFIG.split("[checks.stub]")[0] + r"""
 [checks.python-suite]
 adapter = "tests"
-enforcement = "enforced"
 [checks.python-suite.python]
 run = ["python3", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
@@ -126,29 +122,24 @@ tests_pattern = 'Ran (\d+) tests'
 [checks.python-measure]
 adapter = "crap"
 python = {}
-enforcement = "enforced"
 requires = "python-suite"
 
 [checks.elisp-suite]
 adapter = "tests"
-enforcement = "enforced"
 [checks.elisp-suite.lisp]
 suite = "suite.el"
 
 [checks.elisp-measure]
 adapter = "crap"
 lisp = {}
-enforcement = "enforced"
 requires = "elisp-suite"
 
 [checks.bridge]
 adapter = "coverage-bridge"
-enforcement = "enforced"
 requires = "elisp-measure"
 
 [checks.verify]
 adapter = "verification"
-enforcement = "enforced"
 requires = "bridge"
 """
 
@@ -323,7 +314,6 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         self.write_config(BASE_CONFIG + f"""
 [checks.{identifier}]
 adapter = "{adapter}"
-enforcement = "enforced"
 min_family = 3
 min_nodes = 5
 reasons.min_family = "require three members in a family"
@@ -338,7 +328,6 @@ reasons.min_nodes = "filter out small functions"
         self.write_config(BASE_CONFIG + """
 [checks.domain-model]
 adapter = "domain_model"
-enforcement = "advisory"
 """)
         with self.assertRaisesRegex(
             policy.ConfigError,
@@ -350,7 +339,6 @@ enforcement = "advisory"
         self.write_config(BASE_CONFIG + """
 [checks.x]
 adapter = "change_hub"
-enforcement = "enforced"
 min_cross_module_changes = 1
 reasons.min_cross_module_changes = "configure the retired check on main"
 """)
@@ -378,7 +366,6 @@ description = "Second CRAP selection"
 
 [checks.other-suite]
 adapter = "tests"
-enforcement = "enforced"
 [checks.other-suite.python]
 run = ["python3", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
@@ -387,12 +374,10 @@ tests_pattern = 'Ran (\d+) tests'
 adapter = "crap"
 classes = ["right", "python"]
 python = {}
-enforcement = "enforced"
 requires = "other-suite"
 
 [checks.verify]
 adapter = "verification"
-enforcement = "enforced"
 requires = "python-suite"
 """)
         return load_config(self.repo)
@@ -592,7 +577,6 @@ reason = "Bash mutation fixture"
 
 [checks.mutation]
 adapter = "mutation"
-enforcement = "enforced"
 base = "HEAD"
 requires = "smoke"
 function_mutants = 1

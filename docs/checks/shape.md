@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; `max_chain` at most 6; `clone_min_token
 
     [checks.shape]
     adapter = "shape"
-    enforcement = "enforced"
     scope = "changed"                     # changed or tree
     base = "HEAD"                         # required; the diff base
     crap_check = "crap"                   # required; the id of a CRAP check
@@ -167,5 +166,5 @@ tree or blob is a configuration error that names the flag and its value.
   The result has `execution: "not_run"`, `outcome: "unsupported"`, `satisfied: false`,
   no `measurement` field, and the reason
   `no change from HEAD to judge on a clean tree; pass --diff-base`.
-  The gate rejects the run, including when shape is advisory. An explicit base with an
+  The gate rejects the run. An explicit base with an
   empty diff passes and records the commit and zero changed definitions in the measurement.

@@ -43,7 +43,6 @@ class EnvSurfaceTests(FixtureCase):
         self.write_config(BASE_CONFIG + f'''
 [checks.env_surface]
 adapter = "env_surface"
-enforcement = "enforced"
 allow = {allow}
 ''' + ('''
 [[rule]]
@@ -710,7 +709,8 @@ def local(argv):
         result = self.run_qg_process(*args, env=env)
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(self.parse_json(result), "env_surface")
-        self.assertEqual((check["enforcement"], check["satisfied"]), ("enforced", True))
+        self.assertTrue(check["satisfied"])
+        self.assertNotIn("enforcement", check)
 
         allowed_name = "XDG_QG_ENV_SURFACE_TEST"
         allowed = set()

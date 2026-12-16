@@ -22,7 +22,6 @@ reason = "shell script"
 
 [checks.shell-crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "tests"
 [checks.shell-crap.bash]
 '''
@@ -186,7 +185,6 @@ description = "Documentation"
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.tests.python]
 run = ["bash", "tests/suite.sh"]
 tests_pattern = "^Ran (\\\\d+) tests? in"
@@ -265,7 +263,6 @@ class BashOnlySuiteTests(FixtureCase):
         self.write_config(BASH_SUITE_CONFIG + source + """
 [checks.shape]
 adapter = "shape"
-enforcement = "enforced"
 scope = "tree"
 base = "HEAD"
 crap_check = "shell-crap"

@@ -81,7 +81,6 @@ class Sample(unittest.TestCase):
                 self.write_config(elisp_config() + f"""
 [checks.crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "legacy-tests"
 [checks.crap.{language}]
 """)

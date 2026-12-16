@@ -1454,5 +1454,5 @@ ADAPTER = AdapterDescriptor(
     layer=policy.ARCHITECTURE_LAYER,
     map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
     read_only_graph=True,
-    enforces_module_contracts=True,
+    validates_module_contracts=True,
 )

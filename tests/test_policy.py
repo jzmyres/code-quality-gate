@@ -25,7 +25,6 @@ files = importlib.import_module("quality_gate.files")
 MODULE_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python"]
 """
 MODULE_POLICY = BASE_CONFIG + MODULE_CHECK + """
@@ -37,7 +36,6 @@ allowed_dependencies = []
 THRESHOLD_POLICY = BASE_CONFIG + r"""
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest"]
 tests_pattern = 'Ran (\d+) tests'
@@ -45,7 +43,6 @@ tests_pattern = 'Ran (\d+) tests'
 [checks.crap]
 adapter = "crap"
 python = {}
-enforcement = "enforced"
 requires = "tests"
 """
 
@@ -55,7 +52,6 @@ class PolicyTests(FixtureCase):
         self.write_config(BASE_CONFIG + """
 [checks.numeric-literals]
 adapter = "numeric_literals"
-enforcement = "advisory"
 """)
         with self.assertRaisesRegex(
             policy.ConfigError,
@@ -67,7 +63,6 @@ enforcement = "advisory"
         self.write_config(BASE_CONFIG + """
 [checks.legacy-tree]
 adapter = "tree_edges"
-enforcement = "enforced"
 """)
         with self.assertRaisesRegex(
             policy.ConfigError, r"checks\.legacy-tree\.adapter: expected one of .*, got str 'tree_edges'$",
@@ -78,7 +73,6 @@ enforcement = "enforced"
         fixture = BASE_CONFIG + """
 [checks.clones]
 adapter = "clones"
-enforcement = "enforced"
 min_tokens = 50
 """
         self.write_config(fixture)
@@ -123,7 +117,7 @@ reasons.commits = "exercise a custom history window"
             (BASE_CONFIG + '\n[history]\ncommits = 0\n', "history.commits"),
             (BASE_CONFIG + '\n[history]\ncommits = true\n', "history.commits"),
             (BASE_CONFIG + '\n[history]\ncommits = 5\nmin_coupling = 101\n', "history.min_coupling"),
-            (BASE_CONFIG + '\n[history]\ncommits = 5\nenforcement = "advisory"\n', "history.enforcement"),
+            (BASE_CONFIG + '\n[history]\ncommits = 5\nenforcement = "optional"\n', "history.enforcement"),
         ):
             with self.subTest(key=key):
                 self.write_config(table)
@@ -228,16 +222,16 @@ allowed_dependencies = []
         with self.assertRaisesRegex(policy.ConfigError, r"modules\.fixture\.protected_paths: unknown key"):
             load_config(self.repo)
 
-    def test_module_graph_rejects_another_adapter_or_advisory_enforcement(self) -> None:
-        for original, replacement, field in (
-            ('adapter = "module_graph"', 'adapter = "comments"', "adapter"),
-            ('enforcement = "enforced"', 'enforcement = "advisory"', "enforcement"),
+    def test_module_graph_rejects_another_adapter_or_enforcement_key(self) -> None:
+        for original, replacement, field, detail in (
+            ('adapter = "module_graph"', 'adapter = "comments"', "adapter", "expected module_graph"),
+            (MODULE_CHECK, MODULE_CHECK + 'enforcement = "optional"\n', "enforcement", "unknown key"),
         ):
             with self.subTest(field=field):
                 config = MODULE_POLICY.replace(original, replacement)
                 if field == "adapter":
                     config = config.replace('classes = ["python"]\n', "")
-                self.config_error(config, f"checks.module-graph.{field}")
+                self.config_error(config, f"checks.module-graph.{field}", detail)
 
     def config_error(self, text: str, *needles: str) -> str:
         self.write_config(text)
@@ -253,18 +247,17 @@ allowed_dependencies = []
             with self.subTest(name=name):
                 self.config_error(BASE_CONFIG + f"\n[[{name}]]\n", f"{name}: unknown key")
 
-    def test_correctness_adapters_cannot_declare_debt(self) -> None:
+    def test_correctness_adapters_reject_enforcement_key(self) -> None:
         for adapter in ("tests", "secrets"):
-            with self.subTest(adapter=adapter, enforcement="advisory"):
+            with self.subTest(adapter=adapter):
                 check = (
-                    f'\n[checks.correct]\nadapter = "{adapter}"\n'
-                    'enforcement = "advisory"\n'
+                    f'\n[checks.correct]\nadapter = "{adapter}"\nenforcement = "optional"\n'
                 )
-                self.config_error(BASE_CONFIG + check, "checks.correct", "correctness check without debt")
+                self.config_error(BASE_CONFIG + check, "checks.correct.enforcement", "unknown key")
 
     def test_command_layer_validates_value_and_lists_allowed_layers(self) -> None:
         config = BASE_CONFIG + (
-            '\n[checks.lint]\nadapter = "command"\nenforcement = "advisory"\n'
+            '\n[checks.lint]\nadapter = "command"\n'
             'run = ["true"]\nlayer = "after"\n'
         )
         self.config_error(config, "checks.lint.layer", "elimination, architecture, interface, shape, detail",
@@ -424,14 +417,16 @@ allowed_dependencies = []
             "got str 'owners'",
         )
 
-    def test_check_enforcement_must_be_enforced_or_advisory(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace(
-                'enforcement = "enforced"', 'enforcement = "optional"'
-            ),
-            "checks.smoke.enforcement",
-            "enforced, advisory",
-        )
+    def test_check_enforcement_key_is_unknown(self) -> None:
+        for value in ("enforced", "optional"):
+            with self.subTest(value=value):
+                self.config_error(
+                    BASE_CONFIG.replace(
+                        'adapter = "command"', f'adapter = "command"\nenforcement = "{value}"'
+                    ),
+                    "checks.smoke.enforcement",
+                    "unknown key",
+                )
 
     def test_check_tier_is_an_unknown_key(self) -> None:
         self.config_error(
@@ -486,7 +481,7 @@ allowed_dependencies = []
     def test_test_classes_key_is_unknown(self) -> None:
         self.config_error(
             BASE_CONFIG + '\n[checks.path-scope]\nadapter = "path_scope"\n'
-            'enforcement = "enforced"\ntest_classes = ["python"]\n',
+            'test_classes = ["python"]\n',
             "checks.path-scope.test_classes: unknown key",
         )
 
@@ -494,7 +489,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.tests]\nadapter = "tests"\n'
-            'enforcement = "enforced"\n'
+            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest", "discover"]\n'
             "tests_pattern = 'Ran (\\d+) tests'\n"
@@ -509,7 +504,7 @@ allowed_dependencies = []
                 self.config_error(
                     BASE_CONFIG
                     + '\n[checks.tests]\nadapter = "tests"\n'
-                    'enforcement = "enforced"\n'
+                    ''
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest", "discover"]\n'
                     "tests_pattern = 'Ran (\\d+) tests'\n"
@@ -523,7 +518,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.tests]\nadapter = "tests"\n'
-            'enforcement = "enforced"\n'
+            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n',
             "checks.tests.python.tests_pattern",
@@ -534,7 +529,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.tests]\nadapter = "tests"\n'
-            'enforcement = "enforced"\n'
+            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
             'tests_pattern = "Ran \\\\d+ tests"\n',
@@ -547,7 +542,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'enforcement = "enforced"\nrequires = "missing"\n',
+            'requires = "missing"\n',
             "checks.crap.requires",
             "unknown check 'missing'",
         )
@@ -556,7 +551,7 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'enforcement = "enforced"\nrequires = "smoke"\n',
+            'requires = "smoke"\n',
             "checks.crap.requires",
             "is a command check",
         )
@@ -565,9 +560,9 @@ allowed_dependencies = []
         self.config_error(
             BASE_CONFIG
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'enforcement = "enforced"\nrequires = "tests"\n'
+            'requires = "tests"\n'
             '\n[checks.tests]\nadapter = "tests"\n'
-            'enforcement = "enforced"\n'
+            ''
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest"]\n'
             'tests_pattern = "Ran (\\\\d+) tests"\n',
@@ -582,12 +577,12 @@ allowed_dependencies = []
                 self.config_error(
                     BASE_CONFIG
                     + '\n[checks.tests]\nadapter = "tests"\n'
-                    'enforcement = "enforced"\n'
+                    ''
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest"]\n'
                     'tests_pattern = "Ran (\\\\d+) tests"\n'
                     '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-                    'enforcement = "enforced"\n'
+                    ''
                     'requires = "tests"\n'
                     f"threshold = {value}\n",
                     "checks.crap.threshold",
@@ -721,9 +716,9 @@ allowed_dependencies = []
         self.assertIs(policy._identity(value), value)
 
     def test_elisp_decision_rules_are_an_unknown_key(self) -> None:
-        prefix = (BASE_CONFIG + '\n[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\n'
+        prefix = (BASE_CONFIG + '\n[checks.legacy-tests]\nadapter = "tests"\n'
                   '[checks.legacy-tests.lisp]\nsuite = "tests/suite.el"\n'
-                  '[checks.crap]\nadapter = "crap"\nenforcement = "enforced"\nrequires = "legacy-tests"\n'
+                  '[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
                   '[checks.crap.lisp]\n')
         self.add_file("tests/suite.el", "")
         self.config_error(prefix + 'decision_rules = { branch = ["if"] }\n',
@@ -812,19 +807,15 @@ reason = "Python tests"
 
 [checks.api-shape]
 adapter = "api_shape"
-enforcement = "enforced"
 
 [checks.names]
 adapter = "names"
-enforcement = "enforced"
 
 [checks.comments]
 adapter = "comments"
-enforcement = "enforced"
 
 [checks.chars]
 adapter = "source_chars"
-enforcement = "enforced"
 
 [names]
 banned = []
@@ -882,13 +873,13 @@ error_root = "app.errors.AppError"
             (
                 BASE_CONFIG
                 + '\n[checks.verification]\nadapter = "verification"\n'
-                'enforcement = "enforced"\nrequires = "missing"\n',
+                'requires = "missing"\n',
                 "unknown check 'missing'",
             ),
             (
                 BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
                 + '\n[checks.verification]\nadapter = "verification"\n'
-                'enforcement = "enforced"\nrequires = "smoke"\n',
+                'requires = "smoke"\n',
                 "'smoke' is a command check that produces no tests "
                 "(no tests_pattern)",
             ),
@@ -909,7 +900,7 @@ error_root = "app.errors.AppError"
         self.config_error(
             BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
             + '\n[checks.verification]\nadapter = "verification"\n'
-            'enforcement = "enforced"\nrequires = "smoke"\n',
+            'requires = "smoke"\n',
             "checks.verification.requires",
             "'smoke' is a command check",
             "produces no tests",
@@ -921,9 +912,9 @@ error_root = "app.errors.AppError"
         self.config_error(
             BASE_CONFIG
             + '\n[checks.duplicates]\nadapter = "clones"\n'
-            'enforcement = "enforced"\n'
+            ''
             '\n[checks.verification]\nadapter = "verification"\n'
-            'enforcement = "enforced"\nrequires = "duplicates"\n',
+            'requires = "duplicates"\n',
             "checks.verification.requires",
             "'duplicates' is a clones check that produces no tests",
         )

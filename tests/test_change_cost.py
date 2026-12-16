@@ -107,7 +107,6 @@ class ChangeCostTests(FixtureCase):
         config = BASE_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python"]
 
 [modules.old]

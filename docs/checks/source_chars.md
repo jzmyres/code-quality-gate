@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; judges test files; judges files the inv
 
     [checks.source-chars]
     adapter = "source_chars"
-    enforcement = "enforced"
     scope = "all"                       # all | changed
     base = "HEAD^"                      # used when scope = "changed"
     include_untracked = true            # used when scope = "changed"

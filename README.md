@@ -52,7 +52,7 @@ its path.
 
 **Policy.** `quality-gate.toml` declares the classes and rules that classify every file, `[code]`
 detection, an optional `[modules]` ownership and interface map, and one `[checks.ID]` table per
-configured check naming its adapter, enforcement and that
+configured check naming its adapter and that
 adapter’s keys, including its threshold when applicable. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
 
@@ -96,11 +96,11 @@ names the check, configured threshold and standard.
 Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
 
 The candidate policy must cover the candidate tree.
-When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
-the pinned Betterleaks scanner. Consumers with Python also need an enforced `types` check assigned
-to their Python classes. They also need an enforced [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-boundaries)
+When upgrading the gate pin, add a `secrets` check to every consumer policy and install
+the pinned Betterleaks scanner. Consumers with Python also need a `types` check assigned
+to their Python classes. They also need a [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-boundaries)
 selecting Python. Consumers with Python or Emacs Lisp must configure
-the [naming policy](docs/checks/names.md#source-names), assign enforced `names` and `api_shape` checks
+the [naming policy](docs/checks/names.md#source-names), assign `names` and `api_shape` checks
 to their source classes, and declare the package error root under `[api_shape]`.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
 
@@ -115,8 +115,8 @@ contains a language it covers, the check fails and names the classes and the det
 
 ### Upgrading consumer pins for module contracts
 
-At the next gate pin bump, delete `[checks.module-contracts]`. With a `[modules]` declaration, set the graph’s enforcement to
-`"enforced"` and include every class that contains owned code. Update the policy
+At the next gate pin bump, delete `[checks.module-contracts]`. With a `[modules]` declaration, include
+every class that contains owned code in the graph check. Update the policy
 together with the gate pin.
 
 ## Requirements
@@ -296,7 +296,7 @@ Each entry must be a unique, literal repository-relative subdirectory path with 
 components and no leading or trailing slash, `.`, or `..` components. Inventory reports every code
 file outside the declared directories, including stageable code, and every declaration with no
 tracked or staged file under it. A tracked non-code file counts toward using a declaration, and
-non-code files can live anywhere. Omit `module_dirs` to disable placement enforcement. An empty
+non-code files can live anywhere. Omit `module_dirs` to disable placement checks. An empty
 list disallows all code files.
 
 ### hygiene
@@ -430,7 +430,7 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
 `check` runs `inventory` and `hygiene`, followed by the configured checks in policy order.
 It prints progress on stdout and failures on stderr. When inventory fails, hygiene still runs
 and subsequent checks report that inventory blocked them. A policy with `[modules]` requires
-an enforced `[checks.module-graph]` table. See the [module declaration schema](docs/checks/module_graph.md#module-contracts-and-consumer-cutover).
+a `[checks.module-graph]` table. See the [module declaration schema](docs/checks/module_graph.md#module-contracts-and-consumer-cutover).
 
 Bare `check` requests targeted verification against the local merge base with `main`.
 `check --base REV` selects another reference for that merge base. Git resolves and pins
@@ -460,7 +460,7 @@ When findings fail in multiple layers, the check summary identifies the first fa
 and names the later layers whose findings wait for it. A targeted pass has the same decision as
 full verification with the same current inputs and judged change. Full verification
 requires an explicit `--full` run
-with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
+with `scope: full` and a decision of `accepted`.
 
 When a finalized check has a resolved base, `change_cost` reports additions and removals
 from that commit to the candidate revision. It counts lines, definitions, files, modules,
@@ -500,7 +500,7 @@ described below.
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
 `--base`, `--full` or `--only`. Each conflict names both flags
 before any check runs. A preflight
-never decides `accepted` or `accepted_with_exceptions`. Its result has `preflight.not_covered`, one
+never decides `accepted`. Its result has `preflight.not_covered`, one
 `{id, reason}` per check its plan leaves out, in policy order, with the reason `runs a test suite`,
 `requires suite evidence` or `requires uncovered check A, B`. A check skipped because inventory
 failed is reported in its own check row instead. Its passing summary line starts with
@@ -549,7 +549,7 @@ top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256
 
 `checks` contains inventory, hygiene, and the configured
 checks, in that order. Each check has `id`,
-`kind` (`inventory`, `hygiene` or `check`), `enforcement`, `adapter`,
+`kind` (`inventory`, `hygiene` or `check`), `adapter`,
 `evidence` (the evidence names the adapter produces), `metric_version`, `execution`, `outcome`,
 `satisfied`, `caused_by`, `duration_seconds`, `budget_seconds`, `diagnostics`, `findings`,
 `location_coverage` and `reason` (a structured explanation of
@@ -565,8 +565,8 @@ the contract has `caused_by = ["inventory"]`.
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
 The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.
 Later bounded and proof adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
-policy requirement is met. A completed advisory failure keeps `outcome = "fail"` and does
-not block the whole-tree judgement. Missing evidence is `unsupported`. The policy checks have one wall-clock
+policy requirement is met. A failed check keeps `outcome = "fail"` and
+blocks the whole-tree judgement. Missing evidence is `unsupported`. The policy checks have one wall-clock
 run limit: the sum of every check's configured budget (command, Python test and Emacs Lisp checks use
 their configured budgets; clone, CRAP and verification checks each have 600 seconds) plus a
 300-second allowance. Module graph extraction and contract evaluation share one 600-second
@@ -620,7 +620,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 
 The gate uses the same order for every repository.
 
-1. **Elimination**. The enforced `test-only` check reports definitions reachable from tests
+1. **Elimination**. The `test-only` check reports definitions reachable from tests
    whose production callers are also test-only. [Test-only definitions](docs/checks/test_only.md)
 2. **Architecture** (`module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`module_depth`, `variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
@@ -628,8 +628,8 @@ The gate uses the same order for every repository.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters and lint). These checks measure the code left after the earlier fixes.
 
-The active layer is the first with advisory findings. The order prioritizes work. Test runners
-and secrets are correctness checks. A command check with advisory enforcement declares its
+The active layer is the first with findings. The order prioritizes work. Test runners
+and secrets are correctness checks. A command check may declare its
 layer in policy. [Layer ledger](docs/SCHEMA.md#fixed-debt-burn-down-order)
 
 ### worklist
@@ -638,12 +638,12 @@ layer in policy. [Layer ledger](docs/SCHEMA.md#fixed-debt-burn-down-order)
     python3 -I qg.py worklist --json
     python3 -I qg.py worklist CHECK
 
-`worklist` reports advisory findings in the active layer by default. With check IDs it covers the
+`worklist` reports findings in the active layer by default. With check IDs it covers the
 specified checks. It runs selected checks and their prerequisites in the repository, in policy
 order. `--json` writes one structured report. See the [worklist result schema](docs/SCHEMA.md#result-worklist---json).
 
 The command exits 0 after writing the report, 1 when a required check fails, and 2 when a check
-ID is unknown, repeated or names an enforced check.
+ID is unknown or repeated.
 
 ### Locations
 
@@ -668,11 +668,10 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
 suite directory, `rejected` (exit 1) when
-inventory, hygiene or any enforced check is not satisfied,
-`partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
-checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and the enforced
-checks it ran, and `accepted_with_exceptions` (exit 0) when every enforced check is
-satisfied and an advisory check fails, and `accepted` (exit 0) otherwise. With `--json`,
+inventory, hygiene or any check is not satisfied,
+`partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and
+checks, `preflight` (exit 0) when a `--preflight` run satisfies its built-ins and the
+checks it ran, and `accepted` (exit 0) otherwise. With `--json`,
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.
 
@@ -826,7 +825,7 @@ If any row lacks the flag, the module reports `not measured` and lists the check
 rows in sorted order. A module with no function rows reports zero.
 
 The `plan` lists the gate's layers in order and marks each `done`, `active`, or `waiting`.
-Check entries report counts and reasons for failures and advisory findings. A check that could not
+Check entries report counts and reasons for failures and findings. A check that could not
 measure reports the gate's reason, such as the need for a diff base. The active layer has a ranked
 worklist, and each check shows up to five top items. The plan uses the worklist's churn × current
 value ranking. Fresh results save the complete rename-following churn for those items. Older
@@ -900,22 +899,18 @@ and the allowed keys. The complete shape is:
 
     [checks.module-graph]
     adapter = "module_graph"
-    enforcement = "enforced"
     classes = ["python", "test"]  # optional: narrows the files the adapter judges to these classes
 
     [checks.lint]
     adapter = "lint"
-    enforcement = "enforced"              # enforced or advisory
 
     [checks.clones]
     adapter = "clones"
-    enforcement = "enforced"
     min_tokens = 50                       # optional; this is the default
     reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
 
     [checks.source-chars]
     adapter = "source_chars"
-    enforcement = "enforced"
     scope = "all"                         # optional; all or changed
     base = "HEAD^"                        # optional; used with changed
     include_untracked = true              # optional; used with changed
@@ -924,7 +919,6 @@ and the allowed keys. The complete shape is:
 
     [checks.tests]
     adapter = "tests"
-    enforcement = "enforced"
 
     [checks.tests.python]
     run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
@@ -935,7 +929,6 @@ and the allowed keys. The complete shape is:
 
     [checks.crap]
     adapter = "crap"
-    enforcement = "enforced"
     requires = "tests"                    # an earlier tests check with a Python runner id
     threshold = 6                         # optional; finite; this is the default
     reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
@@ -944,7 +937,6 @@ and the allowed keys. The complete shape is:
 
     [checks.shape]
     adapter = "shape"
-    enforcement = "enforced"
     scope = "changed"                     # optional; changed or tree
     base = "HEAD"                         # required; the diff base
     crap_check = "crap"                   # required; the id of a CRAP check
@@ -957,7 +949,6 @@ and the allowed keys. The complete shape is:
 
     [checks.mutation]
     adapter = "mutation"
-    enforcement = "enforced"
     scope = "changed"                     # only changed
     base = "HEAD"                         # required; the diff base
     mutant_seconds = 10                   # optional; this is the default
@@ -969,13 +960,11 @@ and the allowed keys. The complete shape is:
 
     [checks.variant-dispatch]
     adapter = "variant_dispatch"
-    enforcement = "enforced"
     scope = "tree"                        # optional; tree or changed
     base = "HEAD"                         # optional; used with changed
 
     [checks.verification]
     adapter = "verification"
-    enforcement = "enforced"
     requires = "tests"                    # optional; an earlier test-producing check
 
     [[rule]]
@@ -1129,7 +1118,7 @@ evidence-cleanup helpers `run_evidence_check` and
 gate copy directly. The `run_qg_process` and evidence-cleanup subprocesses reuse the coverage
 launcher's arguments so the `crap` check measures them. Clone-gate tests use a fake jscpd in a
 temporary cache. One test requires the real pinned jscpd. Command-check tests use the real command; the real ruff test runs only when the pinned
-ruff binary exists and proves enforcement: an unused import is rejected with F401, then the repaired
+ruff binary exists and proves the check rejects: an unused import is rejected with F401, then the repaired
 fixture is accepted, including files whose names contain a space and begin with `-`. `tools fetch`
 tests build local tarballs, wheels, and conda archives and fetch them via `file://`
 URLs. They cover wrong hashes, unknown keys, archive reader failures, unsafe members, and payload

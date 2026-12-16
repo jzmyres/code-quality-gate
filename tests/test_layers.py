@@ -25,11 +25,9 @@ CHECKS = r"""
 [checks.tree]
 adapter = "module_graph"
 classes = ["python"]
-enforcement = "enforced"
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "."]
 tests_pattern = 'Ran (\d+) tests?'
@@ -37,15 +35,13 @@ tests_pattern = 'Ran (\d+) tests?'
 [checks.crap]
 adapter = "crap"
 python = {}
-enforcement = "enforced"
 requires = "tests"
 threshold = 6
 reasons.threshold = "exercise CRAP at the standard threshold"
 """
-ADVISORY = '''
+DETAIL_COMMAND = '''
 [checks.detail]
 adapter = "command"
-enforcement = "advisory"
 layer = "detail"
 run = ["python3", "-c", """
 from pathlib import Path
@@ -58,7 +54,6 @@ RETIRED_ADAPTER = "_".join(("shared", "files"))
 RETIRED_CHECK = f"""
 [checks.retired]
 adapter = "{RETIRED_ADAPTER}"
-enforcement = "enforced"
 window = 20
 modules = 2
 sweep = 3
@@ -116,15 +111,15 @@ class LayerOrderTests(FixtureCase):
         return result, self.parse_json(result)
 
 
-    def test_default_worklist_includes_advisory_findings_without_a_baseline(self) -> None:
-        self.write_config(self.config + ADVISORY.replace('"detail"', '"architecture"'))
+    def test_default_worklist_includes_findings_without_a_baseline(self) -> None:
+        self.write_config(self.config + DETAIL_COMMAND.replace('"detail"', '"architecture"'))
         self.add_file("README.md", "Existing finding\n")
         self.add_file("left.py", "import right\n")
         self.add_file("right.py", "import left\n")
         result, report = self.worklist_json()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report["active_layer"], "architecture")
-        self.assertEqual([item["check"] for item in report_rows(report, "advisory_findings")], ["detail"])
+        self.assertEqual([item["check"] for item in report_rows(report, "findings")], ["tree", "detail"])
 
     def break_detail_crap(self) -> None:
         branches = "".join(f"    if flag == {number}:\n        return {number}\n" for number in range(2, 10))
@@ -144,19 +139,19 @@ class LayerOrderTests(FixtureCase):
         )
 
     def test_default_worklist_selects_only_the_active_layer(self) -> None:
-        earlier = ADVISORY.replace("[checks.detail]", "[checks.earlier]").replace(
+        earlier = DETAIL_COMMAND.replace("[checks.detail]", "[checks.earlier]").replace(
             'layer = "detail"', 'layer = "architecture"',
         )
-        self.write_config(self.config + earlier + ADVISORY)
+        self.write_config(self.config + earlier + DETAIL_COMMAND)
         self.add_file("README.md", "Existing finding\n")
         completed, report = self.worklist_json()
         self.assertEqual(completed.returncode, 0, output(completed))
         self.assertEqual(report["active_layer"], "architecture")
-        self.assertEqual([row["check"] for row in report_rows(report, "advisory_findings")], ["earlier"])
+        self.assertEqual([row["check"] for row in report_rows(report, "findings")], ["earlier"])
         self.assertNotIn("check: detail", completed.stderr)
 
-    def test_worklist_prints_findings_for_an_explicit_advisory_command(self) -> None:
-        self.write_config(self.config + ADVISORY)
+    def test_worklist_prints_findings_for_an_explicit_layered_command(self) -> None:
+        self.write_config(self.config + DETAIL_COMMAND)
         self.add_file("README.md", "Existing finding\n")
         result = self.run_qg("worklist", "detail")
         self.assertEqual(result.returncode, 0, output(result))
@@ -182,7 +177,7 @@ class LayerRegistryTests(FixtureCase):
     def assert_complete(self) -> None:
         self.assertEqual(
             [name for name, descriptor in adapters.ADAPTERS.items() if descriptor.layer
-             not in (*ORDER, "no_debt", "configured")],
+             not in (*ORDER, "unlayered", "configured")],
             [],
         )
 

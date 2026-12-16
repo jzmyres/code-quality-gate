@@ -24,7 +24,6 @@ def verification_config(
         "",
         "[checks.verification]",
         'adapter = "verification"',
-        'enforcement = "enforced"',
     ]
     if requires is not None:
         lines.append(f"requires = {json.dumps(requires)}")

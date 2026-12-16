@@ -112,7 +112,7 @@ class FindingResult:
 
 @dataclass
 class RatchetResult:
-    """Keep numeric findings and the final enforcement outcome for a check."""
+    """Keep numeric findings and the final outcome for a check."""
     findings: list[FindingResult]
     measured: dict[str, float]
     outcome: str
@@ -212,9 +212,8 @@ class _Evaluation:
 
 @dataclass(frozen=True, kw_only=True)
 class RatchetCriteria:
-    """Supply the configured threshold, enforcement and metric-specific comparison behavior."""
+    """Supply the configured threshold and metric-specific comparison behavior."""
     threshold: float
-    enforcement: str
     prefix: str
     adapter: str | PolicyAdapter
     descriptor: _RatchetDescriptor | None = None
@@ -222,11 +221,11 @@ class RatchetCriteria:
 
 
 def _verdict(
-    finding: Finding, threshold: float, enforcement: str, prefix: str,
+    finding: Finding, threshold: float, prefix: str,
     descriptor: _RatchetDescriptor | None,
 ) -> _Verdict:
     outside = finding.value > threshold
-    blocking = outside and enforcement == "enforced"
+    blocking = outside
     result = FindingResult(
         subject=finding.subject,
         value=finding.value,
@@ -246,7 +245,7 @@ def _verdict(
 
 
 def _evaluate_all(
-    findings: list[Finding], threshold: float, enforcement: str, prefix: str,
+    findings: list[Finding], threshold: float, prefix: str,
     descriptor: _RatchetDescriptor | None,
 ) -> _Evaluation:
     failures: list[str] = []
@@ -261,7 +260,7 @@ def _evaluate_all(
             )
         measured[finding.subject] = finding.value
         effective = finding.threshold if finding.threshold is not None else threshold
-        verdict = _verdict(finding, effective, enforcement, prefix, descriptor)
+        verdict = _verdict(finding, effective, prefix, descriptor)
         results.append(verdict.result)
         if verdict.failure is not None:
             failures.append(verdict.failure)
@@ -289,7 +288,7 @@ def evaluate(
     threshold = criteria.threshold
     _validate_inputs(findings, threshold, criteria.prefix)
     evaluation = _evaluate_all(
-        findings, threshold, criteria.enforcement, criteria.prefix, criteria.descriptor,
+        findings, threshold, criteria.prefix, criteria.descriptor,
     )
     _report(criteria, evaluation.failures)
     return RatchetResult(

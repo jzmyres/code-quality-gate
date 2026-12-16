@@ -61,7 +61,7 @@ class ChangeCostReportingTests(unittest.TestCase):
 class RepoMapProjectionTests(unittest.TestCase):
 
     def test_churn_is_measured_once_per_rankable_file(self) -> None:
-        check = policy.CheckDef("detail", "crap", "enforced", "fixture/1", (), None, 2, None)
+        check = policy.CheckDef("detail", "crap", "fixture/1", (), None, 2, None)
         findings: list[dict[str, object]] = [
             {"subject": "direct", "value": 4, "blocking": True, "location": "src/a.py:2"},
             {"subject": "again", "value": 5, "blocking": True, "location": "src/a.py:9"},
@@ -282,26 +282,6 @@ class RepoMapHistoryTests(unittest.TestCase):
                 self.assertEqual(snapshot["edges"], [])
 
 
-class NotMeasuredTests(unittest.TestCase):
-    def test_not_measured_is_unsatisfied_even_for_an_advisory_check(self) -> None:
-        check = policy.CheckDef(
-            id="shape", adapter="shape", enforcement="advisory",
-            metric_version="python-shape/1", evidence=("duplication",), spec=None,
-            threshold=0,
-        )
-        stderr = io.StringIO()
-        reason = "fixture has no change to judge"
-        with contextlib.redirect_stderr(stderr):
-            result = gate_result.not_measured(check, time.monotonic(), "check: shape", reason)
-
-        self.assertEqual(result.execution, "not_run")
-        self.assertEqual(result.outcome, "unsupported")
-        self.assertFalse(result.is_satisfied())
-        self.assertEqual(result.reason, reason)
-        self.assertIsNone(result.measurement)
-        self.assertEqual(stderr.getvalue(), f"check: shape: not measured ({reason})\n")
-
-
 class CrapMeasurementTests(unittest.TestCase):
     def test_function_report_keeps_passing_and_failing_scores_for_both_languages(self) -> None:
         rows = []
@@ -327,8 +307,7 @@ class CrapMeasurementTests(unittest.TestCase):
 class TestResultReportingTests(unittest.TestCase):
     def test_temporary_failure_preserves_the_suite_reason_and_output(self) -> None:
         check = policy.CheckDef(
-            id="suite", adapter="tests", enforcement="enforced",
-            metric_version="fixture/1", evidence=("tests",), spec=None,
+            id="suite", adapter="tests", metric_version="fixture/1", evidence=("tests",), spec=None,
             threshold=0,
         )
         result = gate_result.check_result(check, time.monotonic(), "pass", reason="suite summary")

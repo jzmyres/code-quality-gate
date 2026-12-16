@@ -133,7 +133,6 @@ def crap_config(
     return (config()
             + f'''\n[checks.crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "{requires}"
 {threshold_line}[checks.crap.lisp]
 ''')
@@ -146,8 +145,8 @@ def simple_suite(body: str = "(should t)") -> str:
 
 def uncovered_config() -> str:
     text = crap_config().replace(
-        '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\n',
-        '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\nclasses = ["module"]\n',
+        '[checks.legacy-tests]\nadapter = "tests"\n',
+        '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["module"]\n',
     )
     return text + '''\n[classes.extra]
 code = true
@@ -427,7 +426,7 @@ reason = "another path to the instrumented file"
 
     def test_requires_must_name_an_earlier_elisp_tests_check(self) -> None:
         later = '''\n[checks.later]\nadapter = "tests"\n'''
-        later += 'enforcement = "enforced"\n[checks.later.lisp]\nsuite = "tests/suite.el"\n'
+        later += '[checks.later.lisp]\nsuite = "tests/suite.el"\n'
         for required, suffix in (("missing", ""), ("smoke", ""), ("later", later)):
             with self.subTest(required=required):
                 self.write_config(crap_config(requires=required) + suffix)

@@ -53,7 +53,6 @@ code = false
 description = "Documentation"
 [checks.tests]
 adapter = "{adapter}"
-enforcement = "enforced"
 {runner_table}run = {run}
 tests_pattern = '^Ran (\d+) tests? in'
 {skipped_line}
@@ -73,7 +72,6 @@ test = true
 description = "ERT suite"
 [checks.legacy-tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.legacy-tests.lisp]
 suite = "tests/suite.el"
 [[rule]]

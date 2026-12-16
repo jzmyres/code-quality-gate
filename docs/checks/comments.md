@@ -50,7 +50,6 @@ It accepts the common check keys and uses a fixed table of
 ```toml
 [checks.comments]
 adapter = "comments"
-enforcement = "enforced"
 ```
 
 `quality_gate/languages.py` resolves measurement functions for comments, shell

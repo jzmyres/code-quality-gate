@@ -452,40 +452,31 @@ entry_points = ["quality_gate/covrun.py"]
 
 [checks.secrets]
 adapter = "secrets"
-enforcement = "enforced"
 
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 
 [checks.module-depth]
 adapter = "module_depth"
-enforcement = "enforced"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-enforcement = "enforced"
 
 [checks.api-shape]
 adapter = "api_shape"
-enforcement = "enforced"
 
 [checks.lint]
 adapter = "lint"
-enforcement = "enforced"
 load_path = ["quality_gate/elisp"]
 
 [checks.names]
 adapter = "names"
-enforcement = "enforced"
 
 [checks.types]
 adapter = "types"
-enforcement = "enforced"
 
 [checks.untyped-interior]
 adapter = "untyped_interior"
-enforcement = "enforced"
 boundary = [
     "quality_gate/cli.py",
     "quality_gate/elisp_lang.py",
@@ -502,37 +493,29 @@ sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load", "argparse
 
 [checks.clones]
 adapter = "clones"
-enforcement = "enforced"
 min_tokens = 50
 reasons = { min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd" }
 
 [checks.source-chars]
 adapter = "source_chars"
-enforcement = "enforced"
 
 [checks.path-scope]
 adapter = "path_scope"
-enforcement = "enforced"
 
 [checks.comments]
 adapter = "comments"
-enforcement = "enforced"
 
 [checks.swallowed_errors]
 adapter = "swallowed_errors"
-enforcement = "enforced"
 
 [checks.compat_shims]
 adapter = "compat_shims"
-enforcement = "enforced"
 
 [checks.speculative_generality]
 adapter = "speculative_generality"
-enforcement = "enforced"
 
 [checks.env_surface]
 adapter = "env_surface"
-enforcement = "enforced"
 allow_computed_python = true
 allow = [
     {name = "HOME", owner = "POSIX"},
@@ -552,7 +535,6 @@ allow = [
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 
 [checks.tests.python]
 run = ["{python}", "quality_gate/test_shards.py", "-s", "tests"]
@@ -563,7 +545,6 @@ reasons.budget_seconds = "The judge step stops at 60 minutes, so 3000 seconds le
 
 [checks.crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "tests"
 threshold = 6
 reasons = { threshold = "owner 2026-11-14: CRAP at most 6, with no baselines" }
@@ -572,18 +553,15 @@ reasons = { threshold = "owner 2026-11-14: CRAP at most 6, with no baselines" }
 
 [checks.shell-crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "tests"
 
 [checks.shell-crap.bash]
 
 [checks.test-only]
 adapter = "test_only"
-enforcement = "enforced"
 
 [checks.shape]
 adapter = "shape"
-enforcement = "enforced"
 classes = ["python", "entry"]
 scope = "tree"
 base = "HEAD"
@@ -591,7 +569,6 @@ crap_check = "crap"
 
 [checks.native-shape]
 adapter = "shape"
-enforcement = "enforced"
 classes = ["hooks", "elisp"]
 scope = "tree"
 base = "HEAD"
@@ -599,17 +576,14 @@ crap_check = "elisp-crap"
 
 [checks.variant-dispatch]
 adapter = "variant_dispatch"
-enforcement = "enforced"
 scope = "tree"
 
 [checks.verification]
 adapter = "verification"
-enforcement = "enforced"
 requires = "tests"
 
 [checks.elisp-tests]
 adapter = "tests"
-enforcement = "enforced"
 
 [checks.elisp-tests.lisp]
 suite = "tests/elisp/qg-elisp-tests.el"
@@ -617,7 +591,6 @@ load_path = ["quality_gate/elisp"]
 
 [checks.elisp-crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "elisp-tests"
 threshold = 6
 reasons = { threshold = "owner 2026-11-14: CRAP at most 6, with no baselines" }
@@ -626,14 +599,12 @@ reasons = { threshold = "owner 2026-11-14: CRAP at most 6, with no baselines" }
 
 [checks.test-cost]
 adapter = "test_cost"
-enforcement = "enforced"
 max_test_cost_medians = 255.39594704084547
 max_changed_test_cost_medians = 38.0
 reasons = { max_test_cost_medians = "GCM 12-03: keeps the same over-ceiling tests as the former 24.0 CPU seconds at a measured check median of 0.093971734 s; 24.0 itself was not derived, derivation is queue row GTD", max_changed_test_cost_medians = "99th percentile of per-test cost, 38 check medians over 2,567 gate tests at milestone 1320096 (owner 12-03 via Fable review); new, assertion-altered and setup-changed tests are confirmed alone against this ceiling" }
 
 [checks.fails-first]
 adapter = "fails_first"
-enforcement = "enforced"
 preserving_subjects = ["refactor ("]
 
 [history]

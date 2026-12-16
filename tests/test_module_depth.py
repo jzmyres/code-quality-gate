@@ -73,7 +73,6 @@ reason = "test sources"
         self.write_config(config + """
 [checks.suite]
 adapter = "tests"
-enforcement = "enforced"
 
 [checks.suite.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
@@ -83,21 +82,20 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = """ + graph_classes + """
 
 [checks.module-depth]
 adapter = "module_depth"
-enforcement = "advisory"
 """ + modules)
         self.git("add", "-A")
         result = self.run_qg("check", "--only", "module-depth", "--json")
-        self.assertEqual(result.returncode, 0, output(result))
+        expected_code = 0 if outcome == "pass" else 1
+        self.assertEqual(result.returncode, expected_code, output(result))
         check = self.check_by_id(self.parse_json(result), "module-depth")
         for line in (check["reason"], *diagnostics):
             self.assertIn(f"module-depth: {line}", output(result))
         self.assertEqual(check["outcome"], outcome)
-        self.assertEqual(check["enforcement"], "advisory")
+        self.assertNotIn("enforcement", check)
         return check
 
     def _single_row(self, files: dict[str, str], *, shell: bool = False) -> dict[str, object]:
@@ -264,7 +262,7 @@ allowed_dependencies = ["lib"]
         self.assertEqual(producer["interface"], 2)
         self.assertEqual(producer["values"], 6)
 
-    def test_module_depth_is_advisory_measurement_only(self) -> None:
+    def test_module_depth_is_measurement_only(self) -> None:
         names = [f"entry_{index}" for index in range(80)]
         source = "".join(f"def {name}():\n    pass\n" for name in names)
         caller = "from a.defs import *\n" + "".join(f"{name}()\n" for name in names)

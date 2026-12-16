@@ -70,7 +70,6 @@ def tests_config(
         "",
         "[checks.tests]",
         f'adapter = "{adapter}"',
-        'enforcement = "enforced"',
         *(["[checks.tests.python]"] if adapter == "tests" else []),
         f"run = {run}",
         f"tests_pattern = {json.dumps(tests_pattern)}",

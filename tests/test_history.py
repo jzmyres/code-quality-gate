@@ -75,7 +75,6 @@ reasons.max_changeset_size = "exclude the larger fixture changeset"
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = '^Ran (\d+) tests? in'
@@ -83,7 +82,6 @@ tests_pattern = '^Ran (\d+) tests? in'
 [checks.crap]
 adapter = "crap"
 python = {}
-enforcement = "enforced"
 requires = "tests"
 threshold = 2
 reasons.threshold = "make the small coverage fixture produce a finding"
@@ -306,11 +304,11 @@ class Sample(unittest.TestCase):
             "status": "not measured", "reason": "the policy declares no [history]",
         })
 
-    def test_history_does_not_enable_advisory_secrets(self) -> None:
+    def test_secrets_rejects_enforcement_key(self) -> None:
         self.write_config(BASE_CONFIG + HISTORY + """
 [checks.secrets]
 adapter = "secrets"
-enforcement = "advisory"
+enforcement = "optional"
 """)
         self.commit_all()
 
@@ -318,6 +316,7 @@ enforcement = "advisory"
 
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("checks.secrets.enforcement", report_text(document, "error"))
+        self.assertIn("unknown key", report_text(document, "error"))
 
     def test_unborn_head_reports_the_failed_git_log_command(self) -> None:
         self.write_config(BASE_CONFIG + HISTORY)

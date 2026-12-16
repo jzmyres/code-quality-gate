@@ -30,10 +30,9 @@ _HISTORY_KEY = "history"
 _SURVEY_HISTORY_COMMITS = 500
 MODULES_KEY = "modules"
 ADAPTER_FIELD = "adapter"
-ENFORCEMENT_FIELD = "enforcement"
 _REASONS_KEY = "reasons"
 CLASSES_KEY = "classes"
-COMMON_CHECK_KEYS = (ADAPTER_FIELD, ENFORCEMENT_FIELD, _REASONS_KEY, CLASSES_KEY)
+COMMON_CHECK_KEYS = (ADAPTER_FIELD, _REASONS_KEY, CLASSES_KEY)
 CODE_KEY = "code"
 CHECKS_KEY = "checks"
 SCHEMA_KEY = "schema"
@@ -103,7 +102,6 @@ class CheckDef:
     """Represent a validated check entry with its adapter, dependencies and effective limits."""
     id: str
     adapter: str
-    enforcement: str
     metric_version: str
     evidence: tuple[str, ...]
     spec: AdapterSpec
@@ -1045,7 +1043,7 @@ def _validate_requires(
 
 def _check_header(
     raw: dict[str, object], path: Path, full_key: str, adapters: Mapping[str, PolicyAdapter],
-) -> tuple[PolicyAdapter, str]:
+) -> PolicyAdapter:
     adapter = string(raw, ADAPTER_FIELD, path, f"{full_key}.adapter")
     descriptor = adapters.get(adapter)
     if descriptor is None or descriptor.parse is None:
@@ -1056,19 +1054,11 @@ def _check_header(
             f"one of {names}",
             describe(adapter),
         )
-    enforcement = string(raw, ENFORCEMENT_FIELD, path, f"{full_key}.enforcement")
-    if enforcement not in ("enforced", "advisory"):
-        raise config_error(
-            path,
-            f"{full_key}.enforcement",
-            "one of enforced, advisory",
-            describe(enforcement),
-        )
-    return descriptor, enforcement
+    return descriptor
 
 
-def _command_layer(raw: dict[str, object], path: Path, key: str, enforcement: str) -> str | None:
-    if "layer" not in raw and enforcement == "enforced":
+def _command_layer(raw: dict[str, object], path: Path, key: str) -> str | None:
+    if "layer" not in raw:
         return None
     layer = raw.get("layer")
     if not isinstance(layer, str) or layer not in LAYER_ORDER:
@@ -1078,14 +1068,12 @@ def _command_layer(raw: dict[str, object], path: Path, key: str, enforcement: st
 
 
 def _check_layer(
-    raw: dict[str, object], path: Path, key: str, declared: str | None, enforcement: str,
+    raw: dict[str, object], path: Path, key: str, declared: str | None,
 ) -> str | None:
     if declared == "configured":
-        return _command_layer(raw, path, key, enforcement)
-    if declared != "no_debt":
+        return _command_layer(raw, path, key)
+    if declared != "unlayered":
         return declared
-    if enforcement == "advisory":
-        raise config_error(path, f"{key}.enforcement", "a correctness check without debt", repr(enforcement))
     return None
 
 
@@ -1133,10 +1121,10 @@ def _check_definition(
         raise config_error(path, full_key, "a non-empty check id", "an empty key")
     if not isinstance(raw, dict):
         raise config_error(path, full_key, "a table", describe(raw))
-    descriptor, enforcement = _check_header(raw, path, full_key, adapters)
-    layer = _check_layer(raw, path, full_key, descriptor.layer, enforcement)
+    descriptor = _check_header(raw, path, full_key, adapters)
+    layer = _check_layer(raw, path, full_key, descriptor.layer)
     return CheckDef(
-        id=name, adapter=descriptor.name, enforcement=enforcement,
+        id=name, adapter=descriptor.name,
         metric_version="", evidence=(), spec=None, threshold=None,
         layer=layer, descriptor=descriptor,
     ), raw
@@ -1486,11 +1474,8 @@ def _require_module_contract_check(
     check = read_scalar(path, "checks.module-graph", raw_check, POLICY_TABLE)
     adapter = check.get(ADAPTER_FIELD)
     descriptor = adapters.get(adapter) if isinstance(adapter, str) else None
-    if descriptor is None or not descriptor.enforces_module_contracts:
+    if descriptor is None or not descriptor.validates_module_contracts:
         raise config_error(path, "checks.module-graph.adapter", "module_graph", describe(adapter))
-    enforcement = check.get(ENFORCEMENT_FIELD)
-    if enforcement != "enforced":
-        raise config_error(path, "checks.module-graph.enforcement", "enforced", repr(enforcement))
 
 
 def _inventory_selecting(check: CheckDef) -> bool:

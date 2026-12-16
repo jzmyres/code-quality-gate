@@ -47,7 +47,6 @@ GRAPH_BASE_CONFIG = BASE_CONFIG
 MODULE_GRAPH_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python"]
 
 """
@@ -91,8 +90,8 @@ class = "suite"
 reason = "Python test suite"
 """,
 ).replace(
-    'adapter = "module_graph"\nenforcement = "enforced"\nclasses = ["python"]',
-    'adapter = "module_graph"\nenforcement = "enforced"\nclasses = ["python", "suite"]',
+    'adapter = "module_graph"\nclasses = ["python"]',
+    'adapter = "module_graph"\nclasses = ["python", "suite"]',
 ) + """\
 [classes.suite]
 code = true
@@ -115,25 +114,22 @@ allowed_dependencies = ["library"]
 
 GRAPH_CHECKS = """[checks.graph]
 adapter = "module_graph"
-enforcement = "advisory"
 classes = ["python"]
 
 [checks.tree]
 adapter = "module_graph"
 classes = ["python"]
-enforcement = "advisory"
 
 """
 SCAN_CHECK = """[checks.scan]
 adapter = "command"
-enforcement = "enforced"
 classes = ["python"]
 run = ["true", "{files}"]
 
 """
 
 def with_graph_checks(policy_text: str) -> str:
-    """Append the advisory graph checks to a policy."""
+    """Append the graph checks to a policy."""
     return policy_text + GRAPH_CHECKS
 
 
@@ -470,7 +466,6 @@ reason = "Shell source"
         removed = '''
 [checks.module-contracts]
 adapter = "module_contracts"
-enforcement = "enforced"
 '''
         self.write_config(BASE_CONFIG + removed + CONTRACT_MAP)
         result = self.run_qg_process("check")
@@ -543,9 +538,9 @@ enforcement = "enforced"
 
     def test_enabled_check_rejects_missing_map_and_unknown_dependencies(self) -> None:
         for config, diagnostic in (
-            (CONTRACT_CONFIG.replace('enforcement = "enforced"\nclasses',
-                                     'enforcement = "advisory"\nclasses'),
-             "checks.module-graph.enforcement: expected enforced, got 'advisory'"),
+            (CONTRACT_CONFIG.replace('classes = ["python"]\n',
+                                     'classes = ["python"]\nenforcement = "optional"\n'),
+             "checks.module-graph.enforcement: unknown key"),
             (CONTRACT_CONFIG.replace('["library"]', '["absent"]'),
              "modules.app.allowed_dependencies[0]: expected a declared module, got unknown module 'absent'"),
         ):
@@ -1155,10 +1150,7 @@ reason = "Python source"
         self.assertIn("missing app/main.py", report_text(document, "error"))
 
     def test_worklist_runs_its_configured_check_without_contracts(self) -> None:
-        config = with_clones().replace(
-            '[checks.clones]\nadapter = "clones"\nenforcement = "enforced"',
-            '[checks.clones]\nadapter = "clones"\nenforcement = "advisory"',
-        )
+        config = with_clones()
         self.write_config(config + MODULE_GRAPH_CHECK + CONTRACT_MAP)
         self.add_file("orphan.py", "value = 0\n")
         self.git("add", "-A")

@@ -38,7 +38,6 @@ min_length = 2
 
 [checks.names]
 adapter = "names"
-enforcement = "enforced"
 ```
 
 `banned` is a case-sensitive array of strings. `min_length` is a positive

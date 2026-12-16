@@ -371,7 +371,7 @@ reasons.commits = "include the commits in the fixture history"
         adapters = {"comments": "comments", "env_surface": "env_surface", "variants": "variant_dispatch"}
         blocks = [
             f'\n[checks.{name}]\nadapter = "{adapters[name]}"\n'
-            'enforcement = "enforced"\nclasses = ["source"]\n'
+            'classes = ["source"]\n'
             for name in checks_to_add
         ]
         self.write_config(CONFIG + "".join(blocks))

@@ -63,15 +63,14 @@ refused file, with the reader's reason and, for a graph refusal, the line after 
 shape reader refuses a language's files together, each file is read alone to find the ones it
 refuses.
 
-The check runs in the interface layer with advisory enforcement. It reports the widest
-interfaces first. A split module makes the check's outcome `fail`, which the advisory
-enforcement reports without failing the gate. Interface limits will follow after the
+The check runs in the interface layer. It reports the widest
+interfaces first. A split module makes the check's outcome `fail`, so the gate rejects
+the run. Interface limits will follow after the
 measurements have been reviewed.
 
 ```toml
 [checks.module-depth]
 adapter = "module_depth"
-enforcement = "advisory"
 ```
 
 See the [result schema](../SCHEMA.md#module-depth-measurement) for the JSON fields.

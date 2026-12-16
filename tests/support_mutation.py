@@ -19,7 +19,7 @@ __all__ = ()
 TEST_CHECK = (
     "\n[checks.tests]\n"
     'adapter = "tests"\n'
-    'enforcement = "enforced"\n'
+    ''
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
     'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
@@ -50,7 +50,6 @@ def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> 
         "",
         "[checks.mutation]",
         'adapter = "mutation"',
-        'enforcement = "enforced"',
         'scope = "changed"',
         f'base = "{base}"',
     ]

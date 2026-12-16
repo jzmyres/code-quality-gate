@@ -30,7 +30,7 @@ def source_chars_config(*, extra: str = "") -> str:
     text = BASE_CONFIG + (
         "\n[checks.source-chars]\n"
         'adapter = "source_chars"\n'
-        'enforcement = "enforced"\n'
+        ''
         + f"{extra}"
     )
     return _add_check_to_class(text, "python", "source-chars")

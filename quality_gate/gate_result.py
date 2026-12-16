@@ -262,7 +262,6 @@ class _CheckReportFields(_SuiteReportFields, total=False):
 class _CheckReport(_SuiteReportFields):
     id: str
     kind: str
-    enforcement: str
     adapter: str
     evidence: list[str]
     metric_version: str
@@ -293,7 +292,6 @@ class CheckResult:
     """Retain an adapter's execution, raw outcome and evidence for later decision assembly."""
     id: str
     kind: str
-    enforcement: str
     adapter: str
     evidence: tuple[str, ...]
     metric_version: str
@@ -330,22 +328,17 @@ class CheckResult:
             return self.satisfied
         if self.outcome in (PASS, NOT_APPLICABLE):
             return True
-        return self.kind == "check" and self.enforcement == "advisory"
+        return False
 
     def completed_with_verdict(self) -> bool:
         """Indicate whether execution produced a usable pass or fail measurement."""
         return self.execution == COMPLETED and self.outcome in (PASS, FAIL)
-
-    def enforces_policy(self) -> bool:
-        """Determine whether this check's verdict is binding on the gate."""
-        return self.enforcement == "enforced"
 
     def to_json(self) -> _CheckReport:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
         document = _CheckReport(
             id=self.id,
             kind=self.kind,
-            enforcement=self.enforcement,
             adapter=self.adapter,
             evidence=list(self.evidence),
             metric_version=self.metric_version,
@@ -388,22 +381,22 @@ def _configured_layers(config: Config) -> dict[str, str]:
     return {check.id: check.layer for check in config.checks.values() if check.layer is not None}
 
 
-def _is_advisory_finding(finding: ResultFinding) -> bool:
+def _is_finding(finding: ResultFinding) -> bool:
     if not isinstance(finding, FindingResult) or finding.error is not None:
         return True
     return finding.value > finding.threshold
 
 
-def advisory_findings(result: CheckResult) -> list[FindingDocument]:
-    """Count measured debt in an advisory result without treating failed execution as a pass."""
-    findings = [item for item in result.findings if _is_advisory_finding(item)]
-    if not findings and (result.execution, result.outcome) == (COMPLETED, FAIL):
+def findings(result: CheckResult) -> list[FindingDocument]:
+    """Count measured debt in a result without treating failed execution as a pass."""
+    found = [item for item in result.findings if _is_finding(item)]
+    if not found and (result.execution, result.outcome) == (COMPLETED, FAIL):
         return [{SUBJECT_FIELD: "check", "message": result.reason}]
-    return _advisory_documents(findings)
+    return _finding_documents(found)
 
 
-def _advisory_documents(findings: list[ResultFinding]) -> list[FindingDocument]:
-    return [_finding_json(item) for item in findings]
+def _finding_documents(found: list[ResultFinding]) -> list[FindingDocument]:
+    return [_finding_json(item) for item in found]
 
 
 class _LayerDebtReport(TypedDict):
@@ -411,39 +404,38 @@ class _LayerDebtReport(TypedDict):
     name: str
     checks: list[str]
     debt: int
-    advisory_findings: dict[str, int]
-    unmeasured_advisory: list[str]
+    findings: dict[str, int]
+    unmeasured: list[str]
     failing: list[str]
 
 
 @dataclass(frozen=True)
 class LayerDebt:
-    """Keep advisory and failure counts for one ordered policy layer."""
+    """Keep finding and failure counts for one ordered policy layer."""
     name: str
     checks: tuple[str, ...]
-    advisory_findings: dict[str, int]
-    unmeasured_advisory: tuple[str, ...]
+    findings: dict[str, int]
+    unmeasured: tuple[str, ...]
     failing: tuple[str, ...]
 
     @property
     def debt(self) -> int:
         """Sum observed debt that contributes to the layer's priority."""
-        return sum(self.advisory_findings.values())
+        return sum(self.findings.values())
 
     def to_json(self) -> _LayerDebtReport:
-        """Expose layer totals, assigned checks and unmeasured advisory IDs."""
+        """Expose layer totals, assigned checks and unmeasured IDs."""
         return _LayerDebtReport(
             name=self.name, checks=list(self.checks), debt=self.debt,
-            advisory_findings=self.advisory_findings,
-            unmeasured_advisory=list(self.unmeasured_advisory), failing=list(self.failing),
+            findings=self.findings,
+            unmeasured=list(self.unmeasured), failing=list(self.failing),
         )
 
 
-def _advisory_counts(results: list[CheckResult]) -> dict[str, int]:
+def _finding_counts(results: list[CheckResult]) -> dict[str, int]:
     return {
-        result.id: len(advisory_findings(result)) for result in results
-        if result.enforcement == "advisory"
-        and (result.completed_with_verdict() or result.outcome == NOT_APPLICABLE)
+        result.id: len(findings(result)) for result in results
+        if result.completed_with_verdict() or result.outcome == NOT_APPLICABLE
     }
 
 
@@ -458,7 +450,7 @@ def _layer_members(checks: tuple[str, ...], members: set[str]) -> tuple[str, ...
 @dataclass(frozen=True, kw_only=True)
 class _LayerCounts:
     assigned: dict[str, str]
-    advisory: dict[str, int]
+    findings: dict[str, int]
     unmeasured: set[str]
     failing: set[str]
 
@@ -513,23 +505,25 @@ def _layer_row(
     checks = tuple(identifier for identifier, layer in counts.assigned.items() if layer == name)
     return LayerDebt(
         name, checks,
-        _layer_counts(checks, counts.advisory),
+        _layer_counts(checks, counts.findings),
         _layer_members(checks, counts.unmeasured),
         _layer_members(checks, counts.failing),
     )
 
 
-def _unmeasured_advisories(config: Config, advisory: dict[str, int]) -> set[str]:
-    return {check.id for check in config.checks.values() if check.enforcement == "advisory"} - advisory.keys()
+def _unmeasured_checks(config: Config, found: dict[str, int]) -> set[str]:
+    return {
+        check.id for check in config.checks.values() if check.layer is not None
+    } - found.keys()
 
 
 def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[LayerDebt, ...]:
-    """Report current measured advisory debt by policy layer."""
+    """Report current measured debt by policy layer."""
     assigned = _configured_layers(config)
-    advisory = _advisory_counts(results)
+    found = _finding_counts(results)
     counts = _LayerCounts(
-        assigned=assigned, advisory=advisory,
-        unmeasured=_unmeasured_advisories(config, advisory), failing=_failed_with_findings(results),
+        assigned=assigned, findings=found,
+        unmeasured=_unmeasured_checks(config, found), failing=_failed_with_findings(results),
     )
     return tuple(_layer_row(name, counts=counts) for name in LAYER_ORDER)
 
@@ -590,7 +584,6 @@ def check_result(
     return CheckResult(
         id=check.id,
         kind="check",
-        enforcement=check.enforcement,
         adapter=check.adapter,
         evidence=check.evidence,
         metric_version=check.metric_version,
@@ -620,7 +613,6 @@ def evaluate_ratchet(
                 findings,
                 criteria=RatchetCriteria(
                     threshold=check.threshold,
-                    enforcement=check.enforcement,
                     prefix=prefix,
                     adapter=check.adapter,
                     descriptor=check.descriptor,
@@ -967,28 +959,16 @@ def _builtins_pass(results: list[CheckResult]) -> bool:
     )
 
 
-def _enforced_checks_pass(results: list[CheckResult]) -> bool:
+def _checks_pass(results: list[CheckResult]) -> bool:
     return all(
         result.is_satisfied()
         for result in results
-        if result.kind == "check" and result.enforces_policy()
+        if result.kind == "check"
     )
-
-
-def _advisory_failed(result: CheckResult) -> bool:
-    return (
-        result.kind == "check"
-        and result.enforcement == "advisory"
-        and result.outcome not in (PASS, NOT_APPLICABLE)
-    )
-
-
-def _has_exceptions(results: list[CheckResult]) -> bool:
-    return any(_advisory_failed(result) for result in results)
 
 
 def _run_passes(results: list[CheckResult]) -> bool:
-    return _builtins_pass(results) and _enforced_checks_pass(results)
+    return _builtins_pass(results) and _checks_pass(results)
 
 
 def decision(
@@ -1002,7 +982,7 @@ def decision(
         return runner.REJECTED
     if unevaluated is not None:
         return unevaluated
-    return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
+    return "accepted"
 
 
 RESULT_SCHEMA = 3
@@ -2174,20 +2154,14 @@ def _plan_rankings(
     ])
 
 
-def _plan_count(layer: JsonObject, check: str) -> int:
-    counts = mapping(layer.get("advisory_findings", {}), "layers.advisory_findings")
-    return _map_integer(counts, check) if check in counts else 0
-
-
-def _plan_counted_reasons(identifier: str, counts: dict[str, int], layer: JsonObject) -> list[PlanReason]:
+def _plan_counted_reasons(
+    identifier: str, counts: dict[str, int], layer: JsonObject,
+) -> list[PlanReason]:
     blocking = counts[_BLOCKING]
-    advisory = _plan_count(layer, identifier) - blocking
     return [
         PlanReason(kind=kind, count=count, reason=reason)
-        for kind, count, reason in (
-            (_BLOCKING, blocking, "blocking findings"),
-            ("advisory", advisory, "advisory findings"),
-        ) if count > 0
+        for kind, count, reason in ((_BLOCKING, blocking, "blocking findings"),)
+        if count > 0
     ]
 
 
@@ -2216,7 +2190,7 @@ def _plan_reasons(
 ) -> list[PlanReason]:
     reasons = _plan_counted_reasons(identifier, counts, layer)
     failed = _plan_failed_check(identifier, check, layer)
-    unmeasured = _map_list(layer.get("unmeasured_advisory", []), str, "layers.unmeasured_advisory")
+    unmeasured = _map_list(layer.get("unmeasured", []), str, "layers.unmeasured")
     status = _plan_status_reason(
         identifier, check, required=bool(reasons) or failed or identifier in unmeasured,
         unexplained_failure=failed and not counts[_BLOCKING],

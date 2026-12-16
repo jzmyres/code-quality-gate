@@ -1504,7 +1504,6 @@ class CrapRunTests(unittest.TestCase):
         return CheckDef(
             id="crap",
             adapter="crap",
-            enforcement="enforced",
             metric_version="python-lines/1",
             evidence=("tests", "crap"),
             spec=CrapSpec("tests"),

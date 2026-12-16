@@ -513,12 +513,10 @@ class = "native"
 reason = "Native production source"
 
 [checks.native-tests]
-enforcement = "enforced"
 {suite}
 
 [checks.mutation]
 adapter = "mutation"
-enforcement = "enforced"
 requires = "native-tests"
 base = "HEAD"
 function_mutants = 1

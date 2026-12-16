@@ -10,7 +10,6 @@ a selected language has no mutation site reader. `python_mutation` is an unknown
 
     [checks.elisp-mutation]
     adapter = "mutation"
-    enforcement = "enforced"
     scope = "changed"
     base = "HEAD"
     requires = "elisp-tests"
@@ -45,7 +44,6 @@ and exit calls. The adapter swaps `-eq`/`-ne`, `-lt`/`-le`, `=`/`!=`, and
 
     [checks.mutation]
     adapter = "mutation"
-    enforcement = "enforced"
     scope = "changed"                     # only changed
     base = "HEAD"                         # required; the diff base
     test_runner = "unittest"              # optional; use "pytest" for pytest tests

@@ -1318,7 +1318,7 @@ def _plan_reason(reason: _Data) -> str:
     if count == 0:
         return f"{reason.get('kind').text()}  {description}"
     singular = {
-        "blocking findings": "blocking finding", "advisory findings": "advisory finding",
+        "blocking findings": "blocking finding",
     }.get(description, description)
     return _count(count, singular, description)
 

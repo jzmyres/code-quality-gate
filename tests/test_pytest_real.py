@@ -470,7 +470,6 @@ description = "Suite implementation"
 
 [checks.smoke]
 adapter = "command"
-enforcement = "enforced"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 

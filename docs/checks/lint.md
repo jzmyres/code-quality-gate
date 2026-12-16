@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; judges test files; skips files the inve
 
     [checks.lint]
     adapter = "lint"
-    enforcement = "enforced"
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
     budget_seconds = 900                 # optional
     reasons.budget_seconds = "allow up to 15 minutes for the configured command"

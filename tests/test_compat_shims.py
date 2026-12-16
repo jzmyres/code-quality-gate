@@ -20,7 +20,6 @@ CONFIG = BASE_CONFIG.replace(
 ) + f"""
 [checks.{CHECK}]
 adapter = "{CHECK}"
-enforcement = "enforced"
 """
 
 
@@ -208,8 +207,8 @@ pattern = "public.py"
 class = "public"
 reason = "A supported public name"
 """).replace(
-            f'[checks.{CHECK}]\nadapter = "{CHECK}"\nenforcement = "enforced"\n',
-            f'[checks.{CHECK}]\nadapter = "{CHECK}"\nenforcement = "enforced"\nclasses = ["python"]\n',
+            f'[checks.{CHECK}]\nadapter = "{CHECK}"\n',
+            f'[checks.{CHECK}]\nadapter = "{CHECK}"\nclasses = ["python"]\n',
             1,
         )
         self.write_config(configured)

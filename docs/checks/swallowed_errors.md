@@ -30,7 +30,6 @@ matching occurrences, and `measurement.findings` lists the individual constructs
 ```toml
 [checks.swallowed_errors]
 adapter = "swallowed_errors"
-enforcement = "enforced"
 ```
 
 Python uses its AST, shell uses the shared shfmt JSON parser, and Emacs Lisp

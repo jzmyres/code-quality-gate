@@ -57,7 +57,6 @@ description = "Documentation"
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = '^Ran (\\d+) tests? in'
@@ -65,7 +64,6 @@ tests_pattern = '^Ran (\\d+) tests? in'
 [checks.crap]
 adapter = "crap"
 python = {}
-enforcement = "enforced"
 requires = "tests"
 threshold = 2
 reasons.threshold = "make the small coverage fixture produce a finding"
@@ -73,7 +71,6 @@ reasons.threshold = "make the small coverage fixture produce a finding"
 [checks.tree]
 adapter = "module_graph"
 classes = ["python", "test"]
-enforcement = "enforced"
 
 [[rule]]
 pattern = "tests/*.py"
@@ -89,7 +86,6 @@ reason = "source"
 MODULE_GRAPH_CHECK = """
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["python", "test"]
 """
 GRAPH_MAP_CONFIG = MAP_CONFIG.replace('"tree"]', '"tree", "module-graph"]')
@@ -212,7 +208,6 @@ class MapRowTests(TestCase):
     def test_map_result_uses_the_decision(self) -> None:
         cases = (
             ("accepted", ["passed", "all 1 checks passed"]),
-            ("accepted_with_exceptions", ["passed", "accepted with exceptions"]),
             ("rejected", ["failed", "rejected", "0 of 1 checks failed"]),
             ("error", ["failed", "error", "0 of 1 checks failed"]),
         )
@@ -565,7 +560,7 @@ class RepoMapTests(FixtureCase):
         )
         note_block = (
             '\n[checks.note]\nadapter = "command"\n'
-            + 'enforcement = "advisory"\nlayer = "detail"\n'
+            + 'layer = "detail"\n'
             + 'run = ["python3", "-c", "from pathlib import Path\\n'
             + "raise SystemExit(Path('README.md').read_text().startswith('Existing'))\"]\n"
         )
@@ -937,7 +932,6 @@ def default():
         self.write_config(MAP_CONFIG + "".join(f"""
 [checks.{check}]
 adapter = "command"
-enforcement = "enforced"
 layer = "{layer}"
 run = ["true"]
 """ for check, layer in layer_checks))

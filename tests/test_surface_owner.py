@@ -63,7 +63,6 @@ reason = "Selected shell source"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-enforcement = "enforced"
 """
 
 

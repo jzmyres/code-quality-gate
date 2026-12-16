@@ -724,7 +724,7 @@ class InventoryTests(FixtureCase):
             '[classes.python]\ncode = true\ndescription = "Python"\n'
             '[classes.doc]\ncode = false\ndescription = "Documentation"\n'
             '[classes.config]\ncode = false\ndescription = "Configuration"\n'
-            '[checks.smoke]\nadapter = "command"\nenforcement = "enforced"\n'
+            '[checks.smoke]\nadapter = "command"\n'
             'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'\n'
             '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python"\n'
             '[[rule]]\npattern = "*.md"\nclass = "doc"\nreason = "Documentation"\n'
@@ -946,7 +946,7 @@ class InventoryTests(FixtureCase):
         self.write_config(
             BASE_CONFIG
             + '\n[checks.bad]\nadapter = "clones"\n'
-            'enforcement = "enforced"\nmin_tokens = 0\n'
+            'min_tokens = 0\n'
         )
         result = self.run_qg("inventory")
         text = output(result)
@@ -958,7 +958,7 @@ class InventoryTests(FixtureCase):
         self.write_config(
             BASE_CONFIG
             + '\n[checks.bad]\nadapter = "clones"\n'
-            'enforcement = "enforced"\nmin_tokens = 50\n'
+            'min_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'
         )
         result = self.run_qg("inventory")
@@ -970,7 +970,7 @@ class InventoryTests(FixtureCase):
         self.write_config(
             BASE_CONFIG
             + '\n[checks.bad]\nadapter = "command"\n'
-            'enforcement = "enforced"\nrun = ["true"]\nextra = 1\n'
+            'run = ["true"]\nextra = 1\n'
         )
         result = self.run_qg("inventory")
         text = output(result)

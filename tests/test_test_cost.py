@@ -40,7 +40,7 @@ _CHANGED_CEILING = (
 
 
 class TestCostTests(FixtureCase):
-    """Exercise enforced CPU budgets using the actual gate and suite drivers."""
+    """Exercise CPU budgets using the actual gate and suite drivers."""
 
     def _configure(self, *, ceiling: float = 1.0, extra: str = "", run: str = _SHARD_RUN) -> None:
         (self.repo / "a.py").unlink(missing_ok=True)
@@ -48,7 +48,6 @@ class TestCostTests(FixtureCase):
         self.write_config(config + textwrap.dedent(f"""
             [checks.test-cost]
             adapter = "test_cost"
-            enforcement = "enforced"
             max_test_cost_medians = {ceiling}
             reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"
             """) + extra)
@@ -65,7 +64,6 @@ class TestCostTests(FixtureCase):
         self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"
-            enforcement = "enforced"
             requires = "legacy-tests"
             max_test_cost_medians = 4.0
             reasons.max_test_cost_medians = "exercise ERT test cost confirmation"
@@ -494,7 +492,6 @@ class TestCostTests(FixtureCase):
         self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"
-            enforcement = "enforced"
             max_test_cost_medians = 255.0
             reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"
             """) + _CHANGED_CEILING)

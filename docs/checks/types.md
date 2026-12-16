@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; judges test files; skips files the inve
 
     [checks.types]
     adapter = "types"
-    enforcement = "enforced"
 
 Add this check; it measures the Python code and test-flagged files its adapter judges. The standard
 profile requires it for Python. It belongs to the `interface` layer and has threshold zero.
@@ -40,4 +39,4 @@ check and names mypy and the input files. The driver reports calls to `typing.ca
   The runner reports `bash: not measured (no types reader)` for Bash and
   `lisp: not measured (no types reader)` for Emacs Lisp when selected.
   A launch or parse failure names mypy and the input paths. At the next gate pin
-  bump, Python consumers must add an enforced `types` check to their Python classes.
+  bump, Python consumers must add a `types` check to their Python classes.

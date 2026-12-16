@@ -1,6 +1,6 @@
 """Shared check machinery, the check runner and the combined check command.
 
-DECISION_MESSAGES supplies the accepted decisions for both reporting
+DECISION_MESSAGES supplies the accepted decision for both reporting
 and exit-status selection.
 """
 from __future__ import annotations
@@ -505,7 +505,6 @@ def _adapter_runner(
     if missing_readers:
         evidence = measurement_payload({"missing_readers": missing_readers})
         result.measurement = {**(result.measurement or {}), **evidence}
-    result.enforcement = check.enforcement
     result.reports_function_measurements = descriptor.reports_function_measurements
     result.coverage_scored_functions = descriptor.coverage_scored_functions
     return result
@@ -560,7 +559,6 @@ def _builtin_result(
     return CheckResult(
         id=identifier,
         kind=identifier,
-        enforcement="enforced",
         adapter=identifier,
         evidence=(),
         metric_version=f"{identifier}/1",
@@ -1137,12 +1135,11 @@ def _builtin_failures(results: list[CheckResult]) -> list[str]:
     ]
 
 
-def _enforced_failures(results: list[CheckResult]) -> list[str]:
+def _check_failures(results: list[CheckResult]) -> list[str]:
     return [
         result.id
         for result in results
         if result.kind == "check"
-        and (result.enforces_policy() or result.execution == "not_run")
         and not result.is_satisfied()
     ]
 
@@ -1154,7 +1151,7 @@ def _rejection_lines(
     by_id = {result.id: result for result in results}
     roots: list[str] = []
     consequences: list[str] = []
-    for name in _builtin_failures(results) + _enforced_failures(results):
+    for name in _builtin_failures(results) + _check_failures(results):
         caused_by = by_id[name].caused_by
         if caused_by is None:
             roots.append(name)
@@ -1279,10 +1276,8 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
         ),
     )
 
-_ACCEPTED_WITH_EXCEPTIONS = "accepted_with_exceptions"
 DECISION_MESSAGES = {
     "accepted": "check: passed",
-    _ACCEPTED_WITH_EXCEPTIONS: "check: passed with exceptions",
     _PARTIAL: "check: partial run passed",
     _PREFLIGHT: "check: preflight passed",
 }
@@ -1300,8 +1295,7 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
     omitted = sum(result.outcome == NOT_APPLICABLE for result in results)
     verdict = DECISION_MESSAGES[decision]
     if omitted:
-        joiner = " and" if decision == _ACCEPTED_WITH_EXCEPTIONS else " with"
-        verdict = f"{verdict}{joiner} {omitted} not applicable"
+        verdict = f"{verdict} with {omitted} not applicable"
     print(f"{verdict} ({len(results) - omitted} checks)", flush=True)
 
 
@@ -1589,16 +1583,16 @@ def _policy_diff_references(config: Config, selected: list[str] | None) -> Itera
             yield base
 
 
-def _advisory_selection(config: Config, layer: str | None) -> list[CheckDef]:
-    return [check for check in config.checks.values() if check.enforcement == "advisory"
+def _layered_selection(config: Config, layer: str | None) -> list[CheckDef]:
+    return [check for check in config.checks.values() if check.layer is not None
             and (layer is None or check.layer == layer)]
 
 
-def advisory_results(
+def layered_results(
     root: Path, config: Config, *, layer: str | None = None,
 ) -> list[CheckResult]:
-    """Measure advisory findings for the worklist report."""
-    selected = _advisory_selection(config, layer)
+    """Measure findings for the worklist report."""
+    selected = _layered_selection(config, layer)
     if not selected:
         return []
     order = needed_order(config, selected)
@@ -1606,7 +1600,7 @@ def advisory_results(
     base_override.pin(root, _policy_diff_references(config, order))
     _, files, classes, code = inventory_check(root, config)
     if code:
-        raise GateError(f"advisory findings: cannot measure {root}: inventory failed")
+        raise GateError(f"findings: cannot measure {root}: inventory failed")
     return run_policy_checks(
         workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
         selection=CheckSelectionPlan(selected_ids=order, base_override=base_override),

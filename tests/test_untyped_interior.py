@@ -9,7 +9,6 @@ __all__ = ()
 _CHECK = """
 [checks.untyped-interior]
 adapter = "untyped_interior"
-enforcement = "enforced"
 """
 _BOUNDARY = 'boundary = ["boundary.py"]\n'
 _SOURCES = 'sources = ["json.loads", "argparse.ArgumentParser.parse_args"]\n'

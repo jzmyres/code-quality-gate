@@ -73,18 +73,15 @@ reason = "Ignore rules"
 
 [checks.lint]
 adapter = "command"
-enforcement = "enforced"
 run = ["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]
 
 [checks.chars]
 adapter = "source_chars"
-enforcement = "enforced"
 scope = "changed"
 base = "HEAD"
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.tests.python]
 run = @SHARD_COMMAND@
 tests_pattern = '^Ran (\d+) tests? in'
@@ -94,7 +91,6 @@ CRAP = """\
 [checks.crap]
 adapter = "crap"
 python = {}
-enforcement = "enforced"
 requires = "tests"
 threshold = 6
 reasons.threshold = "exercise CRAP at the standard threshold"
@@ -103,7 +99,6 @@ reasons.threshold = "exercise CRAP at the standard threshold"
 SHAPE_CONFIG = CONFIG + CRAP + """\
 [checks.shape]
 adapter = "shape"
-enforcement = "enforced"
 scope = "changed"
 base = "HEAD"
 crap_check = "crap"
@@ -112,7 +107,6 @@ crap_check = "crap"
 GRAPH_CHECKS = """
 [checks.graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["source"]
 
 """
@@ -120,7 +114,6 @@ classes = ["source"]
 SUITE_GRAPH = """
 [checks.graph]
 adapter = "module_graph"
-enforcement = "enforced"
 classes = ["source", "test"]
 """
 
@@ -162,7 +155,6 @@ RUFF_CONFIG = CONFIG.replace(
 CHARACTERS = """
 [checks.chars]
 adapter = "source_chars"
-enforcement = "enforced"
 """
 
 EXPECTED_CASES = {
@@ -181,7 +173,7 @@ EXPECTED_CASES = {
 
 _SCOPE_FIELDS = {"scope", "base", "resolved_base", "changed_paths", "widening_reasons"}
 _CHECK_FIELDS = {
-    "id", "kind", "enforcement", "adapter", "evidence", "metric_version", "execution", "outcome",
+    "id", "kind", "adapter", "evidence", "metric_version", "execution", "outcome",
     "satisfied", "caused_by", "budget_seconds", "findings",
     "reason", "location_coverage", "tool",
 }
@@ -332,7 +324,7 @@ class GateDeltaFixture:
         run_gate = run or self.run_gate
         result, document = run_gate("--full", "--diff-base", judged or self.revision)
         self.test.assertEqual(result.returncode, 0, output(result))
-        self.test.assertIn(document["decision"], {"accepted", "accepted_with_exceptions"})
+        self.test.assertIn(document["decision"], {"accepted"})
         self.test.assertEqual(document["scope"], "full")
         self.test.assertIs(document["dirty"], expr2=False)
         return document

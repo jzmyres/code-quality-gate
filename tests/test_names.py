@@ -17,7 +17,6 @@ min_length = 2
 
 [checks.names]
 adapter = "names"
-enforcement = "enforced"
 
 [classes.other]
 code = true
@@ -37,7 +36,6 @@ reason = "Shell fixture"
 LINT_POLICY = BASE_CONFIG + '''
 [checks.lint]
 adapter = "lint"
-enforcement = "enforced"
 '''
 
 

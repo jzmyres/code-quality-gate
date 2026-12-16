@@ -114,7 +114,7 @@ files = ["*.py"]
 entry_points = []
 allowed_dependencies = []
 """ + "".join(
-    f'\n[checks.{identifier}]\nadapter = "{adapter}"\nenforcement = "enforced"\n'
+    f'\n[checks.{identifier}]\nadapter = "{adapter}"\n'
     for identifier, adapter in (PROFILE_CHECKS | {"clones": "clones"}).items()
 ).replace('adapter = "path_scope"', 'adapter = "path_scope"\nclasses = ["python"]') + SECRETS_CHECK
 JUDGED_TREE = {
@@ -455,7 +455,7 @@ class RefusedInputTests(FixtureCase):
         """The source reads well for the inventory; each check then reads it, in this process or a worker."""
         identifiers = ("source_chars", "path_scope")
         self.write_config(BASE_CONFIG + "".join(
-            f'\n[checks.{name}]\nadapter = "{name}"\nenforcement = "enforced"\n' for name in identifiers
+            f'\n[checks.{name}]\nadapter = "{name}"\n' for name in identifiers
         ))
         source = self.repo / "a.py"
         for pool in (1, 2):
@@ -477,7 +477,7 @@ class RefusedInputTests(FixtureCase):
 
     def test_a_read_error_stops_a_survey_and_a_worklist_without_a_report(self) -> None:
         self.write_config(BASE_CONFIG.replace(
-            'enforcement = "enforced"', 'enforcement = "advisory"\nlayer = "detail"',
+            'adapter = "command"', 'adapter = "command"\nlayer = "detail"',
         ))
         self.commit_all()
         report = self.base / "survey.json"
@@ -486,7 +486,7 @@ class RefusedInputTests(FixtureCase):
                 result = self.run_qg(*arguments)
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn("a.py: input: expected a readable file", result.stderr.splitlines()[-1])
-                self.assertNotIn("advisory findings", result.stdout)
+                self.assertNotIn("worklist: findings", result.stdout)
                 self.assertFalse(report.exists())
 
     def test_only_a_file_that_never_opened_counts_as_absent(self) -> None:

@@ -45,7 +45,6 @@ measures the code and test-flagged files its adapter judges. Its metric version 
 ```toml
 [checks.speculative_generality]
 adapter = "speculative_generality"
-enforcement = "enforced"
 public_entry_points = ["pkg/cli.py:main", "lisp/tool.el:tool-run"]
 settings_files = ["lisp/site-settings.el"]
 ```

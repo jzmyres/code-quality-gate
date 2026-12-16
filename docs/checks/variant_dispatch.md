@@ -6,7 +6,6 @@ Standard profile: required; threshold 0; skips test files; skips files the inven
 
     [checks.variant-dispatch]
     adapter = "variant_dispatch"
-    enforcement = "enforced"
     scope = "tree"                        # tree or changed
     base = "HEAD"                         # optional; the diff base, used with changed
 

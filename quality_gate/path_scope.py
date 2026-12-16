@@ -123,7 +123,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
     findings = [
         FindingResult(
             subject=row.subject, value=row.value, threshold=0,
-            blocking=check.enforcement == "enforced", location=row.location,
+            blocking=True, location=row.location,
             measurement=row.measurement, locations=row.locations,
         )
         for row in static_findings.aggregate("path-scope", occurrences)

@@ -16,7 +16,6 @@ Declare a `test_cost` check after the suite checks it consumes.
 ```toml
 [checks.test-cost]
 adapter = "test_cost"
-enforcement = "enforced"
 max_test_cost_medians = 2.0
 reasons.max_test_cost_medians = "allow up to twice the check median CPU time"
 max_changed_test_cost_medians = 1.0
@@ -137,7 +136,7 @@ Set optional `requires` to limit it to one earlier suite check. The denominator 
 median CPU time of all measured tests in the original run. For a repeated native ID within a
 suite, its highest measured CPU time counts once. Both ceilings must be finite and nonnegative.
 `max_changed_test_cost_medians` is optional and must be at most `max_test_cost_medians`.
-The check reports violations in advisory mode and enforces the applicable ceiling in enforced mode.
+The check reports violations of the applicable ceiling.
 A finding's subject is `SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its
 native case ID.
 

@@ -28,8 +28,7 @@ class RatchetTests(unittest.TestCase):
             result = ratchet.evaluate(
                 [ratchet.Finding(*item, "file:1") for item in findings],
                 criteria=ratchet.RatchetCriteria(
-                    threshold=threshold, enforcement="enforced",
-                    prefix="check: metric", adapter=adapter,
+                    threshold=threshold, prefix="check: metric", adapter=adapter,
                     descriptor=None if isinstance(adapter, str) else adapter,
                 ),
             )
@@ -81,7 +80,7 @@ class RatchetTests(unittest.TestCase):
         ratchet.evaluate(
             [finding],
             criteria=ratchet.RatchetCriteria(
-                threshold=0, enforcement="enforced", prefix="check: metric", adapter="metric",
+                threshold=0, prefix="check: metric", adapter="metric",
             ),
         )
 

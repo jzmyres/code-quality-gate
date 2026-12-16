@@ -110,7 +110,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="run only these checks and their prerequisites as a partial run",
     )
     worklist = commands.add_parser(
-        "worklist", help="report advisory findings by layer"
+        "worklist", help="report findings by layer"
     )
     worklist.add_argument(
         "--json",
@@ -121,7 +121,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "check_ids",
         metavar="CHECK",
         nargs="*",
-        help="check id (default: every advisory check in the active layer)",
+        help="check id (default: every layered check in the active layer)",
     )
     survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
     survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")

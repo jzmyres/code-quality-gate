@@ -62,7 +62,7 @@ class ProfileRule:
     def empty_selection_reason(
         self, files: list[str], classes: dict[str, str], drivers: LanguageRegistry,
     ) -> str | None:
-        """Explain when an enforced check selected no files despite applicable repository inputs."""
+        """Explain when a required check selected no files despite applicable repository inputs."""
         if not self.required:
             return None
         if self.repository_wide:
@@ -148,7 +148,7 @@ class AdapterDescriptor:
     declaration_order_reason: str = ""
     required_policy_table: str | None = None
     selects_inventory_code: bool = False
-    enforces_module_contracts: bool = False
+    validates_module_contracts: bool = False
     reports_clone_groups: bool = False
     file_local: bool = False
     metric_version: Callable[[CheckDef], str] | None = None

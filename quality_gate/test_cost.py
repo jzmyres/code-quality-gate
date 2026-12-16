@@ -285,7 +285,7 @@ class _CostLimits:
         preview = evaluate(
             findings,
             criteria=RatchetCriteria(
-                threshold=check.threshold, enforcement="enforced", prefix=context.prefix,
+                threshold=check.threshold, prefix=context.prefix,
                 adapter=check.adapter, descriptor=check.descriptor, report=False,
             ),
         )

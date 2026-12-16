@@ -97,7 +97,7 @@ REQUIRES_STUB = adapters.AdapterDescriptor(
 def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
     return BASE_CONFIG + (
         '\n[checks.lint]\nadapter = "command"\n'
-        'enforcement = "enforced"\n'
+        ''
         f"run = {lint_run}\n"
         "tests_pattern = '(\\d+)'\n"
     )
@@ -106,11 +106,11 @@ def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
 def _prerequisite_config() -> str:
     return BASE_CONFIG + (
         '\n[checks.tests]\nadapter = "command"\n'
-        'enforcement = "enforced"\n'
+        ''
         'run = ["python3", "-c", "print(1)"]\n'
         "tests_pattern = '(\\d+)'\n\n"
         '[checks.verify]\nadapter = "requires-stub"\n'
-        'enforcement = "enforced"\nrequires = "tests"\n'
+        'requires = "tests"\n'
     )
 
 
@@ -157,7 +157,6 @@ def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
         lines.extend([
             f"[checks.{name}]",
             'adapter = "sleep-stub"',
-            'enforcement = "enforced"',
             f"sleep_seconds = {sleep}",
             f"budget_seconds = {budget}",
             'reasons.budget_seconds = "exercise the per-check timeout"',
@@ -593,7 +592,7 @@ class ConcurrentCheckTests(FixtureCase):
             prefix
             + "[[rule]]" + rules
             + "".join(
-                f'\n[checks.{name}]\nenforcement = "enforced"\n{settings}\n'
+                f'\n[checks.{name}]\n{settings}\n'
                 for name, settings in entries.items()
             )
         )

@@ -33,7 +33,6 @@ def crap_config(
         "",
         "[checks.crap]",
         'adapter = "crap"',
-        'enforcement = "enforced"',
         'requires = "tests"',
     ]
     if threshold is not None:

@@ -58,13 +58,11 @@ code = false
 description = "Documentation"
 [checks.legacy-tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.legacy-tests.lisp]
 suite = "tests/suite.el"
 {extra}
 [checks.smoke]
 adapter = "command"
-enforcement = "enforced"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 [[rule]]

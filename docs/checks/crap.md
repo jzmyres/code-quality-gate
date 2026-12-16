@@ -2,13 +2,12 @@
 
 Standard profile: required; threshold 6; skips test files; skips files the inventory does not decide are code.
 
-The standard profile requires an enforced CRAP check for each detected language with a driver.
+The standard profile requires a CRAP check for each detected language with a driver.
 Each check takes the production code files its adapter judges for exactly one language sub-table; test-flagged and non-code files are skipped, and an optional `classes` key narrows the production classes.
 
 ```toml
 [checks.crap]
 adapter = "crap"
-enforcement = "enforced"
 requires = "tests"
 threshold = 6
 reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"

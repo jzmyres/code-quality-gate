@@ -9,7 +9,6 @@ Standard profile: required; threshold 0; skips test files; skips files the inven
 
     [checks.api-shape]
     adapter = "api_shape"
-    enforcement = "enforced"
 
 `api_shape` is an interface-layer static check with a zero threshold. The
 standard profile requires it for Python and Emacs Lisp.

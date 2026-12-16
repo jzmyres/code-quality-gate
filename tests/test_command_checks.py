@@ -85,7 +85,6 @@ def with_command(
         "",
         "[checks.lint]",
         'adapter = "command"',
-        'enforcement = "enforced"',
         f"run = {run}",
     ]
     if budget is not None:

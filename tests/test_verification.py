@@ -49,7 +49,7 @@ def verification_with_crap_config() -> str:
     block = (
         "[checks.crap]\n"
         'adapter = "crap"\n'
-        'enforcement = "enforced"\n'
+        ''
         'requires = "tests"\n'
         "[checks.crap.python]\n"
         "\n"
@@ -61,7 +61,7 @@ def crap_check_block(identifier: str) -> str:
     return (
         f"[checks.{identifier}]\n"
         'adapter = "crap"\n'
-        'enforcement = "enforced"\n'
+        ''
         'requires = "tests"\n'
         f"[checks.{identifier}.python]\n"
         "\n"
@@ -86,7 +86,7 @@ def verification_with_later_tests_and_crap_config() -> str:
     tests2 = (
         "[checks.tests2]\n"
         'adapter = "tests"\n'
-        'enforcement = "enforced"\n'
+        ''
         "[checks.tests2.python]\n"
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
         f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}\n"
@@ -841,7 +841,7 @@ class VerificationTests(FixtureCase):
     def test_ruff_config_ignores_are_counted_as_verification_findings(self) -> None:
         text = verification_config().replace(
             "[checks.verification]",
-            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n\n[checks.verification]',
+            '[checks.lint]\nadapter = "lint"\n\n[checks.verification]',
             1,
         )
         self.write_config(text)
@@ -879,8 +879,8 @@ class VerificationTests(FixtureCase):
         self.assertEqual(config_ignores(check), {}, output(result))
         self.assertEqual(result.returncode, 0, output(result))
         self.write_config(text.replace(
-            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n',
-            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\nruff_config = "pyproject.toml"\n',
+            '[checks.lint]\nadapter = "lint"\n',
+            '[checks.lint]\nadapter = "lint"\nruff_config = "pyproject.toml"\n',
         ))
         self.add_file("pyproject.toml", '[tool.ruff.lint]\nignore = ["E501"]\n')
         result, _document, check = self.run_verification("--only", "verification")
@@ -928,7 +928,6 @@ description = "Documentation"
 
 [checks.verification]
 adapter = "verification"
-enforcement = "enforced"
 
 [[rule]]
 pattern = "pkg/*.py"

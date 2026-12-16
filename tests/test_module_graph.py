@@ -176,7 +176,6 @@ class _GraphFixture(FixtureCase):
         config += f"""
 [checks.module-graph]
 adapter = "module_graph"
-enforcement = "enforced"
 {selected}
 """ + options
         if elisp and not suite_options:
@@ -282,7 +281,7 @@ class ModuleGraphTests(_GraphFixture):
 
     def test_removed_module_tree_adapter_is_refused(self) -> None:
         self.write_config(BASE_CONFIG)
-        self.declare_check("retired-tree", "module_tree", enforcement="enforced")
+        self.declare_check("retired-tree", "module_tree")
 
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.retired-tree\.adapter.*module_tree"):
             load_config(self.repo)
@@ -2621,11 +2620,10 @@ reason = "Python script measured by the graph"
 
     def test_shell_shebang_controls_graph_and_clone_dispatch(self) -> None:
         self.configure_graph()
-        comments = '\n[checks.comments]\nadapter = "comments"\nenforcement = "enforced"\n'
+        comments = '\n[checks.comments]\nadapter = "comments"\n'
         config = self.read_file("quality-gate.toml") + comments + """
 [checks.clones]
 adapter = "clones"
-enforcement = "enforced"
 """
         (self.repo / "a.py").unlink()
         script = '#!/bin/sh\n""":"\n# shell-only comment\ntrue\n":"""\n'
@@ -2839,7 +2837,6 @@ reason = "Suite files"
         configured = checks[name]
         self.declare_check(
             name, configured["adapter"],
-            enforcement=configured["enforcement"],
             classes=["python"],
         )
         self.add_file("first.py", "import second\n")
@@ -2881,13 +2878,12 @@ reason = "Suite files"
         self.assertEqual(measurement["value"], 0)
 
     def declare_check(
-        self, name: str, adapter: str, *, enforcement: str,
+        self, name: str, adapter: str,
         classes: list[str] | None = None,
     ) -> None:
         fixture_policy = self.config_path.read_text(encoding="utf-8")
         fields = [
             ("adapter", json.dumps(adapter, ensure_ascii=False)),
-            ("enforcement", json.dumps(enforcement, ensure_ascii=False)),
         ]
         if classes is not None:
             fields.append(("classes", json.dumps(classes, ensure_ascii=False)))
@@ -3105,7 +3101,7 @@ reason = "Python source"
         graph = self.assert_out_of_scope_submodule_graph()
         self.assertEqual(graph["unresolved"], [])
         self.declare_check(
-            "wide-graph", "module_graph", enforcement="enforced", classes=["python", "other"],
+            "wide-graph", "module_graph", classes=["python", "other"],
         )
         self.add_file("lib/outside.py", "")
         _, document = self.run_json("--only", "wide-graph")
@@ -3367,7 +3363,7 @@ reason = "Suite files"
 
     def test_module_graph_and_tree_share_completed_extraction(self) -> None:
         self.configure_graph(elisp=True)
-        self.declare_check("wide-graph", "module_graph", enforcement="enforced", classes=["python"])
+        self.declare_check("wide-graph", "module_graph", classes=["python"])
         self.add_file("a.py", "runpy.run_path('missing'); runpy.run_path('missing')\n")
         self.add_file("provider.el", "(provide 'fixture)\n")
         with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
@@ -3431,7 +3427,6 @@ reason = "Tree-only source"
         self.write_config(self.read_file("quality-gate.toml") + f"""
 [checks.rewrite]
 adapter = "command"
-enforcement = "advisory"
 layer = "detail"
 run = {command}
 """)
@@ -3442,7 +3437,7 @@ run = {command}
                 self.configure_graph()
                 self.declare_rewrite_command("driver.py", "import after\n", status)
                 self.declare_check(
-                    "wide-graph", "module_graph", enforcement="enforced", classes=["python"],
+                    "wide-graph", "module_graph", classes=["python"],
                 )
                 self.add_file("driver.py", "import before\n")
                 for name in ("before.py", "after.py"):
@@ -3452,7 +3447,7 @@ run = {command}
                     module_graph, '_dependencies', wraps=module_graph._dependencies,
                 ) as extract:
                     result, document = self.run_json("--only", "module-graph", "rewrite", "wide-graph")
-                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(result.returncode, 0 if status == 0 else 1, output(result))
                 self.assertEqual(extract.call_count, 2, result.stderr)
                 self.assertEqual(extract.call_args_list[0].args[1], extract.call_args_list[1].args[1])
                 rewrite = self.check_by_id(document, "rewrite")
@@ -3482,7 +3477,7 @@ reason = "Extensionless executable link"
         self.configure_extensionless_python_link()
         self.declare_rewrite_command("target.py", "import a\n")
         self.declare_check(
-            "wide-graph", "module_graph", enforcement="enforced", classes=["python", "link"],
+            "wide-graph", "module_graph", classes=["python", "link"],
         )
         result, document = self.run_json("--only", "module-graph", "rewrite", "wide-graph")
         self.assertEqual(result.returncode, 0, output(result))
@@ -3498,7 +3493,7 @@ reason = "Extensionless executable link"
     def test_deferred_language_error_blocks_only_consumer_that_measures_the_path(self) -> None:
         self.configure_extensionless_python_link()
         self.declare_check(
-            "wide-graph", "module_graph", enforcement="enforced", classes=["python", "link"],
+            "wide-graph", "module_graph", classes=["python", "link"],
         )
         error = policy.GateError("launcher: cannot read shebang")
         with mock.patch.object(inventory, "_selected_language", side_effect=error) as classify:
@@ -3511,7 +3506,8 @@ reason = "Extensionless executable link"
         self.assertEqual(tree["reason"], str(error))
         self.assertIsNone(tree.get("measurement"))
 
-    def test_measure_tree_preserves_occurrences_in_advisory_cycles(self) -> None:
+    def test_measure_tree_preserves_occurrences_in_cycles(self) -> None:
+        self.assertNotIn("enforcement", policy.CheckDef.__dataclass_fields__)
         forward = module_graph.Edge("left/a.sh", "right/b.py", 1, "source")
         reverse = module_graph.Edge("right/c.py", "left/a.sh", 1, "path-load")
         self_loop = module_graph.Edge("left/a.sh", "left/a.sh", 2, "source")

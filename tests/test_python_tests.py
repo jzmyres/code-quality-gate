@@ -849,7 +849,7 @@ class PackageOrigin(unittest.TestCase):
         config += PRODUCTION_SOURCE + (
             "\n[checks.crap]\n"
             'adapter = "crap"\npython = {}\n'
-            'enforcement = "enforced"\n'
+            ''
             'requires = "tests"\n'
             'classes = ["python"]\n'
             "threshold = 6\n"
@@ -1518,7 +1518,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.check = policy.CheckDef(
             id="tests",
             adapter="tests",
-            enforcement="enforced",
             metric_version="test-count/1",
             evidence=("tests",),
             spec=self.spec,

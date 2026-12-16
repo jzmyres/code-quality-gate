@@ -54,21 +54,18 @@ error_root = "errors.PackageError"
 
 [checks.api-shape]
 adapter = "api_shape"
-enforcement = "enforced"
 """
 
 
 TYPES_CHECK = """
 [checks.types]
 adapter = "types"
-enforcement = "enforced"
 """
 
 
 UNTYPED_INTERIOR_CHECK = """
 [checks.untyped-interior]
 adapter = "untyped_interior"
-enforcement = "enforced"
 boundary = []
 sources = []
 """
@@ -105,67 +102,52 @@ allowed_dependencies = []
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python", "shell"]
-enforcement = "enforced"
 
 [checks.lint]
 adapter = "lint"
-enforcement = "enforced"
 
 [checks.names]
 adapter = "names"
-enforcement = "enforced"
 
 [checks.clones]
 adapter = "clones"
-enforcement = "enforced"
 
 [checks.chars]
 adapter = "source_chars"
-enforcement = "enforced"
 
 [checks.comments]
 adapter = "comments"
-enforcement = "enforced"
 
 [checks.swallowed]
 adapter = "swallowed_errors"
-enforcement = "enforced"
 
 [checks.shims]
 adapter = "compat_shims"
-enforcement = "enforced"
 
 [checks.generality]
 adapter = "speculative_generality"
-enforcement = "enforced"
 
 [checks.env]
 adapter = "env_surface"
-enforcement = "enforced"
 
 [checks.variants]
 adapter = "variant_dispatch"
-enforcement = "enforced"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-enforcement = "enforced"
 
 [checks.tests]
 adapter = "tests"
-enforcement = "enforced"
 [checks.tests.python]
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\d+)'
 
 [checks.fails-first]
 adapter = "fails_first"
-enforcement = "enforced"
 
 [checks.crap]
 adapter = "crap"
 python = {}
-enforcement = "enforced"
 requires = "tests"
 threshold = 6
 reasons.threshold = "exercise CRAP at the standard threshold"
@@ -173,32 +155,26 @@ reasons.threshold = "exercise CRAP at the standard threshold"
 [checks.shell-crap]
 adapter = "crap"
 bash = {}
-enforcement = "enforced"
 requires = "tests"
 
 [checks.shape]
 adapter = "shape"
-enforcement = "enforced"
 base = "HEAD"
 crap_check = "crap"
 
 [checks.verification]
 adapter = "verification"
-enforcement = "enforced"
 requires = "tests"
 
 [checks.test-only]
 adapter = "test_only"
-enforcement = "enforced"
 
 [checks.path-scope]
 adapter = "path_scope"
-enforcement = "enforced"
 
 [checks.unused]
 adapter = "command"
 classes = ["empty"]
-enforcement = "advisory"
 layer = "detail"
 run = ["missing-command", "{files}"]
 ''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
@@ -256,12 +232,6 @@ reason = "Test files"
 '''
 
 
-ADVISORY_VARIANT_POLICY = PROFILE_POLICY.replace(
-    'adapter = "variant_dispatch"\nenforcement = "enforced"',
-    'adapter = "variant_dispatch"\nenforcement = "advisory"',
-)
-
-
 class ProfileTests(FixtureCase):
     enforce_profile = True
 
@@ -273,71 +243,44 @@ class ProfileTests(FixtureCase):
     def test_a_narrowed_check_must_still_select_every_judged_file(self) -> None:
         self.add_file("pkg/mod.py", "VALUE = 1\n")
         self.write_config(PROFILE_POLICY.replace(
-            'adapter = "lint"\nenforcement = "enforced"\n',
-            'adapter = "lint"\nenforcement = "enforced"\nclasses = ["shell"]\n',
+            'adapter = "lint"\n',
+            'adapter = "lint"\nclasses = ["shell"]\n',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"enforced lint check selecting python .* in class 'python' is not selected",
+            ConfigError, r"lint check selecting python .* in class 'python' is not selected",
         ):
             load_config(self.repo)
 
     def test_missing_python_lint_in_two_language_tree(self) -> None:
         self.write_config(PROFILE_POLICY.replace(
-            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n', "",
+            '[checks.lint]\nadapter = "lint"\n', "",
         ))
         with self.assertRaisesRegex(ConfigError, r"lint.*python.*1 file"):
             load_config(self.repo)
 
     def test_types_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(', "types"', "").replace(TYPES_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"enforced types.*python.*1 file"):
+        with self.assertRaisesRegex(ConfigError, r"types check.*python.*1 file"):
             load_config(self.repo)
 
     def test_api_shape_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(', "api-shape"', "").replace(API_SHAPE_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"enforced api_shape.*python.*1 file"):
+        with self.assertRaisesRegex(ConfigError, r"api_shape check.*python.*1 file"):
             load_config(self.repo)
 
     def test_untyped_interior_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(', "untyped-interior"', "")
                           .replace(UNTYPED_INTERIOR_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"enforced untyped_interior.*python.*1 file"):
-            load_config(self.repo)
-
-    def test_advisory_crap_does_not_satisfy_profile(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(
-            'enforcement = "enforced"\nrequires = "tests"\nthreshold',
-            'enforcement = "advisory"\nrequires = "tests"\nthreshold',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"checks\.crap\.enforcement: advisory, standard is enforced",
-        ):
-            load_config(self.repo)
-
-    def test_advisory_variant_dispatch_does_not_satisfy_profile(self) -> None:
-        self.write_config(ADVISORY_VARIANT_POLICY)
-        with self.assertRaisesRegex(
-            ConfigError, r"checks\.variants\.enforcement: advisory, standard is enforced",
-        ):
+        with self.assertRaisesRegex(ConfigError, r"untyped_interior check.*python.*1 file"):
             load_config(self.repo)
 
     def test_test_only_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(
-            'adapter = "test_only"\nenforcement = "enforced"',
-            'adapter = "test_only"\nclasses = ["shell"]\nenforcement = "enforced"',
+            'adapter = "test_only"',
+            'adapter = "test_only"\nclasses = ["shell"]',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"enforced test_only.*python.*1 file.*a\.py in class 'python' is not selected",
-        ):
-            load_config(self.repo)
-
-    def test_advisory_path_scope_does_not_satisfy_profile(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(
-            'adapter = "path_scope"\nenforcement = "enforced"',
-            'adapter = "path_scope"\nenforcement = "advisory"',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"checks\.path-scope\.enforcement: advisory, standard is enforced",
+            ConfigError, r"test_only check.*python.*1 file.*a\.py in class 'python' is not selected",
         ):
             load_config(self.repo)
 
@@ -353,7 +296,6 @@ class ProfileTests(FixtureCase):
 [checks.empty-variants]
 adapter = "variant_dispatch"
 classes = ["empty"]
-enforcement = "enforced"
 ''')
         result, document = self.run_json("--only", "empty-variants")
         self.assertEqual(result.returncode, 1, output(result))
@@ -384,7 +326,6 @@ enforcement = "enforced"
 [checks.empty-command]
 adapter = "command"
 classes = ["empty"]
-enforcement = "enforced"
 run = ["missing-command", "{files}"]
 ''')
         result, document = self.run_json("--only", "empty-command")
@@ -439,16 +380,16 @@ run = ["missing-command", "{files}"]
                     name: check for name, check in candidate.checks.items() if name not in missing | {"tests"}
                 })
                 with self.assertRaisesRegex(
-                    ConfigError, rf"requires an enforced {first} check selecting {language}",
+                    ConfigError, rf"requires a {first} check selecting {language}",
                 ):
                     profile.validate(self.repo, incomplete, adapters.language_drivers())
 
     def test_fails_first_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(
-            'adapter = "fails_first"\nenforcement = "enforced"',
-            'adapter = "fails_first"\nclasses = ["shell"]\nenforcement = "enforced"',
+            'adapter = "fails_first"',
+            'adapter = "fails_first"\nclasses = ["shell"]',
         ))
-        with self.assertRaisesRegex(ConfigError, r"enforced fails_first.*python.*1 file"):
+        with self.assertRaisesRegex(ConfigError, r"fails_first check.*python.*1 file"):
             load_config(self.repo)
 
     def test_language_independent_check_is_required_even_without_a_known_language(self) -> None:
@@ -456,16 +397,16 @@ run = ["missing-command", "{files}"]
         (self.repo / "entry.sh").unlink()
         (self.repo / "README.md").unlink()
         self.write_config(PROFILE_POLICY.replace('"chars", ', "").replace(
-            '[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\n', "",
+            '[checks.chars]\nadapter = "source_chars"\n', "",
         ))
-        with self.assertRaisesRegex(ConfigError, r"enforced source_chars.*repository.*files detected"):
+        with self.assertRaisesRegex(ConfigError, r"source_chars check.*repository.*files detected"):
             load_config(self.repo)
 
     def test_secrets_is_required_even_without_a_known_language(self) -> None:
         (self.repo / "a.py").unlink()
         (self.repo / "entry.sh").unlink()
         self.write_config(PROFILE_POLICY.replace(SECRETS_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"enforced secrets.*repository.*files detected"):
+        with self.assertRaisesRegex(ConfigError, r"secrets check.*repository.*files detected"):
             load_config(self.repo)
 
     def test_empty_lint_is_not_applicable_when_shell_is_the_only_code(self) -> None:
@@ -514,7 +455,7 @@ run = ["missing-command", "{files}"]
             'adapter = "api_shape"', 'adapter = "api_shape"\nclasses = ["python", "shell"]',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"enforced api_shape check selecting python .*legacy/blob\.py in class 'legacy'",
+            ConfigError, r"api_shape check selecting python .*legacy/blob\.py in class 'legacy'",
         ):
             load_config(self.repo)
 
@@ -524,7 +465,7 @@ run = ["missing-command", "{files}"]
             'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "shell", "data"]',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"enforced comments check selecting python .*test_a\.py in class 'suite'",
+            ConfigError, r"comments check selecting python .*test_a\.py in class 'suite'",
         ):
             load_config(self.repo)
 
@@ -534,7 +475,7 @@ run = ["missing-command", "{files}"]
             'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "shell", "suite"]',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"enforced comments check selecting python .*data/seed\.py in class 'data'",
+            ConfigError, r"comments check selecting python .*data/seed\.py in class 'data'",
         ):
             load_config(self.repo)
 
@@ -544,7 +485,7 @@ run = ["missing-command", "{files}"]
             'adapter = "api_shape"', 'adapter = "api_shape"\nclasses = ["python", "shell", "suite"]',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"enforced api_shape check selecting python .*data/seed\.py in class 'data'",
+            ConfigError, r"api_shape check selecting python .*data/seed\.py in class 'data'",
         ):
             load_config(self.repo)
 
@@ -586,7 +527,7 @@ run = ["missing-command", "{files}"]
             },
             {
                 check.adapter: check.threshold for check in config.checks.values()
-                if check.enforcement == "enforced" and adapters.ADAPTERS[check.adapter].profile_rule.required
+                if adapters.ADAPTERS[check.adapter].profile_rule.required
             },
         )
         with self.subTest(policy="test skip declarations"):
