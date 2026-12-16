@@ -1,6 +1,7 @@
 """Unit tests for the bounded runner's pipe, reaping and group helpers."""
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib
 import io
@@ -1166,8 +1167,14 @@ class SupervisedProcessTests(unittest.TestCase):
     def test_cleanup_failure_keeps_the_interruption_and_is_visible(self) -> None:
         with self._supervision():
             captured = io.StringIO()
+            stop: Callable[[ChildProcess], str | None] = runner._stop_child
+
+            def stop_with_failure(child: ChildProcess) -> str:
+                self.assertIsNone(stop(child))
+                return runner.CLEANUP_ERROR
+
             with (
-                mock.patch.object(runner, "_stop_adopted", return_value=runner.DESCENDANT_ERROR),
+                mock.patch.object(runner, "_stop_child", stop_with_failure),
                 contextlib.redirect_stderr(captured),
             ):
                 with self.assertRaises(KeyboardInterrupt) as caught:
@@ -1177,17 +1184,17 @@ class SupervisedProcessTests(unittest.TestCase):
                         raise KeyboardInterrupt("primary interruption")
             error = caught.exception
             self.assertEqual(str(error), "primary interruption")
-            self.assertIn(runner.DESCENDANT_ERROR, error.__notes__)
-            self.assertIn(runner.DESCENDANT_ERROR, captured.getvalue())
+            self.assertIn(runner.CLEANUP_ERROR, error.__notes__)
+            self.assertIn(runner.CLEANUP_ERROR, captured.getvalue())
             self.assert_reaped(pid)
 
     def test_cleanup_failure_without_an_interruption_raises_usage_error(self) -> None:
         with self._supervision():
-            with mock.patch.object(runner, "_stop_adopted", return_value=runner.DESCENDANT_ERROR):
+            with mock.patch.object(runner, "_stop_child", return_value=runner.CLEANUP_ERROR):
                 with self.assertRaises(runner.UsageError) as raised:
-                    with runner.supervised_processes(runner.ProcessMode.INHERITED):
-                        pass
-            self.assertIn(runner.DESCENDANT_ERROR, str(raised.exception))
+                    with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                        processes.start(["true"]).wait()
+            self.assertIn(runner.CLEANUP_ERROR, str(raised.exception))
 
     def test_poll_wait_and_status_of_an_inherited_child(self) -> None:
         with self._supervision():
@@ -1204,7 +1211,6 @@ class SupervisedProcessTests(unittest.TestCase):
                 self.assertEqual(live.pid, live.process.pid)
                 self.assertIsNone(live.poll())
                 self.assertEqual(live.wait(timeout=5), 0)
-                self.assertEqual(live.returncode, 0)
                 self.assertEqual(live.poll(), 0)
 
     def test_inherited_wait_timeout_propagates_without_killing(self) -> None:
@@ -1272,11 +1278,69 @@ class SupervisedProcessTests(unittest.TestCase):
     def test_cleanup_keeps_another_supervised_worker_alive(self) -> None:
         with self._supervision():
             with runner.supervised_processes(runner.ProcessMode.INHERITED) as outer:
-                worker = self.start_sleeping(outer)
-                with runner.supervised_processes(runner.ProcessMode.INHERITED):
-                    pass
+                with runner.supervised_processes(runner.ProcessMode.INHERITED) as inner:
+                    stopped = self.start_sleeping(inner)
+                    worker = self.start_sleeping(outer)
+                self.assert_reaped(stopped.pid)
                 self.assertIsNone(worker.poll())
             self.assert_reaped(worker.pid)
+
+    def test_a_child_starts_with_the_signal_mask_of_its_caller(self) -> None:
+        program = "import signal; print(*map(int, signal.pthread_sigmask(signal.SIG_BLOCK, [])))"
+        expected = {int(number) for number in signal.pthread_sigmask(signal.SIG_BLOCK, [])}
+        with self._supervision(), tempfile.TemporaryFile() as stream:
+            with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                options = runner.ProcessOptions(stdout=stream)
+                child = processes.start([sys.executable, "-I", "-c", program], options=options)
+                self.assertEqual(child.wait(timeout=20), 0)
+            stream.seek(0)
+            self.assertEqual({int(number) for number in stream.read().split()}, expected)
+
+    def test_an_interruption_during_a_launch_cannot_lose_the_child(self) -> None:
+        launch = subprocess.Popen
+        started: list[int] = []
+
+        def interrupted_launch(
+            argv: list[str], *, preexec_fn: Callable[[], object], start_new_session: bool, **_routing: object,
+        ) -> subprocess.Popen[bytes]:
+            process = launch(argv, preexec_fn=preexec_fn, start_new_session=start_new_session)
+            started.append(process.pid)
+            signal.raise_signal(signal.SIGINT)
+            return process
+
+        with self._supervision():
+            with (
+                self.assertRaises(KeyboardInterrupt),
+                runner.supervised_processes(runner.ProcessMode.INHERITED) as processes,
+                mock.patch.object(runner.subprocess, "Popen", interrupted_launch),
+            ):
+                self.start_sleeping(processes)
+            self.assertEqual(len(started), 1)
+            self.assert_reaped(started[0])
+
+    def test_only_the_runner_launches_processes(self) -> None:
+        launchers = {
+            "subprocess": ("Popen", "run", "call", "check_", "get"),
+            "os": ("system", "popen", "fork", "spawn", "posix_spawn"),
+            "pty": ("",), "multiprocessing": ("",),
+        }
+        offenders = []
+        owner = GATE / "quality_gate" / "runner.py"
+        for path in (*sorted((GATE / "quality_gate").glob("*.py")), GATE / "qg.py", GATE / "tests" / "mutate_gate.py"):
+            if path == owner:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                    module, names = node.value.id, [node.attr]
+                elif isinstance(node, ast.ImportFrom):
+                    module, names = node.module or "", [alias.name for alias in node.names]
+                else:
+                    continue
+                offenders.extend(
+                    f"{path.relative_to(GATE)}:{node.lineno}: {module}.{name}"
+                    for name in names if name.startswith(launchers.get(module, ()))
+                )
+        self.assertEqual(offenders, [])
 
     def test_inherited_stop_helpers_report_stop_and_wait_failures(self) -> None:
         with self._supervision():

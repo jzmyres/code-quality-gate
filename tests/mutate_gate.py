@@ -559,6 +559,28 @@ class _MutationHarness:
     driver: Path
 
 
+def _run_child(
+    command: list[str], root: Path, timeout: float, env: dict[str, str] | None = None,
+) -> tuple[int | None, str]:
+    """Return one supervised child's exit status, or None on a timeout, and its output tail."""
+    from quality_gate import runner
+
+    with (
+        tempfile.TemporaryFile() as output,
+        runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes,
+    ):
+        options = runner.ProcessOptions(cwd=root, env=env, stdout=output, stderr=output)
+        child = processes.start(command, options=options)
+        returncode = child.wait(timeout=timeout)
+        if child.cleanup_error is not None:
+            raise OSError(f"cleanup failed: {child.cleanup_error}")
+        if child.timed_out:
+            return None, ""
+        size = output.seek(0, os.SEEK_END)
+        output.seek(max(0, size - 5000))
+        return returncode, output.read().decode("utf-8", errors="replace")
+
+
 def _run_suite(
     root: Path,
     tests: str,
@@ -591,29 +613,12 @@ def _run_suite(
         for key, value in os.environ.items()
         if not key.startswith("COVERAGE_")
     }
-    from quality_gate import runner
-
     try:
-        with tempfile.TemporaryFile() as output, runner.supervised_processes(
-            runner.ProcessMode.INDEPENDENT
-        ) as processes:
-            process = processes.start(
-                command,
-                options=runner.ProcessOptions(
-                    cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT,
-                ),
-            )
-            returncode = process.wait(timeout=timeout)
-            if process.cleanup_error is not None:
-                return "error", {}, f"suite cleanup failed: {process.cleanup_error}"
-            if process.timed_out:
-                return "timed out", {}, f"suite exceeded {timeout:g} seconds"
-            output.seek(0, os.SEEK_END)
-            size = output.tell()
-            output.seek(max(0, size - 5000))
-            tail = output.read().decode("utf-8", errors="replace")
+        returncode, tail = _run_child(command, root, timeout, env)
     except OSError as error:
         return "error", {}, f"cannot execute suite: {error}"
+    if returncode is None:
+        return "timed out", {}, f"suite exceeded {timeout:g} seconds"
     try:
         raw: object = json.loads(result_path.read_text(encoding="utf-8"))
         fields = (
@@ -764,21 +769,16 @@ def _fresh_copy(
 
 
 def _import_check(root: Path, module: str, timeout: float) -> str | None:
-    from quality_gate import runner
-
     dotted = Path(module).with_suffix("").as_posix().replace("/", ".")
     code = f"import sys; sys.path.insert(0, {str(root)!r}); import {dotted}"
-    completed = runner.run(
-        [sys.executable, "-I", "-c", code],
-        cwd=root,
-        limits=runner.RunLimits(budget_seconds=timeout, capture_limit=None),
-    )
-    if completed.execution == runner.BUDGET_EXCEEDED:
+    try:
+        returncode, tail = _run_child([sys.executable, "-I", "-c", code], root, timeout)
+    except OSError as error:
+        return f"cannot import module {dotted}: {error}"
+    if returncode is None:
         return f"module {dotted} import exceeded {timeout:g} seconds"
-    if completed.execution == runner.EXECUTION_ERROR:
-        return f"cannot import module {dotted}: {completed.error}"
-    if completed.returncode != 0:
-        return f"module {dotted} failed to import: {completed.stderr_text.strip()[-5000:]}"
+    if returncode != 0:
+        return f"module {dotted} failed to import: {tail.strip()}"
     return None
 
 

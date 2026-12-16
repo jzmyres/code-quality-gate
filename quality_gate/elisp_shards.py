@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -78,7 +79,9 @@ def _launch(
         stage_worker(workdir, index, workers, shards.ready, only)
         return processes.start(
             shards.commands[index],
-            options=ProcessOptions(env={**os.environ, "TMPDIR": str(temporary)}),
+            options=ProcessOptions(
+                stdin=subprocess.DEVNULL, env={**os.environ, "TMPDIR": str(temporary)},
+            ),
         )
     except OSError as error:
         _write_status(workdir, str(error))

@@ -35,6 +35,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from itertools import islice
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
@@ -72,8 +73,6 @@ _PIPE_READ = 65536
 _RUN_PREFIX = "qg-run-"
 _STALE_AFTER_SECONDS = 6 * 60 * 60
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-_ACTIVE_CHILDREN: set[int] = set()
-_ACTIVE_CHILDREN_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -851,34 +850,19 @@ def _wait_adopted(adopted: set[int]) -> str | None:
     return _combine_cleanup(*failures)
 
 
-def _claim_child(pid: int) -> None:
-    with _ACTIVE_CHILDREN_LOCK:
-        _ACTIVE_CHILDREN.add(pid)
-
-
-def _release_child(pid: int) -> None:
-    with _ACTIVE_CHILDREN_LOCK:
-        _ACTIVE_CHILDREN.discard(pid)
-
-
-def _active_children() -> set[int]:
-    with _ACTIVE_CHILDREN_LOCK:
-        return set(_ACTIVE_CHILDREN)
-
-
 def _reap_during_run(excluded: set[int]) -> str | None:
     """Reap available adoptees while the check and its pipes are active."""
     try:
         children = _children(os.getpid(), strict=False)
     except OSError as error:
         return _enumeration_error(error)
-    return _wait_adopted(children - excluded - _active_children())
+    return _wait_adopted(children - excluded)
 
 
 def _stop_remaining(known: set[int]) -> str | None:
     """Tell whether an adopted child remains, or why that cannot be seen."""
     try:
-        remaining = _children(os.getpid()) - known - _active_children()
+        remaining = _children(os.getpid()) - known
     except OSError as error:
         return _enumeration_error(error)
     if remaining:
@@ -891,7 +875,7 @@ def _stop_adopted(known: set[int]) -> str | None:
     deadline = time.monotonic() + CLEANUP_SECONDS
     failures: dict[str, None] = {}
     try:
-        while adopted := _children(os.getpid()) - known - _active_children():
+        while adopted := _children(os.getpid()) - known:
             if failure := _kill_adopted(adopted):
                 failures[failure] = None
             if time.monotonic() >= deadline:
@@ -1062,7 +1046,7 @@ class ProcessOptions:
 
     cwd: os.PathLike[str] | str | None = None
     env: dict[str, str] | None = None
-    stdin: int | IO[bytes] | None = subprocess.DEVNULL
+    stdin: int | IO[bytes] | None = None
     stdout: int | IO[bytes] | None = None
     stderr: int | IO[bytes] | None = None
 
@@ -1082,11 +1066,6 @@ class ChildProcess:
     def pid(self) -> int:
         """Return the child's process identifier."""
         return self.process.pid
-
-    @property
-    def returncode(self) -> int | None:
-        """Return the child's exit status once it has exited."""
-        return self.process.returncode
 
     def poll(self) -> int | None:
         """Report and remember an exit without blocking."""
@@ -1122,17 +1101,20 @@ class ChildProcess:
 class ProcessSupervisor:
     """Start, track, stop and reap children for one execution mode."""
 
-    def __init__(self, mode: ProcessMode, known: set[int]) -> None:
+    def __init__(self, mode: ProcessMode) -> None:
         self.mode = mode
-        self.known = known
         self.children: list[ChildProcess] = []
 
     def start(
         self, argv: Sequence[str], *, options: ProcessOptions | None = None,
     ) -> ChildProcess:
-        """Launch one child in the supervisor's explicit execution mode."""
+        """Launch one child in the supervisor's explicit execution mode.
+
+        Signals wait until the child is recorded, so an interruption cannot lose it.
+        The child itself starts with the caller's signal mask.
+        """
         routing = ProcessOptions() if options is None else options
-        with _blocked_worker_signals():
+        with _blocked_worker_signals() as caller_mask:
             process = subprocess.Popen(
                 argv,
                 cwd=routing.cwd,
@@ -1141,20 +1123,15 @@ class ProcessSupervisor:
                 stdout=routing.stdout,
                 stderr=routing.stderr,
                 start_new_session=self.mode is ProcessMode.INDEPENDENT,
+                preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, caller_mask),
             )
-            _claim_child(process.pid)
             child = ChildProcess(process, self.mode)
             self.children.append(child)
             return child
 
     def close(self) -> str | None:
-        """Stop and reap every child and its descendants, reporting any cleanup failure."""
-        try:
-            failures = [_stop_child(child) for child in self.children]
-        finally:
-            for child in self.children:
-                _release_child(child.pid)
-        return _combine_cleanup(*failures, _stop_adopted(self.known))
+        """Stop and reap every child this supervisor started, reporting any cleanup failure."""
+        return _combine_cleanup(*[_stop_child(child) for child in self.children])
 
 
 def _kill_inherited(process: subprocess.Popen[bytes]) -> str | None:
@@ -1206,8 +1183,7 @@ def _stop_child(child: ChildProcess) -> str | None:
 @contextlib.contextmanager
 def supervised_processes(mode: ProcessMode) -> Iterator[ProcessSupervisor]:
     """Own children launched inside the block through stopping and reaping."""
-    known = _batch_child_snapshot()
-    supervisor = ProcessSupervisor(mode, known)
+    supervisor = ProcessSupervisor(mode)
     try:
         yield supervisor
     finally:
@@ -1617,32 +1593,27 @@ def run(
         return failure
     assert process is not None
     state = _DrainState(deadline, grace_seconds)
-    _claim_child(process.pid)
     try:
-        try:
-            excluded = known | _active_children()
-            execution, capture = _capture_process(process, state, limits.capture_limit, excluded)
-            group_error = _combine_cleanup(_reap(process), state.signal_failure)
-            adopted_error = _combine_cleanup(_stop_adopted(known), state.adopted_failure)
-            returncode = process.poll()
-            cleanup = _combine_cleanup(group_error, adopted_error, capture.close_error)
-            execution, cleanup_detail, timed_out = _execution_fields(execution, returncode, cleanup)
-            return RunResult(
-                argv=argv_tuple,
-                execution=execution,
-                returncode=returncode,
-                stdout=bytes(capture.buffers["stdout"]),
-                stderr=bytes(capture.buffers["stderr"]),
-                output_bytes=capture.total,
-                output_tail=bytes(capture.tail),
-                output_truncated=capture.truncated,
-                duration_seconds=time.monotonic() - started,
-                error=cleanup_detail,
-                timed_out=timed_out,
-            )
-        except BaseException as error:
-            diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)
-            _finish_interrupted(error, process, known, diagnostics)
-            raise
-    finally:
-        _release_child(process.pid)
+        execution, capture = _capture_process(process, state, limits.capture_limit, known | {process.pid})
+        group_error = _combine_cleanup(_reap(process), state.signal_failure)
+        adopted_error = _combine_cleanup(_stop_adopted(known), state.adopted_failure)
+        returncode = process.poll()
+        cleanup = _combine_cleanup(group_error, adopted_error, capture.close_error)
+        execution, cleanup_detail, timed_out = _execution_fields(execution, returncode, cleanup)
+        return RunResult(
+            argv=argv_tuple,
+            execution=execution,
+            returncode=returncode,
+            stdout=bytes(capture.buffers["stdout"]),
+            stderr=bytes(capture.buffers["stderr"]),
+            output_bytes=capture.total,
+            output_tail=bytes(capture.tail),
+            output_truncated=capture.truncated,
+            duration_seconds=time.monotonic() - started,
+            error=cleanup_detail,
+            timed_out=timed_out,
+        )
+    except BaseException as error:
+        diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)
+        _finish_interrupted(error, process, known, diagnostics)
+        raise
