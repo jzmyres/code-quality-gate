@@ -39,7 +39,7 @@ from .files import (
     run_git,
     worklist_file_churn as worklist_file_churn,
 )
-from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, SourceReadError
+from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, Extraction, SourceReadError
 from .guidance import Guidance
 from .json_input import field as json_field
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
@@ -339,6 +339,7 @@ class CheckResult:
     reader_gaps: tuple[ReaderGap, ...] = ()
     partial_evidence: Mapping[str, str] = field(default_factory=dict)
     ledger: tuple[LedgerEntry, ...] = ()
+    graph: Extraction | None = None
 
     def is_satisfied(self) -> bool:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""

@@ -11,6 +11,7 @@ from typing import Protocol, runtime_checkable
 from . import module_graph, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap
 from .files import partition_languages, read_input, select_files
+from .graph_evidence import DependencyGraph, Direction
 from .lint import LintSpec, ruff_config_ignores, ruff_settings
 from .gate_result import (
     PASS,
@@ -127,16 +128,8 @@ def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
     ))
-    targets: dict[str, set[str]] = {}
-    for edge in extraction.edges:
-        targets.setdefault(edge.source, set()).add(edge.target)
-    reached = set(seeds)
-    pending = list(seeds)
-    while pending:
-        for target in targets.get(pending.pop(), set()) - reached:
-            reached.add(target)
-            pending.append(target)
-    return reached
+    traversal = DependencyGraph(extraction.edges)
+    return traversal.reachable(seeds, Direction.FORWARD, frozenset(extraction.modules))
 
 
 def _not_run_findings(

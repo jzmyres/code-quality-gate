@@ -13,14 +13,16 @@ from unittest import mock
 
 import support_gate_delta
 from support import (
-    fixture_check, output, report_array, report_rows, report_text, report_value, stub_check_result,
+    _FixtureSources, cycle_traversal, fixture_check, fixture_context, output, report_array, report_rows,
+    report_text, report_value, stub_check_result,
 )
 from support_gate_delta import (
     CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
 )
 
-from quality_gate import adapter_core, adapters, checks, module_graph
-from quality_gate.graph_evidence import Extraction, ReaderRefusal
+from quality_gate import adapter_core, adapters, checks, graph_evidence, languages, module_graph
+from quality_gate import variant_dispatch, verification
+from quality_gate.graph_evidence import DependencyEvidence, Edge, Extraction, ReaderRefusal
 
 __all__ = ()
 
@@ -480,20 +482,17 @@ class DeltaCasePreflightTests(support_gate_delta.GateDeltaCase):
 
 class GraphReachTests(unittest.TestCase):
     def test_graph_reach_names_gaps_and_transitive_importers(self) -> None:
-        def reach(measurement: dict[str, object], reason: str | None = None) -> checks._GraphReach:
-            result = stub_check_result(fixture_check("graph"), 1, measurement=measurement)
-            return checks._GraphReach("graph", {"graph": dataclasses.replace(result, reason=reason)})
+        def reach(extraction: Extraction | None, reason: str | None = None) -> checks._GraphReach:
+            result = dataclasses.replace(stub_check_result(fixture_check("graph"), 1), reason=reason)
+            result.graph = extraction
+            return checks._GraphReach("graph", {"graph": result})
 
         here = Path(__file__)
-        graph: dict[str, object] = {
-            "modules": ["pkg/a.py", "pkg/b.py", "tests/test_b.py", "tests/test_c.py"],
-            "edges": [
-                {"source": "pkg/b.py", "target": "pkg/a.py"},
-                {"source": "tests/test_b.py", "target": "pkg/b.py"},
-            ],
-            "unresolved": [],
-            "reader_refusals": [],
-        }
+        graph = Extraction(
+            ["pkg/a.py", "pkg/b.py", "tests/test_b.py", "tests/test_c.py"],
+            [Edge("pkg/b.py", "pkg/a.py", 1), Edge("tests/test_b.py", "pkg/b.py", 1)],
+            DependencyEvidence(),
+        )
         complete = reach(graph)
         self.assertEqual(complete.gaps(here.parent, frozenset({"pkg/a.py"})), [])
         reached = {"pkg/a.py", "pkg/b.py", "tests/test_b.py"}
@@ -502,9 +501,36 @@ class GraphReachTests(unittest.TestCase):
             "changed path gone.py no longer exists",
             f"changed path {here.name} is not a module in the graph",
         ])
-        self.assertEqual(reach({}, "parse failed").gaps(here.parent, frozenset()), [
+        self.assertEqual(reach(None, "parse failed").gaps(here.parent, frozenset()), [
             "the module graph check graph did not extract the graph: parse failed",
         ])
-        self.assertEqual(reach({**graph, "reader_refusals": ["pkg/c.py"]}).gaps(here.parent, frozenset()), [
+        refusal = DependencyEvidence(reader_refusals=[ReaderRefusal(
+            file="pkg/c.py", line=1, message="unreadable", kind="reader", stage="reader",
+        )])
+        self.assertEqual(reach(Extraction([], [], refusal)).gaps(here.parent, frozenset()), [
             "the module graph check graph has unresolved imports or reader refusals",
         ])
+
+    def test_shared_traversal_agrees_forward_and_reverse_on_a_cycle(self) -> None:
+        with cycle_traversal() as (paths, extraction, traverse):
+            measurement = {
+                "modules": paths,
+                "edges": [{"source": edge.source, "target": edge.target} for edge in extraction.edges],
+            }
+            preflight_result = stub_check_result(fixture_check("graph"), 1, measurement=measurement)
+            preflight_result.graph = extraction
+            reach = checks._GraphReach("graph", {"graph": preflight_result})
+            context = fixture_context(
+                check=fixture_check("verification"),
+                sources=_FixtureSources(files=paths, inventory_files=paths),
+            )
+            production = dict.fromkeys(paths, languages.TableScope.REPOSITORY)
+            references = variant_dispatch._VocabularyReferences(extraction.edges, [], production)
+            self.assertEqual(reach.reached(frozenset({"a.py"})), frozenset({"a.py", "b.py", "importer.py"}))
+            self.assertEqual(verification._reached(context, paths, {"a.py"}), {"a.py", "b.py", "leaf.py"})
+            self.assertEqual(references.from_path("a.py"), {"a.py", "b.py", "leaf.py"})
+        self.assertEqual(traverse.call_count, 3)
+        self.assertEqual(
+            {call.args[2] for call in traverse.call_args_list},
+            {graph_evidence.Direction.FORWARD, graph_evidence.Direction.REVERSE},
+        )

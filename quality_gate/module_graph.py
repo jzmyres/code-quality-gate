@@ -1371,6 +1371,7 @@ class _GraphRun:
         has_contract_findings = contracts is not None and contracts.findings
         message = None if has_contract_findings else f"{len(graph.modules)} modules measured"
         result = finish_ratchet(context.check, context.prefix, self.start, message, record=record)
+        result.graph = graph
         if contracts is not None:
             contracts.record(result)
         refuse_sources(result, context.prefix, [

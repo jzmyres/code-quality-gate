@@ -44,7 +44,7 @@ from .gate_result import (
     evaluate_ratchet,
     ratchet_result,
 )
-from .graph_evidence import Edge, ImportBinding
+from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import (
     KIND_TABLE,
     LiteralUse,
@@ -259,24 +259,17 @@ type _Name = tuple[str, ...]
 class _VocabularyReferences:
     def __init__(self, edges: list[Edge], bindings: list[ImportBinding], production: _Production) -> None:
         self.production = production
-        self.outgoing: dict[str, set[str]] = defaultdict(set)
+        self.files = frozenset(production)
+        self.graph = DependencyGraph(edges)
         self.bindings: dict[str, list[ImportBinding]] = defaultdict(list)
         self.reachable: dict[str, set[str]] = {}
-        for edge in edges:
-            self.outgoing[edge.source].add(edge.target)
         for binding in bindings:
             self.bindings[binding.source].append(binding)
 
     def from_path(self, path: str) -> set[str]:
         """Find the source itself and all paths reached by following dependency edges."""
         if path not in self.reachable:
-            reached = {path}
-            pending = [path]
-            while pending:
-                new = self.outgoing[pending.pop()] - reached
-                reached.update(new)
-                pending.extend(new)
-            self.reachable[path] = reached
+            self.reachable[path] = self.graph.reachable([path], Direction.FORWARD, self.files)
         return self.reachable[path]
 
     def _binding_targets(

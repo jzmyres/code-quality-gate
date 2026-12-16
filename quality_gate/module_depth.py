@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from . import languages, module_graph, policy
-from .graph_evidence import UnresolvedDiagnostic
+from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import InventoryClasses, MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
@@ -77,9 +77,9 @@ class _Part:
 
 @dataclass(frozen=True)
 class _Dependencies:
-    """Split resolved edges into files reached in other modules and symmetric links within a module."""
+    """Keep resolved cross-module reaches together with the production dependency graph."""
     reach: Mapping[str, AbstractSet[str]]
-    links: Mapping[str, AbstractSet[str]]
+    graph: DependencyGraph
 
     @cached_property
     def used(self) -> AbstractSet[str]:
@@ -89,18 +89,23 @@ class _Dependencies:
     def parts(self, paths: list[str]) -> list[_Part]:
         """Group a module's production files into parts joined by its own dependency edges, used first."""
         unvisited = set(paths)
+        files = frozenset(paths)
         parts: list[_Part] = []
         for path in sorted(paths):
-            part: set[str] = set()
-            frontier = [path]
-            while frontier:
-                node = frontier.pop()
-                if node in unvisited:
-                    unvisited.remove(node)
-                    part.add(node)
-                    frontier.extend(self.links.get(node, ()))
-            if part:
-                parts.append(_Part(tuple(sorted(part)), not part.isdisjoint(self.used)))
+            if path not in unvisited:
+                continue
+            part = {path}
+            while True:
+                grown = (
+                    part
+                    | self.graph.reachable(part, Direction.FORWARD, files)
+                    | self.graph.reachable(part, Direction.REVERSE, files)
+                )
+                if grown == part:
+                    break
+                part = grown
+            unvisited.difference_update(part)
+            parts.append(_Part(tuple(sorted(part)), not part.isdisjoint(self.used)))
         return sorted(parts, key=lambda part: not part.used)
 
 
@@ -259,16 +264,11 @@ def _resolved_dependencies(
 ) -> _Dependencies:
     """Partition the resolved edges between readable production files."""
     reach: dict[str, set[str]] = defaultdict(set)
-    links: dict[str, set[str]] = defaultdict(set)
-    for edge in edges:
-        if edge.source not in files or edge.target not in files:
-            continue
+    usable = [edge for edge in edges if edge.source in files and edge.target in files]
+    for edge in usable:
         if owners[edge.source] != owners[edge.target]:
             reach[edge.source].add(edge.target)
-        else:
-            links[edge.source].add(edge.target)
-            links[edge.target].add(edge.source)
-    return _Dependencies(reach, links)
+    return _Dependencies(reach, DependencyGraph(usable))
 
 
 @dataclass(frozen=True)

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from enum import StrEnum
 from operator import itemgetter
 from pathlib import Path
 from typing import Final, NamedTuple, NotRequired, TypedDict
@@ -182,6 +184,41 @@ class Extraction:
             GRAPH_EDGES_FIELD: [edge.to_json() for edge in sorted(self.edges)],
             **self.evidence.report(),
         }
+
+
+class Direction(StrEnum):
+    """Choose the dependency direction a traversal follows."""
+
+    FORWARD = "forward"
+    REVERSE = "reverse"
+
+
+class DependencyGraph:
+    """Index resolved edges once so each decision can traverse them in its own direction."""
+
+    def __init__(self, edges: Iterable[Edge]) -> None:
+        outgoing: dict[str, set[str]] = {}
+        incoming: dict[str, set[str]] = {}
+        for edge in edges:
+            outgoing.setdefault(edge.source, set()).add(edge.target)
+            incoming.setdefault(edge.target, set()).add(edge.source)
+        self._directions: dict[Direction, dict[str, set[str]]] = {
+            Direction.FORWARD: outgoing,
+            Direction.REVERSE: incoming,
+        }
+
+    def reachable(
+        self, starts: Iterable[str], direction: Direction, files: AbstractSet[str],
+    ) -> set[str]:
+        """Return every starting path and path reached in direction through files."""
+        adjacency = self._directions[direction]
+        reached = set(starts)
+        pending = list(reached)
+        while pending:
+            new = adjacency.get(pending.pop(), set()).intersection(files).difference(reached)
+            reached.update(new)
+            pending.extend(new)
+        return reached
 
 
 GraphKey = tuple[tuple[tuple[str, str], ...], tuple[str, ...]]

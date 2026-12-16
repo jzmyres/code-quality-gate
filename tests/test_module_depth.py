@@ -10,7 +10,7 @@ from support import (
     BASE_CONFIG, FixtureCase, only_finding, output, report_array, report_object, report_rows, report_text,
 )
 
-from quality_gate import adapters, checks, languages, shell_syntax, tools
+from quality_gate import adapters, checks, graph_evidence, languages, shell_syntax, tools
 
 __all__ = ()
 
@@ -309,6 +309,43 @@ allowed_dependencies = ["lib"]
         self.assertEqual(report_rows(check, "findings"), [])
         parts = {row["module"]: row["parts"] for row in report_rows(check, "measurement", "modules")}
         self.assertEqual(parts, {"a": 1, "b": 1})
+
+    def test_parts_follow_only_production_files_with_the_shared_traversal(self) -> None:
+        files = {
+            "a/one.py": "def one():\n    pass\n",
+            "a/two.py": "def two():\n    pass\n",
+            "b/verify_both.py": "import a.one\nimport a.two\n",
+            "b/user.py": "from a.one import one\nfrom a.two import two\none()\ntwo()\n",
+        }
+        with mock.patch.object(
+            graph_evidence.DependencyGraph, "reachable", autospec=True,
+            wraps=graph_evidence.DependencyGraph.reachable,
+        ) as traverse:
+            check = self._measure(files, verifier_is_test=True, outcome="fail")
+        rows = {row["module"]: row for row in report_rows(check, "measurement", "modules")}
+        self.assertEqual(rows["a"]["parts"], 2)
+        self.assertEqual(only_finding(check)["subject"], "a")
+        self.assertEqual({call.args[2].value for call in traverse.call_args_list}, {"forward", "reverse"})
+        for call in traverse.call_args_list:
+            if any(path.startswith("a/") for path in set(call.args[1])):
+                self.assertEqual(call.args[3], frozenset({"a/one.py", "a/two.py"}))
+        (self.repo / "b/verify_both.py").unlink()
+        for importer in ("one", "two"):
+            with self.subTest(importer=importer):
+                files = {
+                    "a/one.py": "def one():\n    pass\n",
+                    "a/two.py": "def two():\n    pass\n",
+                    "b/user.py": "from a.one import one\nfrom a.two import two\none()\ntwo()\n",
+                }
+                if importer == "one":
+                    files["a/one.py"] = "from a.two import two\n\ndef one():\n    two()\n"
+                else:
+                    files["a/two.py"] = "from a.one import one\n\ndef two():\n    one()\n"
+                check = self._measure(files)
+                a_row = next(
+                    row for row in report_rows(check, "measurement", "modules") if row["module"] == "a"
+                )
+                self.assertEqual(a_row["parts"], 1)
 
     def test_a_gap_withholds_only_the_measurements_it_can_affect(self) -> None:
         files = {

@@ -78,11 +78,9 @@ from .gate_result import (
 from .gate_result import (
     CheckResult as CheckResult,
 )
-from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
+from .graph_evidence import DependencyGraph, Direction
 from .guidance import fix_lines, load_guidance, run_guidance
 from .identity import RunIdentity
-from .json_input import array, mapping
-from .json_input import field as json_field
 from .policy import (
     HYGIENE,
     CheckDef,
@@ -276,7 +274,7 @@ class _DispatchDependencies:
 
 @dataclass(frozen=True)
 class _GraphReach:
-    """Read a module graph check's result among a run's results to find what reaches the changed paths."""
+    """Read a module graph check's measured evidence to find what reaches the changed paths."""
     check_id: str
     completed: dict[str, CheckResult]
 
@@ -284,19 +282,18 @@ class _GraphReach:
         """Name why the graph cannot select tests: no extraction, unresolved imports, reader refusals or a
         changed path that is not a module."""
         result = self.completed[self.check_id]
-        measurement = result.measurement or {}
-        if GRAPH_MODULES_FIELD not in measurement:
+        graph = result.graph
+        if graph is None:
             return [f"the module graph check {self.check_id} did not extract the graph: {result.reason}"]
-        if measurement.get("unresolved") or measurement.get("reader_refusals"):
+        if graph.evidence.unresolved or graph.evidence.reader_refusals:
             return [f"the module graph check {self.check_id} has unresolved imports or reader refusals"]
         return self.missing(root, changed)
 
     def missing(self, root: Path, changed: frozenset[str]) -> list[str]:
         """Name each changed path that is not a module in the complete graph, and whether it was deleted."""
-        measurement = self.completed[self.check_id].measurement
-        assert measurement is not None
-        rows = array(measurement[GRAPH_MODULES_FIELD], GRAPH_MODULES_FIELD)
-        modules = {json_field(row, str, GRAPH_MODULES_FIELD) for row in rows}
+        graph = self.completed[self.check_id].graph
+        assert graph is not None
+        modules = set(graph.modules)
         return [
             f"changed path {path} no longer exists" if not os.path.lexists(root / path)
             else f"changed path {path} is not a module in the graph"
@@ -305,20 +302,10 @@ class _GraphReach:
 
     def reached(self, changed: frozenset[str]) -> frozenset[str]:
         """Return the changed paths and every module that transitively imports one through the edges."""
-        measurement = self.completed[self.check_id].measurement
-        assert measurement is not None
-        importers: dict[str, set[str]] = {}
-        for row in array(measurement[GRAPH_EDGES_FIELD], GRAPH_EDGES_FIELD):
-            edge = mapping(row, GRAPH_EDGES_FIELD)
-            target = json_field(edge["target"], str, "target")
-            importers.setdefault(target, set()).add(json_field(edge["source"], str, "source"))
-        reached = set(changed)
-        pending = list(changed)
-        while pending:
-            for source in importers.get(pending.pop(), set()) - reached:
-                reached.add(source)
-                pending.append(source)
-        return frozenset(reached)
+        graph = self.completed[self.check_id].graph
+        assert graph is not None
+        traversal = DependencyGraph(graph.edges)
+        return frozenset(traversal.reachable(changed, Direction.REVERSE, frozenset(graph.modules)))
 
 
 @dataclass(frozen=True, kw_only=True)

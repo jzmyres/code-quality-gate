@@ -17,13 +17,16 @@ from support import (
     PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    _FixtureSources,
+    cycle_traversal,
+    fixture_context,
     output,
 )
 from support_verification import (
     verification_config,
 )
 
-from quality_gate import checks
+from quality_gate import checks, verification
 from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import _shebang_line
 from quality_gate.languages import BASH
@@ -293,6 +296,20 @@ class VerificationTests(FixtureCase):
             if ":not-run:" in _field(row["subject"], str)
         ]
         self.assertEqual(not_run, ["tests:tests:not-run:tests/support_helper.py"], output(result))
+
+    def test_reached_follows_a_cycle_with_the_shared_traversal(self) -> None:
+        config = load_config(self.repo)
+        with cycle_traversal() as (paths, _extraction, traverse):
+            context = fixture_context(
+                root=self.repo,
+                config=config,
+                check=config.checks["verification"],
+                sources=_FixtureSources(files=paths, inventory_files=paths),
+            )
+            reached = verification._reached(context, paths, {"a.py"})
+        self.assertEqual(reached, {"a.py", "b.py", "leaf.py"})
+        self.assertEqual(traverse.call_count, 1)
+        self.assertEqual(str(traverse.call_args.args[2]), "forward")
 
 
     def test_a_selected_test_file_missed_by_discovery_is_reported(self) -> None:
