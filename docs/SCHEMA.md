@@ -186,10 +186,11 @@ which files are code: a file is code when its detected language is a programming
 sits in a `code = true` class; the class flag can add code files but never remove them. The adapter's
 descriptor states whether it judges test-flagged files and whether it judges files that are not code;
 a file it does not judge is not required. A coverage error names the adapter, the
-language, the file and its class. A required rule and a language with code files must be measured:
-a policy whose check reads code of a language without the rule's driver is refused when it loads.
-The refusal names the rule, the language and one file, or `unknown language` when none is
-detected.
+language, the file and its class. A policy under which a required rule's check reads code in a
+language the rule has no driver for is refused when it loads. The `classes` key may leave that
+code out of the rule only while another required per-file rule has a driver for the language: code
+in a language no such rule measures is refused whatever the checks select. The refusal names the
+rule, the language (`unknown language` when none is detected), one file and its class.
 Ordinary check selection comes from the kinds each adapter judges: production code files are
 selected by every check whose driver reads their language; test-flagged files are selected only by
 adapters that judge tests, and non-code files only by adapters that judge non-code. The check's
@@ -282,7 +283,8 @@ without a detected language), `status`, `reason` and `paths`. The statuses are:
 The only exclusion is the policy's own scope: the check's `classes` key, its language table
 or its module ownership. The gate never excludes a language because it has no reader. A
 policy that selects shell files for `names`, for example, is refused at load until `names`
-reads Bash or `[checks.names].classes` leaves the shell class out. Each consumer adds that
+reads Bash or `[checks.names].classes` leaves the shell class out. Code in a language that no
+required per-file rule reads cannot be left out this way. Each consumer adds that
 narrowing, at its pin bump, to every check that selects a language it has no reader for.
 Checks skipped because inventory failed have no rows, since no language was detected.
 

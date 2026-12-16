@@ -22,8 +22,8 @@ or variable annotation, including `dict[str, object]`, `list[object]` and
 `Mapping[str, object]`. `untyped-source` flags calls to a listed source. The Python
 reader resolves direct dotted calls, import aliases and method receivers with
 visible constructors or type annotations. Each diagnostic names the file, line,
-expression and policy key. Emacs Lisp and shell report `not measured`, and the check
-does not pass until its `classes` key leaves them out.
+expression and policy key. Emacs Lisp and shell have no reader: a policy that selects them is
+refused when it loads until the check's `classes` key leaves them out.
 
 The check belongs to the `interface` layer and has a fixed threshold of zero.
 

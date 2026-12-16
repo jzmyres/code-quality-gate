@@ -45,8 +45,8 @@ Both collect evidence from production files and report findings in the check's s
 * `api_shape` supplies static evidence in the interface layer at threshold 0. Any policy declaring
   this adapter must also declare a fully qualified Python
   class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
-  The runner reports `bash: not measured (no api_shape reader)` once when the
-  selection contains shell files, and the check does not pass until its `classes` key leaves them out.
+  A policy whose selection contains shell files is refused when it loads until the check's
+  `classes` key leaves them out.
 * Interface findings use the rules `cross-file-private`, `unused-public`,
   `placeholder-docstring`, and `foreign-exception`. Each measurement finding has `path`,
   `line`, `name`, `rule` and `message`. `measurement.missing_readers` has one row with

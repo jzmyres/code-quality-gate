@@ -10,7 +10,7 @@ from .adapter_core import (
     ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, adapter_for, check_read_paths,
     detected_languages,
 )
-from .files import InventoryClasses, selection_classes, validate_inventory
+from .files import InventoryClasses, partition_languages, selection_classes, validate_inventory
 from .module_graph import validate_contract_selection
 from .policy import CheckDef, Config, ConfigError, evidence_languages, test_class_names
 
@@ -39,15 +39,13 @@ def _validate_measurement_cutoffs(config: Config, check: CheckDef, rule: Profile
 
 def _configured_coverage(
     config: Config, inventory: InventoryClasses,
-) -> tuple[dict[str, dict[str | None, set[str]]], dict[str, list[CheckDef]]]:
+) -> dict[str, dict[str | None, set[str]]]:
     adapters: dict[str, dict[str | None, set[str]]] = {}
-    checks: dict[str, list[CheckDef]] = {}
     for check in config.checks.values():
-        checks.setdefault(check.adapter, []).append(check)
         selections = adapters.setdefault(check.adapter, {})
         for language in evidence_languages(config, check) or {None}:
             selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
-    return adapters, checks
+    return adapters
 
 
 def _require_coverage(
@@ -59,9 +57,10 @@ def _require_coverage(
     files: list[str],
 ) -> None:
     groups = detected_languages(inventory)
-    coverage, checks = _configured_coverage(config, inventory)
+    coverage = _configured_coverage(config, inventory)
     sources = _LanguageFiles(
         config=config, inventory=inventory, groups=groups, drivers=drivers, root=root, files=files,
+        unreadable=_unreadable_files(inventory, drivers),
     )
     for descriptor in sorted(ADAPTERS.values(), key=lambda item: item.profile_rule.coverage_priority):
         adapter, rule = descriptor.name, descriptor.profile_rule
@@ -73,36 +72,69 @@ def _require_coverage(
             _require_language_coverage(
                 requirement, descriptor, selected, drivers, inventory_sources=sources,
             )
-            for check in checks.get(adapter, ()):
-                _require_selected_languages_measured(descriptor, check, sources)
+            _require_measured_languages(requirement, descriptor, sources)
         elif None not in selected:
             raise ConfigError(f"{requirement} for the repository ({len(inventory)} files detected)")
 
 
-def _require_selected_languages_measured(
-    descriptor: AdapterDescriptor,
-    check: CheckDef,
-    sources: _LanguageFiles,
-) -> None:
-    """Refuse a required rule whose check reads code of a language without its driver."""
-    inventory = sources.inventory
-    context = AdapterContext(
-        sources.root, sources.config, check, sources.files, inventory, f"check: {check.id}",
-        {}, sources.root, inventory_files=sources.files, language_drivers=sources.drivers,
+def _read_files(descriptor: AdapterDescriptor, sources: _LanguageFiles) -> set[str]:
+    """Return the files an adapter's configured checks read, with or without a driver for them."""
+    read: set[str] = set()
+    for check in sources.config.checks.values():
+        if check.adapter == descriptor.name:
+            context = AdapterContext(
+                sources.root, sources.config, check, sources.files, sources.inventory, f"check: {check.id}",
+                {}, sources.root, inventory_files=sources.files, language_drivers=sources.drivers,
+            )
+            read.update(*check_read_paths(context, descriptor).values())
+    return read
+
+
+def _measured_languages(drivers: Mapping[str, languages.Language]) -> frozenset[str]:
+    """Return the languages that some required per-file check measures."""
+    return frozenset(
+        language
+        for descriptor in ADAPTERS.values()
+        if descriptor.profile_rule.required and not descriptor.profile_rule.repository_wide
+        for language in drivers
+        if descriptor.profile_rule.supports(language, drivers)
     )
-    read = check_read_paths(context, descriptor)
-    for language, paths in read.items():
-        code = sorted(set(paths).intersection(inventory.code_paths))
-        if not code:
-            continue
-        if language is not None and descriptor.profile_rule.supports(language, sources.drivers):
-            continue
-        described = "unknown language" if language is None else language
-        path = code[0]
+
+
+def _unreadable_files(
+    inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
+) -> frozenset[str]:
+    """Return the files whose language no required per-file check measures."""
+    measured = _measured_languages(drivers)
+    return frozenset(path for path, language in inventory.languages.items() if language not in measured)
+
+
+def _unmeasured_code(descriptor: AdapterDescriptor, sources: _LanguageFiles) -> dict[str | None, list[str]]:
+    """Group by language the code a rule must measure and has no driver for.
+
+    The policy may leave code out of the rule's checks only while another required rule reads its
+    language, so narrowing every check never lets unreadable code load.
+    """
+    inventory, rule = sources.inventory, descriptor.profile_rule
+    tests = test_class_names(sources.config)
+    candidates = (_read_files(descriptor, sources) | sources.unreadable) & inventory.code_paths
+    supported = {language for language in sources.groups if rule.supports(language, sources.drivers)}
+    return partition_languages({
+        path: inventory.languages[path] for path in sorted(candidates)
+        if inventory.languages[path] not in supported
+        and not _excused_file(descriptor, inventory, path, tests)
+    })
+
+
+def _require_measured_languages(
+    requirement: str, descriptor: AdapterDescriptor, sources: _LanguageFiles,
+) -> None:
+    """Refuse code in a language the rule has no driver for, naming the language and one file."""
+    for language, paths in _unmeasured_code(descriptor, sources).items():
         raise ConfigError(
-            f"{sources.config.path}: standard profile requires a {descriptor.name} check that measures "
-            f"{described} code ({len(code)} files detected): "
-            f"{path} in class {inventory.get(path)!r} is not measured"
+            f"{requirement} that measures {language or 'unknown language'} code "
+            f"({len(paths)} files detected): "
+            f"{paths[0]} in class {sources.inventory.get(paths[0])!r} is not measured"
         )
 
 
@@ -114,6 +146,7 @@ class _LanguageFiles:
     drivers: Mapping[str, languages.Language]
     root: Path
     files: list[str]
+    unreadable: frozenset[str]
 
 
 def _excused_file(

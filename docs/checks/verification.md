@@ -57,9 +57,8 @@ Python CRAP currently supplies this evidence. If an expected measurement is
 missing, verification reports an error naming the CRAP check.
 
 Verification uses the language's reader for each selected source file to count
-line and file-wide lint suppressions. Python, Emacs Lisp and Bash supply one. For each
-detected language without one, the runner reports `<language>: not measured (no suppressions
-reader)` once and the check does not pass until its `classes` key leaves that language out.
+line and file-wide lint suppressions. Python, Emacs Lisp and Bash supply one. A policy that selects
+code in a language without one is refused when it loads.
 All exclusion metrics have direction `max`. Every language uses the same two subjects,
 `exclusions:FILE:noqa` for the directives that cover one line, form or definition and
 `exclusions:FILE:file-suppression` for those that cover the whole file:

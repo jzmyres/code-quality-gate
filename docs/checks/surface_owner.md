@@ -44,8 +44,8 @@ adapter = "surface_owner"
 
 The same literal in different roles denotes different surfaces. Test files
 are excluded, including configured Emacs Lisp suites. Literals used only in
-messages do not match any role. The runner reports `bash: not measured (no surfaces reader)`
-once when the selection contains shell files, and the check does not pass until its `classes` key
+messages do not match any role. Bash has no `surfaces` reader: a policy whose selection contains
+shell files is refused when it loads until the check's `classes` key
 leaves them out. `measurement.missing_readers` has one row
 with `language` and `driver: "surfaces"` per reader gap. Files with no detected language
 share a row with `language: null`. `measurement.not_measured` is empty for this check.

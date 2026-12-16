@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -527,6 +528,33 @@ run = ["missing-command", "{files}"]
                     + f'\n[[rule]]\npattern = "{name}"\nclass = "python"\nreason = "fixture"\n'
                 )
                 with self.assertRaisesRegex(ConfigError, reason):
+                    load_config(self.repo)
+                (self.repo / name).unlink()
+
+    def test_narrowing_every_check_does_not_let_an_unmeasurable_language_load(self) -> None:
+        narrowed = re.sub(
+            r'(adapter = "(?!clones|secrets|source_chars|path_scope|command)\w+"\n)(?!classes)',
+            r'\1classes = ["python", "shell"]\n', PROFILE_POLICY,
+        )
+        self.write_config(narrowed)
+        load_config(self.repo)
+        for name, language in (("main.go", "go"), ("tool.zig", "unknown language")):
+            with self.subTest(file=name):
+                self.add_file(name, "package main\n")
+                self.write_config(narrowed + f'''
+[classes.foreign]
+code = true
+description = "Source no required rule reads"
+
+[[rule]]
+pattern = "{name}"
+class = "foreign"
+reason = "fixture"
+''')
+                with self.assertRaisesRegex(
+                    ConfigError,
+                    rf"api_shape check that measures {language} code .*{name} in class 'foreign'",
+                ):
                     load_config(self.repo)
                 (self.repo / name).unlink()
 

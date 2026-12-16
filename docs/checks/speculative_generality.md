@@ -30,9 +30,8 @@ exempt from `constant_argument` and `unused_default`: its parameters are fixed b
 the structural type it describes, so narrowing them would break conformance with
 the real implementation. A function nested in such a method is still measured,
 and the same method in any other class is measured as usual.
-Bash has no reader: the runner reports `bash: not measured (no speculative_generality reader)`
-when the selection contains shell files, and the check does not pass until its `classes` key
-leaves them out.
+Bash has no reader: a policy whose selection contains shell files is refused when it loads until
+the check's `classes` key leaves them out.
 Use `public_entry_points` for externally callable definitions and
 `settings_files` for additional Emacs Lisp settings. Reader failures give
 the check an `error` outcome with the reader's message. See the

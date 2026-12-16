@@ -37,8 +37,7 @@ check and names mypy and the input files. The driver reports calls to `typing.ca
   declare all package bases, including test directories providing top-level modules.
   Exit-2 text errors without a line or code, and JSON errors missing a usable line or
   code, are reported at line 1 with rule `blocker`; notes never become diagnostics.
-  The runner reports `bash: not measured (no types reader)` for Bash and
-  `lisp: not measured (no types reader)` for Emacs Lisp when selected, and the check does not
-  pass until its `classes` key leaves them out.
+  Bash and Emacs Lisp have no `types` reader: a policy that selects them is refused when it loads
+  until the check's `classes` key leaves them out.
   A launch or parse failure names mypy and the input paths. At the next gate pin
   bump, Python consumers must add a `types` check to their Python classes.
