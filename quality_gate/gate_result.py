@@ -408,7 +408,7 @@ class _LayerDebtReport(TypedDict):
 
 
 @dataclass(frozen=True)
-class LayerDebt:
+class _LayerDebt:
     """Keep finding and failure counts for one ordered policy layer."""
     name: str
     checks: tuple[str, ...]
@@ -497,9 +497,9 @@ def _layer_row(
     name: str,
     *,
     counts: _LayerCounts,
-) -> LayerDebt:
+) -> _LayerDebt:
     checks = tuple(identifier for identifier, layer in counts.assigned.items() if layer == name)
-    return LayerDebt(
+    return _LayerDebt(
         name, checks,
         _layer_counts(checks, counts.findings),
         _layer_members(checks, counts.unmeasured),
@@ -507,7 +507,7 @@ def _layer_row(
     )
 
 
-def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[LayerDebt, ...]:
+def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[_LayerDebt, ...]:
     """Report current measured debt by policy layer."""
     assigned = _configured_layers(config)
     found = _finding_counts(results)
@@ -522,7 +522,7 @@ def _failed_with_findings(results: list[CheckResult]) -> set[str]:
     return {result.id for result in results if result.findings and not result.is_satisfied()}
 
 
-def active_layer(rows: tuple[LayerDebt, ...]) -> LayerDebt | None:
+def active_layer(rows: tuple[_LayerDebt, ...]) -> _LayerDebt | None:
     """Choose the earliest ordered layer with debt."""
     return next((row for row in rows if row.debt), None)
 
@@ -533,7 +533,7 @@ LayerReport = TypedDict("LayerReport", {
 }, total=False)
 
 
-def layer_report(rows: tuple[LayerDebt, ...]) -> LayerReport:
+def layer_report(rows: tuple[_LayerDebt, ...]) -> LayerReport:
     """Serialize the ordered layer ledger and its active layer."""
     active = active_layer(rows)
     return {"active_layer": active.name if active is not None else None,
@@ -1107,7 +1107,7 @@ def add_scope(document: RunDocument, scope: CheckScope) -> None:
     document["widening_reasons"] = report["widening_reasons"]
 
 
-def add_layer_report(document: RunDocument, rows: tuple[LayerDebt, ...]) -> None:
+def add_layer_report(document: RunDocument, rows: tuple[_LayerDebt, ...]) -> None:
     """Add the ordered debt ledger and active layer to the run document."""
     report = layer_report(rows)
     document["active_layer"] = report["active_layer"]
