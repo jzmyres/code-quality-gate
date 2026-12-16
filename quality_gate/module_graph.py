@@ -606,8 +606,8 @@ def _dependencies(
 
 def _measure_graph(
     extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str], suites: frozenset[str],
-) -> tuple[static_findings.ReportFields, list[Cycle], list[Edge], list[Edge]]:
-    """Summarize intermodule relationships, cycles and their source locations."""
+) -> tuple[Extraction, static_findings.ReportFields, list[Cycle], list[Edge], list[Edge]]:
+    """Add each library's calls to its sourcer, then summarize relationships, cycles and their locations."""
     edges = _legacy_edges(extraction.edges)
     modules = extraction.modules
     sourcer_pairs = _sourcer_pairs(extraction)
@@ -629,7 +629,7 @@ def _measure_graph(
     program_edges = _program_dependencies(edges, programs, test_sources)
     findings = len(cycles) + len(suite_edges) + len(program_edges)
     graph = Extraction(modules, [*extraction.edges, *reverse_edges], extraction.evidence)
-    return _graph_report(graph, outgoing, incoming, findings), cycles, suite_edges, program_edges
+    return graph, _graph_report(graph, outgoing, incoming, findings), cycles, suite_edges, program_edges
 
 
 def _calls_to_loaders(
@@ -1371,7 +1371,6 @@ class _GraphRun:
         has_contract_findings = contracts is not None and contracts.findings
         message = None if has_contract_findings else f"{len(graph.modules)} modules measured"
         result = finish_ratchet(context.check, context.prefix, self.start, message, record=record)
-        result.graph = graph
         if contracts is not None:
             contracts.record(result)
         refuse_sources(result, context.prefix, [
@@ -1399,7 +1398,7 @@ class _GraphRun:
             path for path in test_sources
             if _defines_tests(context.root, path, source_kinds.get(path))
         )
-        measurement, cycles, suite_edges, program_edges = _measure_graph(
+        measured, measurement, cycles, suite_edges, program_edges = _measure_graph(
             graph, spec, test_sources=test_sources, suites=suites,
         )
         layers = list(_directory_layers(graph))
@@ -1413,9 +1412,11 @@ class _GraphRun:
             _TREE: _module_tree(graph.modules, source_kinds),
             _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in layers],
         }
-        return self._finish(graph, source_kinds, RatchetRecord(
+        result = self._finish(graph, source_kinds, RatchetRecord(
             findings=findings, measurement=measurement_payload(measurement),
         ))
+        result.graph = measured
+        return result
 
     def failed(self, error: Exception) -> CheckResult:
         if self.contracts is None:

@@ -304,8 +304,7 @@ class _GraphReach:
         """Return the changed paths and every module that transitively imports one through the edges."""
         graph = self.completed[self.check_id].graph
         assert graph is not None
-        traversal = DependencyGraph(graph.edges)
-        return frozenset(traversal.reachable(changed, Direction.REVERSE, frozenset(graph.modules)))
+        return frozenset(DependencyGraph(graph.edges).reachable(changed, Direction.REVERSE))
 
 
 @dataclass(frozen=True, kw_only=True)

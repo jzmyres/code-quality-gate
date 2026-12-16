@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from enum import StrEnum
 from operator import itemgetter
@@ -194,7 +193,7 @@ class Direction(StrEnum):
 
 
 class DependencyGraph:
-    """Index resolved edges once so each decision can traverse them in its own direction."""
+    """Index the edges between the files a decision considers, to traverse them in its own direction."""
 
     def __init__(self, edges: Iterable[Edge]) -> None:
         outgoing: dict[str, set[str]] = {}
@@ -207,15 +206,13 @@ class DependencyGraph:
             Direction.REVERSE: incoming,
         }
 
-    def reachable(
-        self, starts: Iterable[str], direction: Direction, files: AbstractSet[str],
-    ) -> set[str]:
-        """Return every starting path and path reached in direction through files."""
+    def reachable(self, starts: Iterable[str], direction: Direction) -> set[str]:
+        """Return every starting path and each path its edges reach in direction."""
         adjacency = self._directions[direction]
         reached = set(starts)
         pending = list(reached)
         while pending:
-            new = adjacency.get(pending.pop(), set()).intersection(files).difference(reached)
+            new = adjacency.get(pending.pop(), set()) - reached
             reached.update(new)
             pending.extend(new)
         return reached

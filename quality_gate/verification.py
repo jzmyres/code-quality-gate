@@ -128,8 +128,7 @@ def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
     ))
-    traversal = DependencyGraph(extraction.edges)
-    return traversal.reachable(seeds, Direction.FORWARD, frozenset(extraction.modules))
+    return DependencyGraph(extraction.edges).reachable(seeds, Direction.FORWARD)
 
 
 def _not_run_findings(

@@ -77,32 +77,28 @@ class _Part:
 
 @dataclass(frozen=True)
 class _Dependencies:
-    """Keep resolved cross-module reaches together with the production dependency graph."""
+    """Split resolved edges into files reached in other modules and the graph of links within modules."""
     reach: Mapping[str, AbstractSet[str]]
-    graph: DependencyGraph
+    links: DependencyGraph
 
     @cached_property
     def used(self) -> AbstractSet[str]:
         """Collect the files another module's file reaches."""
         return {target for targets in self.reach.values() for target in targets}
 
+    def _extended(self, part: set[str]) -> set[str]:
+        """Add the files the part depends on and then every file that depends on one of them."""
+        return self.links.reachable(self.links.reachable(part, Direction.FORWARD), Direction.REVERSE)
+
     def parts(self, paths: list[str]) -> list[_Part]:
         """Group a module's production files into parts joined by its own dependency edges, used first."""
         unvisited = set(paths)
-        files = frozenset(paths)
         parts: list[_Part] = []
         for path in sorted(paths):
             if path not in unvisited:
                 continue
             part = {path}
-            while True:
-                grown = (
-                    part
-                    | self.graph.reachable(part, Direction.FORWARD, files)
-                    | self.graph.reachable(part, Direction.REVERSE, files)
-                )
-                if grown == part:
-                    break
+            while (grown := self._extended(part)) != part:
                 part = grown
             unvisited.difference_update(part)
             parts.append(_Part(tuple(sorted(part)), not part.isdisjoint(self.used)))
@@ -264,11 +260,15 @@ def _resolved_dependencies(
 ) -> _Dependencies:
     """Partition the resolved edges between readable production files."""
     reach: dict[str, set[str]] = defaultdict(set)
-    usable = [edge for edge in edges if edge.source in files and edge.target in files]
-    for edge in usable:
+    links: list[module_graph.Edge] = []
+    for edge in edges:
+        if edge.source not in files or edge.target not in files:
+            continue
         if owners[edge.source] != owners[edge.target]:
             reach[edge.source].add(edge.target)
-    return _Dependencies(reach, DependencyGraph(usable))
+        else:
+            links.append(edge)
+    return _Dependencies(reach, DependencyGraph(links))
 
 
 @dataclass(frozen=True)

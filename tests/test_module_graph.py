@@ -67,7 +67,7 @@ def _measure_python_graph(
         root, dict.fromkeys(modules, "python"),
         execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
     )
-    return module_graph._measure_graph(extraction, spec, test_sources=frozenset(), suites=frozenset())
+    return module_graph._measure_graph(extraction, spec, test_sources=frozenset(), suites=frozenset())[1:]
 type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str | None]
 
 

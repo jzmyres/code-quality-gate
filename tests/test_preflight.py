@@ -22,7 +22,9 @@ from support_gate_delta import (
 
 from quality_gate import adapter_core, adapters, checks, graph_evidence, languages, module_graph
 from quality_gate import variant_dispatch, verification
-from quality_gate.graph_evidence import DependencyEvidence, Edge, Extraction, ReaderRefusal
+from quality_gate.graph_evidence import (
+    DependencyEvidence, Edge, Extraction, FunctionEvidence, FunctionSite, ReaderRefusal,
+)
 
 __all__ = ()
 
@@ -524,7 +526,7 @@ class GraphReachTests(unittest.TestCase):
                 check=fixture_check("verification"),
                 sources=_FixtureSources(files=paths, inventory_files=paths),
             )
-            production = dict.fromkeys(paths, languages.TableScope.REPOSITORY)
+            production = {"a.py": languages.TableScope.REPOSITORY}
             references = variant_dispatch._VocabularyReferences(extraction.edges, [], production)
             self.assertEqual(reach.reached(frozenset({"a.py"})), frozenset({"a.py", "b.py", "importer.py"}))
             self.assertEqual(verification._reached(context, paths, {"a.py"}), {"a.py", "b.py", "leaf.py"})
@@ -534,3 +536,32 @@ class GraphReachTests(unittest.TestCase):
             {call.args[2] for call in traverse.call_args_list},
             {graph_evidence.Direction.FORWARD, graph_evidence.Direction.REVERSE},
         )
+
+    def test_shared_traversal_follows_the_call_of_a_sourced_library_to_its_sourcer(self) -> None:
+        paths = ["library.sh", "main.sh", "other.sh", "user.sh"]
+        extraction = Extraction(
+            paths,
+            [Edge("main.sh", "library.sh", 2, "source"), Edge("user.sh", "library.sh", 1, "source")],
+            DependencyEvidence(functions={languages.BASH: FunctionEvidence(
+                calls=[FunctionSite("library.sh", 2, "main_answer")],
+                definitions=[FunctionSite("main.sh", 1, "main_answer")],
+            )}),
+        )
+        check = dataclasses.replace(fixture_check("graph"), spec=module_graph._GraphSpec())
+        context = fixture_context(check=check, sources=_FixtureSources(files=paths, inventory_files=paths))
+        with (
+            mock.patch.object(module_graph, "_graph_candidates", return_value=paths),
+            mock.patch.object(
+                languages, "registered_languages", return_value=dict.fromkeys(paths, languages.BASH),
+            ),
+            mock.patch.object(languages, "shape_test_paths", return_value=frozenset()),
+            mock.patch.object(module_graph, "read_graph", return_value=extraction),
+            mock.patch.object(
+                graph_evidence.DependencyGraph, "reachable", autospec=True,
+                wraps=graph_evidence.DependencyGraph.reachable,
+            ) as traverse,
+        ):
+            result = module_graph._run_module_graph(context)
+            reached = checks._GraphReach("graph", {"graph": result}).reached(frozenset({"main.sh"}))
+        self.assertEqual(reached, {"main.sh", "library.sh", "user.sh"})
+        self.assertEqual(traverse.call_count, 1)

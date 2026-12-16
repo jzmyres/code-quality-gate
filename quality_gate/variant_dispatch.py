@@ -259,7 +259,6 @@ type _Name = tuple[str, ...]
 class _VocabularyReferences:
     def __init__(self, edges: list[Edge], bindings: list[ImportBinding], production: _Production) -> None:
         self.production = production
-        self.files = frozenset(production)
         self.graph = DependencyGraph(edges)
         self.bindings: dict[str, list[ImportBinding]] = defaultdict(list)
         self.reachable: dict[str, set[str]] = {}
@@ -269,7 +268,7 @@ class _VocabularyReferences:
     def from_path(self, path: str) -> set[str]:
         """Find the source itself and all paths reached by following dependency edges."""
         if path not in self.reachable:
-            self.reachable[path] = self.graph.reachable([path], Direction.FORWARD, self.files)
+            self.reachable[path] = self.graph.reachable([path], Direction.FORWARD)
         return self.reachable[path]
 
     def _binding_targets(

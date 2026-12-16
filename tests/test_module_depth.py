@@ -326,9 +326,6 @@ allowed_dependencies = ["lib"]
         self.assertEqual(rows["a"]["parts"], 2)
         self.assertEqual(only_finding(check)["subject"], "a")
         self.assertEqual({call.args[2].value for call in traverse.call_args_list}, {"forward", "reverse"})
-        for call in traverse.call_args_list:
-            if any(path.startswith("a/") for path in set(call.args[1])):
-                self.assertEqual(call.args[3], frozenset({"a/one.py", "a/two.py"}))
         (self.repo / "b/verify_both.py").unlink()
         for importer in ("one", "two"):
             with self.subTest(importer=importer):
