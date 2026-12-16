@@ -25,8 +25,6 @@ class _Sources:
     options: dict[str, str] = field(default_factory=dict)
 
 
-SUITE_PATTERN = 'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
-
 SOURCES = {
     languages.PYTHON: _Sources(
         suffix="py",
@@ -42,23 +40,22 @@ SOURCES = {
                 "from greeting import greeting\n\n"
                 'print(greeting("reader"))\n'
             ),
-            "tests/test_welcome.py": (
-                '"""Run the program as a reader does."""\n'
-                "import contextlib\nimport io\nimport runpy\nimport sys\nimport unittest\n"
-                "from pathlib import Path\n\n"
-                'SOURCE = Path(__file__).resolve().parent.parent / "src"\n\n\n'
-                "class WelcomeTests(unittest.TestCase):\n"
-                '    """Compare what the program prints."""\n\n'
-                "    def test_the_reader_is_greeted(self) -> None:\n"
-                '        """Expect the greeting on standard output."""\n'
-                "        sys.path.insert(0, str(SOURCE))\n"
-                "        printed = io.StringIO()\n"
-                "        with contextlib.redirect_stdout(printed):\n"
-                '            runpy.run_path(str(SOURCE / "welcome.py"))\n'
-                '        self.assertEqual(printed.getvalue(), "Hello, reader\\n")\n'
+            "tests/test_programs.py": (
+                '"""Run both programs as a reader does.\n\n'
+                ">>> import runpy\n>>> import subprocess\n>>> import sys\n"
+                '>>> sys.path.insert(0, "src")\n'
+                '>>> _ = runpy.run_path("src/welcome.py")\n'
+                "Hello, reader\n"
+                '>>> hail = ["bash", "src/hail.sh"]\n'
+                ">>> subprocess.run(hail, capture_output=True, text=True, check=True).stdout.strip()\n"
+                "'Hello, reader'\n"
+                '"""\n'
             ),
         },
-        suite='run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n' + SUITE_PATTERN,
+        suite=(
+            'run = ["{python}", "-m", "doctest", "-v", "tests/test_programs.py"]\n'
+            'tests_pattern = "^(\\\\d+) passed"\n'
+        ),
         crap_options='threshold = 6\nreasons = { threshold = "the standard threshold" }\n',
         policy='python_import_roots = ["src"]\n',
         options={
@@ -119,20 +116,9 @@ SOURCES = {
                 "printf 'Ran 1 test in 0.001s\\n'\n"
             ),
         },
-        suite='run = ["bash", "tests/suite.sh"]\n' + SUITE_PATTERN,
+        suite='run = ["bash", "tests/suite.sh"]\ntests_pattern = "^Ran (\\\\d+) tests? in"\n',
     ),
 }
-
-SHELL_CASE = (
-    '"""Run the shell program from the Python suite."""\n'
-    "import subprocess\nimport unittest\n\n\n"
-    "class HailTests(unittest.TestCase):\n"
-    '    """Compare what the shell program prints."""\n\n'
-    "    def test_the_reader_is_hailed(self) -> None:\n"
-    '        """Expect the greeting on standard output."""\n'
-    '        printed = subprocess.run(["bash", "src/hail.sh"], capture_output=True, text=True, check=True)\n'
-    '        self.assertEqual(printed.stdout, "Hello, reader\\n")\n'
-)
 
 COMMON_OPTIONS = {
     "api_shape": '\n[api_shape]\nerror_root = "greeting.GreetingError"\n',
@@ -289,7 +275,7 @@ class AcceptanceTests(FixtureCase):
 
     def test_a_clean_mixed_repository_leaves_only_the_rules_without_a_reader(self) -> None:
         files = {
-            **SOURCES[languages.PYTHON].files, "tests/test_hail.py": SHELL_CASE,
+            **SOURCES[languages.PYTHON].files,
             "src/hail.sh": SOURCES[languages.BASH].files["src/hail.sh"],
         }
         unmeasured = self.unmeasured_rules((languages.PYTHON, languages.BASH), (languages.PYTHON,), files)
