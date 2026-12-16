@@ -57,7 +57,7 @@ class ProfileRule:
 
     def supports(self, language: str, drivers: LanguageRegistry) -> bool:
         """Check whether a language has the driver required by this profile entry."""
-        return self.driver is None or getattr(drivers.get(language), self.driver, None) is not None
+        return self.driver is None or language_capability(drivers, self.driver, language) is not None
 
     def empty_selection_reason(
         self, files: list[str], classes: dict[str, str], drivers: LanguageRegistry,
@@ -75,10 +75,12 @@ class ProfileRule:
 def _covered_language_counts(
     rule: ProfileRule, inventory: InventoryClasses, drivers: LanguageRegistry,
 ) -> str | None:
+    from . import languages
+
     covered = [
         f"{language}: {len(paths)} files detected"
         for language, paths in sorted(detected_languages(inventory).items())
-        if rule.supports(language, drivers)
+        if rule.supports(language, drivers) and languages.profile_applies(language, drivers)
     ]
     return ", ".join(covered) or None
 
@@ -212,7 +214,6 @@ def spec_budget(spec: AdapterSpec) -> int:
 
 OCCURRENCE_FAILURE_WORDING = "occurrences"
 ADAPTERS: dict[str, AdapterDescriptor] = {}
-PROFILE_DRIVER_VALIDATOR: Callable[[str, str], None] | None = None
 
 
 def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
@@ -223,9 +224,12 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
         raise ValueError(f"{label}: duplicate name")
     _validate_descriptor(descriptor, label)
     if (driver := descriptor.profile_rule.driver) is not None:
-        if PROFILE_DRIVER_VALIDATOR is None:
-            raise ValueError(f"{label}: no language fields configured for profile_rule.driver {driver!r}")
-        PROFILE_DRIVER_VALIDATOR(label, driver)
+        from . import languages
+        if driver not in languages.CAPABILITIES:
+            raise ValueError(
+                f"{label}: unknown profile_rule.driver {driver!r}, "
+                f"expected one of {', '.join(sorted(languages.CAPABILITIES))}",
+            )
     ADAPTERS[name] = descriptor
     return descriptor
 
@@ -417,12 +421,24 @@ def unavailable_measurement(kind: str, language: str | None) -> MeasurementUnava
     return MeasurementUnavailableError(f"{name}: {kind.replace('_', ' ')} not measured")
 
 
+def language_capability(
+    registry: LanguageRegistry, kind: str, language: str | None,
+) -> object | None:
+    """Resolve one declared measurement capability from the supplied language records."""
+    from . import languages
+    record = languages.language_records(registry).get(language) if language is not None else None
+    return None if record is None else record.capability(kind)
+
+
 def language_measurement[**Args, Result](
     registry: LanguageRegistry, kind: str, language: str | None,
 ) -> Callable[Args, Result]:
     """Resolve a callable measurement from the supplied language records."""
     record = registry.get(language) if language is not None else None
-    driver: Callable[Args, Result] | None = getattr(record, kind, None)
+    driver: Callable[Args, Result] | None = (
+        getattr(record, kind, None)
+        if language_capability(registry, kind, language) is not None else None
+    )
     if not callable(driver):
         raise unavailable_measurement(kind, language)
     return driver

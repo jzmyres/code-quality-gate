@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol, TypedDict, runtime_checkable
 
-from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun
+from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, language_capability
 from .files import MeasurementUnavailableError
 from .gate_result import (
     NAME_FIELD,
@@ -692,17 +692,10 @@ class SuiteDriver:
     full_measurement_reason: str | None = None
 
 
-@runtime_checkable
-class _SuiteProvider(Protocol):
-    @property
-    def suite(self) -> SuiteDriver | None:
-        ...
-
-
 def suite_driver(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
-    """Look up the runner for a configured suite language."""
-    record = registry.get(language) if language is not None else None
-    return record.suite if isinstance(record, _SuiteProvider) else None
+    """Look up the native suite runner declared for a configured suite language."""
+    driver = language_capability(registry, "suite", language)
+    return driver if isinstance(driver, SuiteDriver) else None
 
 
 def _python_summary_reason(

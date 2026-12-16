@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
 from . import comments
@@ -155,6 +156,47 @@ class Language:
     surfaces: SurfaceDriver | None = None
     suppressions: SuppressionsReader | None = None
     private_name: Callable[[str], bool] | None = None
+    profile: bool = field(default=True, kw_only=True)
+
+    def capability(self, kind: str) -> object | None:
+        """Return the measurement driver declared for KIND, or None when this language lacks it."""
+        select = CAPABILITIES.get(kind)
+        return None if select is None else select(self)
+
+
+type _Capability = Callable[[Language], object | None]
+CAPABILITIES: Mapping[str, _Capability] = MappingProxyType({
+    "comments": lambda record: record.comments,
+    "module_edges": lambda record: record.module_edges,
+    "crap": lambda record: record.crap,
+    "suite_translation": lambda record: record.suite_translation,
+    "swallowed_errors": lambda record: record.swallowed_errors,
+    "compat_shims": lambda record: record.compat_shims,
+    "speculative_generality": lambda record: record.speculative_generality,
+    "env_surface": lambda record: record.env_surface,
+    "definitions": lambda record: record.definitions,
+    "outgoing_edges": lambda record: record.outgoing_edges,
+    "environment_reads": lambda record: record.environment_reads,
+    "variant_shapes": lambda record: record.variant_shapes,
+    "shape_facts": lambda record: record.shape_facts,
+    "mutants": lambda record: record.mutants,
+    "mutation_runner": lambda record: record.mutation_runner,
+    "lint": lambda record: record.lint,
+    "suite": lambda record: record.suite,
+    "names": lambda record: record.names,
+    "types": lambda record: record.types,
+    "api_shape": lambda record: record.api_shape,
+    "untyped_interior": lambda record: record.untyped_interior,
+    "surfaces": lambda record: record.surfaces,
+    "suppressions": lambda record: record.suppressions,
+    "private_name": lambda record: record.private_name,
+})
+
+
+def profile_applies(language: str | None, registry: LanguageRegistry) -> bool:
+    """Report whether a language is subject to the standard profile."""
+    record = registry.get(language) if language is not None else None
+    return not isinstance(record, Language) or record.profile
 
 
 @dataclass(frozen=True)
@@ -185,7 +227,7 @@ def driver[Driver](
 ) -> Driver:
     """Resolve a typed driver using the caller's record selector, raising if unsupported."""
     record = registry.get(language) if language is not None else None
-    if record is not None and (selected := select(record)) is not None:
+    if record is not None and kind in CAPABILITIES and (selected := select(record)) is not None:
         return selected
     raise unavailable_measurement(kind, language)
 
@@ -589,9 +631,9 @@ def registered_languages(context: AdapterContext, paths: list[str]) -> dict[str,
 def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:
     """List the languages that can supply native suite evidence."""
     return {
-        name: record.suite
+        name: driver
         for name, record in language_records(registry).items()
-        if record.suite is not None
+        if isinstance(driver := record.capability("suite"), SuiteDriver)
     }
 
 

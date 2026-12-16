@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
-from dataclasses import fields, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -400,19 +400,21 @@ LANGUAGE_DRIVERS = MappingProxyType({
         suppressions=_python_suppressions,
         private_name=python_syntax.is_private_name,
     ),
-})
-
-_DRIVER_REGISTRY = MappingProxyType({
-    **LANGUAGE_DRIVERS,
-    languages.MAKE: languages.Language(comments.measure_make, None, None, None, None),
-    languages.TOML: languages.Language(comments.measure_toml, None, None, None, None),
-    languages.YAML: languages.Language(comments.measure_yaml, None, None, None, None),
+    languages.MAKE: languages.Language(
+        comments.measure_make, None, None, None, None, profile=False,
+    ),
+    languages.TOML: languages.Language(
+        comments.measure_toml, None, None, None, None, profile=False,
+    ),
+    languages.YAML: languages.Language(
+        comments.measure_yaml, None, None, None, None, profile=False,
+    ),
 })
 
 
 def language_drivers() -> Mapping[str, languages.Language]:
     """Provide the composed language and configuration readers for check execution."""
-    return _DRIVER_REGISTRY
+    return LANGUAGE_DRIVERS
 
 
 def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:
@@ -467,11 +469,11 @@ def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.Che
 def _source_driver(kind: str, language: str | None) -> languages.SourceDriver:
     match kind:
         case change_cost.DEFINITIONS:
-            return languages.driver(_DRIVER_REGISTRY, kind, language, lambda driver: driver.definitions)
+            return languages.driver(LANGUAGE_DRIVERS, kind, language, lambda driver: driver.definitions)
         case change_cost.OUTGOING_EDGES:
-            return languages.driver(_DRIVER_REGISTRY, kind, language, lambda driver: driver.outgoing_edges)
+            return languages.driver(LANGUAGE_DRIVERS, kind, language, lambda driver: driver.outgoing_edges)
         case change_cost.ENVIRONMENT_READS:
-            return languages.driver(_DRIVER_REGISTRY, kind, language, lambda driver: driver.environment_reads)
+            return languages.driver(LANGUAGE_DRIVERS, kind, language, lambda driver: driver.environment_reads)
     raise adapter_core.unavailable_measurement(kind, language)
 
 
@@ -480,34 +482,21 @@ def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.
     return change_cost.measure(root, base, head, driver_for=_source_driver)
 
 
-_PROFILE_DRIVER_FIELDS = tuple(field.name for field in fields(languages.Language))
-
-
-def _validate_profile_driver(label: str, driver: str) -> None:
-    if driver not in _PROFILE_DRIVER_FIELDS:
-        raise ValueError(
-            f"{label}: unknown profile_rule.driver {driver!r}, "
-            f"expected one of {', '.join(_PROFILE_DRIVER_FIELDS)}",
-        )
-
-
-adapter_core.PROFILE_DRIVER_VALIDATOR = _validate_profile_driver
-
 for _descriptor in (
     command.ADAPTER,
     clones.ADAPTER,
     source_chars.ADAPTER,
     path_scope.ADAPTER,
-    suites.bind(_DRIVER_REGISTRY),
+    suites.bind(LANGUAGE_DRIVERS),
     test_cost.ADAPTER,
     fails_first.ADAPTER,
     api_shape.ADAPTER,
     lint.ADAPTER,
     type_check.ADAPTER,
-    crap.bind(_DRIVER_REGISTRY),
+    crap.bind(LANGUAGE_DRIVERS),
     shape.ADAPTER,
     test_only.ADAPTER,
-    mutation.bind(_DRIVER_REGISTRY),
+    mutation.bind(LANGUAGE_DRIVERS),
     variant_dispatch.ADAPTER,
     verification.ADAPTER,
     module_graph.ADAPTER,
