@@ -11,6 +11,8 @@ from unittest import mock
 import mutate_gate
 from support import BASE_CONFIG, GATE, stub_check_result
 
+from quality_gate import runner
+
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import adapter_for, load_config
 from quality_gate.files import select_files
@@ -77,3 +79,45 @@ class MutationScheduleTests(unittest.TestCase):
                     re.findall(r"(?m)^    if: *(.*)$", job),
                     ["github.event_name == 'workflow_dispatch'"],
                 )
+    def test_mutation_suites_and_import_probes_run_through_the_runner(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            tests = root / "tests"
+            tests.mkdir()
+            (tests / "test_sample.py").write_text(
+                "import unittest\n"
+                "class Sample(unittest.TestCase):\n"
+                "    def test_passes(self):\n"
+                "        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            sample = root / "sample"
+            sample.mkdir()
+            (sample / "__init__.py").write_text("", encoding="utf-8")
+            (sample / "decision.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (sample / "slow.py").write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+            work = root / "work"
+            work.mkdir()
+            try:
+                with mock.patch.object(
+                    runner, "supervised_processes", wraps=runner.supervised_processes,
+                ) as supervise:
+                    status, result, _detail = mutate_gate._run_suite(
+                        root, "tests", work,
+                        settings=mutate_gate._SuiteInvocation(
+                            timeout=5, driver=Path(mutate_gate.__file__).resolve(),
+                        ),
+                    )
+                self.assertEqual(status, "passed", result)
+                self.assertEqual(result["ids"], ["test_sample.Sample.test_passes"])
+                self.assertEqual(supervise.call_count, 1)
+                self.assertEqual(supervise.call_args.args, (runner.ProcessMode.INDEPENDENT,))
+                with mock.patch.object(runner, "run", wraps=runner.run) as supervised:
+                    self.assertIsNone(mutate_gate._import_check(root, "sample/decision.py", 5))
+                    timeout = mutate_gate._import_check(root, "sample/slow.py", 0.2)
+                assert timeout is not None
+                self.assertIn("module sample.slow import exceeded 0.2 seconds", timeout)
+                self.assertEqual(supervised.call_count, 2)
+            except (AttributeError, NotImplementedError) as error:
+                self.fail(f"mutation runners are not supervised: {error}")
+

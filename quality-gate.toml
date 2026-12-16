@@ -420,7 +420,7 @@ allowed_dependencies = ["policy", "runner", "core", "elisp-shards"]
 [modules.elisp-shards]
 files = ["quality_gate/elisp_shards.py"]
 entry_points = ["quality_gate/elisp_shards.py"]
-allowed_dependencies = []
+allowed_dependencies = ["runner"]
 
 [modules.fails-first]
 files = ["quality_gate/fails_first.py"]

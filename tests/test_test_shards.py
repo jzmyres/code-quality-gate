@@ -16,15 +16,19 @@ import time
 import tomllib
 import types
 import unittest
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from support import GATE
 from support_python_tests import write_probe_suite
-from typing import Never
+from typing import TYPE_CHECKING, Never
 
 __all__ = ()
+
+if TYPE_CHECKING:
+    from quality_gate.runner import ChildProcess, ProcessOptions, ProcessSupervisor
 
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
@@ -1028,17 +1032,39 @@ class Releasing(unittest.TestCase):
     def test_shards_worker_reports_launch_exit_and_read_failures(self) -> None:
         log = self.temporary / "worker.log"
         path = self.temporary / "worker.json"
-        with self.assertRaisesRegex(ValueError, "absent-interpreter.*expected to start"):
-            shards._spawn_worker(["absent-interpreter"], log)
-        process = mock.Mock()
+        with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+            with self.assertRaisesRegex(ValueError, "absent-interpreter.*expected to start"):
+                shards._spawn_worker(processes, ["absent-interpreter"], log)
         log.write_text("worker diagnostic", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, r"worker.json.*expected exit status 0, got 7"):
             shards._read_worker(7, path, ["case.a"], [[0]])
         with self.assertRaisesRegex(ValueError, r"expected a readable JSON report.*worker.json"):
             shards._read_worker(0, path, ["case.a"], [[0]])
-        process.poll.return_value = None
-        shards._stop_worker(process)
-        process.kill.assert_called_once()
+
+    def test_shards_failed_worker_launch_stops_earlier_worker(self) -> None:
+        real_start: Callable[..., ChildProcess] = runner.ProcessSupervisor.start
+        started: list[ChildProcess] = []
+
+        def start(
+            self: ProcessSupervisor, argv: list[str], *,
+            options: ProcessOptions | None = None,
+        ) -> ChildProcess:
+            if started:
+                raise FileNotFoundError("second interpreter missing")
+            child = real_start(self, argv, options=options)
+            started.append(child)
+            return child
+
+        options = shards._options([
+            "-s", "tests", "-j", "2", "--python-prefix", json.dumps(["sh", "-c", "sleep 1"]),
+        ])
+        with mock.patch.object(runner.ProcessSupervisor, "start", start):
+            with self.assertRaisesRegex(ValueError, "second interpreter missing"):
+                shards._parallel(options, [], [], blocks=[[0], [1]])
+        self.assertEqual(len(started), 1)
+        pid = started[0].pid
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_corrupt_worker_journal_preserves_exit_and_names_report(self) -> None:
         log = self.temporary / "worker.log"

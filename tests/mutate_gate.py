@@ -12,7 +12,6 @@ import copy
 import json
 import os as os
 import shutil
-import signal
 import subprocess as subprocess
 import sys
 import tempfile
@@ -592,20 +591,22 @@ def _run_suite(
         for key, value in os.environ.items()
         if not key.startswith("COVERAGE_")
     }
+    from quality_gate import runner
+
     try:
-        with tempfile.TemporaryFile() as output:
-            process = subprocess.Popen(
-                command, cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
+        with tempfile.TemporaryFile() as output, runner.supervised_processes(
+            runner.ProcessMode.INDEPENDENT
+        ) as processes:
+            process = processes.start(
+                command,
+                options=runner.ProcessOptions(
+                    cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT,
+                ),
             )
-            try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    return "timed out", {}, f"suite exceeded {timeout:g} seconds"
-                finally:
-                    process.wait()
+            returncode = process.wait(timeout=timeout)
+            if process.cleanup_error is not None:
+                return "error", {}, f"suite cleanup failed: {process.cleanup_error}"
+            if process.timed_out:
                 return "timed out", {}, f"suite exceeded {timeout:g} seconds"
             output.seek(0, os.SEEK_END)
             size = output.tell()
@@ -632,11 +633,11 @@ def _run_suite(
                 raise ValueError("invalid suite report")
             result[key] = items
     except (OSError, UnicodeError, ValueError) as error:
-        return "error", {}, f"missing or invalid suite report: {error}; exit {process.returncode}; {tail}"
-    if process.returncode not in (0, 1) or bool(process.returncode) != bool(
+        return "error", {}, f"missing or invalid suite report: {error}; exit {returncode}; {tail}"
+    if returncode not in (0, 1) or bool(returncode) != bool(
         result["failures"] or result["errors"] or result["unexpected_successes"]
     ):
-        return "error", result, f"unexpected suite exit {process.returncode}; {tail}"
+        return "error", result, f"unexpected suite exit {returncode}; {tail}"
     if result["skipped"] or result["expected_failures"]:
         return "error", result, "suite has skipped or expected-failure tests"
     if not result["ids"]:
@@ -763,22 +764,21 @@ def _fresh_copy(
 
 
 def _import_check(root: Path, module: str, timeout: float) -> str | None:
+    from quality_gate import runner
+
     dotted = Path(module).with_suffix("").as_posix().replace("/", ".")
     code = f"import sys; sys.path.insert(0, {str(root)!r}); import {dotted}"
-    try:
-        completed = subprocess.run(
-            [sys.executable, "-I", "-c", code],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
+    completed = runner.run(
+        [sys.executable, "-I", "-c", code],
+        cwd=root,
+        limits=runner.RunLimits(budget_seconds=timeout, capture_limit=None),
+    )
+    if completed.execution == runner.BUDGET_EXCEEDED:
         return f"module {dotted} import exceeded {timeout:g} seconds"
-    except OSError as error:
-        return f"cannot import module {dotted}: {error}"
+    if completed.execution == runner.EXECUTION_ERROR:
+        return f"cannot import module {dotted}: {completed.error}"
     if completed.returncode != 0:
-        return f"module {dotted} failed to import: {completed.stderr.strip()[-5000:]}"
+        return f"module {dotted} failed to import: {completed.stderr_text.strip()[-5000:]}"
     return None
 
 
@@ -1080,6 +1080,7 @@ def main() -> int:
         print("usage: python3 -I tests/mutate_gate.py", file=sys.stderr)
         return 2
     root = Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(root))
     report = run_mutations(root, DECISIONS)
     for error in report.errors:
         print(f"mutation: {error}", file=sys.stderr)
@@ -1089,7 +1090,6 @@ def main() -> int:
         f"total {report.total_seconds:.1f} s",
         flush=True,
     )
-    sys.path.insert(0, str(root))
     from quality_gate.policy import GateError
 
     try:

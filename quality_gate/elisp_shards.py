@@ -3,11 +3,25 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
+
+if not __package__:
+    __package__ = "_qg_elisp_shard_support"
+    support = ModuleType(__package__)
+    support.__path__ = [str(Path(__file__).resolve().parent)]
+    sys.modules[__package__] = support
+
+from .runner import (
+    ChildProcess,
+    ProcessMode,
+    ProcessOptions,
+    ProcessSupervisor,
+    supervised_processes,
+)
 
 
 STAGE_FILENAME = "stage.el"
@@ -53,17 +67,18 @@ def _write_status(workdir: Path, status: int | str) -> None:
 
 
 def _launch(
-    shards: _ShardCommands, index: int, workers: int, only: str | None = None,
-) -> subprocess.Popen[bytes] | None:
+    processes: ProcessSupervisor, shards: _ShardCommands, index: int, workers: int,
+    only: str | None = None,
+) -> ChildProcess | None:
     workdir = shards.workdir(index)
     workdir.mkdir()
     try:
         temporary = shards.temporary / f"qg-t-{index}"
         temporary.mkdir(mode=0o700)
         stage_worker(workdir, index, workers, shards.ready, only)
-        return subprocess.Popen(
-            shards.commands[index], stdin=subprocess.DEVNULL,
-            env={**os.environ, "TMPDIR": str(temporary)},
+        return processes.start(
+            shards.commands[index],
+            options=ProcessOptions(env={**os.environ, "TMPDIR": str(temporary)}),
         )
     except OSError as error:
         _write_status(workdir, str(error))
@@ -81,7 +96,7 @@ def selected_worker_count(path: Path, limit: int) -> int | None:
     return workers
 
 
-def _record_exits(shards: _ShardCommands, pending: dict[int, subprocess.Popen[bytes]]) -> None:
+def _record_exits(shards: _ShardCommands, pending: dict[int, ChildProcess]) -> None:
     for index, process in list(pending.items()):
         status = process.poll()
         if status is not None:
@@ -90,10 +105,11 @@ def _record_exits(shards: _ShardCommands, pending: dict[int, subprocess.Popen[by
 
 
 def _launch_followers(
-    shards: _ShardCommands, pending: dict[int, subprocess.Popen[bytes]], workers: int,
+    processes: ProcessSupervisor, shards: _ShardCommands, pending: dict[int, ChildProcess],
+    workers: int,
 ) -> None:
     for index in range(1, workers):
-        child = _launch(shards, index, workers)
+        child = _launch(processes, shards, index, workers)
         if child is not None:
             pending[index] = child
 
@@ -102,19 +118,20 @@ def _supervise() -> None:
     directory, temporary, commands, only = json.load(sys.stdin)
     limit = len(commands)
     shards = _ShardCommands(Path(directory), Path(temporary), commands)
-    first = _launch(shards, 0, limit, only)
-    if first is None:
-        return
-    pending = {0: first}
-    workers = None
-    while pending:
-        time.sleep(_SHARD_POLL_INTERVAL_SECONDS)
-        _record_exits(shards, pending)
-        if workers is not None:
-            continue
-        workers = selected_worker_count(shards.ready, limit)
-        if workers is not None:
-            _launch_followers(shards, pending, workers)
+    with supervised_processes(ProcessMode.INHERITED) as processes:
+        first = _launch(processes, shards, 0, limit, only)
+        if first is None:
+            return
+        pending = {0: first}
+        workers = None
+        while pending:
+            time.sleep(_SHARD_POLL_INTERVAL_SECONDS)
+            _record_exits(shards, pending)
+            if workers is not None:
+                continue
+            workers = selected_worker_count(shards.ready, limit)
+            if workers is not None:
+                _launch_followers(processes, shards, pending, workers)
 
 
 if __name__ == "__main__":

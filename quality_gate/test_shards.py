@@ -15,7 +15,6 @@ import os
 import resource
 import shlex
 import struct
-import subprocess
 import sys
 import time
 import unittest
@@ -53,6 +52,14 @@ if not __package__:
 from .graph_evidence import SourceReadError
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind
+from .runner import (
+    ChildProcess,
+    ProcessMode,
+    ProcessOptions,
+    ProcessSupervisor,
+    supervised_processes,
+    temporary_directory,
+)
 from .suite_probe import describe_failure, split_selection
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
@@ -1176,16 +1183,10 @@ def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int
         raise _worker_failure(path, ids, positions, records, str(error)) from error
 
 
-def _stop_worker(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is None:
-        process.kill()
-    process.wait()
-
-
-def _spawn_worker(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
+def _spawn_worker(processes: ProcessSupervisor, argv: list[str], log: Path) -> ChildProcess:
     try:
         with log.open("wb") as output:
-            return subprocess.Popen(argv, stdout=output, stderr=subprocess.STDOUT)
+            return processes.start(argv, options=ProcessOptions(stdout=output, stderr=output))
     except OSError as error:
         raise ValueError(f"shard worker {shlex.join(argv)}: expected to start, got {error}") from error
 
@@ -1194,7 +1195,6 @@ def _parallel(
     options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str], *,
     blocks: list[list[int]] | None = None,
 ) -> list[_WorkerReport]:
-    from .runner import temporary_directory
     assert options.workers is not None
     if blocks is None:
         blocks = _ordered_blocks(tests, ids)
@@ -1202,21 +1202,23 @@ def _parallel(
     script = str(Path(__file__).resolve())
     selection = ["--files", *options.files] if options.files else []
     command = [*prefix, script, "-s", options.start, "-p", options.pattern, *selection]
-    with temporary_directory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
+    with (
+        temporary_directory(prefix="qg-shards-") as directory,
+        supervised_processes(ProcessMode.INHERITED) as processes,
+    ):
         plan = Path(directory) / "plan.json"
         counter = plan.with_name("counter")
         counter.touch()
         plan.write_text(json.dumps({"ids": ids, "blocks": blocks}), encoding="utf-8")
-        processes = []
+        workers = []
         for index in range(min(options.workers, len(blocks))):
             argv = [*command, "--worker", str(plan), str(index)]
             path = plan.with_name(f"worker-{index}.json")
-            process = _spawn_worker(argv, path.with_suffix(".log"))
-            workers.callback(_stop_worker, process)
-            processes.append((process, path))
+            child = _spawn_worker(processes, argv, path.with_suffix(".log"))
+            workers.append((child, path))
         reports = []
-        for index, (process, path) in enumerate(processes):
-            status = process.wait()
+        for index, (child, path) in enumerate(workers):
+            status = child.wait()
             reports.append(_read_worker(status, path, ids, _claimed_blocks(counter, index, blocks)))
         return reports
 

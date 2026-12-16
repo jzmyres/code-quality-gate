@@ -1,13 +1,17 @@
 """Real Emacs fixture tests for the ERT and Edebug collector."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shlex
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -35,7 +39,7 @@ from support import (
 from support_adapters import STUB_PROFILE_RULE
 from support_elisp_tests import MODULE, SUITE, config
 
-from quality_gate import adapters, policy
+from quality_gate import adapters, elisp_shards, policy
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 from quality_gate.adapter_core import AdapterContext
@@ -1161,3 +1165,151 @@ classes = ["module"]
         for text, key in cases:
             with self.subTest(key=key, text=text):
                 self._assert_configuration_error(text, key, "expected", "got")
+
+
+class ElispShardSupervisionTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def _supervision(self) -> Iterator[None]:
+        try:
+            yield
+        except (AttributeError, NotImplementedError) as error:
+            self.fail(f"Emacs Lisp shard launches are not supervised: {error}")
+
+    def shard_workspace(self) -> tuple[Path, Path, Path]:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = root / "shards"
+        temporary = root / "temporary"
+        directory.mkdir()
+        temporary.mkdir()
+        return root, directory, temporary
+
+    def worker_script(self, script: Path, ready: Path, *, wait: bool = False) -> list[str]:
+        body = (
+            "from pathlib import Path\n"
+            f"Path({str(ready)!r}).write_text('2', encoding='utf-8')\n"
+        )
+        if wait:
+            body = "import time\n" + body + "time.sleep(2)\n"
+        script.write_text(body, encoding="utf-8")
+        return [sys.executable, "-I", str(script)]
+
+    def shard_request(
+        self, directory: Path, temporary: Path, commands: list[list[str]],
+    ) -> str:
+        return json.dumps([str(directory), str(temporary), commands, None])
+
+    def waiting_request(self) -> str:
+        root, directory, temporary = self.shard_workspace()
+        ready = directory / "workers.json"
+        commands = [
+            self.worker_script(root / "first.py", ready, wait=True),
+            self.worker_script(root / "second.py", ready, wait=True),
+        ]
+        return self.shard_request(directory, temporary, commands)
+
+    def run_supervised(self, request: str) -> mock.MagicMock:
+        with (
+            mock.patch.object(
+                elisp_shards, "supervised_processes", wraps=gate_runner.supervised_processes,
+                create=True,
+            ) as supervise,
+            mock.patch.object(sys, "stdin", io.StringIO(request)),
+        ):
+            elisp_shards._supervise()
+        return supervise
+
+    def test_emacs_shard_workers_launch_through_the_runner(self) -> None:
+        with self._supervision():
+            root, directory, temporary = self.shard_workspace()
+            ready = directory / "workers.json"
+            commands = [
+                self.worker_script(root / "first.py", ready),
+                self.worker_script(root / "second.py", ready),
+            ]
+            request = self.shard_request(directory, temporary, commands)
+            supervise = self.run_supervised(request)
+            self.assertEqual(supervise.call_count, 1)
+            self.assertEqual(supervise.call_args.args, (gate_runner.ProcessMode.INHERITED,))
+            statuses = [
+                json.loads((directory / f"child-{index}" / "exit.json").read_text(encoding="utf-8"))
+                for index in range(2)
+            ]
+            self.assertEqual(statuses, [0, 0])
+
+    def test_failed_emacs_worker_launch_stops_the_earlier_worker(self) -> None:
+        with self._supervision():
+            request = self.waiting_request()
+            started: list[gate_runner.ChildProcess] = []
+            real_start: Callable[..., gate_runner.ChildProcess] = gate_runner.ProcessSupervisor.start
+
+            def start(
+                supervisor: gate_runner.ProcessSupervisor, argv: list[str], *,
+                options: gate_runner.ProcessOptions | None = None,
+            ) -> gate_runner.ChildProcess:
+                if started:
+                    raise RuntimeError("second worker cannot start")
+                child = real_start(supervisor, argv, options=options)
+                started.append(child)
+                return child
+
+            with (
+                mock.patch.object(gate_runner.ProcessSupervisor, "start", start),
+                mock.patch.object(sys, "stdin", io.StringIO(request)),
+                self.assertRaisesRegex(RuntimeError, "second worker cannot start"),
+            ):
+                elisp_shards._supervise()
+            self.assertEqual(len(started), 1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(started[0].pid, 0)
+
+    def test_interrupted_emacs_batch_stops_and_reaps_running_workers(self) -> None:
+        with self._supervision():
+            request = self.waiting_request()
+            started: list[gate_runner.ChildProcess] = []
+            real_start: Callable[..., gate_runner.ChildProcess] = gate_runner.ProcessSupervisor.start
+            original_followers: Callable[..., None] = elisp_shards._launch_followers
+
+            def start(
+                supervisor: gate_runner.ProcessSupervisor, argv: list[str], *,
+                options: gate_runner.ProcessOptions | None = None,
+            ) -> gate_runner.ChildProcess:
+                child = real_start(supervisor, argv, options=options)
+                started.append(child)
+                return child
+
+            def interrupt_followers(*args: object, **kwargs: object) -> None:
+                original_followers(*args, **kwargs)
+                raise KeyboardInterrupt("batch interrupted")
+
+            with (
+                mock.patch.object(
+                    elisp_shards, "supervised_processes", wraps=gate_runner.supervised_processes,
+                    create=True,
+                ) as supervise,
+                mock.patch.object(gate_runner.ProcessSupervisor, "start", start),
+                mock.patch.object(elisp_shards, "_launch_followers", interrupt_followers),
+                mock.patch.object(sys, "stdin", io.StringIO(request)),
+                self.assertRaises(KeyboardInterrupt) as caught,
+            ):
+                elisp_shards._supervise()
+            self.assertEqual(supervise.call_count, 1)
+            self.assertEqual(str(caught.exception), "batch interrupted")
+            self.assertEqual(len(started), 2)
+            for child in started:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child.pid, 0)
+
+    def test_unstartable_emacs_worker_records_status_through_the_runner(self) -> None:
+        with self._supervision():
+            root, directory, temporary = self.shard_workspace()
+            missing = str(root / "missing-emacs")
+            commands = [[missing], [missing]]
+            request = self.shard_request(directory, temporary, commands)
+            supervise = self.run_supervised(request)
+            self.assertEqual(supervise.call_count, 1)
+            self.assertEqual(supervise.call_args.args, (gate_runner.ProcessMode.INHERITED,))
+            status = json.loads((directory / "child-0" / "exit.json").read_text(encoding="utf-8"))
+            self.assertIsInstance(status, str)
+            assert isinstance(status, str)
+            self.assertIn("missing-emacs", status)
+            self.assertFalse((directory / "child-1").exists())
