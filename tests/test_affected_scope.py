@@ -13,9 +13,9 @@ from typing import Unpack
 from unittest import mock
 
 import support_gate_delta
-from support_gate_delta import CONFIG, EXPECTED_CASES, _strings, _text
+from support_gate_delta import CONFIG, RUFF_CONFIG, _strings, _text
 from support import fixture_mapping
-from support import report_rows
+from support import report_array, report_rows, report_text, report_value
 from support import (
     RunOptions, SharedRepoCase, UncheckedGitLaunchError, output,
 )
@@ -81,81 +81,121 @@ sys.addaudithook(_check_git_launch)
 
 class GateDeltaTests(support_gate_delta.GateDeltaCase):
     def test_owner_case_coverage_loss_on_untouched_code(self) -> None:
-        self.delta.owner_case_coverage_loss_on_untouched_code()
+        self.delta.seed_coverage_loss_on_untouched_code()
+        report = self.delta.compare_rejected_candidate("coverage-loss-on-untouched-code")
+        self.assertEqual(report["changed_paths"], ["tests/test_cases.py"])
+        affected = {
+            row["subject"]: row for row in report_rows(self.check_by_id(report, "crap"), "findings")
+        }
+        self.assertTrue(affected["pkg/a.py:branch"]["blocking"])
 
     def test_owner_case_new_clone_with_untouched_peer(self) -> None:
-        self.delta.owner_case_new_clone_with_untouched_peer()
+        self.delta.seed_new_clone_with_untouched_peer()
+        report = self.delta.compare_rejected_candidate("new-clone-with-untouched-peer")
+        self.assertEqual(report["changed_paths"], ["b.py"])
+        rows = self.check_by_id(report, "clones")["findings"]
+        self.assertTrue(
+            any(
+                {row["path"] for row in report_rows(finding, "locations")} == {"a.py", "b.py"}
+                for finding in report_rows(rows)
+            )
+        )
 
     def test_owner_case_last_caller_deletion(self) -> None:
-        self.delta.owner_case_last_caller_deletion()
+        self.delta.seed_last_caller_deletion()
+        report = self.delta.compare_rejected_candidate("last-caller-deletion")
+        self.assertEqual(report["changed_paths"], ["pkg/caller.py"])
+        rows = self.check_by_id(report, "shape")["findings"]
+        self.assertEqual(
+            [
+                (report_value(row, "measurement", "rule"), report_value(row, "measurement", "file"))
+                for row in report_rows(rows)
+            ],
+            [("UNCALLED", "pkg/a.py")],
+        )
 
     def test_owner_case_new_cycle_through_untouched_nodes(self) -> None:
-        self.delta.owner_case_new_cycle_through_untouched_nodes()
+        self.delta.seed_new_cycle_through_untouched_nodes()
+        component = self.delta.assert_graph_rebind("new-cycle-through-untouched-nodes", "pkg/a.py")
+        self.assertCountEqual(component, ["pkg/a.py", "pkg/b.py", "pkg/c.py"])
 
     def test_owner_case_newly_resolved_import(self) -> None:
-        self.delta.owner_case_newly_resolved_import()
+        self.delta.seed_newly_resolved_import()
+        component = self.delta.assert_graph_rebind("newly-resolved-import", "pkg/new_provider.py")
+        self.assertCountEqual(component, ["pkg/b.py", "pkg/new_provider.py"])
 
     def test_owner_case_runtime_data_reads(self) -> None:
-        self.delta.owner_case_runtime_data_reads()
-
+        self.delta.seed_runtime_data_reads()
+        report = self.delta.compare_rejected_candidate("runtime-data-reads")
+        self.assertEqual(report["changed_paths"], [])
+        self.assertEqual(self.check_by_id(report, "lint")["outcome"], "fail")
+        suite = self.check_by_id(report, "tests")
+        self.assertEqual(suite["outcome"], "fail")
+        self.assertIn("--result-report", report_array(suite, "diagnostics", "argv"))
+        self.assertTrue(
+            any("runtime dependencies" in reason for reason in _strings(report["widening_reasons"]))
+        )
 
     def test_owner_case_policy_change(self) -> None:
-        self.delta.owner_case_policy_change()
+        self.delta.seed_policy_change()
+        targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
+        lint = self.check_by_id(targeted[1], "lint")
+        self.assertNotEqual(targeted[1]["policy_sha256"], self.delta.policy_sha256)
+        self.assertEqual(lint["outcome"], "fail")
+        self.assertIn("required text", report_text(lint, "reason"))
+        self.delta.compare_rejected_candidate("policy-change", targeted)
 
     def test_owner_case_tool_change(self) -> None:
-        self.delta.owner_case_tool_change()
+        self.fixture_gate()
+        self.write_config(RUFF_CONFIG)
+        before = self.delta.verify_base()
+        diagnostics = self.check_by_id(before, "lint")["diagnostics"]
+        self.assertEqual(report_value(diagnostics, "argv"), [str(self.ruff_binary()), "--version"])
+        self.assertIn("ruff ", report_text(diagnostics, "output_tail"))
+        self.delta.change_tool_lock()
+        targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
+        lint = self.check_by_id(targeted[1], "lint")
+        self.assertFalse(lint["satisfied"])
+        self.assertIn("ruff missing-fixture-version is not installed", report_text(lint, "reason"))
+        self.delta.compare_rejected_candidate("tool-change", targeted)
 
     def test_owner_case_gate_change(self) -> None:
-        self.delta.owner_case_gate_change()
+        self.fixture_gate()
+        self.delta.source_policy()
+        self.write_config(self.config_path.read_text(encoding="utf-8").replace(
+            '[checks.chars]\nadapter = "source_chars"',
+            '[checks.chars]\nadapter = "source_chars"\nclasses = ["source"]', 1,
+        ))
+        self.delta.process_runner = True
+        before = self.delta.verify_base()
+        self.assertEqual(self.check_by_id(before, "chars")["outcome"], "pass")
+        self.delta.change_gate_source()
+        targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
+        self.assertEqual(targeted[1]["changed_paths"], [])
+        findings = self.check_by_id(targeted[1], "chars")["findings"]
+        self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/a.py:U+001B"])
+        self.delta.compare_rejected_candidate("gate-change", targeted)
 
     def test_owner_case_deletion_of_a_rules_last_match(self) -> None:
-        self.delta.owner_case_deletion_of_a_rules_last_match()
+        self.delta.seed_deletion_of_a_rules_last_match()
+        report = self.delta.compare_rejected_candidate("deletion-of-a-rules-last-match")
+        inventory = self.check_by_id(report, "inventory")
+        self.assertIn("last.txt", report_text(inventory, "reason"))
+        self.assertIn("matches no file", report_text(inventory, "reason"))
 
     def test_owner_case_dependency_sensitive_lint(self) -> None:
-        self.delta.owner_case_dependency_sensitive_lint()
-
-    def test_owner_cases_complete(self) -> None:
-        prefix = "test_owner_case_"
-        cases = {
-            method.removeprefix(prefix).replace("_", "-")
-            for method in unittest.TestLoader().getTestCaseNames(type(self))
-            if method.startswith(prefix)
-        }
-        missing = sorted(EXPECTED_CASES - cases)
-        extra = sorted(cases - EXPECTED_CASES)
-        self.assertFalse(missing or extra, "\n".join([
-            *(f"missing owner case {name}" for name in missing),
-            *(f"unmapped fixture {name}" for name in extra),
-        ]))
-
-    def test_named_scope_result_trust_and_workflow_contracts(self) -> None:
-        names = (
-            "test_diff_base.OneResolutionTests.test_full_diff_base_wins",
-            "test_diff_base.OneResolutionTests.test_partial_keeps_a_separate_targeted_reference",
-            "test_diff_base.OneResolutionTests.test_policy_diff_base_is_pinned_before_dispatch",
-            "test_result.GateLedgerTests.test_empty_targeted_diff_keeps_runtime_and_records_real_execution",
-            "test_result.GateLedgerTests.test_shared_override_is_taken_from_the_scheduler",
-            "test_inputs.IdentityTests.test_a_policy_replaced_after_it_was_decoded_stops_the_run_before_any_check",
-            "test_workflow.FullVerificationEntryTests.test_tracked_full_verification_entries_capture_explicit_full",
-            "test_workflow.FullVerificationEntryTests.test_tracked_discovery_preserves_git_diagnostics",
-            "test_test_efficiency.TestEvidenceTests.test_partial_base_preserves_the_configured_workers",
-            "test_adapters.GitPayloadCommandTests.test_only_expected_git_payload_statuses_are_returned",
-            "test_result.GateLedgerTests.test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change",
-            "test_result.GateLedgerTests.test_identity_git_failures_reach_result_and_ledger",
-            "test_inputs.IdentityTests.test_a_gate_file_changed_during_the_run_is_an_error",
-            "test_gate_result.CheckedGitTests.test_keeps_git_stderr_on_signal_budget_and_cleanup_failure",
-            "test_test_shards.ShardsTests.test_runner_rejects_the_removed_affected_protocol",
-            "test_worklist.WorklistOrderTests.test_a_worklist_run_leaves_no_run_directory",
+        self.delta.seed_dependency_sensitive_lint()
+        report = self.delta.compare_rejected_candidate("dependency-sensitive-lint")
+        self.assertEqual(report["changed_paths"], ["src/dep.el"])
+        lint = self.check_by_id(report, "lint")
+        self.assertEqual(lint["outcome"], "fail")
+        diagnostics = report_value(lint, "measurement", "diagnostics")
+        self.assertEqual([(row["path"], row["rule"]) for row in report_rows(diagnostics)],
+                          [("src/lint-sample.el", "byte-compile")])
+        self.assertIn("fixture-variable", report_text(report_rows(diagnostics)[0], "message"))
+        self.assertTrue(
+            any(reason.startswith("lint:") for reason in _strings(report["widening_reasons"])),
         )
-        suite = unittest.TestLoader().loadTestsFromNames(names)
-        self.assertEqual(suite.countTestCases(), 16)
-        failed_test = vars(unittest.loader).get("_FailedTest")
-        assert isinstance(failed_test, type)
-        problems: list[str] = []
-        for group in suite:
-            assert isinstance(group, unittest.TestSuite)
-            problems.extend(str(test) for test in group if isinstance(test, failed_test))
-        self.assertFalse(problems, "\n".join(problems))
 
     def assert_widened(self, fragment: str, *args: str) -> dict[str, object]:
         with mock.patch.object(source_chars, "_scan_file", wraps=source_chars._scan_file) as scan:

@@ -12,8 +12,7 @@ from unittest import mock
 
 import support
 from support import (
-    GATE, PYTHON_TEST_HEADER, TOOLS_LOCK, fixture_mapping, output, report_array,
-    report_rows, report_text, report_value,
+    GATE, PYTHON_TEST_HEADER, TOOLS_LOCK, fixture_mapping, output, report_rows, report_value,
 )
 
 from quality_gate import checks, module_graph, resources, tools
@@ -152,11 +151,6 @@ RUFF_CONFIG = CONFIG.replace(
     '["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]', '["{tool:ruff}", "--version"]',
 )
 
-CHARACTERS = """
-[checks.chars]
-adapter = "source_chars"
-"""
-
 EXPECTED_CASES = {
     "coverage-loss-on-untouched-code",
     "new-clone-with-untouched-peer",
@@ -261,6 +255,7 @@ class GateDeltaFixture:
     def __init__(self, test: support.SharedRepoCase) -> None:
         self.test = test
         self.full_base = True
+        self.process_runner = False
 
     def seed_candidate(self) -> None:
         (self.test.repo / "a.py").unlink()
@@ -294,6 +289,8 @@ class GateDeltaFixture:
         return CONFIG.replace(SHARD_COMMAND, shard_command(self.test.gate))
 
     def run_gate(self, *args: str) -> _CheckRun:
+        if self.process_runner:
+            return self.run_gate_process(*args)
         with mock.patch.object(resources.Sampler, "_sample", return_value=None):
             return self.test.run_json(*args)
 
@@ -318,11 +315,10 @@ class GateDeltaFixture:
         self.revision = self.test.git("rev-parse", "HEAD").stdout.strip()
 
     def verify_base(
-        self, *, judged: str | None = None, run: Callable[..., _CheckRun] | None = None,
+        self, *, judged: str | None = None,
     ) -> dict[str, object]:
         self.commit_base()
-        run_gate = run or self.run_gate
-        result, document = run_gate("--full", "--diff-base", judged or self.revision)
+        result, document = self.run_gate("--full", "--diff-base", judged or self.revision)
         self.test.assertEqual(result.returncode, 0, output(result))
         self.test.assertEqual(document["decision"], "accepted")
         self.test.assertEqual(document["scope"], "full")
@@ -382,15 +378,13 @@ class GateDeltaFixture:
             self.compare_fields(case, where, left, right)
 
     def candidate_reports(
-        self, case: str, targeted_result: _CheckRun | None = None, *,
-        run: Callable[..., _CheckRun] | None = None,
+        self, case: str, targeted_result: _CheckRun | None = None,
     ) -> tuple[_CheckRun, dict[str, object]]:
-        run_gate = run or self.run_gate
         diff = ("--diff-base", self.revision)
         if targeted_result is None:
-            targeted_result = run_gate("--base", self.revision, *diff)
+            targeted_result = self.run_gate("--base", self.revision, *diff)
         target, targeted = targeted_result
-        full, complete = run_gate("--full", *diff)
+        full, complete = self.run_gate("--full", *diff)
         self.test.assertEqual(full.returncode, target.returncode, f"{case}: {output(full)}")
         self.test.assertEqual((targeted["scope"], complete["scope"]), ("targeted", "full"))
         for key in sorted(targeted.keys() | complete.keys()):
@@ -405,10 +399,9 @@ class GateDeltaFixture:
         return (target, targeted), complete
 
     def compare_rejected_candidate(
-        self, case: str, targeted_result: _CheckRun | None = None, *,
-        run: Callable[..., _CheckRun] | None = None,
+        self, case: str, targeted_result: _CheckRun | None = None,
     ) -> dict[str, object]:
-        (result, report), _ = self.candidate_reports(case, targeted_result, run=run)
+        (result, report), _ = self.candidate_reports(case, targeted_result)
         self.test.assertEqual(result.returncode, 1, output(result))
         return report
 
@@ -481,15 +474,6 @@ class GateDeltaFixture:
         self.write_case("", "self.assertTrue(True)")
         return self.run_gate
 
-    def owner_case_coverage_loss_on_untouched_code(self) -> None:
-        self.seed_coverage_loss_on_untouched_code()
-        report = self.compare_rejected_candidate("coverage-loss-on-untouched-code")
-        self.test.assertEqual(report["changed_paths"], ["tests/test_cases.py"])
-        affected = {
-            row["subject"]: row for row in report_rows(self.test.check_by_id(report, "crap"), "findings")
-        }
-        self.test.assertTrue(affected["pkg/a.py:branch"]["blocking"])
-
     def seed_new_clone_with_untouched_peer(self) -> Callable[..., _CheckRun]:
         from support import with_clones
 
@@ -511,18 +495,6 @@ class GateDeltaFixture:
         self.test.add_file("b.py", original)
         return self.run_gate
 
-    def owner_case_new_clone_with_untouched_peer(self) -> None:
-        self.seed_new_clone_with_untouched_peer()
-        report = self.compare_rejected_candidate("new-clone-with-untouched-peer")
-        self.test.assertEqual(report["changed_paths"], ["b.py"])
-        rows = self.test.check_by_id(report, "clones")["findings"]
-        self.test.assertTrue(
-            any(
-                {row["path"] for row in report_rows(finding, "locations")} == {"a.py", "b.py"}
-                for finding in report_rows(rows)
-            )
-        )
-
     def seed_last_caller_deletion(self) -> Callable[..., _CheckRun]:
         self.test.write_config(SHAPE_CONFIG.replace('"chars", "shape"', '"chars", "crap", "shape"'))
         self.test.add_file("pkg/a.py", "def helper():\n    return 1\n")
@@ -538,30 +510,12 @@ class GateDeltaFixture:
         (self.test.repo / "pkg" / "caller.py").unlink()
         return self.run_gate
 
-    def owner_case_last_caller_deletion(self) -> None:
-        self.seed_last_caller_deletion()
-        report = self.compare_rejected_candidate("last-caller-deletion")
-        self.test.assertEqual(report["changed_paths"], ["pkg/caller.py"])
-        rows = self.test.check_by_id(report, "shape")["findings"]
-        self.test.assertEqual(
-            [
-                (report_value(row, "measurement", "rule"), report_value(row, "measurement", "file"))
-                for row in report_rows(rows)
-            ],
-            [("UNCALLED", "pkg/a.py")],
-        )
-
     def seed_new_cycle_through_untouched_nodes(self) -> Callable[..., _CheckRun]:
         self.graph_policy()
         self.test.add_file("pkg/c.py", "import pkg.b\n")
         self.accept_base()
         self.test.add_file("pkg/a.py", "import pkg.c\nvalue = 1\n")
         return self.run_gate
-
-    def owner_case_new_cycle_through_untouched_nodes(self) -> None:
-        self.seed_new_cycle_through_untouched_nodes()
-        component = self.assert_graph_rebind("new-cycle-through-untouched-nodes", "pkg/a.py")
-        self.test.assertCountEqual(component, ["pkg/a.py", "pkg/b.py", "pkg/c.py"])
 
     def seed_newly_resolved_import(self) -> Callable[..., _CheckRun]:
         self.graph_policy()
@@ -570,11 +524,6 @@ class GateDeltaFixture:
         self.accept_base(expect=lambda before: self.test.assertEqual(self.measured_src(before)["edges"], []))
         self.test.add_file("pkg/new_provider.py", "import pkg.b\n")
         return self.run_gate
-
-    def owner_case_newly_resolved_import(self) -> None:
-        self.seed_newly_resolved_import()
-        component = self.assert_graph_rebind("newly-resolved-import", "pkg/new_provider.py")
-        self.test.assertCountEqual(component, ["pkg/b.py", "pkg/new_provider.py"])
 
     def seed_runtime_data_reads(self) -> Callable[..., _CheckRun]:
         self.test.add_file(".gitignore", "__pycache__/\nstate.txt\n")
@@ -586,20 +535,6 @@ class GateDeltaFixture:
         self.test.add_file("state.txt", "bad")
         return self.run_gate
 
-    def owner_case_runtime_data_reads(self) -> None:
-        self.seed_runtime_data_reads()
-        report = self.compare_rejected_candidate("runtime-data-reads")
-        self.test.assertEqual(report["changed_paths"], [])
-        self.test.assertEqual(self.test.check_by_id(report, "lint")["outcome"], "fail")
-        suite = self.test.check_by_id(report, "tests")
-        self.test.assertEqual(suite["outcome"], "fail")
-        self.test.assertIn("--result-report", report_array(suite, "diagnostics", "argv"))
-        self.test.assertTrue(
-            any("runtime dependencies" in reason for reason in _strings(report["widening_reasons"]))
-        )
-
-
-
     def seed_policy_change(self) -> Callable[..., _CheckRun]:
         def accepted(before: dict[str, object]) -> None:
             self.test.assertEqual(self.test.check_by_id(before, "lint")["outcome"], "pass")
@@ -609,31 +544,8 @@ class GateDeltaFixture:
         self.test.write_config(CONFIG.replace("[checks.lint]", '[checks.lint]\nmust_match = "required text"'))
         return self.run_gate
 
-    def owner_case_policy_change(self) -> None:
-        self.seed_policy_change()
-        targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
-        lint = self.test.check_by_id(targeted[1], "lint")
-        self.test.assertNotEqual(targeted[1]["policy_sha256"], self.policy_sha256)
-        self.test.assertEqual(lint["outcome"], "fail")
-        self.test.assertIn("required text", report_text(lint, "reason"))
-        self.compare_rejected_candidate("policy-change", targeted)
-
     def change_tool_lock(self) -> None:
         self.test.set_tool_version("ruff", "missing-fixture-version")
-
-    def owner_case_tool_change(self) -> None:
-        self.test.fixture_gate()
-        self.test.write_config(RUFF_CONFIG)
-        before = self.verify_base()
-        diagnostics = self.test.check_by_id(before, "lint")["diagnostics"]
-        self.test.assertEqual(report_value(diagnostics, "argv"), [str(self.test.ruff_binary()), "--version"])
-        self.test.assertIn("ruff ", report_text(diagnostics, "output_tail"))
-        self.change_tool_lock()
-        targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
-        lint = self.test.check_by_id(targeted[1], "lint")
-        self.test.assertFalse(lint["satisfied"])
-        self.test.assertIn("ruff missing-fixture-version is not installed", report_text(lint, "reason"))
-        self.compare_rejected_candidate("tool-change", targeted)
 
     def change_gate_source(self) -> None:
         path = self.test.gate / "quality_gate" / "source_chars.py"
@@ -644,22 +556,6 @@ class GateDeltaFixture:
             original, r'return _file_findings(relative, source_bytes.replace(b"value", b"\x1balue"))',
         ), encoding="utf-8")
 
-    def owner_case_gate_change(self) -> None:
-        self.test.fixture_gate()
-        self.source_policy()
-        self.test.write_config(self.test.config_path.read_text(encoding="utf-8").replace(
-            '[checks.chars]\nadapter = "source_chars"',
-            '[checks.chars]\nadapter = "source_chars"\nclasses = ["source"]', 1,
-        ))
-        before = self.verify_base(run=self.run_gate_process)
-        self.test.assertEqual(self.test.check_by_id(before, "chars")["outcome"], "pass")
-        self.change_gate_source()
-        targeted = self.run_gate_process("--base", self.revision, "--diff-base", self.revision)
-        self.test.assertEqual(targeted[1]["changed_paths"], [])
-        findings = self.test.check_by_id(targeted[1], "chars")["findings"]
-        self.test.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/a.py:U+001B"])
-        self.compare_rejected_candidate("gate-change", targeted, run=self.run_gate_process)
-
     def seed_deletion_of_a_rules_last_match(self) -> Callable[..., _CheckRun]:
         self.test.write_config(
             CONFIG + '\n[[rule]]\npattern = "last.txt"\nclass = "data"\nreason = "fixture"\n',
@@ -668,13 +564,6 @@ class GateDeltaFixture:
         self.accept_base()
         (self.test.repo / "last.txt").unlink()
         return self.run_gate
-
-    def owner_case_deletion_of_a_rules_last_match(self) -> None:
-        self.seed_deletion_of_a_rules_last_match()
-        report = self.compare_rejected_candidate("deletion-of-a-rules-last-match")
-        inventory = self.test.check_by_id(report, "inventory")
-        self.test.assertIn("last.txt", report_text(inventory, "reason"))
-        self.test.assertIn("matches no file", report_text(inventory, "reason"))
 
     def seed_dependency_sensitive_lint(self) -> Callable[..., _CheckRun]:
         from support_lint import CLEAN_MODULE, config
@@ -692,17 +581,3 @@ class GateDeltaFixture:
         self.accept_base()
         self.test.add_file("src/dep.el", dependency)
         return self.run_gate
-
-    def owner_case_dependency_sensitive_lint(self) -> None:
-        self.seed_dependency_sensitive_lint()
-        report = self.compare_rejected_candidate("dependency-sensitive-lint")
-        self.test.assertEqual(report["changed_paths"], ["src/dep.el"])
-        lint = self.test.check_by_id(report, "lint")
-        self.test.assertEqual(lint["outcome"], "fail")
-        diagnostics = report_value(lint, "measurement", "diagnostics")
-        self.test.assertEqual([(row["path"], row["rule"]) for row in report_rows(diagnostics)],
-                              [("src/lint-sample.el", "byte-compile")])
-        self.test.assertIn("fixture-variable", report_text(report_rows(diagnostics)[0], "message"))
-        self.test.assertTrue(
-            any(reason.startswith("lint:") for reason in _strings(report["widening_reasons"])),
-        )
