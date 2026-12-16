@@ -53,11 +53,9 @@ def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> _Path
 def _judged_code(context: AdapterContext) -> _Paths:
     """Return the code of the classes the adapter judges by language, before the policy narrows them."""
     classes = context.classes
-    assert isinstance(classes, InventoryClasses)
     names = selection_classes(context.config, replace(context.check, classes=None), classes)
-    return _partition(context, [
-        path for path in context.files if path in classes.code_paths and classes[path] in names
-    ])
+    code = classes.code_paths if isinstance(classes, InventoryClasses) else classes.keys()
+    return _partition(context, [path for path in context.files if path in code and classes[path] in names])
 
 
 def _unknown_language_reason(paths: list[str]) -> str:
