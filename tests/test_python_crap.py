@@ -238,6 +238,9 @@ class PythonCrapTests(FixtureCase):
         for mode in coverage_tool.CoverageMode:
             with self.subTest(mode=mode):
                 settings = coverage_tool.coverage_config_text(self.repo, mode)
+                with self.assertRaisesRegex(Exception, "cannot write coverage data at") as refused:
+                    coverage_tool.write_unexecuted_coverage(source / ".coverage", settings, [str(source)])
+                self.assertIsInstance(refused.exception, GateError)
                 evidence = self.base / mode / ".coverage"
                 coverage_tool.write_unexecuted_coverage(evidence, settings, [str(source)])
                 self.assertTrue(evidence.is_file())
@@ -247,8 +250,6 @@ class PythonCrapTests(FixtureCase):
                 self.assertEqual(failures, [])
                 measured = {record.identity: (record.points, record.hits) for record in records}
                 self.assertEqual(measured["pkg/one.py:one"], (1, 0))
-                with self.assertRaisesRegex(GateError, "cannot write coverage data at"):
-                    coverage_tool.write_unexecuted_coverage(evidence / "below", settings, [str(source)])
 
     def test_unusable_coverage_evidence_is_refused_on_load(self) -> None:
         from quality_gate.coverage_tool import (

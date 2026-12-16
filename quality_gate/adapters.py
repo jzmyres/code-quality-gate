@@ -510,6 +510,8 @@ def _selection_can_skip_adapter(
 ) -> TypeGuard[AdapterDescriptor]:
     if not isinstance(descriptor, AdapterDescriptor):
         return False
+    if context.config.checks_module_contracts(context.check.id):
+        return False
     rule = descriptor.profile_rule
     if rule.driver == "suite":
         return False
@@ -520,8 +522,6 @@ def _selection_can_skip_adapter(
 def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | None] | None:
     """Explain when a check has no selected files despite covering an inventoried language."""
     check = context.check
-    if context.config.checks_module_contracts(check.id):
-        return None
     descriptor = check.descriptor
     if not _selection_can_skip_adapter(descriptor, context):
         return None

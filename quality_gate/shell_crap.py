@@ -110,7 +110,12 @@ def _finish(
     scores = crap.score(measured.records)
     report = dict(crap.report(scores.findings, None))
     report["unmeasured"] = _unmeasured_files(context, measured.unmeasured)
-    result = _verdict(context, start, scores, measurement_payload(report))
+    measurement = measurement_payload(report)
+    if measured.records or context.changed_only:
+        result = _verdict(context, start, scores, measurement)
+    else:
+        result = _unsupported(context, start, "no shell subjects measured by Bash tracing")
+        result.measurement = measurement
     if measured.unmeasured:
         untraced = (f"{path}: {reason}" for path, reason in measured.unmeasured.items())
         result.partial_evidence = {BASH: "; ".join(untraced)}
@@ -127,10 +132,6 @@ def _verdict(
         return ratchet_result(context.check, start, "fail", evidence=RatchetEvidence(
             measurement=measurement, diagnostics=diagnostics, reason=diagnostics.output_tail,
         ))
-    if not scores.findings and not context.changed_only:
-        result = _unsupported(context, start, "no shell subjects measured by Bash tracing")
-        result.measurement = measurement
-        return result
     return finish_crap_ratchet(context.check, context.prefix, start, record=CrapRecord(
         findings=scores.findings,
         nouns=("shell subjects", "shell subject"), measurement=measurement,
