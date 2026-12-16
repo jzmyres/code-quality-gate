@@ -283,10 +283,11 @@ counts of findings verified by a declared payload digest and by the digest of a 
 file. Both proofs are recomputed, so they apply in every run.
 See [Public digests](checks/secrets.md#public-digests).
 
-For an enforced coverage requirement, a missing check, an advisory check, or a class assignment
+For an enforced coverage requirement, a missing check or a class assignment
 that covers none of a detected language's files causes a load error naming the adapter and, when
-applicable, the language and file count. A threshold looser than the standard causes a load error
-naming the check, its value and the standard. The shell has no
+applicable, the language and file count. Advisory enforcement of a required adapter, or a
+threshold looser than the standard, causes a load error naming the check's key, its value and
+the standard. The shell has no
 registered lint driver.
 The comments adapter also reads selected Make, TOML, and YAML files.
 

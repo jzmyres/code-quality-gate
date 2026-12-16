@@ -24,7 +24,6 @@ _TOKEN = re.compile(
     r"""|(?<![\w./~${}\\+@%-])(?P<bare>[\w.~$+@%-]*/[\w./~$+@%-]*)"""
 )
 _EXPECTED = "a path relative to the checkout, or a location from $HOME, XDG or a named variable"
-_CI_WORKFLOWS = ".github/workflows/"
 
 
 def _parse_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
@@ -79,9 +78,6 @@ def _occurrences(
 ) -> Iterator[static_findings.Occurrence]:
     root = context.root.resolve()
     for relative in selected:
-        if relative.startswith(_CI_WORKFLOWS):
-            print(f"{context.prefix}: {relative}: not measured (CI workflow)", file=sys.stderr)
-            continue
         if diff is None or relative in diff.whole:
             added = None
         elif not (added := diff.added.get(relative)):
@@ -99,9 +95,20 @@ def _measure(context: AdapterContext, selected: list[str]) -> list[static_findin
     return list(_occurrences(context, selected, policy.test_class_names(context.config), diff))
 
 
+def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -> None:
+    for relative in sorted(context.inventory_files):
+        name = context.classes[relative]
+        if name not in selected_classes:
+            print(
+                f"{context.prefix}: {relative}: not measured (class {name!r} is not selected)",
+                file=sys.stderr,
+            )
+
+
 def _run_path_scope(context: AdapterContext) -> CheckResult:
-    _spec, start, selected, _classes = adapter_selection(context)
+    _spec, start, selected, selected_classes = adapter_selection(context)
     check = context.check
+    _report_exempt_files(context, selected_classes)
     try:
         occurrences = _measure(context, selected)
     except GateError as error:
@@ -136,6 +143,5 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=19),
-    can_skip_empty_selection=lambda _context: True,
     layer=policy.DETAIL_LAYER,
 )

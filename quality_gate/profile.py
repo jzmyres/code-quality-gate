@@ -138,20 +138,22 @@ def _require_code_is_measured(
         )
 
 
-def _validate_check_thresholds(config: Config) -> None:
+def _validate_required_checks(config: Config) -> None:
     for check in config.checks.values():
         descriptor = adapter_for(check.adapter)
-        if descriptor is None:
+        if descriptor is None or not descriptor.profile_rule.required:
             continue
+        if check.enforcement != "enforced":
+            raise _threshold_error(config, check, "enforcement", check.enforcement, "enforced")
         rule = descriptor.profile_rule
-        if rule.required and rule.threshold is not None:
+        if rule.threshold is not None:
             _validate_thresholds(config, check, rule)
             _validate_measurement_cutoffs(config, check, rule)
 
 
 def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.Language]) -> Config:
-    """Require profile coverage for the candidate's detected languages and reject loosened thresholds."""
-    _validate_check_thresholds(config)
+    """Require profile coverage for the candidate's detected languages and reject loosened checks."""
+    _validate_required_checks(config)
     if root is not None and (root / ".git").exists():
         _, inventory, _ = validate_inventory(root, config)
         assert isinstance(inventory, InventoryClasses)

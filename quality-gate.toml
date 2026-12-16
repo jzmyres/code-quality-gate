@@ -54,7 +54,7 @@ checks = ["source-chars", "path-scope"]
 [classes.ci]
 code = false
 description = "CI workflows declare paths in their own disposable container layout"
-checks = ["source-chars", "path-scope", "comments"]
+checks = ["source-chars", "comments"]
 
 [classes.make-toml]
 code = false

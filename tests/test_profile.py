@@ -329,13 +329,15 @@ class ProfileTests(FixtureCase):
             'enforcement = "enforced"\nrequires = "tests"\nthreshold',
             'enforcement = "advisory"\nrequires = "tests"\nthreshold',
         ))
-        with self.assertRaisesRegex(ConfigError, r"enforced crap.*python.*1 file"):
+        with self.assertRaisesRegex(
+            ConfigError, r"checks\.crap\.enforcement: advisory, standard is enforced",
+        ):
             load_config(self.repo)
 
     def test_advisory_variant_dispatch_does_not_satisfy_profile(self) -> None:
         self.write_config(ADVISORY_VARIANT_POLICY)
         with self.assertRaisesRegex(
-            ConfigError, r"enforced variant_dispatch.*a\.py in class 'python' is not selected",
+            ConfigError, r"checks\.variants\.enforcement: advisory, standard is enforced",
         ):
             load_config(self.repo)
 
@@ -352,7 +354,7 @@ class ProfileTests(FixtureCase):
             'adapter = "path_scope"\nenforcement = "advisory"',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"enforced path_scope check for the repository \(\d+ files detected\)",
+            ConfigError, r"checks\.path-scope\.enforcement: advisory, standard is enforced",
         ):
             load_config(self.repo)
 
@@ -472,9 +474,8 @@ run = ["missing-command", "{files}"]
         (self.repo / "a.py").unlink()
         (self.repo / "entry.sh").unlink()
         (self.repo / "README.md").unlink()
-        self.write_config(PROFILE_POLICY.replace(
-            '[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"',
-            '[checks.chars]\nadapter = "source_chars"\nenforcement = "advisory"',
+        self.write_config(PROFILE_POLICY.replace('"chars", ', "").replace(
+            '[checks.chars]\nadapter = "source_chars"\nenforcement = "enforced"\n', "",
         ))
         with self.assertRaisesRegex(ConfigError, r"enforced source_chars.*repository.*files detected"):
             load_config(self.repo)
