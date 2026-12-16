@@ -34,13 +34,15 @@ def _validate_measurement_cutoffs(config: Config, check: CheckDef, rule: Profile
             raise _threshold_error(config, check, key, value, standard)
 
 
-def _configured_coverage(config: Config) -> dict[str, dict[str | None, set[str]]]:
+def _configured_coverage(
+    config: Config, inventory: InventoryClasses,
+) -> dict[str, dict[str | None, set[str]]]:
     adapters: dict[str, dict[str | None, set[str]]] = {}
     for check in config.checks.values():
         selections = adapters.setdefault(check.adapter, {})
         if check.enforcement == "enforced":
             language = check_language(check)
-            selections.setdefault(language, set()).update(selection_classes(config, check))
+            selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
     return adapters
 
 
@@ -48,7 +50,7 @@ def _require_coverage(
     config: Config, inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
 ) -> None:
     groups = detected_languages(inventory)
-    coverage = _configured_coverage(config)
+    coverage = _configured_coverage(config, inventory)
     for descriptor in sorted(ADAPTERS.values(), key=lambda item: item.profile_rule.coverage_priority):
         adapter, rule = descriptor.name, descriptor.profile_rule
         if not rule.required:

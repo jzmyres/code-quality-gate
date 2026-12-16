@@ -1049,13 +1049,9 @@ def _run_native_mutations(root: Path) -> bool:
             check = policy.CheckDef(
                 check_id, native.name, "enforced", parsed.metric_version, parsed.evidence,
                 parsed.spec, parsed.threshold, required=(suite,), descriptor=native,
+                classes=(source_class,),
             )
-            class_def = config.classes[source_class]
-            selection = replace(
-                config, checks={**config.checks, check_id: check}, classes={
-                    **config.classes, source_class: replace(class_def, checks=(*class_def.checks, check_id)),
-                },
-            )
+            selection = replace(config, checks={**config.checks, check_id: check})
             print(f"mutation: {source_class}", flush=True)
             results.append(native.run(AdapterContext(
                 root, selection, check, paths, classes, f"mutation: {source_class}", {},

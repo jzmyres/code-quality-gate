@@ -44,7 +44,7 @@ class TestCostTests(FixtureCase):
 
     def _configure(self, *, ceiling: float = 1.0, extra: str = "", run: str = _SHARD_RUN) -> None:
         (self.repo / "a.py").unlink(missing_ok=True)
-        config = tests_config(run=run).replace('checks = ["tests"]', 'checks = ["tests", "test-cost"]')
+        config = tests_config(run=run)
         self.write_config(config + textwrap.dedent(f"""
             [checks.test-cost]
             adapter = "test_cost"
@@ -61,7 +61,7 @@ class TestCostTests(FixtureCase):
 
     def _add_ert_candidate(self, seconds: str) -> str:
         (self.repo / "a.py").unlink()
-        config = elisp_config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "test-cost"]')
+        config = elisp_config()
         self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"
@@ -490,7 +490,7 @@ class TestCostTests(FixtureCase):
         (self.repo / "a.py").unlink(missing_ok=True)
         config = tests_config(
             run=PYTEST_RUN, tests_pattern=r"(\d+) passed",
-        ).replace('checks = ["tests"]', 'checks = ["tests", "test-cost"]')
+        )
         self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"

@@ -41,12 +41,11 @@ schema = 2
 [classes.python]
 code = true
 description = "Python source"
-checks = ["tests", "crap", "tree"]
 
 [classes.test]
 code = true
+test = true
 description = "Python tests"
-checks = ["tests", "tree"]
 
 [classes.config]
 code = false
@@ -571,9 +570,7 @@ class RepoMapTests(FixtureCase):
             + "raise SystemExit(Path('README.md').read_text().startswith('Existing'))\"]\n"
         )
         self.write_config(
-            MAP_CONFIG.replace(
-                'checks = ["tests", "crap", "tree"]', 'checks = ["tests", "crap", "tree", "note"]',
-            ) + note_block
+            MAP_CONFIG + note_block
         )
         self.add_file("README.md", "Existing finding\n")
         self.commit_all("make the coverage subject branchy")
@@ -1434,7 +1431,7 @@ run = ["true"]
         document, snapshot = self.snapshot("--only", "tree")
         classes = {
             "python": {"code": True, "checks": ["tests", "crap", "tree"], "description": "Python source"},
-            "test": {"code": True, "checks": ["tests", "tree"], "description": "Python tests"},
+            "test": {"code": True, "checks": ["tree"], "description": "Python tests"},
             "config": {"code": False, "checks": [], "description": "Configuration"},
             "doc": {"code": False, "checks": [], "description": "Documentation"},
         }

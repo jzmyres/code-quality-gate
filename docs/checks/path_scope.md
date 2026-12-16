@@ -8,8 +8,8 @@ Standard profile: required; threshold 0; judges test files; judges files the inv
     adapter = "path_scope"
     enforcement = "enforced"
 
-Add `path-scope` to `[classes.NAME].checks` for the code, documentation, and configuration
-you want to scan. The check reports absolute paths under the conventional Linux and macOS
+The check judges every kind, so it scans the code, documentation, and configuration files of the
+selected classes; narrow it with `classes` to scan only some classes. The check reports absolute paths under the conventional Linux and macOS
 home roots, absolute paths equal to or inside the checkout's real path, and relative paths
 whose parent-directory segments resolve outside the checkout from the containing file's directory.
 Standard system paths such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp` are allowed, as
@@ -18,8 +18,8 @@ are URLs with a scheme.
 In test-flagged classes (`test = true`), only absolute checkout paths fail. Fixtures may
 use home-root paths and escaping relative paths.
 With `--diff-base REV`, the check judges added lines. Without a diff base, it scans the whole
-selected tree. The standard profile requires this check enforced. A class that does not list
-the check, such as one for CI workflows that declare paths in their own container layout, is
+selected tree. The standard profile requires this check enforced. A class outside the check's
+`classes` narrowing, such as one for CI workflows that declare paths in their own container layout, is
 exempt: the check prints `PATH: not measured (class 'NAME' is not selected)` for each of its files.
 
 The diagnostic reads `FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable`.
@@ -28,7 +28,7 @@ See the [policy and finding fields](#path-scope-1).
 ## Path scope
 
 Declare a check such as `[checks.path-scope]` with `adapter = "path_scope"`,
-`enforcement = "enforced"`. Assign its ID through `[classes.NAME].checks`.
+`enforcement = "enforced"`, narrowed by its optional `classes` key.
 The adapter supplies static evidence in the detail layer with metric version `path-scope/1`
 and a zero-finding threshold. The standard profile requires it enforced. Every
 inventoried file outside the selected classes is printed as `not measured`.

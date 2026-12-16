@@ -17,7 +17,7 @@ __all__ = ()
 
 class LanguageEvidenceTests(FixtureCase):
     def test_module_depth_reports_a_missing_shape_reader_once(self) -> None:
-        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
+        config = BASE_CONFIG
         self.write_config(config.replace('"*.el"]', '"*.el", "*.js"]') + """
 [[rule]]
 pattern = "*.js"
@@ -64,7 +64,7 @@ enforcement = "advisory"
 
         (self.repo / "a.py").unlink()
         self.write_config(tests_config().replace('["*.py"]', '["*.py", "*.sh"]')
-                          .replace('checks = ["tests"]', 'checks = ["tests", "fails-first"]') + """
+                           + """
 
 [checks.fails-first]
 adapter = "fails_first"
@@ -99,7 +99,6 @@ reason = "Shell input to the Python tests"
 
         (self.repo / "a.py").unlink()
         self.write_config(tests_config().replace('["*.py"]', '["*.py", "*.sh", "*.example"]')
-                          .replace('checks = ["tests"]', 'checks = ["tests", "lint", "source-chars"]')
                           + LINT_CONFIG + """
 [checks.source-chars]
 adapter = "source_chars"
@@ -176,7 +175,7 @@ class CheckProgressTests(FixtureCase):
         from quality_gate import runner
 
         checks = ("source-chars", "path-scope")
-        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "source-chars", "path-scope"]')
+        config = BASE_CONFIG
         self.write_config(config + """
 [checks.source-chars]
 adapter = "source_chars"

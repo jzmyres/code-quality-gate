@@ -9,9 +9,7 @@ from quality_gate import elisp_lang
 
 __all__ = ()
 
-_CONFIG = BASE_CONFIG.replace(
-    'checks = ["smoke"]', 'checks = ["smoke", "api-shape"]',
-) + """
+_CONFIG = BASE_CONFIG + """
 [api_shape]
 error_root = "errors.PackageError"
 
@@ -22,7 +20,6 @@ enforcement = "enforced"
 [classes.native]
 code = true
 description = "Native fixture sources"
-checks = ["smoke", "api-shape"]
 
 [[rule]]
 pattern = "*.el"
@@ -98,7 +95,31 @@ class _ApiShapeTests(FixtureCase):
             ("sample.el", "sample-commented", "unused-public"),
         })
 
+    def flag_test_files(self, *, elisp: bool = False) -> None:
+        config = _CONFIG.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1)
+        extra = """
+[classes.suite]
+code = true
+test = true
+description = "Suite fixture"
+
+[[rule]]
+pattern = "test_*.py"
+class = "suite"
+reason = "Suite files"
+"""
+        if elisp:
+            config = config.replace('pattern = "*.el"', 'pattern = "[!t]*.el"', 1)
+            extra += """
+[[rule]]
+pattern = "test-*.el"
+class = "suite"
+reason = "Suite files"
+"""
+        self.write_config(config + extra)
+
     def test_unused_python_exports_include_test_only_imports(self) -> None:
+        self.flag_test_files()
         self.add_file("helpers.py", "def fetch():\n    return 4\n\nclass Store:\n    pass\nfetch()\n")
         self.add_file("test_helpers.py", "from helpers import Store, fetch\n")
         self.assertEqual(self._findings(1), {
@@ -187,6 +208,7 @@ def main():
 if __name__ == "__main__":
     main()
 ''')
+        self.flag_test_files(elisp=True)
         self.add_file("test_helpers.py", "from helpers import _detail\n")
         self.add_file("sample.el", "(defun sample--detail () 4)\n(sample--detail)\n")
         self.add_file("test-sample.el", "(sample--detail)\n")

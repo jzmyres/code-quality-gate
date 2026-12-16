@@ -57,7 +57,6 @@ def pytest_config(*, run: str) -> str:
             "[classes.python]",
             "code = true",
             'description = "Python source"',
-            'checks = ["tests"]',
             "",
             "[[rule]]",
             'pattern = "a.py"',

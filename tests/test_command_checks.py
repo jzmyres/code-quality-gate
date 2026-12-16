@@ -81,8 +81,6 @@ def with_command(
     skipped_pattern = patterns.skipped_pattern
     classes = selection.classes
     text = BASE_CONFIG
-    for name in classes:
-        text = _add_check_to_class(text, name, "lint")
     lines = [
         "",
         "[checks.lint]",
@@ -100,7 +98,10 @@ def with_command(
         lines.append(f"tests_pattern = {json.dumps(tests_pattern)}")
     if skipped_pattern is not None:
         lines.append(f"skipped_pattern = {json.dumps(skipped_pattern)}")
-    return text + "\n".join(lines) + "\n"
+    text = text + "\n".join(lines) + "\n"
+    for name in classes:
+        text = _add_check_to_class(text, name, "lint")
+    return text
 
 
 class CommandCheckTests(FixtureCase):

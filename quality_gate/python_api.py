@@ -270,7 +270,7 @@ def _unused_public(module: _Module, used: set[_Target]) -> Iterator[ApiFinding]:
 
 def _production_modules(sources: ApiSources) -> tuple[dict[str, str], list[_Module]]:
     imports = PythonImports.from_repository(sources.root, sources.import_roots)
-    paths = [path for path in sources.paths if not sources.is_test(path)]
+    paths = [path for path in sources.paths if path not in sources.tests]
     providers = {name: path for path, names in imports.identities(paths).items() for name in names}
     return providers, [_module(sources, imports, path) for path in paths]
 

@@ -10,7 +10,7 @@ __all__ = ()
 
 
 CHECK = "swallowed_errors"
-CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
+CONFIG = BASE_CONFIG.replace(
     'pattern = "*.py"', 'pattern = "[as]*"',
 ) + f"""
 [checks.{CHECK}]
@@ -364,21 +364,23 @@ class SwallowedErrorsTests(FixtureCase):
         for path in ("sample.py", "sample.sh", "sample.el"):
             self.assertIn(f"cannot read {path}", reason)
 
-    def test_missing_driver_fails_closed(self) -> None:
+    def test_missing_driver_is_visible_as_not_measured(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
-        check = self.check_errors()
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn(
-            "sample.js: javascript: swallowed errors not measured",
-            report_text(check, "reason"),
-        )
+        self.git("add", "-A")
+        result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(report, CHECK)
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "javascript", "driver": "swallowed_errors", "paths": ["sample.js"]},
+        ])
+        self.assertIn("javascript: not measured (no swallowed_errors reader)", result.stderr)
 
-    def test_only_the_exact_path_in_the_exception_class_is_exempt(self) -> None:
+    def test_exception_class_does_not_exempt_its_file(self) -> None:
         self.write_config(CONFIG + """
 [classes.exception]
 code = true
 description = "One legacy file with its own check"
-checks = ["smoke"]
 
 [[rule]]
 pattern = "legacy.py"
@@ -388,8 +390,10 @@ reason = "The legacy file intentionally ignores errors"
         source = "try:\n    work()\nexcept:\n    pass  # swallowed_errors: ignore\n"
         self.add_file("legacy.py", source)
         self.add_file("sample-legacy.py", source)
-        rows = report_rows(self.check_errors(), "measurement", "findings")
-        self.assertEqual([row["path"] for row in rows], ["sample-legacy.py"])
+        check = self.check_errors()
+        self.assertEqual(check["outcome"], "fail")
+        rows = report_rows(check, "measurement", "findings")
+        self.assertEqual([row["path"] for row in rows], ["legacy.py", "sample-legacy.py"])
 
 
     def test_python_reader_honors_the_source_encoding(self) -> None:

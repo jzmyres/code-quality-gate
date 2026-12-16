@@ -16,7 +16,7 @@ class FolderRuleTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").rename(self.repo / "fixture.py")
-        self.policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]') + """
+        self.policy = BASE_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python"]
@@ -160,12 +160,45 @@ reason = "Measure shell dependencies"
         self.add_file("b/helper.sh", "")
         self.assert_finding("subtree-internal", "a/start.sh:2", "b/helper.sh", "b/b.sh", shell=True)
 
+    def flag_test_files(self, extra: str) -> None:
+        policy = self.policy.replace('pattern = "*.py"', 'pattern = "[!a]*.py"', 1)
+        head, separator, tail = policy.rpartition('classes = ["python"]')
+        policy = head + 'classes = ["python", "suite"]' + tail if separator else policy
+        self.write_config(policy + extra)
+
     def test_tests_can_reach_internals(self) -> None:
+        self.flag_test_files("""
+[classes.suite]
+code = true
+test = true
+description = "Suite fixture"
+
+[[rule]]
+pattern = "a/test_*.py"
+class = "suite"
+reason = "Suite files"
+""")
         self.add_file("a/test_x.py", "import b.internal.z\n")
         self.add_file("b/internal/z.py", "")
         self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
 
     def test_tests_still_contribute_to_folder_cycles(self) -> None:
+        self.flag_test_files("""
+[classes.suite]
+code = true
+test = true
+description = "Suite fixture"
+
+[[rule]]
+pattern = "a/test_*.py"
+class = "suite"
+reason = "Suite files"
+
+[[rule]]
+pattern = "a/[!t]*.py"
+class = "python"
+reason = "Python source"
+""")
         self.add_file("a/test_x.py", "import b.helper\n")
         self.add_file("a/a.py", "")
         self.add_file("b/helper.py", "import a.a\n")

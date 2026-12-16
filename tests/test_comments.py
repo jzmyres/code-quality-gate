@@ -44,13 +44,14 @@ _DEFAULT_SHELL_TIMING = _ShellTiming()
 class CommentsTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["comments"]')
+        config = BASE_CONFIG
         config = config.replace('pattern = "*.py"', 'pattern = "[Mapsz]*"')
         config = config.replace('pattern = "*.toml"', 'pattern = "quality-gate.toml"')
         self.write_config(config + '''
 [checks.comments]
 adapter = "comments"
 enforcement = "enforced"
+classes = ["python"]
 ''')
 
     def check_comments_none(self, expected: int) -> dict[str, object]:
@@ -232,15 +233,15 @@ enforcement = "enforced"
         self.assertEqual(check["outcome"], "error")
         self.assertIn("cannot read sample.el", report_text(check, "reason"))
 
-    def test_comments_none_reason_orders_errors_and_findings(self) -> None:
+    def test_comments_none_unknown_files_report_missing_readers_with_findings(self) -> None:
         self.add_file("a.unknown", "unknown source\n")
         self.add_file("a.py", "# first\n# second\n")
         self.add_file("z.py", "x = 1  # c\n")
         self.add_file("z.unknown", "unknown source\n")
         check = self.check_comments_none(1)
-        self.assertEqual(check["outcome"], "error")
-        self.assertEqual(report_text(check, "reason").splitlines(), [
-            "a.unknown: no comments driver", "z.unknown: no comments driver",
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": None, "driver": "comments", "paths": ["a.unknown", "z.unknown"]},
         ])
         self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "a.py", "line": 1, "text": "# first"},
@@ -250,10 +251,11 @@ enforcement = "enforced"
 
     def test_comments_names_language_without_a_measurement(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
-        check = self.check_comments_none(1)
-        self.assertEqual(check["outcome"], "error")
-        reason = report_text(check, "reason")
-        self.assertIn("javascript: comments not measured", reason)
+        check = self.check_comments_none(0)
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "javascript", "driver": "comments", "paths": ["sample.js"]},
+        ])
 
     def shell_check(
         self,

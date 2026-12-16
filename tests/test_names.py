@@ -10,9 +10,7 @@ from quality_gate import adapters, languages
 __all__ = ()
 
 
-NAMES_POLICY = BASE_CONFIG.replace(
-    'checks = ["smoke"]', 'checks = ["smoke", "names"]',
-) + '''
+NAMES_POLICY = BASE_CONFIG + '''
 [names]
 banned = ["data", "x"]
 min_length = 2
@@ -24,7 +22,6 @@ enforcement = "enforced"
 [classes.other]
 code = true
 description = "Elisp and shell fixtures"
-checks = ["smoke", "names"]
 
 [[rule]]
 pattern = "*.el"
@@ -37,9 +34,7 @@ class = "other"
 reason = "Shell fixture"
 '''
 
-LINT_POLICY = BASE_CONFIG.replace(
-    'checks = ["smoke"]', 'checks = ["smoke", "lint"]',
-) + '''
+LINT_POLICY = BASE_CONFIG + '''
 [checks.lint]
 adapter = "lint"
 enforcement = "enforced"

@@ -19,7 +19,7 @@ __all__ = ()
 class TestOnlyTests(FixtureCase):
     def findings(self, *, native: bool = False, discovery: bool = False) -> list[dict[str, object]]:
         config = self.read_file("quality-gate.toml")
-        config = config.replace('checks = ["smoke"]', 'checks = ["smoke", "test-only"]')
+        config = config
         config = config.replace('pattern = "*.py"', 'pattern = "[!t]*.py"') + """
 [checks.test-only]
 adapter = "test_only"
@@ -29,7 +29,6 @@ enforcement = "advisory"
 code = true
 test = true
 description = "Test runner inputs"
-checks = ["suite"]
 
 [[rule]]
 pattern = "tests/*"
@@ -153,8 +152,8 @@ class BehaviorTests(unittest.TestCase):
         )
         check = fixture_check("suite", "tests", spec)
         config = replace(fixture_config(self.repo), classes={
-            "suite": ClassDef("suite", "Suite inputs", ("suite",), code=True, test=True),
-            "python": ClassDef("python", "Production measured by the suite", ("suite",), code=True),
+            "suite": ClassDef("suite", "Suite inputs", code=True, test=True),
+            "python": ClassDef("python", "Production measured by the suite", code=True),
         })
         context = fixture_context(
             root=self.repo, check=check, config=config,

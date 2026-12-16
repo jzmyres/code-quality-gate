@@ -51,12 +51,10 @@ from .languages import (
     Trial,
     VariantDriver,
     VariantShapes,
-    is_native_test_path,
 )
 from .languages import (
     Owner as Owner,
 )
-from .languages import shape_suites as _shape_suites
 from .module_graph import edge_driver, read_graph
 from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, optional_string
 from .ratchet import Finding, Location
@@ -98,7 +96,6 @@ class _Candidate:
 
 
 _VariantLanguages = Callable[[str], tuple[VariantDriver, languages.Language]]
-_TestSuites = Callable[[AdapterContext, str], frozenset[str]]
 _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBinding]]]
 
 
@@ -380,18 +377,19 @@ def _candidate_spans(candidate: _Candidate) -> tuple[Owner | Location, ...]:
     return (*candidate.owners, *(candidate.finding.locations or ()))
 
 
-def _production_paths(paths: list[str], suites: frozenset[str]) -> Iterator[str]:
-    return (path for path in paths if not is_native_test_path(path, suites))
+def _production_paths(paths: list[str], tests: frozenset[str]) -> Iterator[str]:
+    return (path for path in paths if path not in tests)
 
 
 def _read_shapes(
-    context: AdapterContext, selected: list[str], language_for: _VariantLanguages, suites_for: _TestSuites,
+    context: AdapterContext, selected: list[str], language_for: _VariantLanguages,
 ) -> tuple[VariantShapes, _Production]:
     owners: list[Owner] = []
     trials: list[Trial] = []
     uses: list[LiteralUse] = []
     readers: list[TableReader] = []
     production: _Production = {}
+    tests = languages.shape_test_paths(context)
     for language, paths in partition_languages(languages.registered_languages(context, selected)).items():
         read, record = language_for(language)
         shapes = read(context.root, paths, defaultdict(frozenset, record.fixed_positions or {}))
@@ -399,14 +397,13 @@ def _read_shapes(
         trials.extend(shapes.trials)
         uses.extend(shapes.uses)
         readers.extend(shapes.readers)
-        suites = suites_for(context, language)
-        production.update(dict.fromkeys(_production_paths(paths, suites), record.table_scope))
+        production.update(dict.fromkeys(_production_paths(paths, tests), record.table_scope))
     owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers)), production
 
 
 def _measure(
-    context: AdapterContext, language_for: _VariantLanguages, suites_for: _TestSuites,
+    context: AdapterContext, language_for: _VariantLanguages,
     edges_for: _DependencyEdges,
 ) -> tuple[list[_Candidate], int, DiffBase | None]:
     spec = context.check.spec
@@ -419,9 +416,9 @@ def _measure(
         )
         diff = diff_lines(context.root, base.commit)
     selected, _names = select_files(
-        context.config, context.check, context.files, context.classes
+        context.config, context.check, context.files, context.classes, context.language_drivers,
     )
-    shapes, production = _read_shapes(context, selected, language_for, suites_for)
+    shapes, production = _read_shapes(context, selected, language_for)
     candidates = _candidate_findings(shapes.owners, shapes.trials)
     if shapes.uses and any(owner.kind == KIND_TABLE for owner in shapes.owners):
         candidates.extend(_literal_candidates(shapes, production, edges_for(context)))
@@ -489,7 +486,7 @@ def _run_variant_dispatch(
     start = time.monotonic()
     try:
         language_for = partial(_variant_language, context.language_drivers)
-        measured = _measure(context, language_for, _shape_suites, _variant_edges)
+        measured = _measure(context, language_for, _variant_edges)
     except (GateError, ValueError, RecursionError) as error:
         return configuration_error(check, start, context.prefix, error)
     mark_step("variant-dispatch rules")

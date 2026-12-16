@@ -23,6 +23,7 @@ SUPPORTED_SCHEMA = 2
 DETAIL_LAYER = "detail"
 SHAPE_LAYER = "shape"
 LAYER_ORDER = ("elimination", "architecture", "interface", SHAPE_LAYER, DETAIL_LAYER)
+ELIMINATION_LAYER = LAYER_ORDER[0]
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
 INTERFACE_LAYER = LAYER_ORDER[2]
 _HISTORY_KEY = "history"
@@ -90,12 +91,11 @@ class Rule:
 
 @dataclass(frozen=True)
 class ClassDef:
-    """Associate an inventory class with its configured checks, code and test classification."""
+    """Associate an inventory class with its code and test classification."""
     name: str
     code: bool = dataclass_field(kw_only=True)
     test: bool = dataclass_field(kw_only=True, default=False)
     description: str
-    checks: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -242,6 +242,28 @@ type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
 
 
+class _ProfileRuleView(Protocol):
+    """View the profile fields file selection reads from an adapter's rule."""
+    @property
+    def required(self) -> bool:
+        """Indicate whether the standard profile requires this adapter."""
+        ...
+
+    @property
+    def driver(self) -> str | None:
+        """Name the language driver field a file's language must provide."""
+        ...
+
+    @property
+    def repository_wide(self) -> bool:
+        """Indicate whether selection ignores file kinds and languages."""
+        ...
+
+    def supports(self, language: str, drivers: Mapping[str, object]) -> bool:
+        """Check whether a language has the driver this rule requires."""
+        ...
+
+
 class PolicyAdapter(Protocol):
     """Specify the registry metadata needed to validate and interpret a policy check."""
     @property
@@ -307,6 +329,21 @@ class PolicyAdapter(Protocol):
     @property
     def selects_inventory_code(self) -> bool:
         """Indicate whether the adapter selects every inventory code file itself."""
+        ...
+
+    @property
+    def judges_tests(self) -> bool:
+        """Indicate whether the adapter reads files of test-flagged classes."""
+        ...
+
+    @property
+    def judges_non_code(self) -> bool:
+        """Indicate whether the adapter reads files outside the inventory's code paths."""
+        ...
+
+    @property
+    def profile_rule(self) -> _ProfileRuleView:
+        """Provide the standard profile rule selection reads for this adapter."""
         ...
 
     @property
@@ -868,8 +905,13 @@ def _parse_classes(
         full_key = f"classes.{name}"
         if not isinstance(raw, dict):
             raise config_error(path, full_key, "a table", describe(raw))
-        check_keys(raw, ("code", "description", "checks", "test"), path, full_key)
-        checks = optional_string_list(raw, CHECKS_KEY, path, f"{full_key}.checks")
+        if CHECKS_KEY in raw:
+            raise ConfigError(
+                f"{path}: {full_key}.{CHECKS_KEY}: a class {CHECKS_KEY!r} list is refused: "
+                "checks select files by the kinds their adapters judge and languages they "
+                f"read; narrow a check with its {CLASSES_KEY!r} key instead"
+            )
+        check_keys(raw, ("code", "description", "test"), path, full_key)
         classes[name] = ClassDef(
             name=name,
             code=_read_value(
@@ -879,7 +921,6 @@ def _parse_classes(
                      location=_PolicyLocation(path=path, full_key=f"{full_key}.code")),
             test=optional_boolean(raw, "test", default=False, path=path, full_key=full_key),
             description=string(raw, "description", path, f"{full_key}.description"),
-            checks=checks,
         )
     return classes
 
@@ -1462,31 +1503,21 @@ def _inventory_selecting(check: CheckDef) -> bool:
     return descriptor is not None and descriptor.selects_inventory_code
 
 
-def _refuse_selecting_check(
-    path: Path, classes: dict[str, ClassDef], check: CheckDef,
-) -> None:
+def _refuse_selecting_check(path: Path, check: CheckDef) -> None:
     if check.classes is not None:
         raise ConfigError(
             f"{path}: checks.{check.id}.{CLASSES_KEY}: check {check.id!r} selects every "
             f"inventory code file itself and does not accept a {CLASSES_KEY!r} key"
         )
-    listed = next(
-        (name for name, class_def in classes.items() if check.id in class_def.checks), None,
-    )
-    if listed is not None:
-        raise ConfigError(
-            f"{path}: classes.{listed}.{CHECKS_KEY}: check {check.id!r} selects every "
-            f"inventory code file itself and must not be listed in a class {CHECKS_KEY!r} list"
-        )
 
 
 def _refuse_inventory_selection(
-    path: Path, classes: dict[str, ClassDef], checks: dict[str, CheckDef],
+    path: Path, checks: dict[str, CheckDef],
 ) -> None:
     """Refuse class selections for checks that select every inventory code file themselves."""
     for check in checks.values():
         if _inventory_selecting(check):
-            _refuse_selecting_check(path, classes, check)
+            _refuse_selecting_check(path, check)
 
 
 def _config_from_document(
@@ -1516,7 +1547,7 @@ def _config_from_document(
         _parse_checks(raw_checks, root, path, adapters=adapters),
         raw_checks, path, classes,
     )
-    _refuse_inventory_selection(path, classes, checks)
+    _refuse_inventory_selection(path, checks)
     module_dirs = _parse_module_dirs(document, path)
     required_tables = {
         descriptor.required_policy_table

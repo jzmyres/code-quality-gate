@@ -82,7 +82,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         )
 
     def test_preflight_names_every_check_it_did_not_run(self) -> None:
-        policy = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "crap"')
+        policy = CONFIG
         self.write_config(policy + CRAP)
         self.delta.verify_base()
         result, document = self._preflight()
@@ -128,8 +128,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
                 self.assertNotIn("check: inventory", text)
 
     def _file_local_policy(self, names: list[str]) -> str:
-        policy = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", '
-                                + ", ".join(f'"local-{name}"' for name in names))
+        policy = CONFIG
         return policy + "".join(
             f'\n[checks.local-{name}]\nadapter = "{name}"\nenforcement = "enforced"\n'
             + FILE_LOCAL[name][0]
@@ -257,13 +256,12 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
 
     def test_native_suite_selects_one_file_without_the_coverage_wheel(self) -> None:
         policy = suite_policy(run=UNITTEST_COMMAND).replace(
-            '"lint", "tests", "chars", "graph"', '"lint", "chars", "graph"',
-        ).replace('checks = ["tests", "graph"]', 'checks = ["graph"]')
+            '[checks.tests]\nadapter = "tests"', '[checks.tests]\nadapter = "tests"\nclasses = ["test"]', 1,
+        )
         policy += '''
 [classes.shell]
 code = true
 description = "Shell sources judged by the suite"
-checks = ["tests"]
 
 [[rule]]
 pattern = "*.sh"

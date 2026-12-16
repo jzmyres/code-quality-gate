@@ -27,7 +27,7 @@ from quality_gate.policy import ConfigError
 
 __all__ = ()
 
-LINT_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+LINT_POLICY = BASE_CONFIG + LINT_CONFIG
 RUFF_POLICY = LINT_POLICY + 'ruff_config = "ruff.toml"\n'
 UNDOCUMENTED_IS_REFUSED = '[lint]\nselect = ["D100"]\n'
 UNUSED_IMPORT_IS_REFUSED = '[lint]\nselect = ["F401"]\n'
@@ -96,7 +96,7 @@ class RemovedOptionTests(FixtureCase):
 
 PROFILE_CHECKS = {
     **{adapter: adapter for adapter in (
-        "lint", "comments", "source_chars", "compat_shims", "swallowed_errors", "variant_dispatch",
+        "lint", "comments", "source_chars", "compat_shims", "swallowed_errors",
         "speculative_generality", "env_surface", "names", "types", "verification", "fails_first",
         "path_scope",
     )},
@@ -104,8 +104,6 @@ PROFILE_CHECKS = {
 }
 JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml").replace(
     "code = true", "code = true\ntest = true", 1,
-).replace(
-    'checks = ["smoke"]', f"checks = {json.dumps(['smoke', *PROFILE_CHECKS])}",
 ) + """
 [names]
 banned = ["data"]
@@ -456,9 +454,7 @@ class RefusedInputTests(FixtureCase):
     def test_a_read_error_a_check_reports_as_its_failure_is_one_json_error(self) -> None:
         """The source reads well for the inventory; each check then reads it, in this process or a worker."""
         identifiers = ("source_chars", "path_scope")
-        self.write_config(BASE_CONFIG.replace(
-            'checks = ["smoke"]', f"checks = {json.dumps(['smoke', *identifiers])}",
-        ) + "".join(
+        self.write_config(BASE_CONFIG + "".join(
             f'\n[checks.{name}]\nadapter = "{name}"\nenforcement = "enforced"\n' for name in identifiers
         ))
         source = self.repo / "a.py"

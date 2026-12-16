@@ -8,7 +8,7 @@ Standard profile: required; threshold 0; judges test files; skips files the inve
     adapter = "types"
     enforcement = "enforced"
 
-Add this check and list it in your Python classes at your next gate pin bump. The standard
+Add this check; it measures the Python code and test-flagged files its adapter judges. The standard
 profile requires it for Python. It belongs to the `interface` layer and has threshold zero.
 The Python driver runs pinned mypy with `--strict`, reads the mypy JSON output
 in full, and reports each error's path, line, code and message. It passes

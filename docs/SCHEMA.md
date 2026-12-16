@@ -52,13 +52,11 @@ reason = "Reviewed reports are explicitly published from a local output tree"
 [classes.python]
 code = true
 description = "Python programs"
-checks = ["lint", "types", "api-shape", "tests", "crap"]
 
 [classes.test]
 code = true
 test = true                   # optional boolean; true when the class holds test files
 description = "Python tests"
-checks = ["tests", "fails-first"]
 
 [classes.config]
 code = false
@@ -202,16 +200,19 @@ a file it does not judge is not required. A coverage error names the adapter, th
 language, the file and its class. A code file that no required per-file check measures fails the
 profile: every inventory code file needs a required check whose driver reads its language. The error
 names the file, its class and its language, or `unknown language` when none is detected.
-Ordinary check selection comes from `[classes.NAME].checks`: a check selects the classes that list
-it, intersected with its `[checks.ID].classes` when that optional key is set. A clones check is the
-exception: it takes every inventory code file, must not be listed in any class `checks`, and accepts
-no `classes` key. The key is an
+Ordinary check selection comes from the kinds each adapter judges: production code files are
+selected by every check whose driver reads their language; test-flagged files are selected only by
+adapters that judge tests, and non-code files only by adapters that judge non-code. The check's
+optional `[checks.ID].classes` key narrows that selection to named classes; a clones check is the
+exception: it takes every inventory code file and accepts no `classes` key. A policy that still
+carries a `[classes.NAME].checks` list is refused at load, naming the key. The `classes` key is an
 array of inventory class names on any check; an empty array or an unknown class name is a
 configuration error. Narrowing can split files between checks but never drops a file the profile
 requires: the per-file profile rule refuses a narrowing that leaves a judged file unselected.
 Whether a file is a test is the boolean `test` flag of its class
-(`[classes.NAME].test`, default `false`); path-scope, fails-first, the native test runners
-and verification all read that one flag.
+(`[classes.NAME].test`, default `false`); path-scope, fails-first, shape, module_graph,
+surface_owner, variant_dispatch, mutation, the native test runners and verification all read that
+one flag, and no other module decides test-ness by path or suffix.
 Consumer behaviour changes from this flag, taking effect at each consumer's pin bump:
 safe-agent-harness's Python suite files are its test-flagged files instead of unittest discovery
 (this adds `tests/support.py`), and its preflight `--files` selection is the reached test-flagged
@@ -220,7 +221,7 @@ one declared suite; emacs-config's doctest `shell-tests` check has no test-flagg
 its `scripts/*.sh` count as production files for shape and module depth.
 The per-file requirement changes two more consumers at their pin bumps: safe-agent-harness (pin
 876acee) loads unchanged; emacs-config (pin 5adb939) fails until `emacs/straight-lockfile.el`
-(Lisp, class `data`, `code = false`) is in a code class whose checks judge Lisp, because detected source
+(Lisp, class `data`, `code = false`) is in a code class selected by a check whose driver reads Lisp, because detected source
 is code whatever its class declares, and
 `emacs/early-init.el`, `emacs/init.el` and `emacs/local.example.el` (class `startup`) are selected
 by its Lisp tests and CRAP checks (`emacs-tests`, `emacs-crap`). Those class edits and the checks'
@@ -234,17 +235,19 @@ fixture's code classes `test` and `text` hold `.txt` files that no required
 per-file check measures, so the profile refuses the fixture until those classes are `code = false` or hold
 a measured language.
 
-Every consumer deletes its `[code]` table and removes its clones checks from every class `checks` list and
-its clones checks' `classes` keys in the change that takes this pin: a policy that still has one is refused
-by name.
+Every consumer deletes its `[code]` table and every `[classes.NAME].checks` list in the change that
+takes this pin: a policy that still has one is refused by name. Each check instead selects the files
+by the kinds its adapter judges, narrowed by its optional `classes` key; a clones check takes every
+inventory code file and accepts no `classes` key. Intentional exclusions stay visible through that
+narrowing or through `missing_readers`, never through a class check list.
 
 Consumer changes from the narrowing key on any check, taking effect at each consumer's pin bump:
 a consumer that bumps past GFB1C in the same step makes only GFB1C's edits.
-emacs-config: its `module-graph` `classes` names `modules`, `tools`, `suites`, `startup` and `shell`,
-and none of those classes lists `module-graph`. So `module-graph` is added to each class's `checks`,
-or the graph selects nothing. Its fixture policy in `tests/emacs-test-support.el` names `text` in the
-`module-graph` `classes` without listing the check in `[classes.text]`, so it is added there.
-safe-agent-harness: `python` and `test` already list `module-graph`, so nothing changes.
+emacs-config: its `module-graph` `classes` names `modules`, `tools`, `suites`, `startup` and `shell`;
+the graph selects the code and test-flagged files its adapter judges within those classes, so
+nothing is added to any class. Its fixture policy in `tests/emacs-test-support.el` likewise selects
+by kind within its `module-graph` `classes`.
+safe-agent-harness: nothing changes; selection follows the adapters' judged kinds.
 
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.

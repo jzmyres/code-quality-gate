@@ -39,7 +39,7 @@ the check an `error` outcome with the reader's message. See the
 ## Speculative generality policy
 
 The `speculative_generality` adapter belongs to the `shape` layer and
-measures files in the classes that list the check. Its metric version is
+measures the code and test-flagged files its adapter judges. Its metric version is
 `speculative-generality/1` and its fixed maximum threshold is zero.
 
 ```toml

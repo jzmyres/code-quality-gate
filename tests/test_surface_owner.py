@@ -50,7 +50,7 @@ _JAILED_MODEL = (
     "bwrap", "--unshare-all", "--ro-bind", "/usr", "/usr", "--ro-bind", ".", "/workspace",
     "--chdir", "/workspace", "--", "/usr/bin/model",
 )
-_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "surface-owner"]') + """
+_POLICY = BASE_CONFIG + """
 [[rule]]
 pattern = "*.el"
 class = "python"
@@ -135,7 +135,15 @@ class SurfaceOwnerTests(FixtureCase):
                 ])
 
     def _test_file(self, suffix: str, forms: dict[str, str], test_path: str) -> None:
-        self.write_config(_POLICY)
+        policy = _POLICY.replace(
+            'pattern = "*.py"', 'pattern = "[!t]*.py"', 1,
+        ).replace(
+            'pattern = "*.el"', 'pattern = "[!t]*.el"', 1,
+        ).replace(
+            "[classes.doc]",
+            '[classes.suite]\ncode = true\ntest = true\ndescription = "Suite fixture"\n\n[classes.doc]', 1,
+        ) + f'\n[[rule]]\npattern = "tests/*.{suffix}"\nclass = "suite"\nreason = "Suite fixture"\n'
+        self.write_config(policy)
         for role, source in forms.items():
             with self.subTest(role=role):
                 self.add_file(f"owner.{suffix}", source)
@@ -157,7 +165,7 @@ class SurfaceOwnerTests(FixtureCase):
         self._single("py", _PYTHON)
 
     def test_python_test_file(self) -> None:
-        self._test_file("py", _PYTHON, "test_example.py")
+        self._test_file("py", _PYTHON, "tests/test_example.py")
 
     def test_python_message(self) -> None:
         self._message("py", _PYTHON, 'print("shared")\n')
@@ -169,7 +177,7 @@ class SurfaceOwnerTests(FixtureCase):
         self._single("el", _ELISP)
 
     def test_elisp_test_file(self) -> None:
-        self._test_file("el", _ELISP, "example-tests.el")
+        self._test_file("el", _ELISP, "tests/example-tests.el")
 
     def test_elisp_message(self) -> None:
         self._message("el", _ELISP, '(message "shared")\n')

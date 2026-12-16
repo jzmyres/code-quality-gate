@@ -93,8 +93,7 @@ from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budge
 
 @dataclass(frozen=True)
 class _GraphSpec:
-    """Record the suite and program files the graph check reads, beyond the classes it selects."""
-    suites: tuple[str, ...]
+    """Record the program files the graph check reads, beyond the classes it selects."""
     programs: tuple[str, ...] = ()
 
 
@@ -295,7 +294,7 @@ def _module_interface_failures(
     if target not in modules[source].allowed_dependencies:
         failures.append("dependency-not-allowed")
     if (edge.target not in modules[target].entry_points
-            and not languages.is_native_test_path(edge.source, test_suites)):
+            and edge.source not in test_suites):
         failures.append("target-not-entry-point")
     return failures
 
@@ -517,6 +516,25 @@ def _matched_paths(modules: Iterable[str], patterns: tuple[str, ...]) -> set[str
     return {module for module in modules if any(fnmatchcase(module, pattern) for pattern in patterns)}
 
 
+def _defines_tests(root: Path, path: str, language: str | None) -> bool:
+    """Report whether a file classified as test-kind defines tests of its language."""
+    if language == languages.PYTHON:
+        try:
+            tree, _text, _encoding = read_python(path, root / path)
+        except (SourceReadError, OSError):
+            return True
+        return any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+            for node in ast.walk(tree)
+        )
+    if language == languages.LISP:
+        try:
+            return "(ert-deftest" in (root / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return True
+    return True
+
+
 def _suite_imports(edges: list[Edge], suites: set[str]) -> list[Edge]:
     return [
         edge for edge in edges
@@ -579,7 +597,7 @@ def _dependencies(
 
 
 def _measure_graph(
-    extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str],
+    extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str], suites: frozenset[str],
 ) -> tuple[static_findings.ReportFields, list[Cycle], list[Edge], list[Edge]]:
     """Summarize intermodule relationships, cycles and their source locations."""
     edges = _legacy_edges(extraction.edges)
@@ -598,7 +616,7 @@ def _measure_graph(
     ]
     cycles.extend(_self_cycles(outgoing))
     cycles.sort(key=itemgetter(0))
-    suite_edges = _suite_imports(edges, _matched_paths(modules, spec.suites))
+    suite_edges = _suite_imports(edges, set(suites))
     programs = _matched_paths(modules, spec.programs)
     program_edges = _program_dependencies(edges, programs, test_sources)
     findings = len(cycles) + len(suite_edges) + len(program_edges)
@@ -799,7 +817,7 @@ def _interface_findings(
 ) -> list[ratchet.Finding]:
     groups: dict[tuple[str, str, str, str, str], list[Edge]] = defaultdict(list)
     for edge in sorted(edges):
-        if languages.is_native_test_path(edge.source, test_suites):
+        if edge.source in test_suites:
             continue
         if boundary := _bypassed_boundary(edge, interfaces):
             groups[(*boundary, edge.source, edge.target, edge.kind)].append(edge)
@@ -835,13 +853,6 @@ def _folder_cycle_findings(
         _folder_cycle_finding(component, pairs, interfaces)
         for component, pairs in sorted(cycles.items())
     ]
-
-
-def _native_test_suites(context: AdapterContext, source_kinds: Mapping[str, str]) -> frozenset[str]:
-    return frozenset(
-        suite for language in set(source_kinds.values())
-        for suite in languages.shape_suites(context, language)
-    )
 
 
 def _folder_findings(
@@ -1018,9 +1029,8 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
 
 
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    suites = optional_string_list(raw, "suites", path, f"{key}.suites")
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
-    spec = _GraphSpec(suites, programs)
+    spec = _GraphSpec(programs)
     ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/4")
     return replace(ceiling, spec=spec)
 
@@ -1078,7 +1088,10 @@ def _graph_findings(
 
 
 def _graph_candidates(context: AdapterContext) -> list[str]:
-    selected, _ = select_files(context.config, context.check, context.inventory_files, context.classes)
+    selected, _ = select_files(
+        context.config, context.check, context.inventory_files, context.classes,
+        context.language_drivers,
+    )
     return selected
 
 
@@ -1263,7 +1276,7 @@ def validate_contract_selection(config: Config, classes: dict[str, str]) -> None
 
 
 def _owners_outside_selection(config: Config, classes: InventoryClasses, check: CheckDef) -> set[str]:
-    selected_classes = set(selection_classes(config, check))
+    selected_classes = set(selection_classes(config, check, classes))
     outside = frozenset(path for path in classes.code_paths if classes.get(path) not in selected_classes)
     if not outside:
         return set()
@@ -1363,15 +1376,19 @@ class _GraphRun:
         candidates = _graph_candidates(context)
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
-        test_suites = _native_test_suites(context, source_kinds)
+        test_suites = languages.shape_test_paths(context)
         declared_findings = []
         if self.contracts is not None:
             self._step("module interface evaluation")
             declared_findings = _evaluate_contract_edges(context, self.contracts, graph, test_suites)
             self.contracts.findings[:0] = _reader_findings(graph.evidence)
-        test_sources = frozenset(filter(languages.is_test_path, graph.modules))
+        test_sources = frozenset(path for path in graph.modules if path in test_suites)
+        suites = frozenset(
+            path for path in test_sources
+            if _defines_tests(context.root, path, source_kinds.get(path))
+        )
         measurement, cycles, suite_edges, program_edges = _measure_graph(
-            graph, spec, test_sources=test_sources,
+            graph, spec, test_sources=test_sources, suites=suites,
         )
         layers = list(_directory_layers(graph))
         findings = _graph_findings(cycles, suite_edges, program_edges)
@@ -1418,7 +1435,7 @@ def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver
 
 ADAPTER = AdapterDescriptor(
     "module_graph",
-    ("suites", "programs"),
+    ("programs",),
     _module_graph_spec,
     _run_module_graph,
     location_coverage="complete",

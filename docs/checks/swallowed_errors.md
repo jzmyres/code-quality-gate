@@ -22,7 +22,7 @@ have no effect on findings. See the [policy schema](#swallowed-errors-policy).
 ## Swallowed errors policy
 
 The `swallowed_errors` adapter belongs to the `detail` layer and measures every
-file in the classes that list its check. It accepts the common check keys, uses metric version
+code and test-flagged file its adapter judges. It accepts the common check keys, uses metric version
 `swallowed-errors/1`, and applies a fixed threshold of zero. The result reports violations in
 `findings`. Each finding contains the locations of
 matching occurrences, and `measurement.findings` lists the individual constructs.

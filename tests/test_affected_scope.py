@@ -339,7 +339,11 @@ reasons.commits = "include the commits in the fixture history"
         self.assertIsNone(document["resolved_base"])
 
     def test_empty_targeted_diff_reports_zero_file_command_as_not_applicable(self) -> None:
-        self.write_config(CONFIG.replace('"lint", "tests", "chars"', '"tests", "chars"'))
+        lint = '[checks.lint]\nadapter = "command"\nclasses = ["unused"]'
+        policy = CONFIG.replace('[checks.lint]\nadapter = "command"', lint, 1) + (
+            '\n[classes.unused]\ncode = true\ndescription = "Unused fixture class"\n'
+        )
+        self.write_config(policy)
         self.commit_all()
         result, document = self.delta.run_gate("--base", "HEAD")
         self.assertEqual(result.returncode, 0, output(result))
@@ -364,11 +368,13 @@ reasons.commits = "include the commits in the fixture history"
 
     def test_comments_environment_reads_and_vocabulary_measure_the_current_corpus(self) -> None:
         checks_to_add = ("comments", "env_surface", "variants")
-        class_checks = '"lint", "tests", "chars", "comments", "env_surface", "variants"'
         adapters = {"comments": "comments", "env_surface": "env_surface", "variants": "variant_dispatch"}
-        blocks = [f'\n[checks.{name}]\nadapter = "{adapters[name]}"\nenforcement = "enforced"\n'
-                  for name in checks_to_add]
-        self.write_config(CONFIG.replace('"lint", "tests", "chars"', class_checks) + "".join(blocks))
+        blocks = [
+            f'\n[checks.{name}]\nadapter = "{adapters[name]}"\n'
+            'enforcement = "enforced"\nclasses = ["source"]\n'
+            for name in checks_to_add
+        ]
+        self.write_config(CONFIG + "".join(blocks))
         peer = ("def choose(kind):\n    if kind == 'alpha':\n        return 1\n"
                 "    if kind == 'beta':\n        return 2\n    return 0\n")
         self.add_file("pkg/b.py", peer)

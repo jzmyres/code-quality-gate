@@ -70,13 +70,12 @@ class ElispLintTests(FixtureCase):
 [classes.support]
 code = true
 description = "Unmeasured support code"
-checks = ["smoke"]
 [[rule]]
 pattern = "lib/*.el"
 class = "support"
 reason = "Dependency fixture"
 """
-        self.write_config(config('load_path = ["lib", "src"]\n', extra_rules))
+        self.write_config(config('classes = ["python"]\nload_path = ["lib", "src"]\n', extra_rules))
         self.commit_all()
         self.assertEqual(report_rows(self.check_lint(0), "measurement", "diagnostics"), [])
         self.assertEqual(list(self.repo.rglob("*.elc")), [])

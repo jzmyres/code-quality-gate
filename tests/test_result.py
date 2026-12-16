@@ -106,15 +106,12 @@ CHAIN_STUB = adapters.AdapterDescriptor(
 )
 
 
-GRAPH_BASE = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
+GRAPH_BASE = BASE_CONFIG
 
 
 def _policy_with(names: tuple[str, ...], blocks: list[str]) -> str:
     """BASE_CONFIG's python class, running exactly NAMES and BLOCKS."""
-    listed = ", ".join(json.dumps(name) for name in names)
-    text = BASE_CONFIG.replace(
-        'checks = ["smoke"]', f"checks = [{listed}]"
-    )
+    text = BASE_CONFIG
     return text + "\n\n" + "\n\n".join(blocks) + "\n"
 
 

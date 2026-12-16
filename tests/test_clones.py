@@ -477,7 +477,7 @@ class CloneGateTests(FixtureCase):
     def test_a_data_file_in_a_code_class_is_selected(self) -> None:
         arguments = self.clone_arguments(with_clones().replace(
             '[classes.doc]\ncode = false\ndescription = "Documentation"',
-            '[classes.doc]\ncode = true\ndescription = "Documentation"\nchecks = ["smoke"]',
+            '[classes.doc]\ncode = true\ndescription = "Documentation"',
         ))
         separator = arguments.index("--")
         self.assertEqual(arguments[separator + 1:], ["README.md", "a.py"])
@@ -503,16 +503,6 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(check["outcome"], "error")
         reason = report_text(check, "reason")
         self.assertIn("tool.zig: not measured: no jscpd format", reason)
-
-    def test_clones_in_a_class_checks_list_is_refused(self) -> None:
-        self.write_config(with_clones().replace(
-            'checks = ["smoke"]', 'checks = ["smoke", "clones"]',
-        ))
-        result = self.run_qg("check")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("classes.python.checks", text)
-        self.assertIn("'clones'", text)
 
     def test_clones_with_a_classes_key_is_refused(self) -> None:
         self.write_config(with_clones().replace(
@@ -542,12 +532,10 @@ schema = 2
 [classes.lisp]
 code = true
 description = "Emacs Lisp"
-checks = ["tests"]
 
 [classes.shell]
 code = true
 description = "Bash"
-checks = ["tests"]
 
 [classes.config]
 code = false

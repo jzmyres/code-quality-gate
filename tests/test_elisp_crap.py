@@ -130,7 +130,7 @@ def crap_config(
     threshold_line = f"threshold = {threshold}\n" if threshold is not None else ""
     if threshold:
         threshold_line += 'reasons.threshold = "exercise the configured CRAP cutoff"\n'
-    return (config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "crap"]')
+    return (config()
             + f'''\n[checks.crap]
 adapter = "crap"
 enforcement = "enforced"
@@ -145,10 +145,13 @@ def simple_suite(body: str = "(should t)") -> str:
 
 
 def uncovered_config() -> str:
-    return crap_config() + '''\n[classes.extra]
+    text = crap_config().replace(
+        '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\n',
+        '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\nclasses = ["module"]\n',
+    )
+    return text + '''\n[classes.extra]
 code = true
 description = "not instrumented"
-checks = ["crap"]
 [[rule]]
 pattern = "other/*.el"
 class = "extra"
@@ -360,11 +363,15 @@ class ElispCrapTests(FixtureCase):
             "(ert-deftest sample-two () (should (= (sample-unused 1) 3)))\n"
             "(ert-run-tests-batch-and-exit t)\n",
         )
-        text = crap_config().replace('pattern = "src/*.el"', 'pattern = "src/core.el"')
+        text = crap_config().replace(
+            'pattern = "src/*.el"', 'pattern = "src/core.el"',
+        ).replace(
+            '[checks.crap]\nadapter = "crap"\n',
+            '[checks.crap]\nadapter = "crap"\nclasses = ["module"]\n',
+        )
         self.write_config(text + '''\n[classes.alias]
 code = true
 description = "The same file selected only for tests"
-checks = ["legacy-tests"]
 [[rule]]
 pattern = "src/alias.el"
 class = "alias"
@@ -441,12 +448,13 @@ reason = "another path to the instrumented file"
         self.assertIn("coverage unreliable: legacy-tests did not pass", result.stderr)
 
     def test_no_selected_files_fails(self) -> None:
-        text = crap_config().replace('checks = ["legacy-tests", "crap"]',
-                                     'checks = ["legacy-tests"]')
+        text = crap_config().replace(
+            '[checks.crap]\nadapter = "crap"\n',
+            '[checks.crap]\nadapter = "crap"\nclasses = ["empty"]\n',
+        )
         self.write_config(text + '''\n[classes.empty]
 code = true
 description = "empty selection"
-checks = ["crap"]
 ''')
         result, document = self.run_json()
         check = self.check_by_id(document, "crap")

@@ -280,7 +280,7 @@ Inventory fails (exit 1) and prints every violation when a file matches no rule,
 than one rule, a rule matches no file, a rule has an empty reason, a rule names a class that does not
 exist, or a code file (by pattern or shebang) is placed in a class whose `code` is not true.
 
-Inventory also fails when a code class lists no check or lists an id with no `[checks.ID]` table.
+A `[classes.NAME].checks` list is refused at load, naming the key: each check selects files by the kinds its adapter judges, narrowed by its optional `classes` key.
 A code file is detected by fnmatch against
 `[code].patterns` or by a recognized shebang interpreter matching `[code].shebangs` after
 removing any `env` launcher and options, taking the interpreter basename, and stripping its version.
@@ -888,12 +888,11 @@ and the allowed keys. The complete shape is:
     [classes.python]
     code = true                           # may hold code files
     description = "Python programs and tests"
-    checks = ["lint", "clones", "tests", "crap"]  # ids of [checks.ID] tables
 
     [classes.test]
     code = true
+    test = true                           # true when the class holds test files
     description = "Python tests"
-    checks = ["lint", "clones", "tests"]
 
     [classes.config]
     code = false
@@ -902,7 +901,7 @@ and the allowed keys. The complete shape is:
     [checks.module-graph]
     adapter = "module_graph"
     enforcement = "enforced"
-    classes = ["python", "test"]  # optional: narrows the classes that list the check
+    classes = ["python", "test"]  # optional: narrows the files the adapter judges to these classes
 
     [checks.lint]
     adapter = "lint"
@@ -1014,9 +1013,9 @@ Notes:
 * A class with `code = true` may hold code files. A code file may not be placed in a class with
   `code = false`.
 * Every class named by a rule must exist in `[classes]`. A class may exist without any file.
-* Every code class must list at least one check.
+* No class declares a `checks` list; a policy carrying one is refused at load, naming the key.
 * A command check's `run` is an argument list. The token `{files}` expands in place to the sorted files
-  of every class that lists this check, as separate arguments. A selected path beginning with `-` is
+  of every file this check selects by kind, as separate arguments. A selected path beginning with `-` is
   passed as `./PATH`, so it cannot become a tool option. The token `{tool:NAME}` expands to the binary
   of a tool pinned in `tools.lock.toml`; an unknown or unfetched tool makes the check `unsupported`
   and names `qg.py tools fetch`. The standalone token `{workers}` expands to the gate's worker count;
@@ -1024,7 +1023,7 @@ Notes:
   not a pass. A command check without `tests_pattern` produces `static` evidence; with a one-group
   `tests_pattern` it produces `tests` evidence, counts executed tests as `ran - skipped`, and fails when
   none executed. Its recorded ran and skipped counts are available to verification.
-* Clone and source character checks take their files from the classes that list them. The character table is fixed;
+* Clone checks take every inventory code file, and source character checks take every file their adapter judges (all kinds). The character table is fixed;
   `allow` and `deny` may restate it but cannot change it. `scope` defaults
   to `all`; `changed` uses `base` (default `HEAD^`) and includes untracked files unless
   `include_untracked = false`. A file that is not valid UTF-8 reports `PATH:decode`. For a
@@ -1049,24 +1048,23 @@ Notes:
   or `N*popen`, and any `--px`, are usage errors.
 * A `crap` check names exactly one language sub-table: `python`, `lisp` or `bash`.
   At check level, `requires` names an earlier `tests` check, `threshold` is finite and defaults
-  to 6. A check takes its files from the classes
-  that list it.
+  to 6. A check takes the production files its adapter judges for its language.
 * The Lisp runner needs a repository-relative `suite` file. The `load_path` and
-  `budget_seconds` settings are optional. Its measured files come from the classes that list it.
-* `lint` selects files from the classes that list it. It accepts `budget_seconds`,
+  `budget_seconds` settings are optional. Its measured files are the test-flagged files of its language.
+* `lint` selects the code and test-flagged files its adapter judges. It accepts `budget_seconds`,
   and the Emacs Lisp setting `load_path`.
-* Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner. For Lisp and Bash, every selected file's class
-  must also list the required test check.
+* Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner. For Lisp and Bash, every
+  selected file must be instrumented by the required suite.
 * A `shape` check measures findings against threshold zero. It requires `base`
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
-  0.95). Its files come from the classes that list it, minus test files, and CPF's limit is the
+  0.95). Its files are the production files its adapter judges, and CPF's limit is the
   `threshold` of the `crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
   judged commit and its source.
 * A `mutation` check enforces every finding. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
-  and `run_seconds` (default 300) are positive integers. Its files come from the classes that list
-  it, excluding test files. `requires` names the test check that covers those files.
+  and `run_seconds` (default 300) are positive integers. Its files are the production files its
+  adapter judges; test-flagged files are excluded. `requires` names the test check that covers those files.
 * A `variant_dispatch` check uses threshold zero. `scope` is
   `tree` (the default) or `changed`; `base` defaults to `HEAD` and is used with `changed`.
 * A `verification` check’s optional `requires` names an earlier check with `tests` evidence:

@@ -29,12 +29,11 @@ class PathScopeTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.add_file(TEST_DATA, "")
-        self.write_config(_add_check_to_class(BASE_CONFIG, "doc", CHECK) + """
+        text = BASE_CONFIG + """
 [classes.test-data]
 code = false
 test = true
 description = "Paths used to exercise the check"
-checks = ["path-scope"]
 
 [[rule]]
 pattern = "tests/*.txt"
@@ -44,7 +43,9 @@ reason = "test fixtures"
 [checks.path-scope]
 adapter = "path_scope"
 enforcement = "enforced"
-""")
+"""
+        text = _add_check_to_class(text, "doc", CHECK)
+        self.write_config(_add_check_to_class(text, "test-data", CHECK))
 
     def assert_paths(self, expected: list[tuple[str, int, str]], *args: str) -> list[dict[str, object]]:
         result, document = self.run_json("--only", CHECK, *args)
@@ -123,7 +124,6 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
 [classes.ci]
 code = false
 description = "CI workflows declare paths in their own container layout"
-checks = []
 
 [[rule]]
 pattern = ".github/workflows/*.yml"

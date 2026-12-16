@@ -92,7 +92,6 @@ schema = 2
 [classes.python]
 code = true
 description = "Python source"
-checks = ["stub"]
 
 [checks.stub]
 adapter = "stub"
@@ -107,7 +106,6 @@ schema = 2
 [classes.python]
 code = true
 description = "Python source"
-checks = ["stub", "verification"]
 
 [checks.stub]
 adapter = "stub"
@@ -118,9 +116,7 @@ adapter = "verification"
 enforcement = "enforced"
 """
 
-COVERAGE_CONFIG = STUB_CONFIG.replace(
-    'checks = ["stub"]', 'checks = ["python-measure", "elisp-measure"]',
-).split("[checks.stub]")[0] + r"""
+COVERAGE_CONFIG = STUB_CONFIG.split("[checks.stub]")[0] + r"""
 [checks.python-suite]
 adapter = "tests"
 enforcement = "enforced"
@@ -367,8 +363,8 @@ reasons.min_cross_module_changes = "configure the retired check on main"
 
     def crap_policy(self) -> policy.Config:
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
-            'checks = ["python-measure", "elisp-measure"]',
-            'checks = ["python-measure", "other-measure", "verify"]',
+            '[checks.python-measure]\nadapter = "crap"',
+            '[checks.python-measure]\nadapter = "crap"\nclasses = ["left", "python"]',
         )
         self.write_config(text + r"""
 threshold = 0
@@ -376,12 +372,10 @@ threshold = 0
 [classes.left]
 code = true
 description = "First CRAP selection"
-checks = ["python-measure"]
 
 [classes.right]
 code = true
 description = "Second CRAP selection"
-checks = ["other-measure"]
 
 [checks.other-suite]
 adapter = "tests"
@@ -392,6 +386,7 @@ tests_pattern = 'Ran (\d+) tests'
 
 [checks.other-measure]
 adapter = "crap"
+classes = ["right", "python"]
 python = {}
 enforcement = "enforced"
 requires = "other-suite"
@@ -590,7 +585,6 @@ requires = "python-suite"
 [classes.shell]
 code = true
 description = "Shell source"
-checks = ["mutation"]
 
 [[rule]]
 pattern = "*.sh"
@@ -859,10 +853,22 @@ class MutationAdapterTests(unittest.TestCase):
     def test_suite_paths_include_only_the_required_matching_language_suite(self) -> None:
         ert = elisp_tests.ElispTestsSpec("tests/suite.el", (), 10)
         required = (fixture_check("unit", "tests"), fixture_check("ert", "tests", ert))
-        context = fixture_context()
-        self.assertEqual(mutation._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})
-        self.assertEqual(mutation._mutation_suite_paths(context, "python", required), set())
-        self.assertEqual(mutation._mutation_suite_paths(context, "bash", required), set())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tests").mkdir()
+            (root / "tests" / "suite.el").write_text("(ert-deftest sample () (should t))\n", encoding="utf-8")
+            base = fixture_context(root=root)
+            config = dataclasses.replace(base.config, classes={
+                **base.config.classes,
+                "suite": policy.ClassDef("suite", code=True, test=True, description="Suite"),
+            })
+            context = dataclasses.replace(
+                base, config=config, inventory_files=["tests/suite.el"],
+                classes={"tests/suite.el": "suite"},
+            )
+            self.assertEqual(mutation._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})
+            self.assertEqual(mutation._mutation_suite_paths(context, "python", required), set())
+            self.assertEqual(mutation._mutation_suite_paths(context, "bash", required), set())
 
     def test_command_mutation_arguments_expand_files_and_pinned_tools(self) -> None:
         spec = command.CommandSpec(("{tool:shfmt}", "--plain", "{workers}"), 5, None, None)

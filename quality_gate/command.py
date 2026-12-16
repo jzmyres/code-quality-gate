@@ -20,7 +20,7 @@ from .gate_result import (
     check_result,
     tests_result,
 )
-from .languages import MutationSuite, is_test_path
+from .languages import MutationSuite, test_files
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
     CheckDef,
@@ -165,11 +165,14 @@ def mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite:
     """Use the command check's expansion and test summary in each mutation copy."""
     spec = check.spec
     assert isinstance(spec, CommandSpec)
-    selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
+    selected, _names = select_files(
+        context.config, check, context.inventory_files, context.classes, context.language_drivers,
+    )
     argv, unsupported = _expand_run(spec, selected)
     if unsupported is not None:
         raise UnsupportedError(unsupported)
-    tests = tuple(path for path in selected if is_test_path(path))
+    flagged = frozenset(test_files(context, None))
+    tests = tuple(path for path in selected if path in flagged)
     return MutationSuite(tuple(argv), tests or (check.id,), verify=partial(_mutation_reason, spec))
 
 

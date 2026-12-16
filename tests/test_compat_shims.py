@@ -15,7 +15,7 @@ from quality_gate import (
 __all__ = ()
 
 CHECK = "compat_shims"
-CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
+CONFIG = BASE_CONFIG.replace(
     'pattern = "*.py"', 'pattern = "[as]*"',
 ) + f"""
 [checks.{CHECK}]
@@ -166,7 +166,9 @@ class CompatShimsTests(FixtureCase):
         reason = report_text(check, "reason")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertIn(f"cannot read {path}", reason)
-        self.assertIn("sample.js: javascript: compat shims not measured", reason)
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "javascript", "driver": "compat_shims", "paths": ["sample.js"]},
+        ])
 
     def test_near_misses_pass(self) -> None:
         self.add_file("sample_target.py", "def old(): pass\n")
@@ -196,17 +198,21 @@ class CompatShimsTests(FixtureCase):
         self.assertEqual([row["location"] for row in findings], ["sample.py:2"])
 
     def test_policy_exception_covers_only_the_selected_public_file(self) -> None:
-        self.write_config(CONFIG + """
+        configured = (CONFIG + """
 [classes.public]
 code = true
 description = "Public entry point"
-checks = ["smoke"]
 
 [[rule]]
 pattern = "public.py"
 class = "public"
 reason = "A supported public name"
-""")
+""").replace(
+            f'[checks.{CHECK}]\nadapter = "{CHECK}"\nenforcement = "enforced"\n',
+            f'[checks.{CHECK}]\nadapter = "{CHECK}"\nenforcement = "enforced"\nclasses = ["python"]\n',
+            1,
+        )
+        self.write_config(configured)
         alias = "def old(): pass\nnew = old\n"
         for path in ("public.py", "sample.py"):
             self.add_file(path, alias)

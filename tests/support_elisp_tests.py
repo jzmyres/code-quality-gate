@@ -46,12 +46,10 @@ schema = 2
 [classes.module]
 code = true
 description = "Measured modules"
-checks = ["legacy-tests"]
 [classes.suite]
 code = true
 test = {"true" if test else "false"}
 description = "Suite and supporting files"
-checks = ["smoke"]
 [classes.config]
 code = false
 description = "Configuration"

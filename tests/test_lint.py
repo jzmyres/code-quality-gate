@@ -11,18 +11,14 @@ __all__ = ()
 
 
 def config() -> str:
-    return BASE_CONFIG.replace(
-        'checks = ["smoke"]', 'checks = ["smoke", "lint"]',
-    ) + LINT_CONFIG + """
+    return BASE_CONFIG + LINT_CONFIG + """
 [classes.elisp]
 code = true
 description = "Elisp fixture"
-checks = ["smoke", "lint"]
 
 [classes.shell]
 code = true
 description = "Shell fixture"
-checks = ["smoke", "lint"]
 
 [[rule]]
 pattern = "*.el"
@@ -70,7 +66,7 @@ class LintTests(FixtureCase):
         (self.repo / "lint-sample.el").unlink()
         (self.repo / "sample.sh").unlink()
         self.write_config(
-            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+            BASE_CONFIG + LINT_CONFIG
         )
         self.add_file("a.py", '"""Demonstrate missing type annotations."""\ndef greet(person):\n'
                       '    """Echo the supplied display name verbatim."""\n    return person\n')
@@ -181,7 +177,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
         (self.repo / "lint-sample.el").unlink()
         (self.repo / "sample.sh").unlink()
         self.write_config(
-            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+            BASE_CONFIG + LINT_CONFIG
         )
         result, document = self.run_json("--only", "lint", tools_dir=self.base / "missing-ruff")
         self.assert_missing_tool(result, self.check_by_id(document, "lint"), language="python", tool="ruff")
@@ -214,7 +210,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
     def test_missing_selection_names_detected_languages(self) -> None:
         from support import report_text
 
-        self.write_config(config().replace('checks = ["smoke", "lint"]', 'checks = ["smoke"]'))
+        self.write_config(config().replace('adapter = "lint"', 'adapter = "lint"\nclasses = ["doc"]'))
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
@@ -225,7 +221,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
 class RuffConfigTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        self.lint_policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
+        self.lint_policy = BASE_CONFIG
         self.lint_policy += LINT_CONFIG + 'ruff_config = "pyproject.toml"\n'
         self.write_config(self.lint_policy)
 

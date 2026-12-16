@@ -95,8 +95,7 @@ class ParseBoundaryTests(unittest.TestCase):
 
 class PythonReadTests(FixtureCase):
     def configure(self, *checks: str) -> None:
-        selected = ", ".join(f'"{check}"' for check in checks)
-        config = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = [{selected}]')
+        config = BASE_CONFIG
         tables = [
             f'\n[checks.{check}]\nadapter = "{_CHECKS[check]}"\nenforcement = "enforced"\n'
             + _OPTIONS.get(check, "")
@@ -131,7 +130,7 @@ class PythonReadTests(FixtureCase):
 
     def test_types_refuses_the_file_its_escape_pass_cannot_read(self) -> None:
         self.write_config(
-            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["types"]')
+            BASE_CONFIG
             + '\n[checks.types]\nadapter = "types"\nenforcement = "enforced"\n'
         )
         self.commit_all("base")

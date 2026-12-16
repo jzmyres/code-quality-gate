@@ -97,29 +97,6 @@ class InventoryTests(FixtureCase):
             {entry.path for entry in entries if entry.gitlink},
         )
 
-    def test_validator_check_classes_names_every_unknown_check(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["missing"]')
-        )
-        validator = self.inventory_validator(load_config(self.repo))
-        validator._check_classes()
-        self.assertEqual(
-            validator.violations,
-            [
-                "classes.python: unknown check 'missing' "
-                "(known checks: smoke)"
-            ],
-        )
-
-    def test_validator_check_classes_requires_checks_for_code(self) -> None:
-        self.write_config(BASE_CONFIG.replace('checks = ["smoke"]\n', ""))
-        validator = self.inventory_validator(load_config(self.repo))
-        validator._check_classes()
-        self.assertEqual(
-            validator.violations,
-            ["classes.python: code class lists no check (expected at least one check id)"],
-        )
-
     def test_validator_check_rules_names_every_invalid_rule(self) -> None:
         self.write_config(
             BASE_CONFIG.replace('class = "python"', 'class = "mystery"', 1)
@@ -228,7 +205,6 @@ class InventoryTests(FixtureCase):
             BASE_CONFIG.replace(
                 "[classes.python]",
                 '[classes.empty]\ncode = true\ndescription = "Empty"\n'
-                'checks = ["smoke"]\n\n'
                 "[classes.python]",
             )
         )
@@ -745,7 +721,7 @@ class InventoryTests(FixtureCase):
     def test_missing_code_section_is_accepted(self) -> None:
         self.write_config(
             'schema = 2\n'
-            '[classes.python]\ncode = true\ndescription = "Python"\nchecks = ["smoke"]\n'
+            '[classes.python]\ncode = true\ndescription = "Python"\n'
             '[classes.doc]\ncode = false\ndescription = "Documentation"\n'
             '[classes.config]\ncode = false\ndescription = "Configuration"\n'
             '[checks.smoke]\nadapter = "command"\nenforcement = "enforced"\n'

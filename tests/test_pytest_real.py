@@ -467,7 +467,6 @@ class PytestRealTests(FixtureCase):
 code = true
 test = true
 description = "Suite implementation"
-checks = ["smoke"]
 
 [checks.smoke]
 adapter = "command"

@@ -42,7 +42,7 @@ from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
-from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8, select_files
+from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, read_utf8
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, load_json
 from .languages import (
@@ -71,7 +71,6 @@ from .languages import (
     Trial,
     VariantShapes,
     Wrapper,
-    is_test_path,
     is_vocabulary_literal,
 )
 from .lint import Diagnostic, LintSpec, LintToolError, validate_ruff_config
@@ -85,7 +84,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import WORKERS_TOKEN, CheckDef, GateError, suite_language
+from .policy import WORKERS_TOKEN, CheckDef, GateError, suite_language, test_class_names
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -5070,16 +5069,6 @@ def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
     return tuple(check for check in configured if suite_language(check) == PYTHON)
 
 
-def _selected_test_files(context: AdapterContext) -> list[str]:
-    selected: list[str] = []
-    for check in _python_checks(context):
-        files, _names = select_files(
-            context.config, check, context.inventory_files, context.classes
-        )
-        selected.extend(files)
-    return selected
-
-
 def _discover_directory(run: tuple[str, ...]) -> str:
     for index, argument in enumerate(run[:-1]):
         if argument == "-s":
@@ -5110,42 +5099,48 @@ def _test_discovery(context: AdapterContext) -> list[tuple[str, str]]:
     return discovery
 
 
-def _in_test_directory(relative: str, directory: str) -> bool:
+def _in_test_directory(relative: str, directory: str, test_paths: frozenset[str]) -> bool:
+    """Report whether a file is test-flagged, or under an explicitly discovered directory."""
     if directory in ("", "."):
-        return is_test_path(relative)
+        return relative in test_paths
     return relative == directory or relative.startswith(directory + "/")
 
 
-def _matches_discovery(relative: str, discovery: list[tuple[str, str]]) -> bool:
+def _matches_discovery(
+    relative: str, discovery: list[tuple[str, str]], test_paths: frozenset[str] = frozenset(),
+) -> bool:
     name = PurePosixPath(relative).name
     return any(
         fnmatchcase(name, pattern)
-        and (not directory or _in_test_directory(relative, directory))
+        and (not directory or _in_test_directory(relative, directory, test_paths))
         for directory, pattern in discovery
     )
 
 
 def _fallback_test_paths(context: AdapterContext) -> list[str]:
-    selected = _selected_test_files(context) or context.inventory_files
+    """List inventory files held by test-flagged classes, the one test classification."""
+    flagged = test_class_names(context.config)
     return [
-        relative for relative in selected
-        if is_test_path(relative)
+        relative for relative in context.inventory_files
+        if context.classes.get(relative) in flagged
     ]
 
 
 def _matching_test_paths(
     paths: Iterable[str], discovery: list[tuple[str, str]],
+    test_paths: frozenset[str] = frozenset(),
 ) -> list[str]:
     return sorted(
         relative for relative in paths
         if SOURCE_LANGUAGE_BY_SUFFIX.get(PurePosixPath(relative).suffix) == PYTHON
-        and _matches_discovery(relative, discovery)
+        and _matches_discovery(relative, discovery, test_paths)
     )
 
 
 def _pytest_test_file_paths(context: AdapterContext) -> list[str]:
+    flagged = _fallback_test_paths(context)
     return _matching_test_paths(
-        _fallback_test_paths(context), [("", "test_*.py"), ("", "*_test.py")],
+        flagged, [("", "test_*.py"), ("", "*_test.py")], frozenset(flagged),
     )
 
 
@@ -5154,10 +5149,13 @@ def _test_file_paths(context: AdapterContext) -> list[str]:
     directory_rules = [
         (directory, pattern) for directory, pattern in discovery if directory
     ]
+    flagged = _fallback_test_paths(context)
     if directory_rules:
-        return _matching_test_paths(context.inventory_files, directory_rules)
+        return _matching_test_paths(
+            context.inventory_files, directory_rules, frozenset(flagged),
+        )
     return _matching_test_paths(
-        _fallback_test_paths(context), discovery or [("", _DEFAULT_TEST_PATTERN)],
+        flagged, discovery or [("", _DEFAULT_TEST_PATTERN)], frozenset(flagged),
     )
 
 
@@ -5622,8 +5620,7 @@ def required_mutation_suite(context: AdapterContext, check: CheckDef) -> Mutatio
     spec = check.spec
     if suite_language(check) != PYTHON or not isinstance(spec, _RequiredPythonSpec):
         return None
-    selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
-    tests = tuple(path for path in selected if is_test_path(path))
+    tests = tuple(_test_file_paths(context))
     command = _required_command_argv(
         context.root, spec.run, context.config.python_import_roots,
     )

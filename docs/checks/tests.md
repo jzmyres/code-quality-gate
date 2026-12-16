@@ -251,7 +251,7 @@ version and a bounded excerpt of the reported value before it can be used in out
 Every lint batch is checked against the probed version, including the first batch.
 The suite must be a regular file, and every `load_path`
 entry must be a directory in the repository. Unknown keys and invalid configuration are errors. The
-adapter instruments the files of every class listing the check with Edebug, preserving each file's
+adapter instruments the suite's test-flagged files with Edebug, preserving each file's
 `load-file-name` context; a class may be empty. The suite itself must not be instrumented. A temporary,
 renamed copy of the gate's child helper does the measuring, so the original helper may be among the
 measured files without replacing the active measuring code.

@@ -501,15 +501,12 @@ class PythonCrapTests(FixtureCase):
         self.write_config(
             crap_config()
             .replace(
-                'checks = ["tests", "crap"]',
-                'checks = ["tests"]',
-            )
-            .replace(
                 "[classes.test]",
                 '[classes.empty]\ncode = true\n'
-                'description = "Empty"\nchecks = ["crap"]\n\n'
+                'description = "Empty"\n\n'
                 "[classes.test]",
             )
+            .replace('requires = "tests"', 'requires = "tests"\nclasses = ["empty"]')
         )
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))

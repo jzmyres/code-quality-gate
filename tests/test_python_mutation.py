@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import os
 import subprocess
@@ -420,7 +421,11 @@ class SelectionTests(MutationCase):
         self.assertIn("killed", {record["outcome"] for record in self.mutants(check)})
 
     def test_mutation_rejects_duplicate_module_providers_across_import_roots(self) -> None:
-        self.write_config('python_import_roots = ["src", "vendor"]\n' + mutation_config())
+        self.write_config(
+            'python_import_roots = ["src", "vendor"]\n' + mutation_config().replace(
+                '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n', "",
+            )
+        )
         MutationCase.base_commit(self, {"vendor/pkg/app.py": "value = 1\n"})
         self.commit({"src/pkg/app.py": CLASSIFY})
         check = self.assert_check_error()
@@ -1967,19 +1972,19 @@ class ContractTests(unittest.TestCase):
         (root / "quality-gate.toml").write_text(tests_config(run=json.dumps(run)), encoding="utf-8")
         return adapters.load_config(root)
 
-    def test_selected_test_files_reads_python_tests_checks(self) -> None:
+    def test_fallback_test_paths_reads_the_test_class_flag(self) -> None:
         config = self.discovery_config("python", "-m", "unittest", "discover")
         context = fixture_context(
             config=config,
             sources=_FixtureSources(
                 files=["pkg/app.py"],
-                inventory_files=["pkg/app.py", "tests/test_app.py"],
-                classes={"pkg/app.py": "python", "tests/test_app.py": "test"},
+                inventory_files=["pkg/app.py", "specs/widget.py"],
+                classes={"pkg/app.py": "python", "specs/widget.py": "test"},
             ),
         )
         self.assertEqual(
-            python_lang._selected_test_files(context),
-            ["tests/test_app.py"],
+            python_lang._fallback_test_paths(context),
+            ["specs/widget.py"],
         )
 
     def test_test_discovery_pairs_the_directory_and_pattern(self) -> None:
@@ -2005,20 +2010,20 @@ class ContractTests(unittest.TestCase):
             "tests/Test_app.py", discovery
         ))
 
-    def test_fallback_test_paths_keeps_test_shaped_files(self) -> None:
+    def test_fallback_test_paths_returns_only_test_flagged_files(self) -> None:
+        config = self.discovery_config("python", "-m", "unittest", "discover")
         context = fixture_context(
+            config=config,
             sources=_FixtureSources(
-                files=["pkg/app.py"], inventory_files=["pkg/app.py", "tests/test_app.py", "tests/helper.py"]
+                files=["pkg/app.py"],
+                inventory_files=["pkg/app.py", "pkg/helper.py", "tests/test_app.py"],
+                classes={"pkg/app.py": "python", "pkg/helper.py": "test", "tests/test_app.py": "test"},
             ),
         )
-        with mock.patch.object(
-            python_lang, "_selected_test_files",
-            return_value=["pkg/app.py", "tests/test_app.py"],
-        ):
-            self.assertEqual(
-                python_lang._fallback_test_paths(context),
-                ["tests/test_app.py"],
-            )
+        self.assertEqual(
+            python_lang._fallback_test_paths(context),
+            ["pkg/helper.py", "tests/test_app.py"],
+        )
 
     def test_fallback_uses_the_configured_pattern_without_a_directory(self) -> None:
         config = self.discovery_config(
@@ -2029,14 +2034,16 @@ class ContractTests(unittest.TestCase):
             sources=_FixtureSources(
                 files=["pkg/check_app.py"],
                 inventory_files=["pkg/check_app.py", "tests/test_app.py", "tests/check_app.py"],
+                classes={
+                    "pkg/check_app.py": "python",
+                    "tests/test_app.py": "test",
+                    "tests/check_app.py": "test",
+                },
             ),
         )
-        with mock.patch.object(
-            python_lang, "_selected_test_files", return_value=[],
-        ):
-            self.assertEqual(
-                python_lang._test_file_paths(context), ["tests/check_app.py"]
-            )
+        self.assertEqual(
+            python_lang._test_file_paths(context), ["tests/check_app.py"]
+        )
 
     def test_test_file_paths_keeps_python_files_sorted(self) -> None:
         config = self.discovery_config("python", "-m", "unittest", "discover", "-s", "checks", "-p", "check*")
@@ -2561,11 +2568,20 @@ class AdapterUnitTests(FixtureCase):
             python_lang._discover_directory(("python", "-m", "unittest")),
             "",
         )
+        self.assertEqual(
+            len(inspect.signature(python_lang._in_test_directory).parameters), 3,
+        )
         self.assertTrue(
-            python_lang._in_test_directory("tests/test_app.py", "tests")
+            python_lang._in_test_directory("tests/test_app.py", "tests", frozenset())
         )
         self.assertFalse(
-            python_lang._in_test_directory("pkg/app.py", "tests")
+            python_lang._in_test_directory("pkg/app.py", "tests", frozenset())
+        )
+        self.assertTrue(
+            python_lang._in_test_directory("specs/widget.py", "", frozenset({"specs/widget.py"}))
+        )
+        self.assertFalse(
+            python_lang._in_test_directory("specs/widget.py", "", frozenset())
         )
 
     def test_each_change_builder_produces_its_operator(self) -> None:

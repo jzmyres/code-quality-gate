@@ -359,7 +359,7 @@ def adapter_selection(context: AdapterContext) -> _AdapterSelection:
     start = time.monotonic()
     mark_step("file selection")
     selected, names = select_files(
-        context.config, check, context.files, context.classes
+        context.config, check, context.files, context.classes, context.language_drivers,
     )
     return _AdapterSelection(spec, start, selected, names)
 

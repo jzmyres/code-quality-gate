@@ -255,7 +255,7 @@ def _source_chars_measurement(
     assert isinstance(spec, _SourceCharsSpec)
     mark_step("file selection")
     selected = select_files(
-        context.config, context.check, context.files, context.classes
+        context.config, context.check, context.files, context.classes, context.language_drivers,
     )[0]
     base = None
     if spec.scope == "changed":

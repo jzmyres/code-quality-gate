@@ -4,8 +4,9 @@ Standard profile: required; threshold 0; judges test files; judges files the inv
 
 ## Source comments
 
-Use the `comments` check to reject comments in all files of the classes that
-list it. Inventory records the language once for the comments, module graph,
+Use the `comments` check to reject comments in every selected file. It judges every kind, so it
+selects every inventoried file its language drivers read, narrowed only by an optional `classes`
+key. Inventory records the language once for the comments, module graph,
 and clone adapters. A configured shebang match for a recognized interpreter
 takes precedence over the suffix. The shell family includes `sh`, `bash`,
 `rbash`, `dash`, `ksh`, `mksh`, and `posh`, and the shell suffixes are
@@ -42,7 +43,7 @@ check configuration and result.
 
 ## Source comments policy
 
-The `comments` adapter reads every file in the classes that list its check.
+The `comments` adapter reads every selected file; it judges test and non-code files, so kind selection admits every class, narrowed only by an optional `classes` key.
 It accepts the common check keys and uses a fixed table of
 [tool-required lines](#source-comments).
 
@@ -82,7 +83,7 @@ regular file with a known shebang.
 Inventory resolves such a symlink's language when a check selects it for
 language dispatch and caches the result for the rest of the run. Inventory
 leaves unselected symlink targets unopened. Language precedence is
-independent of which checks a class lists.
+independent of check selection.
 
 Inventory assigns `make` to `Makefile`, `GNUmakefile`, and `*.mk`, `toml` to `*.toml`,
 and `yaml` to `*.yaml` and `*.yml`. The Makefile driver inventories Make
@@ -91,8 +92,7 @@ recipes following a target's semicolon. It reads source without expanding Make
 variables. The TOML driver reads `#` outside basic, literal, and multiline
 strings. The YAML driver reports full-line and trailing comments and preserves
 hashes inside quoted and block scalars or within plain scalars such as URL
-fragments. As with other inputs, YAML files are read only when their class
-lists the comments check.
+fragments. As with other inputs, YAML files are read only when the comments check selects them.
 
 The shared `quality_gate/shell_syntax.py` module feeds source bytes to the
 pinned shfmt from the tools directory on stdin with `--to-json` and

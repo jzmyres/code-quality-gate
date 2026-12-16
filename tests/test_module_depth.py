@@ -47,7 +47,7 @@ class ModuleDepthTests(FixtureCase):
             self.add_file(path, content)
         if not any(path.endswith(".py") for path in files):
             self.add_file("fixture.py", "")
-        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
+        config = BASE_CONFIG
         if verifier_is_test:
             config = config.replace('pattern = "*.py"', 'pattern = "*/[!v]*.py"')
         for suffix in ("el", "sh", "js"):
@@ -63,7 +63,6 @@ reason = "Native source"
 code = true
 test = true
 description = "Test sources"
-checks = ["suite", "module-graph"]
 
 [[rule]]
 pattern = "b/verify_*.py"

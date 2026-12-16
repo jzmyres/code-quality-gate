@@ -285,7 +285,7 @@ class SurveyTests(FixtureCase):
         code = {"a/one.py": suffixes[".py"], "script.sh": suffixes[".sh"]}
         config = survey._survey_policy(self.repo, {**code, "README.md": "other"}, code)
         self.assertEqual(files.selection_classes(config, config.checks["module-graph"]), ["bash", "python"])
-        self.assertEqual(config.classes["other"].checks, ())
+        self.assertNotIn("checks", config.classes["other"].__dataclass_fields__)
         self.assertEqual(config.modules, {})
         self.assertIs(config.modules_declared, expr2=False)
 

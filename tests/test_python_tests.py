@@ -835,16 +835,23 @@ class PackageOrigin(unittest.TestCase):
         self.set_tool_payload(coverage_tool.coverage_tool_name(), self.payload_digest(destination))
         self.add_test(
             "test_sample",
-            "    def test_one(self):\n        self.assertTrue(True)\n",
+            "    def test_one(self):\n        import sample\n        self.assertEqual(sample.value(), 1)\n",
         )
-        config = tests_config().replace(
-            'checks = ["tests"]', 'checks = ["tests", "crap"]'
-        )
+        self.add_file("sample.py", "def value():\n    return 1\n")
+        config = tests_config()
         config += (
+            "\n[[rule]]\n"
+            'pattern = "sample.py"\n'
+            'class = "python"\n'
+            'reason = "source"\n'
+            "\n[classes.python]\n"
+            "code = true\n"
+            'description = "Python source"\n'
             "\n[checks.crap]\n"
             'adapter = "crap"\npython = {}\n'
             'enforcement = "enforced"\n'
             'requires = "tests"\n'
+            'classes = ["python"]\n'
             "threshold = 6\n"
             'reasons.threshold = "exercise CRAP at the standard threshold"\n'
         )

@@ -14,7 +14,6 @@ SHELL_CHECK = '''
 [classes.shell]
 code = true
 description = "Shell scripts exercised by the suite"
-checks = ["tests", "shell-crap"]
 
 [[rule]]
 pattern = "*.sh"
@@ -176,7 +175,6 @@ schema = 2
 code = true
 test = true
 description = "Shell suite"
-checks = ["tests"]
 
 [classes.config]
 code = false
@@ -263,9 +261,7 @@ class BashOnlySuiteTests(FixtureCase):
 
     def test_bash_only_clean_source_passes_shape_and_crap(self) -> None:
         source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
-        source = source.replace(
-            'checks = ["tests", "shell-crap"]', 'checks = ["tests", "shell-crap", "shape"]',
-        )
+        source = source
         source = source.replace('class = "shell"', 'class = "source"')
         self.write_config(BASH_SUITE_CONFIG + source + """
 [checks.shape]

@@ -539,7 +539,9 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     descriptor = check.descriptor
     if not _selection_can_skip_adapter(descriptor, context):
         return None
-    selected, names = select_files(context.config, check, context.inventory_files, context.classes)
+    selected, names = select_files(
+        context.config, check, context.inventory_files, context.classes, context.language_drivers,
+    )
     if selected or set(names).difference(context.config.classes):
         return None
     rule = descriptor.profile_rule

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from support import PYTHON_COMMON_RULE_LINES
+from support import PYTHON_COMMON_RULE_LINES, tests_config_lines
 
 __all__ = ()
 
@@ -19,35 +19,7 @@ def verification_config(
     requires: str | None = "tests",
 ) -> str:
     lines = [
-        "schema = 2",
-        "",
-        "",
-        "",
-        "[classes.python]",
-        "code = true",
-        'description = "Python source"',
-        'checks = ["tests", "verification"]',
-        "",
-        "[classes.test]",
-        "code = true",
-        "test = true",
-        'description = "Python tests"',
-        'checks = ["tests", "verification"]',
-        "",
-        "[classes.config]",
-        "code = false",
-        'description = "Configuration"',
-        "",
-        "[classes.doc]",
-        "code = false",
-        'description = "Documentation"',
-        "",
-        "[checks.tests]",
-        'adapter = "tests"',
-        'enforcement = "enforced"',
-        "[checks.tests.python]",
-        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-        f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}",
+        *tests_config_lines(r"^Ran (\d+) tests? in"),
         f"skipped_pattern = {json.dumps(r'skipped=(\d+)')}",
         "",
         "[checks.verification]",

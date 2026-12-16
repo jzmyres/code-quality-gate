@@ -876,7 +876,9 @@ def _run_suite(
     if failure is not None:
         return failure
     assert version is not None
-    selected, _classes = select_files(context.config, context.check, context.files, context.classes)
+    selected, _classes = select_files(
+        context.config, context.check, context.files, context.classes, context.language_drivers,
+    )
     collision = _suite_collision(context, selected, start)
     if collision is not None:
         return collision

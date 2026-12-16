@@ -36,13 +36,11 @@ schema = 2
 [classes.source]
 code = true
 description = "Sources"
-checks = ["lint", "tests", "chars"]
 
 [classes.test]
 code = true
 test = true
 description = "Test sources"
-checks = ["tests"]
 
 [classes.data]
 code = false
@@ -102,7 +100,7 @@ threshold = 6
 reasons.threshold = "exercise CRAP at the standard threshold"
 """
 
-SHAPE_CONFIG = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "shape"') + CRAP + """\
+SHAPE_CONFIG = CONFIG + CRAP + """\
 [checks.shape]
 adapter = "shape"
 enforcement = "enforced"
@@ -143,9 +141,8 @@ def gate_inputs_in(gate: Path, lock: Path) -> Iterator[None]:
 
 def graph_before_suite(policy: str, graph: str = "graph") -> str:
     """Return POLICY with a module graph check GRAPH over sources and tests ordered before its suite."""
-    return (policy.replace('"lint", "tests", "chars"', f'"lint", "tests", "chars", "{graph}"')
-            .replace('checks = ["tests"]', f'checks = ["tests", "{graph}"]')
-            .replace("[checks.tests]", SUITE_GRAPH.lstrip().replace("graph", graph, 1) + "\n[checks.tests]"))
+    graphed = SUITE_GRAPH.lstrip().replace("graph", graph, 1)
+    return policy.replace("[checks.tests]", graphed + "\n[checks.tests]")
 
 
 def suite_policy(*, run: str = SHARD_COMMAND, graph: bool = True, graph_last: bool = False) -> str:
@@ -154,8 +151,7 @@ def suite_policy(*, run: str = SHARD_COMMAND, graph: bool = True, graph_last: bo
     if not graph:
         return config
     if graph_last:
-        return (config.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "graph"')
-                .replace('checks = ["tests"]', 'checks = ["tests", "graph"]')) + SUITE_GRAPH
+        return config + SUITE_GRAPH
     return graph_before_suite(config)
 
 
@@ -425,8 +421,7 @@ class GateDeltaFixture:
         return report
 
     def graph_policy(self) -> None:
-        checks = '"lint", "tests", "chars", "graph"'
-        self.test.write_config(CONFIG.replace('"lint", "tests", "chars"', checks) + GRAPH_CHECKS)
+        self.test.write_config(CONFIG + GRAPH_CHECKS)
 
     def assert_graph_rebind(self, name: str, changed_path: str) -> list[str]:
         with mock.patch.object(module_graph, "parse_source", wraps=module_graph.parse_source) as parse:
@@ -472,7 +467,7 @@ class GateDeltaFixture:
         shutil.copy2(GATE / "quality_gate" / "source_chars.py", gate / "quality_gate" / "source_chars.py")
         self.test.gate = gate
         self.test.write_config(
-            policy + '\n[classes.gate]\ncode = true\ndescription = "Gate checkout"\nchecks = ["chars"]\n'
+            policy + '\n[classes.gate]\ncode = true\ndescription = "Gate checkout"\n'
             + '\n[[rule]]\npattern = "gate/quality_gate/*"\nclass = "gate"\nreason = "Gate checkout"\n',
         )
         self.accept_base()
@@ -484,7 +479,7 @@ class GateDeltaFixture:
         return run
 
     def seed_coverage_loss_on_untouched_code(self) -> Callable[..., _CheckRun]:
-        policy = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "crap"')
+        policy = CONFIG
         self.test.write_config(policy + CRAP)
         self.test.add_file("pkg/a.py", "def branch(a, b):\n    if a and b:\n        return 1\n    return 0\n")
         self.write_case("from pkg.a import branch", "self.assertEqual((branch(1, 1), branch(0, 0)), (1, 0))")
@@ -660,6 +655,10 @@ class GateDeltaFixture:
     def owner_case_gate_change(self) -> None:
         self.test.fixture_gate()
         self.source_policy()
+        self.test.write_config(self.test.config_path.read_text(encoding="utf-8").replace(
+            '[checks.chars]\nadapter = "source_chars"',
+            '[checks.chars]\nadapter = "source_chars"\nclasses = ["source"]', 1,
+        ))
         before = self.verify_base(run=self.run_gate_process)
         self.test.assertEqual(self.test.check_by_id(before, "chars")["outcome"], "pass")
         self.change_gate_source()

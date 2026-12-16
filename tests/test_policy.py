@@ -408,22 +408,6 @@ allowed_dependencies = []
             "allowed keys",
         )
 
-    def test_code_class_must_list_a_check(self) -> None:
-        self.inventory_failure(
-            BASE_CONFIG.replace('checks = ["smoke"]\n', ""),
-            "classes.python",
-            "lists no check",
-        )
-
-    def test_class_must_not_name_an_unknown_check(self) -> None:
-        self.inventory_failure(
-            BASE_CONFIG.replace(
-                'checks = ["smoke"]', 'checks = ["mystery"]'
-            ),
-            "classes.python",
-            "unknown check 'mystery'",
-        )
-
     def test_check_adapter_must_be_known(self) -> None:
         self.config_error(
             BASE_CONFIG.replace('adapter = "command"', 'adapter = "mystery"'),
@@ -483,11 +467,13 @@ allowed_dependencies = []
             ">= 1",
         )
 
-    def test_classes_checks_must_be_a_string_list(self) -> None:
+    def test_class_checks_list_is_refused(self) -> None:
         self.config_error(
-            BASE_CONFIG.replace('checks = ["smoke"]', "checks = [1]"),
-            "classes.python.checks[0]",
-            "a string",
+            BASE_CONFIG.replace(
+                "[classes.python]\n", '[classes.python]\nchecks = ["smoke"]\n'
+            ),
+            "classes.python.checks",
+            "refused",
         )
 
     def test_class_test_flag_must_be_boolean(self) -> None:
@@ -793,15 +779,8 @@ allowed_dependencies = []
         self.assertEqual(result.returncode, 0, output(result))
 
 
-    def test_check_classes_narrow_the_listed_classes(self) -> None:
-        narrowed = BASE_CONFIG.replace(
-            'description = "Documentation"\n',
-            'description = "Documentation"\nchecks = ["smoke"]\n',
-        ).replace(
-            'run = ["python3", "-c", "print(1)"]',
-            'run = ["python3", "-c", "print(1)"]\nclasses = ["python"]',
-        )
-        self.write_config(narrowed)
+    def test_check_classes_key_narrows_selection(self) -> None:
+        self.write_config(BASE_CONFIG)
         config = load_config(self.repo)
         check = config.checks["smoke"]
         self.assertEqual(files.selection_classes(config, check), ["python"])
@@ -809,23 +788,74 @@ allowed_dependencies = []
             config, check, ["tool.py", "README.md"], {"tool.py": "python", "README.md": "doc"},
         )
         self.assertEqual((selected, names), (["tool.py"], ["python"]))
+        self.write_config(BASE_CONFIG.replace('classes = ["python"]', 'classes = ["python", "doc"]'))
+        config = load_config(self.repo)
+        check = config.checks["smoke"]
+        self.assertEqual(files.selection_classes(config, check), ["doc", "python"])
+        selected, names = files.select_files(
+            config, check, ["tool.py", "README.md"], {"tool.py": "python", "README.md": "doc"},
+        )
+        self.assertEqual((selected, names), (["README.md", "tool.py"], ["doc", "python"]))
+
+    def test_each_check_selects_the_kinds_its_adapter_judges(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[classes.test]
+code = true
+test = true
+description = "Python tests"
+
+[[rule]]
+pattern = "tests/*.py"
+class = "test"
+reason = "Python tests"
+
+[checks.api-shape]
+adapter = "api_shape"
+enforcement = "enforced"
+
+[checks.names]
+adapter = "names"
+enforcement = "enforced"
+
+[checks.comments]
+adapter = "comments"
+enforcement = "enforced"
+
+[checks.chars]
+adapter = "source_chars"
+enforcement = "enforced"
+
+[names]
+banned = []
+min_length = 1
+
+[api_shape]
+error_root = "app.errors.AppError"
+""")
+        loaded = load_config(self.repo)
+        paths = ["tool.py", "tests/test_tool.py", "README.md"]
+        classes = {"tool.py": "python", "tests/test_tool.py": "test", "README.md": "doc"}
+        expected = {
+            "api-shape": (["tool.py"], ["python"]),
+            "names": (["tests/test_tool.py", "tool.py"], ["python", "test"]),
+            "comments": (["README.md", "tests/test_tool.py", "tool.py"], ["config", "doc", "python", "test"]),
+            "chars": (["README.md", "tests/test_tool.py", "tool.py"], ["config", "doc", "python", "test"]),
+        }
+        for identifier, selected_expected in expected.items():
+            with self.subTest(check=identifier):
+                selected, names = files.select_files(loaded, loaded.checks[identifier], paths, classes)
+                self.assertEqual((selected, names), selected_expected)
 
     def test_check_classes_must_name_known_classes(self) -> None:
         with self.subTest("empty list"):
             self.config_error(
-                BASE_CONFIG.replace(
-                    'run = ["python3", "-c", "print(1)"]',
-                    'run = ["python3", "-c", "print(1)"]\nclasses = []',
-                ),
+                BASE_CONFIG.replace('classes = ["python"]', "classes = []", 1),
                 "checks.smoke.classes",
                 "expected at least one inventory class",
                 "an empty list",
             )
         with self.subTest("unknown class"):
-            self.write_config(BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "print(1)"]\nclasses = ["nope"]',
-            ))
+            self.write_config(BASE_CONFIG.replace('classes = ["python"]', 'classes = ["nope"]', 1))
             with self.assertRaisesRegex(
                 policy.ConfigError, r"checks\.smoke\.classes.*got unknown classes \['nope'\]",
             ):

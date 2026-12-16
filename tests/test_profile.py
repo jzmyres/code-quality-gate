@@ -74,13 +74,7 @@ sources = []
 """
 
 
-PROFILE_POLICY = BASE_CONFIG.replace(
-    'checks = ["smoke"]',
-    'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
-    '"env", "variants", "tests", "crap", "shape", "verification", "chars", '
-    '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner", '
-    '"module-graph", "test-only", "path-scope"]',
-) + r'''
+PROFILE_POLICY = BASE_CONFIG + r'''
 [names]
 banned = ["data"]
 min_length = 2
@@ -88,21 +82,15 @@ min_length = 2
 [classes.shell]
 code = true
 description = "Shell source"
-checks = [
-    "smoke", "comments", "swallowed", "shims", "generality", "env", "variants", "shape",
-    "tests", "shell-crap", "module-graph", "test-only", "path-scope",
-]
 
 [classes.empty]
 code = true
 description = "A class without files"
-checks = ["unused"]
 
 [classes.suite]
 code = true
 test = true
 description = "Test suites"
-checks = ["fails-first"]
 
 [[rule]]
 pattern = "*.sh"
@@ -209,24 +197,12 @@ enforcement = "enforced"
 
 [checks.unused]
 adapter = "command"
+classes = ["empty"]
 enforcement = "advisory"
 layer = "detail"
 run = ["missing-command", "{files}"]
 ''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
 
-
-JUDGING_TESTS = (
-    '"fails-first", "lint", "comments", "swallowed", "shims", "generality", "env", "names", "types", '
-    '"verification"'
-)
-
-JUDGING_PYTHON = (
-    '"smoke", "lint", "comments", "swallowed", "shims", "generality", "env", "variants", '
-    '"tests", "crap", "shape", "verification", "chars", "fails-first", "names", "types", '
-    '"api-shape", "untyped-interior", "surface-owner", "test-only"'
-)
-
-JUDGING_PYTHON_BUT_COMMENTS = JUDGING_PYTHON.replace('"comments", ', "")
 
 LEGACY_BLOB = """import sys
 
@@ -247,7 +223,6 @@ def legacy_policy() -> str:
 [classes.legacy]
 code = true
 description = "Legacy source"
-checks = ["tests", "chars"]
 
 [[rule]]
 pattern = "legacy/*.py"
@@ -256,21 +231,18 @@ reason = "Legacy source"
 '''
 
 
-def mixed_policy(*, suite_checks: str, data_checks: str) -> str:
-    """Add a test file in class suite and a Python file in non-code class data, with the given checks."""
+def mixed_policy() -> str:
+    """Add a test file in class suite and a Python file in non-code class data."""
     return PROFILE_POLICY.replace(
         'pattern = "*.py"', 'pattern = "[!dt]*.py"',
     ).replace(
         'files = ["*.py", "*.sh"]', 'files = ["[!d]*.py", "*.sh"]',
     ).replace(
         'classes = ["python", "shell"]', 'classes = ["python", "shell", "suite", "data"]',
-    ).replace(
-        'checks = ["fails-first"]', f'checks = [{suite_checks}, "module-graph"]',
-    ) + f'''
+    ) + '''
 [classes.data]
 code = false
 description = "Data files"
-checks = [{data_checks}, "module-graph"]
 
 [[rule]]
 pattern = "data/*.py"
@@ -310,7 +282,9 @@ class ProfileTests(FixtureCase):
             load_config(self.repo)
 
     def test_missing_python_lint_in_two_language_tree(self) -> None:
-        self.write_config(PROFILE_POLICY.replace('"lint", ', ""))
+        self.write_config(PROFILE_POLICY.replace(
+            '[checks.lint]\nadapter = "lint"\nenforcement = "enforced"\n', "",
+        ))
         with self.assertRaisesRegex(ConfigError, r"lint.*python.*1 file"):
             load_config(self.repo)
 
@@ -348,7 +322,10 @@ class ProfileTests(FixtureCase):
             load_config(self.repo)
 
     def test_test_only_must_select_python(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(', "test-only"', ""))
+        self.write_config(PROFILE_POLICY.replace(
+            'adapter = "test_only"\nenforcement = "enforced"',
+            'adapter = "test_only"\nclasses = ["shell"]\nenforcement = "enforced"',
+        ))
         with self.assertRaisesRegex(
             ConfigError, r"enforced test_only.*python.*1 file.*a\.py in class 'python' is not selected",
         ):
@@ -372,11 +349,10 @@ class ProfileTests(FixtureCase):
     def test_required_check_with_empty_class_names_detected_shell_files(self) -> None:
         from support import report_text
 
-        self.write_config(PROFILE_POLICY.replace(
-            'checks = ["unused"]', 'checks = ["unused", "empty-variants"]',
-        ) + '''
+        self.write_config(PROFILE_POLICY + '''
 [checks.empty-variants]
 adapter = "variant_dispatch"
+classes = ["empty"]
 enforcement = "enforced"
 ''')
         result, document = self.run_json("--only", "empty-variants")
@@ -403,10 +379,11 @@ enforcement = "enforced"
         self.assertEqual(row["outcome"], "not_applicable")
 
     def test_empty_command_file_selection_does_not_launch_the_command(self) -> None:
-        text = PROFILE_POLICY.replace('checks = ["unused"]', 'checks = ["unused", "empty-command"]')
+        text = PROFILE_POLICY
         self.write_config(text + '''
 [checks.empty-command]
 adapter = "command"
+classes = ["empty"]
 enforcement = "enforced"
 run = ["missing-command", "{files}"]
 ''')
@@ -453,14 +430,9 @@ run = ["missing-command", "{files}"]
 
     def test_missing_tests_are_reported_before_other_required_checks(self) -> None:
         uncovered = load_config(self.repo)
-        config = replace(uncovered, classes={
-            **uncovered.classes,
-            "config": replace(uncovered.classes["config"], checks=("comments",)),
-        })
         for candidate, missing, first, language in (
-            (config, {"env", "fails-first"}, "tests", "python"),
-            (config, {"comments", "env"}, "comments", "python"),
-            (uncovered, {"env", "fails-first"}, "comments", "toml"),
+            (uncovered, {"env", "fails-first"}, "tests", "python"),
+            (uncovered, {"comments", "env"}, "comments", "python"),
         ):
             with self.subTest(first=first, language=language):
                 incomplete = replace(candidate, checks={
@@ -472,7 +444,10 @@ run = ["missing-command", "{files}"]
                     profile.validate(self.repo, incomplete, adapters.language_drivers())
 
     def test_fails_first_must_select_python(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(', "fails-first"', ""))
+        self.write_config(PROFILE_POLICY.replace(
+            'adapter = "fails_first"\nenforcement = "enforced"',
+            'adapter = "fails_first"\nclasses = ["shell"]\nenforcement = "enforced"',
+        ))
         with self.assertRaisesRegex(ConfigError, r"enforced fails_first.*python.*1 file"):
             load_config(self.repo)
 
@@ -503,7 +478,10 @@ run = ["missing-command", "{files}"]
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["outcome"], "not_applicable")
-        self.assertEqual(check["measurement"], {"files": 0})
+        self.assertEqual(check["measurement"], {
+            "files": 0,
+            "missing_readers": [{"driver": "lint", "language": "bash", "paths": ["entry.sh"]}],
+        })
 
     def test_a_tighter_crap_threshold_loads(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 5"))
@@ -530,25 +508,31 @@ run = ["missing-command", "{files}"]
         self.add_file("test_a.py", "print('a')\n")
         self.add_file("data/seed.py", "SEED = 1\n")
 
-    def test_a_class_that_omits_a_required_check_fails_for_its_file(self) -> None:
+    def test_a_class_narrowed_away_from_a_required_check_fails_for_its_file(self) -> None:
         self.add_file("legacy/blob.py", LEGACY_BLOB)
-        self.write_config(legacy_policy())
+        self.write_config(legacy_policy().replace(
+            'adapter = "api_shape"', 'adapter = "api_shape"\nclasses = ["python", "shell"]',
+        ))
         with self.assertRaisesRegex(
             ConfigError, r"enforced api_shape check selecting python .*legacy/blob\.py in class 'legacy'",
         ):
             load_config(self.repo)
 
-    def test_a_test_class_that_omits_a_check_judging_tests_fails(self) -> None:
+    def test_a_check_narrowed_away_from_a_test_class_fails(self) -> None:
         self.add_mixed_files()
-        self.write_config(mixed_policy(suite_checks='"fails-first"', data_checks=JUDGING_PYTHON))
+        self.write_config(mixed_policy().replace(
+            'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "shell", "data"]',
+        ))
         with self.assertRaisesRegex(
             ConfigError, r"enforced comments check selecting python .*test_a\.py in class 'suite'",
         ):
             load_config(self.repo)
 
-    def test_a_non_code_class_that_omits_a_check_judging_non_code_fails(self) -> None:
+    def test_a_check_narrowed_away_from_a_non_code_class_fails(self) -> None:
         self.add_mixed_files()
-        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks=JUDGING_PYTHON_BUT_COMMENTS))
+        self.write_config(mixed_policy().replace(
+            'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "shell", "suite"]',
+        ))
         with self.assertRaisesRegex(
             ConfigError, r"enforced comments check selecting python .*data/seed\.py in class 'data'",
         ):
@@ -556,7 +540,9 @@ run = ["missing-command", "{files}"]
 
     def test_a_python_file_in_a_code_false_class_needs_the_checks_that_judge_it(self) -> None:
         self.add_mixed_files()
-        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks='"chars"'))
+        self.write_config(mixed_policy().replace(
+            'adapter = "api_shape"', 'adapter = "api_shape"\nclasses = ["python", "shell", "suite"]',
+        ))
         with self.assertRaisesRegex(
             ConfigError, r"enforced api_shape check selecting python .*data/seed\.py in class 'data'",
         ):
@@ -564,7 +550,7 @@ run = ["missing-command", "{files}"]
 
     def test_files_need_only_the_checks_that_judge_them(self) -> None:
         self.add_mixed_files()
-        self.write_config(mixed_policy(suite_checks=JUDGING_TESTS, data_checks=JUDGING_PYTHON))
+        self.write_config(mixed_policy())
         load_config(self.repo)
 
     def test_a_code_file_no_required_check_measures_fails(self) -> None:

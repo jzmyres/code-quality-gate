@@ -1232,7 +1232,7 @@ def _api_findings(rows: list[_ApiRow], selected: frozenset[str]) -> list[ApiFind
 
 def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
     """Read positioned Lisp definitions and references in an isolated batch Emacs."""
-    paths = [path for path in sources.paths if not sources.is_test(path)]
+    paths = [path for path in sources.paths if path not in sources.tests]
     command = elisp_batch.batch_command(None, elisp_batch.API_READER)
     report = _run_reader(sources.root, paths, command, DEFAULT_TESTS_BUDGET_SECONDS)
     return _api_findings(list(_api_rows(_form_reports(report, paths), paths)), sources.selected)

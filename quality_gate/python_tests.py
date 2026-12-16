@@ -223,7 +223,7 @@ def _instrumented_command(
         executable, kind, arguments = _probe_command(root, argv)
     except MeasurementUnavailableError:
         return argv, None
-    if kind == "unittest":
+    if kind == test_shards.UNITTEST_KIND:
         report = data_dir / "unittest-results.json"
         script = str(Path(test_shards.__file__).resolve())
         mode = "--_qg-unittest-run"
@@ -687,7 +687,7 @@ def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | 
     if _uses_shard_runner(context.root, spec.run):
         return "shards", spec.run[2:]
     _, kind, arguments = _probe_command(context.root, spec.run)
-    if kind in ("unittest", suite_probe.PYTEST):
+    if kind in (test_shards.UNITTEST_KIND, suite_probe.PYTEST):
         return kind, arguments
     return f"{' '.join(spec.run)!r} ({kind})"
 
@@ -729,8 +729,9 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
 def _needs_coverage(context: AdapterContext) -> bool:
     if _consumes_coverage(context, languages.PYTHON):
         return True
-    selected, _ = select_files(
-        context.config, context.check, context.inventory_files, context.classes
+    selected, _names = select_files(
+        context.config, context.check, context.inventory_files, context.classes,
+        context.language_drivers,
     )
     kinds = inventoried_source_languages(context.root, selected, context.classes)
     return languages.PYTHON in kinds.values()

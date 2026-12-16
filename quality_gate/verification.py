@@ -147,8 +147,8 @@ def _not_run_findings(
     assert isinstance(spec, _DeclaredSuite)
     files = _suite_files(context, test_check)
     seeds = sources.intersection(context.inventory_files)
-    reached = _reached(context, sorted(seeds.union(files)), set(seeds))
-    reached.update(spec.declared_paths)
+    declared = set(spec.declared_paths).intersection(context.inventory_files)
+    reached = _reached(context, sorted(seeds.union(files).union(declared)), seeds.union(declared))
     return [
         Finding(f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run")
         for path in files if path not in reached
@@ -378,7 +378,9 @@ def _run_verification(context: AdapterContext) -> CheckResult:
     root, config, check = context.root, context.config, context.check
     start = time.monotonic()
     mark_step("file selection")
-    selected, _names = select_files(config, check, context.files, context.classes)
+    selected, _names = select_files(
+        config, check, context.files, context.classes, context.language_drivers,
+    )
     mark_step("suppression file selection")
     try:
         languages = source_languages(root, selected, context.classes)
@@ -409,6 +411,7 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
     layer=policy.DETAIL_LAYER,
     declared_after="excluded_lines",
+    can_skip_empty_selection=lambda _context: False,
     declaration_order_reason=(
         "verification counts the exclusions of every CRAP check, so it must come after them"
     ),

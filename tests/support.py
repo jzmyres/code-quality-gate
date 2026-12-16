@@ -62,7 +62,6 @@ schema = 2
 [classes.python]
 code = true
 description = "Python source"
-checks = ["smoke"]
 
 [classes.doc]
 code = false
@@ -75,6 +74,7 @@ description = "Configuration"
 [checks.smoke]
 adapter = "command"
 enforcement = "enforced"
+classes = ["python"]
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 
@@ -137,6 +137,39 @@ PYTHON_COMMON_RULE_LINES = [
     "",
 ]
 
+
+def tests_config_lines(tests_pattern: str) -> list[str]:
+    return [
+        "schema = 2",
+        "",
+        "",
+        "",
+        "[classes.python]",
+        "code = true",
+        'description = "Python source"',
+        "",
+        "[classes.test]",
+        "code = true",
+        "test = true",
+        'description = "Python tests"',
+        "",
+        "[classes.config]",
+        "code = false",
+        'description = "Configuration"',
+        "",
+        "[classes.doc]",
+        "code = false",
+        'description = "Documentation"',
+        "",
+        "[checks.tests]",
+        'adapter = "tests"',
+        'enforcement = "enforced"',
+        "[checks.tests.python]",
+        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
+        f"tests_pattern = {json.dumps(tests_pattern)}",
+    ]
+
+
 FAKE_JSCPD = """\
 #!@PYTHON@
 import json
@@ -195,34 +228,35 @@ else:
 
 
 def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
-    marker = f"[classes.{class_name}]"
-    if marker not in text:
+    """Narrow a check to an inventory class through its classes key; its table must already exist."""
+    if f"[classes.{class_name}]" not in text:
         block = (
             f"[classes.{class_name}]\n"
             "code = true\n"
-            'description = "Extra code class"\n'
-            f"checks = [{json.dumps(check_id)}]\n\n"
+            'description = "Extra code class"\n\n'
         )
-        return text.replace("[classes.doc]", block + "[classes.doc]", 1)
+        text = text.replace("[classes.doc]", block + "[classes.doc]", 1)
+    marker = f"[checks.{check_id}]"
     start = text.index(marker)
     following = re.search(r"\n\[", text[start + len(marker):])
     end = start + len(marker) + (following.start() if following else len(text))
     block = text[start:end]
-    if "checks =" in block:
+    if "classes =" in block:
         def add(match: re.Match[str]) -> str:
             values = [
                 item.strip()
                 for item in match.group(1).split(",")
                 if item.strip()
             ]
-            values.append(json.dumps(check_id))
-            return "checks = [" + ", ".join(values) + "]"
+            if json.dumps(class_name) not in values:
+                values.append(json.dumps(class_name))
+            return "classes = [" + ", ".join(values) + "]"
 
-        block = re.sub(r"checks = \[([^\]]*)\]", add, block, count=1)
+        block = re.sub(r"classes = \[([^\]]*)\]", add, block, count=1)
     else:
         block = (
             block.rstrip("\n")
-            + f"\nchecks = [{json.dumps(check_id)}]\n"
+            + f"\nclasses = [{json.dumps(class_name)}]\n"
         )
     return text[:start] + block + text[end:]
 

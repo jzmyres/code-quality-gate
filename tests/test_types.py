@@ -13,7 +13,7 @@ from quality_gate import python_types
 __all__ = ()
 
 
-TYPES_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "types"]') + """
+TYPES_POLICY = BASE_CONFIG + """
 [checks.types]
 adapter = "types"
 enforcement = "enforced"

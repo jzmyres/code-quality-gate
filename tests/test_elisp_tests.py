@@ -611,8 +611,7 @@ requires = "legacy-tests"
                            '  *) echo "unexpected suite or measurement command" >&2; exit 99;;\n'
                            'esac\n', encoding="utf-8")
         wrapper.chmod(0o755)
-        text = config().replace('checks = ["legacy-tests"]',
-                                'checks = ["legacy-tests", "crap", "lint"]')
+        text = config()
         text += '''
 [checks.crap]
 adapter = "crap"
@@ -624,6 +623,7 @@ requires = "legacy-tests"
 [checks.lint]
 adapter = "lint"
 enforcement = "enforced"
+classes = ["module"]
 """
         self.write_config(text)
         return wrapper, log
@@ -961,11 +961,15 @@ enforcement = "enforced"
     def verify_ert(self, *, suite: str = "tests/suite.el", test: bool = True) -> _ErtRun:
         text = config(test=test).replace(
             'suite = "tests/suite.el"', f'suite = "{suite}"',
-        ).replace(
-            'checks = ["legacy-tests"]',
-            'checks = ["legacy-tests", "verification"]',
-        ) + ('\n[checks.verification]\nadapter = "verification"\n'
-             'enforcement = "enforced"\nrequires = "legacy-tests"\n')
+        )
+        if not test:
+            text = text.replace(
+                '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\n',
+                '[checks.legacy-tests]\nadapter = "tests"\nenforcement = "enforced"\nclasses = ["module"]\n',
+                1,
+            )
+        text += ('\n[checks.verification]\nadapter = "verification"\n'
+                 'enforcement = "enforced"\nrequires = "legacy-tests"\n')
         self.write_config(text)
         result, document = self.run_json()
         return result, self.check_by_id(document, "verification")
@@ -995,6 +999,19 @@ enforcement = "enforced"
             ("tests:legacy-tests:skipped", 0),
         ])
         self.assertNotIn("no suite file", result.stderr)
+
+    def test_verification_does_not_flag_a_suite_runner_loaded_support_file(self) -> None:
+        self.add_file(
+            "tests/runner.el",
+            "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
+            '(load (expand-file-name "support.el" fixture-root) nil t)\n'
+            '(load (expand-file-name "suite.el" fixture-root) nil t)\n',
+        )
+        self.add_file("tests/support.el", "(defvar fixture-support-marker t)\n")
+        result, check = self.verify_ert(suite="tests/runner.el")
+        self.assertEqual(result.returncode, 0, output(result))
+        findings = [item["subject"] for item in report_rows(check, "findings")]
+        self.assertEqual(findings, ["tests:legacy-tests:skipped"])
 
     def test_lisp_suite_files_are_test_flagged_lisp_files(self) -> None:
         self.add_file(

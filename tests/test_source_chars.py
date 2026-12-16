@@ -27,13 +27,13 @@ DENY = '["nul", "bare-cr", "esc", "del", "c1", "bidi"]'
 
 
 def source_chars_config(*, extra: str = "") -> str:
-    text = _add_check_to_class(BASE_CONFIG, "python", "source-chars")
-    return text + (
+    text = BASE_CONFIG + (
         "\n[checks.source-chars]\n"
         'adapter = "source_chars"\n'
         'enforcement = "enforced"\n'
         + f"{extra}"
     )
+    return _add_check_to_class(text, "python", "source-chars")
 
 
 

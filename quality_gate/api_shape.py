@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from . import policy, static_findings
 from .adapter_core import (
@@ -29,7 +29,6 @@ from .gate_result import (
 from .policy import GateError, ParsedSpec, RawTable, zero_ceiling_spec
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
-_TEST_DIRECTORY = "tests"
 _CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
@@ -50,16 +49,9 @@ class ApiSources:
     paths: list[str]
     selected: frozenset[str]
     entry_files: frozenset[str]
+    tests: frozenset[str]
     import_roots: tuple[str, ...]
     error_root: str
-
-    def is_test(self, path: str) -> bool:
-        """Recognize conventional test paths and preserve explicitly declared production entries."""
-        parts = PurePosixPath(path).parts
-        name = parts[-1]
-        return _TEST_DIRECTORY in parts or (path not in self.entry_files and (
-            name.startswith(("test_", "test-")) or name.endswith(("_test.py", "-test.el", "-tests.el"))
-        ))
 
 
 @dataclass(frozen=True, order=True)
@@ -83,6 +75,10 @@ def _collect(
     assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, context.classes)
     entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
+    tests = frozenset(
+        path for path in context.inventory_files
+        if context.classes.get(path) in policy.test_class_names(config)
+    ) - entry_files
     active = frozenset(selected)
     findings: list[ApiFinding] = []
     for language, paths in partition_languages(files).items():
@@ -93,7 +89,7 @@ def _collect(
             continue
         sources = ApiSources(
             root=context.root, paths=paths, selected=active, entry_files=entry_files,
-            import_roots=config.python_import_roots, error_root=config.error_root,
+            tests=tests, import_roots=config.python_import_roots, error_root=config.error_root,
         )
         findings.extend(driver(sources))
     return sorted(set(findings))

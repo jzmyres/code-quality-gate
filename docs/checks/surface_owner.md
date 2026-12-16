@@ -4,7 +4,7 @@ Standard profile: required; threshold 0; skips test files; skips files the inven
 
 ## External surface ownership
 
-Assign `surface_owner` to the code classes you want it to scan. The check
+Narrow `surface_owner` with its `classes` key to the code classes you want it to scan. The check
 belongs to the architecture layer and groups literal external surfaces by
 role and spelling across Python and Emacs Lisp production files.
 
@@ -27,8 +27,8 @@ children receive their file paths as arguments.
 
 ## External surface ownership policy
 
-The `surface_owner` adapter measures the production files in the code classes
-that list its check. It belongs to the architecture layer and uses the
+The `surface_owner` adapter measures the production files its adapter judges, narrowed by an
+optional `classes` key. It belongs to the architecture layer and uses the
 registered Python AST and batch Emacs Lisp readers.
 
 ```toml

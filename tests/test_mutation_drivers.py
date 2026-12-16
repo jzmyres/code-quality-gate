@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, fixture_check, output, report_text, shape_function
+from support import BASE_CONFIG, fixture_check, output, report_text, report_value, shape_function
 from support_mutation import MutationCase, mutation_attempt, mutation_config
 
 from quality_gate import adapters, languages, output_patterns, python_lang, python_tests
@@ -120,6 +120,8 @@ class RequiredSuiteDriverTests(MutationCase):
     def test_required_command_suite_kills_a_python_mutant_as_it_does_for_bash(self) -> None:
         self.write_config(mutation_config(tests_check=False, requires="smoke").replace(
             'run = ["python3", "-c", "print(1)"]', 'run = ["python3", "-I", "checks/run_checks.py"]',
+        ).replace(
+            '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n', "",
         ))
         self.assert_suite_kills({
             "checks/run_checks.py": (
@@ -171,12 +173,11 @@ class RequiredSuiteDriverTests(MutationCase):
         self.assertEqual(check["outcome"], "error", check)
         self.assertIn("exit status 1 disagrees with unittest outcome OK", report_text(check, "reason"))
 
-    def test_language_without_a_mutation_site_driver_is_not_measured(self) -> None:
+    def test_language_without_a_mutation_site_driver_is_reported_missing(self) -> None:
         self.write_config(BASE_CONFIG + """
 [classes.build]
 code = true
 description = "Make mutation fixture"
-checks = ["mutation"]
 
 [[rule]]
 pattern = "Makefile"
@@ -191,8 +192,12 @@ base = "HEAD"
         self.base_commit()
         self.add_file("Makefile", "all:\n\t@echo changed\n")
         result, _document, check = self.run_mutation()
-        self.assertEqual(check["outcome"], "unsupported", output(result))
-        self.assertIn("make: mutation sites not measured", report_text(check, "reason"))
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(report_value(check, "measurement", "mutants"), [])
+        self.assertEqual(
+            report_value(check, "measurement", "missing_readers"),
+            [{"language": "make", "driver": "mutants", "paths": ["Makefile"]}],
+        )
 
     def test_discovery_helper_with_no_cases_cannot_cancel_a_kill(self) -> None:
         self.assert_suite_kills({

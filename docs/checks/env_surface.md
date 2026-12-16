@@ -6,8 +6,8 @@ Standard profile: required; threshold 0; judges test files; skips files the inve
 
 Use `env_surface` to enforce a policy for environment reads and writes. Give
 each allowed name or prefix an owner, such as
-`allow = [{ name = "HOME", owner = "POSIX" }]`, and list the check in the
-classes it should scan. A computed access has no statically resolved name and is blocked by
+`allow = [{ name = "HOME", owner = "POSIX" }]`, and narrow the check with its `classes` key
+to the classes it should scan. A computed access has no statically resolved name and is blocked by
 default. `allow_computed_python = true` permits inventorying unnamed Python environment
 mappings and writes while still blocking unresolved keyed reads and enforcing the allowlist
 for known names. The gate's own policy uses this setting for process environment handling.
@@ -49,7 +49,7 @@ Each finding contains the locations of matching occurrences. The
 
 ## Environment access policy
 
-The `env_surface` adapter reads all files in the classes that list the check.
+The `env_surface` adapter reads all code and test-flagged files its adapter judges.
 Its optional `allow` array defaults to empty. Each entry specifies exactly one
 nonempty `name` or `prefix` and a nonempty `owner`. Names and prefixes match
 case-sensitively. The optional `allow_computed_python` defaults to false. When true,

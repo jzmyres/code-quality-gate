@@ -38,6 +38,7 @@ mutation test runs the gate against a real fixture twice.
 from __future__ import annotations
 
 import ast
+import inspect
 import io
 import subprocess
 import tokenize
@@ -153,13 +154,13 @@ CRAP_CHECK = (
 
 
 def shape_config(*, extra: str = "", table: str = SHAPE_TABLE) -> str:
-    text = _add_check_to_class(BASE_CONFIG, "python", "shape")
-    return text + TEST_CHECK + CRAP_CHECK + table + extra
+    text = BASE_CONFIG + TEST_CHECK + CRAP_CHECK + table + extra
+    return _add_check_to_class(text, "python", "shape")
 
 
 TEST_CLASS = (
     "\n[classes.test]\ncode = true\ntest = true\n"
-    'description = "Python tests"\nchecks = ["shape", "crap", "tests"]\n'
+    'description = "Python tests"\n'
     '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "Python tests"\n'
 )
 
@@ -2411,7 +2412,7 @@ entry_points = ["quality_gate/elisp/helper.el", "scripts/pre-push"]
 allowed_dependencies = []
 
 [modules.tests]
-files = ["tests/test_mod.py", "tests/elisp/qg-elisp-tests.el"]
+files = ["tests/test_mod.py", "tests/support_sample.py", "tests/mutate_gate.py", "tests/elisp/qg-elisp-tests.el"]
 entry_points = []
 allowed_dependencies = ["gate"]
 
@@ -2430,6 +2431,8 @@ SHIPPED_FILES = {
         "    def test_nothing(self):\n"
         "        self.assertTrue(True)\n"
     ),
+    "tests/support_sample.py": "",
+    "tests/mutate_gate.py": "",
     "tests/elisp/qg-elisp-tests.el": "(require 'ert)\n(require 'helper)\n",
     "Makefile": "check:\n\tpython3 -I qg.py check\n",
     ".github/workflows/check.yml": "name: check\n\non: push\n",
@@ -2478,8 +2481,13 @@ class ShippedPolicyTests(FixtureCase):
         spec = check.spec
         assert isinstance(spec, LintSpec)
         self.assertEqual(spec.load_path, ("quality_gate/elisp",))
-        self.assertEqual({name for name, cls in config.classes.items() if "lint" in cls.checks},
-                         {"entry", "python", "test", "elisp", "elisp-suite"})
+        inventory_files, classes, _ = files.validate_inventory(self.repo, config)
+        self.assertEqual(len(inspect.signature(files.select_files).parameters), 5)
+        selected, _names = files.select_files(
+            config, check, inventory_files, classes, language_drivers(),
+        )
+        self.assertEqual({classes[path] for path in selected},
+                         {"entry", "python", "test", "support", "elisp", "elisp-suite"})
 
     def run_shipped_shape(
         self, *args: str

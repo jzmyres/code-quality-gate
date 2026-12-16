@@ -113,25 +113,23 @@ chooses a cycle that shows that pair. A function defined in the library or anoth
 file does not create this edge. Python has no sourcer-call edge.
 
 The graph also reports dependencies between distinct test
-suites. Suite patterns match repository-relative paths, so suites can share support modules
-outside those patterns. The gate's own policy declares `tests/test_*.py` and
-`tests/elisp/*-tests.el` as suites.
+files. Test-flagged files are the suites, decided by their class's `test` flag, so test files can
+share support modules outside the test classes.
 
 The graph also reports each dependency from a non-program module to a policy-declared program.
 Each finding names both modules and gives the source file and line of the edge.
-The optional `programs` list uses the same repository-relative path matching as `suites`.
+The optional `programs` list uses repository-relative path matching.
 Only matching modules are programs. Test files are exempt as sources for this rule.
 
-For a repository with `python`, `test`, and `elisp` inventory classes, add this check and list
-`module-graph` in those classes' `checks` arrays. The graph selects the classes that list it.
-The optional `classes` key narrows that selection to a subset of them.
+For a repository with `python`, `test`, and `elisp` inventory classes, add this check. The graph
+selects the code and test-flagged files its adapter judges.
+The optional `classes` key narrows that selection to a subset of classes.
 
 ```toml
 [checks.module-graph]
 adapter = "module_graph"
 enforcement = "enforced"
-classes = ["python", "test", "elisp"]  # optional: narrows the classes that list the check
-suites = ["tests/test_*.py"]
+classes = ["python", "test", "elisp"]  # optional: narrows the classes the graph selects from
 programs = ["tools/*.py"]
 ```
 
@@ -219,11 +217,11 @@ Module contract findings always fail the check. See the [module graph policy](#m
 
 ## Module graph policy
 
-The `module_graph` adapter reads supported Python, Emacs Lisp, and Bash files in the classes
-that list `module-graph`. The optional `classes` key is a nonempty array of inventory class
+The `module_graph` adapter reads the supported Python, Emacs Lisp, and Bash files its adapter
+judges: production and test-flagged files, never non-code files. The optional `classes` key is a nonempty array of inventory class
 names that narrows that selection; an empty array or an unknown class name is a configuration
-error. The optional `suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
-repository-relative paths and default to empty arrays. The fixed maximum threshold is zero.
+error. Test suites are the test-flagged files. The optional `programs` array contains case-sensitive `fnmatch` patterns for
+repository-relative paths and defaults to an empty array. The fixed maximum threshold is zero.
 
 A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import

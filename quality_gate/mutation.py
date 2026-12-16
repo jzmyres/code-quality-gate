@@ -42,11 +42,9 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
     driver,
-    is_native_test_path,
     language_records,
-    is_test_path,
-    shape_suites,
     mutation_modes,
+    test_files,
 )
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
@@ -232,8 +230,10 @@ def _required_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
 def _source_groups(
     context: AdapterContext, spec: _MutationSpec, diff: shape.Diff,
 ) -> dict[str | None, list[str]]:
-    selected, _classes = select_files(context.config, context.check, context.files, context.classes)
-    paths = shape.scoped_paths([path for path in selected if not is_test_path(path)], spec, diff)
+    selected, _classes = select_files(
+        context.config, context.check, context.files, context.classes, context.language_drivers,
+    )
+    paths = shape.scoped_paths(selected, spec, diff)
     return partition_languages(source_languages(context.root, paths, context.classes))
 
 
@@ -264,8 +264,8 @@ class _LanguageSources:
     suites: frozenset[str]
 
 
-def _production_paths(paths: list[str], suites: frozenset[str]) -> list[str]:
-    return [path for path in paths if not is_native_test_path(path, suites)]
+def _production_paths(paths: list[str], tests: frozenset[str]) -> list[str]:
+    return [path for path in paths if path not in tests]
 
 
 def _collect_changed(
@@ -1348,7 +1348,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
 def _mutation_suite_paths(
     context: AdapterContext, language: str, required: tuple[CheckDef, ...],
 ) -> frozenset[str]:
-    return shape_suites(context, language, required)
+    return frozenset(test_files(context, language))
 
 
 def _mutation_drivers(registry: LanguageRegistry) -> _MutationDrivers:

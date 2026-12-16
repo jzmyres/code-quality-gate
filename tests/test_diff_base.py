@@ -59,10 +59,10 @@ BASE_FILES = {
 
 
 def combined_config() -> str:
-    text = BASE_CONFIG
+    text = BASE_CONFIG + SOURCE_CHECK + SHAPE_CHECKS
     for identifier in ("source-chars", "shape"):
         text = _add_check_to_class(text, "python", identifier)
-    return text + SOURCE_CHECK + SHAPE_CHECKS
+    return text
 
 
 class ImplicitCleanHeadTests(FixtureCase):

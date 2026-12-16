@@ -9,7 +9,7 @@ __all__ = ()
 CHECK = "speculative_generality"
 
 
-CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
+CONFIG = BASE_CONFIG.replace(
     'pattern = "*.py"', 'pattern = "[as]*"',
 ) + f"""
 [checks.{CHECK}]

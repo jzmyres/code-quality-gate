@@ -56,6 +56,7 @@ from .files import (
     require_complete_reads,
     resolve_diff_base,
     select_files,
+    selection_classes,
     source_languages,
     validate_inventory,
 )
@@ -1167,6 +1168,14 @@ def _rejection_lines(
     return lines
 
 
+def _class_checks(config: Config, name: str) -> list[str]:
+    """List the checks whose adapters judge files of one inventory class."""
+    return [
+        check.id for check in config.checks.values()
+        if name in selection_classes(config, check)
+    ]
+
+
 def _result_document(
     root: Path,
     config: Config,
@@ -1179,7 +1188,7 @@ def _result_document(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
         classes={
-            name: {"code": item.code, "checks": list(item.checks), "description": item.description}
+            name: {"code": item.code, "checks": _class_checks(config, name), "description": item.description}
             for name, item in config.classes.items()
         },
         checks=[result.to_json() for result in evidence.results],

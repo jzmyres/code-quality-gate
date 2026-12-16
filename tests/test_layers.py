@@ -1,9 +1,11 @@
 """The candidate layer ledger and growth against the judged Git revision."""
 import ast
 import subprocess
+import tempfile
 import unittest
 from dataclasses import replace
 from itertools import pairwise
+from pathlib import Path
 from unittest import mock
 
 from support import (
@@ -78,7 +80,7 @@ RETIRED_NOTICE = f"retired ({RETIRED_REASON})"
 class LayerOrderTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        self.config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "tree", "tests", "crap"]')
+        self.config = BASE_CONFIG
         self.config += CHECKS
         self.write_config(self.config)
         self.add_file("app.py", "def choose(flag):\n    return 1 if flag else 2\n")
@@ -246,3 +248,50 @@ class RatchetArchitectureTests(unittest.TestCase):
                     or (isinstance(node, ast.alias) and node.name == "AdapterName")
                 )
                 self.assertEqual(references, [])
+
+    def test_no_module_other_than_the_owner_decides_test_ness(self) -> None:
+        banned_names = {"is_test_path", "is_native_test_path", "shape_suites"}
+        banned_suffixes = ("-test.el", "-tests.el", "_test.sh")
+        offenders = []
+        for path in sorted((GATE / "quality_gate").glob("*.py")):
+            if path.name in {"policy.py", "languages.py"}:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and node.id in banned_names:
+                    offenders.append(f"quality_gate/{path.name}:{node.lineno}: {node.id}")
+                elif isinstance(node, ast.Attribute) and node.attr in banned_names:
+                    offenders.append(f"quality_gate/{path.name}:{node.lineno}: {node.attr}")
+                elif isinstance(node, ast.alias) and node.name in banned_names:
+                    offenders.append(f"quality_gate/{path.name}:{node.lineno}: {node.name}")
+                elif isinstance(node, ast.FunctionDef) and node.name == "is_test":
+                    offenders.append(f"quality_gate/{path.name}:{node.lineno}: def is_test")
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if any(suffix in node.value for suffix in banned_suffixes):
+                        offenders.append(f"quality_gate/{path.name}:{node.lineno}: {node.value!r}")
+        self.assertEqual("", "\n".join(sorted(offenders)))
+
+    def test_no_test_fixture_writes_a_class_checks_list(self) -> None:
+        needle = "checks" + " = ["
+        offenders = []
+        for path in sorted((GATE / "tests").glob("*.py")):
+            for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                index = text.find(needle)
+                if index < 0:
+                    continue
+                rest = text[index + len(needle):].lstrip()
+                if not rest or rest[0] not in "\"'{]":
+                    continue
+                if path.name == "test_policy.py" and "[classes.python]" in text and '"smoke"' in text:
+                    continue
+                offenders.append(f"tests/{path.name}:{number}: {text.strip()}")
+        self.assertEqual("", "\n".join(sorted(offenders)))
+        refused = BASE_CONFIG.replace(
+            "[classes.python]\n",
+            "[classes.python]\n" + "checks" + ' = ["smoke"]\n',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "quality-gate.toml").write_text(refused, encoding="utf-8")
+            with self.assertRaisesRegex(policy.ConfigError, "classes.python.checks"):
+                adapters.load_config(root)

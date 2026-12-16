@@ -40,9 +40,7 @@ def fixture_source(language: str) -> str:
 
 class EnvSurfaceTests(FixtureCase):
     def configure(self, allow: str = "[]", *, shell: bool = False) -> None:
-        self.write_config(BASE_CONFIG.replace(
-            'checks = ["smoke"]', 'checks = ["smoke", "env_surface"]',
-        ) + f'''
+        self.write_config(BASE_CONFIG + f'''
 [checks.env_surface]
 adapter = "env_surface"
 enforcement = "enforced"
@@ -613,14 +611,16 @@ def local(argv):
         self.assertIn("sample.sh", checked.reason or "")
         self.assertIn("field Param.Value", checked.reason or "")
 
-    def test_env_surface_missing_driver_fails(self) -> None:
+    def test_env_surface_unknown_files_report_missing_readers(self) -> None:
         self.configure('[{name = "HOME", owner = "POSIX"}]')
         self.write_config(self.config_path.read_text().replace('pattern = "*.py"', 'pattern = "a.*"'))
         self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
         self.add_file("a.unknown", "data\n")
-        check = self.inventory(1)
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("a.unknown", report_text(check, "reason"))
+        check = self.inventory(0)
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": None, "driver": "environment_reads", "paths": ["a.unknown"]},
+        ])
         self.assertEqual(report_rows(check, "measurement", "findings")[0]["name"], "HOME")
 
     def test_env_surface_missing_emacs_fails_with_path(self) -> None:

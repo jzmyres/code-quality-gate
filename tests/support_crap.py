@@ -1,11 +1,10 @@
 """Policy fixture for Python CRAP checks."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from support import PYTHON_COMMON_RULE_LINES
+from support import PYTHON_COMMON_RULE_LINES, tests_config_lines
 
 if TYPE_CHECKING:
     from quality_gate.adapter_core import AdapterDescriptor
@@ -30,34 +29,7 @@ def crap_config(
     tests_pattern: str = r"^Ran (\d+) tests? in",
 ) -> str:
     lines = [
-        "schema = 2",
-        "",
-        "",
-        "",
-        "[classes.python]",
-        "code = true",
-        'description = "Python source"',
-        'checks = ["tests", "crap"]',
-        "",
-        "[classes.test]",
-        "code = true",
-        'description = "Python tests"',
-        'checks = ["tests"]',
-        "",
-        "[classes.config]",
-        "code = false",
-        'description = "Configuration"',
-        "",
-        "[classes.doc]",
-        "code = false",
-        'description = "Documentation"',
-        "",
-        "[checks.tests]",
-        'adapter = "tests"',
-        'enforcement = "enforced"',
-        "[checks.tests.python]",
-        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-        f"tests_pattern = {json.dumps(tests_pattern)}",
+        *tests_config_lines(tests_pattern),
         "",
         "[checks.crap]",
         'adapter = "crap"',

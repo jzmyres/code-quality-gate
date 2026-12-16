@@ -494,8 +494,8 @@ class NativeMutationTests(FixtureCase):
         ert_class = f"""
 [classes.ert-suite]
 code = true
+test = true
 description = "ERT suite fixture"
-checks = ["smoke"]
 
 [[rule]]
 pattern = "{test_path}"
@@ -506,7 +506,6 @@ reason = "Required ERT suite"
 [classes.native]
 code = true
 description = "Native mutation fixture"
-checks = ["native-tests", "mutation"]
 
 [[rule]]
 pattern = "{source_path}"

@@ -46,11 +46,6 @@ def _rows[Item](value: object, expected: type[Item]) -> list[Item]:
 
 def verification_with_crap_config() -> str:
     text = verification_config()
-    text = text.replace(
-        'checks = ["tests", "verification"]',
-        'checks = ["tests", "crap", "verification"]',
-        1,
-    )
     block = (
         "[checks.crap]\n"
         'adapter = "crap"\n'
@@ -75,10 +70,7 @@ def crap_check_block(identifier: str) -> str:
 
 def verification_with_crap_after_config() -> str:
     """A verification policy whose Python CRAP check is declared after it."""
-    text = verification_config().replace(
-        'checks = ["tests", "verification"]',
-        'checks = ["tests", "risk", "audit"]',
-    )
+    text = verification_config()
     text = text.replace("[checks.verification]", "[checks.audit]")
     return text.replace(
         "[[rule]]",
@@ -89,10 +81,7 @@ def verification_with_crap_after_config() -> str:
 
 def verification_with_later_tests_and_crap_config() -> str:
     """A policy whose verification is followed by a test and a CRAP check."""
-    text = verification_config(requires=None).replace(
-        'checks = ["tests", "verification"]',
-        'checks = ["tests", "tests2", "risk", "audit"]',
-    )
+    text = verification_config(requires=None)
     text = text.replace("[checks.verification]", "[checks.audit]")
     tests2 = (
         "[checks.tests2]\n"
@@ -110,11 +99,7 @@ def verification_with_later_tests_and_crap_config() -> str:
 
 
 def verification_with_two_crap_config() -> str:
-    text = verification_with_crap_config().replace(
-        'checks = ["tests", "crap", "verification"]',
-        'checks = ["tests", "crap", "crap2", "verification"]',
-        1,
-    )
+    text = verification_with_crap_config()
     return text.replace(
         "[checks.verification]",
         crap_check_block("crap2")
@@ -128,7 +113,6 @@ def with_crap_only_class(text: str) -> str:
         "[classes.crap-only]\n"
         "code = true\n"
         'description = "Measured only by CRAP"\n'
-        'checks = ["tests", "crap"]\n'
         "\n"
     )
     rule = (
@@ -139,6 +123,11 @@ def with_crap_only_class(text: str) -> str:
         "\n"
     )
     text = text.replace("[classes.config]", classes + "[classes.config]", 1)
+    text = text.replace(
+        '[checks.verification]\nadapter = "verification"',
+        '[checks.verification]\nadapter = "verification"\nclasses = ["python", "test"]',
+        1,
+    )
     return text.replace("[[rule]]", rule + "[[rule]]", 1)
 
 
@@ -467,13 +456,8 @@ class VerificationTests(FixtureCase):
         finding = self.finding(check, "exclusions:pkg/windowed.pyw:no-cover")
         self.assertEqual(finding["value"], 1)
         self.assertIn("exclusions:pkg/windowed.pyw:no-cover", result.stderr)
-        self.assertFalse(
-            [
-                item
-                for item in _rows(check["findings"], dict)
-                if item["subject"] == "exclusions:pkg/windowed.pyw:noqa"
-            ]
-        )
+        noqa = self.finding(check, "exclusions:pkg/windowed.pyw:noqa")
+        self.assertEqual(noqa["value"], 1)
 
     def test_a_crap_check_declared_after_verification_is_refused(self) -> None:
         for config in (
@@ -584,8 +568,7 @@ class VerificationTests(FixtureCase):
             'patterns = ["*.py"]', 'patterns = ["*.py", "*.sh"]', 1
         ).replace(
             "[classes.config]",
-            '[classes.shell]\ncode = true\ndescription = "Bash source"\n'
-            'checks = ["tests", "verification"]\n\n[classes.config]',
+            '[classes.shell]\ncode = true\ndescription = "Bash source"\n\n[classes.config]',
             1,
         ).replace(
             "[[rule]]",
@@ -936,7 +919,6 @@ schema = 2
 [classes.python]
 code = true
 description = "Python source"
-checks = ["verification"]
 
 [classes.config]
 code = false

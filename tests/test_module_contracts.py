@@ -43,7 +43,7 @@ from quality_gate.policy import CapabilityDef, GateError
 
 __all__ = ()
 
-GRAPH_BASE_CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "module-graph"]')
+GRAPH_BASE_CONFIG = BASE_CONFIG
 MODULE_GRAPH_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
@@ -72,6 +72,37 @@ allowed_dependencies = []
 """
 CONTRACT_CONFIG = GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP
 NO_ALLOWANCE = CONTRACT_CONFIG.replace('allowed_dependencies = ["library"]', "allowed_dependencies = []")
+TEST_CONTRACT_CONFIG = CONTRACT_CONFIG.replace(
+    '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n',
+    """\
+[[rule]]
+pattern = "app/[!t]*.py"
+class = "python"
+reason = "Python source"
+
+[[rule]]
+pattern = "library/*.py"
+class = "python"
+reason = "Python source"
+
+[[rule]]
+pattern = "app/test_*.py"
+class = "suite"
+reason = "Python test suite"
+""",
+).replace(
+    'adapter = "module_graph"\nenforcement = "enforced"\nclasses = ["python"]',
+    'adapter = "module_graph"\nenforcement = "enforced"\nclasses = ["python", "suite"]',
+) + """\
+[classes.suite]
+code = true
+test = true
+description = "Python test suite"
+
+"""
+TEST_NO_ALLOWANCE = TEST_CONTRACT_CONFIG.replace(
+    'allowed_dependencies = ["library"]', "allowed_dependencies = []",
+)
 ENTRY_POINTS = ["library/api.py", "library/z.py"]
 RESIDUAL_MAP = """\
 [modules.fallback]
@@ -96,15 +127,14 @@ enforcement = "advisory"
 SCAN_CHECK = """[checks.scan]
 adapter = "command"
 enforcement = "enforced"
+classes = ["python"]
 run = ["true", "{files}"]
 
 """
 
 def with_graph_checks(policy_text: str) -> str:
     """Append the advisory graph checks and list them in the python class, which selects their files."""
-    listed = policy_text.replace(
-        'checks = ["smoke", "module-graph"]', 'checks = ["smoke", "module-graph", "graph", "tree"]',
-    )
+    listed = policy_text
     return listed + GRAPH_CHECKS
 
 
@@ -423,7 +453,6 @@ allowed_dependencies = []
 [classes.shell]
 code = true
 description = "Shell scripts"
-checks = ["smoke"]
 
 [[rule]]
 pattern = "*.sh"
@@ -771,12 +800,13 @@ enforcement = "enforced"
         self.assert_interface(result, finding, target="library/private.py", failed=["target-not-entry-point"])
 
     def test_allows_a_test_import_of_a_private_file(self) -> None:
+        self.write_config(TEST_CONTRACT_CONFIG)
         self.add_file("app/test_main.py", "import library.private\n")
         _, _, check = self.contract(0, "--only", "module-graph")
         self.assertEqual(report_rows(check, "findings"), [])
 
     def test_rejects_a_test_import_without_a_dependency_allowance(self) -> None:
-        self.write_config(NO_ALLOWANCE)
+        self.write_config(TEST_NO_ALLOWANCE)
         self.add_file("app/main.py", "import app.helper\n")
         self.add_file("app/test_main.py", "import library.private\n")
         _, _, check = self.contract(1, "--only", "module-graph")
@@ -1110,7 +1140,6 @@ enforcement = "enforced"
 [classes.app-python]
 code = true
 description = "Application Python source"
-checks = ["smoke"]
 
 [[rule]]
 pattern = "app/main.py"
@@ -1342,10 +1371,7 @@ reason = "Lisp source"
         self.assertIn("during module-graph: module graph dependencies", report_text(document, "error"))
 
     def add_scan_check(self) -> None:
-        config = self.read_file("quality-gate.toml").replace(
-            'checks = ["smoke"', 'checks = ["smoke", "scan"',
-        )
-        self.write_config(config + SCAN_CHECK)
+        self.write_config(self.read_file("quality-gate.toml") + SCAN_CHECK)
 
     def test_shell_word_decoding_with_pinned_parser(self) -> None:
         self.configure_shell(

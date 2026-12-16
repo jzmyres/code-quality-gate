@@ -59,5 +59,5 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "shape_facts", required=True, coverage_priority=17),
-    layer="elimination",
+    layer=policy.ELIMINATION_LAYER,
 )

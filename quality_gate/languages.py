@@ -5,13 +5,12 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
 from . import comments
 from .adapter_core import (
     AdapterContext,
-    ElispTestsSpec,
     LanguageRegistry,
     unavailable_measurement,
 )
@@ -29,7 +28,7 @@ from .policy import (
     test_class_names,
 )
 from .runner import RunResult
-from .test_results import SuiteDriver, SuiteTranslation, suite_driver
+from .test_results import SuiteDriver, SuiteTranslation
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
@@ -43,7 +42,6 @@ if TYPE_CHECKING:
 PYTHON = "python"
 LISP = "lisp"
 BASH = "bash"
-_TEST_DIRECTORY = "tests"
 
 NAMESPACE_FUNCTION = "function"
 NAMESPACE_VALUE = "value"
@@ -560,18 +558,6 @@ def source_mutation(
                     changed.decode("utf-8").strip())
 
 
-def is_test_path(relative: str) -> bool:
-    """Identify the test directory and Python naming conventions used for explicit test references."""
-    path = PurePosixPath(relative)
-    name = path.name
-    return _TEST_DIRECTORY in path.parts or name.startswith("test_") or name.endswith("_test.py")
-
-
-def is_native_test_path(path: str, suites: frozenset[str]) -> bool:
-    """Include configured suites and native test filenames in test-reference selection."""
-    return path in suites or is_test_path(path) or path.endswith(("-test.el", "-tests.el", "_test.sh"))
-
-
 def language_records(registry: LanguageRegistry) -> Mapping[str, Language]:
     """Give checks that inspect whole language records their concrete type."""
     records = {}
@@ -623,16 +609,3 @@ def test_files(context: AdapterContext, language: str | None) -> list[str]:
 def shape_test_paths(context: AdapterContext) -> frozenset[str]:
     """Take every test-flagged file, whatever its language: which names a test references needs no runner."""
     return frozenset(test_files(context, None))
-
-
-def shape_suites(
-    context: AdapterContext, language: str, checks: Iterable[CheckDef] | None = None,
-) -> frozenset[str]:
-    """List configured native test suites used to classify source for shape checks."""
-    if language != LISP or suite_driver(context.language_drivers, language) is None:
-        return frozenset()
-    selected = context.config.checks.values() if checks is None else checks
-    return frozenset(
-        spec.suite for check in selected
-        if isinstance(spec := check.spec, ElispTestsSpec)
-    )

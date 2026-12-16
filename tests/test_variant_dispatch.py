@@ -29,7 +29,6 @@ from quality_gate.files import DiffBase
 from quality_gate.gate_result import CheckResult
 from quality_gate.graph_evidence import Edge, GraphSource, ImportBinding
 from quality_gate.json_input import JsonObject
-from quality_gate.languages import shape_suites as _shape_suites
 from quality_gate.runner import RunResult
 from quality_gate.shape import Diff
 from quality_gate.shell_syntax import GRAPH_SHELL_PARSER
@@ -51,7 +50,6 @@ LANGUAGE_RULE = (
 def variant_config(
     *, scope: str = "tree", base: str | None = None, extra: str = ""
 ) -> str:
-    text = _add_check_to_class(BASE_CONFIG, "python", VARIANT_CHECK)
     table = (
         "\n[checks.variant-dispatch]\n"
         'adapter = "variant_dispatch"\n'
@@ -60,7 +58,7 @@ def variant_config(
     )
     if base is not None:
         table += f'base = "{base}"\n'
-    return text + table + extra
+    return _add_check_to_class(BASE_CONFIG + table + extra, "python", VARIANT_CHECK)
 
 
 PY_COMPARE = """\
@@ -1122,7 +1120,12 @@ class ShellDispatchTests(VariantCase):
             'declare -A variants=([alpha]=alpha [delta]=2)\n'
             'send alpha\n',
         )
-        self.assert_vocabulary_literals("run.sh", [2, 3, 4, 5, 6], "variants")
+        findings = self.rejected()
+        self.assertEqual(
+            [finding["location"] for finding in findings],
+            [f"run.sh:{line}" for line in (2, 3, 4, 5, 6)] + ["run_test.sh:2"],
+            findings,
+        )
 
     def test_shell_tables_with_unkeyed_or_computed_elements_are_ignored(self) -> None:
         self.add_file(
@@ -1761,7 +1764,7 @@ class ReaderHelperTests(VariantCase):
         ):
             candidates, count, base = variant_dispatch._measure(
                 context, partial(_variant_language, adapters.language_drivers()),
-                _shape_suites, variant_dispatch._variant_edges,
+                variant_dispatch._variant_edges,
             )
         self.assertEqual((candidates, count, base), ([], 1, None))
 

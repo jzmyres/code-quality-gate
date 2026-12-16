@@ -95,9 +95,7 @@ REQUIRES_STUB = adapters.AdapterDescriptor(
 
 
 def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
-    return BASE_CONFIG.replace(
-        'checks = ["smoke"]', 'checks = ["smoke", "lint"]'
-    ) + (
+    return BASE_CONFIG + (
         '\n[checks.lint]\nadapter = "command"\n'
         'enforcement = "enforced"\n'
         f"run = {lint_run}\n"
@@ -106,9 +104,7 @@ def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
 
 
 def _prerequisite_config() -> str:
-    return BASE_CONFIG.replace(
-        'checks = ["smoke"]', 'checks = ["tests", "verify"]'
-    ) + (
+    return BASE_CONFIG + (
         '\n[checks.tests]\nadapter = "command"\n'
         'enforcement = "enforced"\n'
         'run = ["python3", "-c", "print(1)"]\n'
@@ -119,7 +115,6 @@ def _prerequisite_config() -> str:
 
 
 def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
-    names = ", ".join(json.dumps(name) for name, _sleep, _budget in entries)
     lines = [
         "schema = 2",
         "",
@@ -128,7 +123,6 @@ def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
         "[classes.python]",
         "code = true",
         'description = "Python source"',
-        f"checks = [{names}]",
         "",
         "[classes.doc]",
         "code = false",
@@ -596,7 +590,7 @@ class ConcurrentCheckTests(FixtureCase):
         prefix, checks_and_rules = BASE_CONFIG.split("[checks.smoke]", 1)
         _, rules = checks_and_rules.split("[[rule]]", 1)
         self.write_config(
-            prefix.replace('checks = ["smoke"]', f"checks = {json.dumps(list(entries))}")
+            prefix
             + "[[rule]]" + rules
             + "".join(
                 f'\n[checks.{name}]\nenforcement = "enforced"\n{settings}\n'

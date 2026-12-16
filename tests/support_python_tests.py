@@ -47,7 +47,6 @@ def tests_config(
         "code = true",
         "test = true",
         'description = "Python tests"',
-        'checks = ["tests"]',
         "",
         "[classes.config]",
         "code = false",

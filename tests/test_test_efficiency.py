@@ -42,8 +42,8 @@ PYTHON_POLICY = r"""
 schema = 2
 [classes.test]
 code = true
+test = true
 description = "Unittest suite"
-checks = ["tests"]
 [classes.config]
 code = false
 description = "Configuration"
@@ -66,11 +66,10 @@ ERT_POLICY = BASE_CONFIG + """
 [classes.elisp-module]
 code = true
 description = "Instrumented Elisp"
-checks = ["legacy-tests"]
 [classes.ert-suite]
 code = true
+test = true
 description = "ERT suite"
-checks = ["smoke"]
 [checks.legacy-tests]
 adapter = "tests"
 enforcement = "enforced"

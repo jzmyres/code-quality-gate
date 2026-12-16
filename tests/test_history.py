@@ -49,12 +49,11 @@ class HistoryReportTests(FixtureCase):
 
     def test_scripted_history_measures_churn_coupling_and_function_offsets(self) -> None:
         (self.repo / "a.py").unlink()
-        policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["tests", "crap"]')
+        policy = BASE_CONFIG
         policy = policy.replace('[[rule]]\npattern = "*.py"', """
 [classes.test]
 code = true
 description = "Python tests"
-checks = ["tests"]
 
 [[rule]]
 pattern = "tests/*.py"

@@ -57,7 +57,13 @@ from .suite_probe import describe_failure, split_selection
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
-FIXTURE_OUTCOMES = {"fixture skipped": "skipped", "blocked": "error"}
+_PASSED = EVENT_OUTCOMES[0]
+_SKIPPED = EVENT_OUTCOMES[1]
+_EXPECTED_FAILURE = EVENT_OUTCOMES[2]
+_UNEXPECTED_SUCCESS, _FAILURE, _ERROR = FAILED_OUTCOMES
+_FIXTURE_SKIPPED = "fixture skipped"
+_BLOCKED = "blocked"
+FIXTURE_OUTCOMES = {_FIXTURE_SKIPPED: _SKIPPED, _BLOCKED: _ERROR}
 
 type ReportRecord = list[object]
 
@@ -341,7 +347,7 @@ class _ShardResult(_TextTestResult):
 
     def addSkip(self, test: unittest.TestCase, reason: str) -> None:
         super().addSkip(test, reason)
-        self.fixture_event(test, "skipped", reason)
+        self.fixture_event(test, _SKIPPED, reason)
 
     def addError(self, test: unittest.TestCase, err: ExceptionInfo) -> None:
         super().addError(test, err)
@@ -435,8 +441,8 @@ class _ShardResult(_TextTestResult):
 
 def _case_outcome(events: Iterable[Sequence[str]]) -> str | None:
     outcomes = {outcome for _, outcome, _ in events}
-    if "passed" in outcomes:
-        outcomes.discard("skipped")
+    if _PASSED in outcomes:
+        outcomes.discard(_SKIPPED)
     return max(outcomes, key=EVENT_OUTCOMES.index, default=None)
 
 
@@ -463,7 +469,7 @@ class _ShardSuite(unittest.TestSuite):
             return
         outcome = result.fixture_outcomes.get(fixture)
         if outcome is not None:
-            result.record(test, "fixture skipped" if outcome == "skipped" else "blocked", [], fixture)
+            result.record(test, _FIXTURE_SKIPPED if outcome == _SKIPPED else _BLOCKED, [], fixture)
 
 
 def _blocking_fixture(test: unittest.TestCase, result: _ShardResult) -> str | None:
@@ -616,7 +622,9 @@ def _loader(files: Sequence[str]) -> unittest.TestLoader:
     return _SelectingLoader(files) if files else unittest.TestLoader()
 
 
-_DISCOVERY_PREFIXES = {"shards": (), "unittest": ("discover",)}
+SHARDS_KIND = "shards"
+UNITTEST_KIND = "unittest"
+_DISCOVERY_PREFIXES = {SHARDS_KIND: (), UNITTEST_KIND: ("discover",)}
 
 
 def _discovery_parser() -> argparse.ArgumentParser:
@@ -629,7 +637,7 @@ def _discovery_parser() -> argparse.ArgumentParser:
 
 
 def _positional_arguments(kind: str, unknown: Sequence[str]) -> list[str]:
-    return [argument for argument in unknown if not argument.startswith("-")] if kind == "unittest" else []
+    return [argument for argument in unknown if not argument.startswith("-")] if kind == UNITTEST_KIND else []
 
 
 def _discovery_reading(kind: str, arguments: Sequence[str]) -> argparse.Namespace | str:
@@ -1214,7 +1222,9 @@ def _parallel(
 
 
 def _print_details(events: Iterable[CaseEvent]) -> None:
-    labels = {"failure": "FAIL", "error": "ERROR", "unexpected success": "UNEXPECTED SUCCESS"}
+    labels = {
+        _FAILURE: "FAIL", _ERROR: "ERROR", _UNEXPECTED_SUCCESS: "UNEXPECTED SUCCESS",
+    }
     for test_id, outcome, traceback in events:
         if outcome in labels:
             print(f"{'=' * 70}\n{labels[outcome]}: {test_id}\n{'-' * 70}")
@@ -1240,10 +1250,11 @@ def _event_rows(value: object) -> Iterator[CaseEvent]:
 
 def _summary_status(counts: Counter[str]) -> tuple[bool, str]:
     fields = {
-        "failures": counts["failure"], "errors": counts["error"], "skipped": counts["skipped"],
-        "expected failures": counts["expected failure"], "unexpected successes": counts["unexpected success"],
+        "failures": counts[_FAILURE], "errors": counts[_ERROR], _SKIPPED: counts[_SKIPPED],
+        "expected failures": counts[_EXPECTED_FAILURE],
+        "unexpected successes": counts[_UNEXPECTED_SUCCESS],
     }
-    failed = any(counts[outcome] for outcome in ("failure", "error", "unexpected success"))
+    failed = any(counts[outcome] for outcome in FAILED_OUTCOMES)
     status = "FAILED" if failed else "OK"
     suffix = ", ".join(f"{name}={count}" for name, count in fields.items() if count)
     return failed, f"{status} ({suffix})" if suffix else status
@@ -1260,8 +1271,8 @@ def _summary(reports: list[_WorkerReport], elapsed: float) -> int:
     events = list(_events(records, reports))
     _print_details(events)
     outcomes = [record[2] for record in records]
-    ran = len(records) - outcomes.count("blocked") - outcomes.count("fixture skipped")
-    completed = ran - outcomes.count("skipped")
+    ran = len(records) - outcomes.count(_BLOCKED) - outcomes.count(_FIXTURE_SKIPPED)
+    completed = ran - outcomes.count(_SKIPPED)
     counts = Counter(event[1] for event in events)
     failed, status = _summary_status(counts)
     if ran == 0 and not counts["skipped"]:
@@ -1408,7 +1419,7 @@ def _run_unittest_selection(
 ) -> int:
     start = time.monotonic()
     try:
-        tests = _unittest_discovery("unittest", arguments, _loader(files))
+        tests = _unittest_discovery(UNITTEST_KIND, arguments, _loader(files))
         ids = _test_ids(tests)
         reports = [_execute(tests, ids, _selected_positions(ids, only))]
         _validate_reports(ids, reports, only=only)
@@ -1541,7 +1552,7 @@ class _ReplayLoader(unittest.TestLoader):
 def _unittest_discovery(
     kind: str, arguments: list[str], loader: unittest.TestLoader,
 ) -> list[unittest.TestCase]:
-    if kind == "shards":
+    if kind == SHARDS_KIND:
         options = _read_options(_build_parser(), arguments)
         return _discover(options.start, options.pattern, loader)
     program = _UnittestProgram(module=None, argv=["unittest", *arguments], testLoader=loader, exit=False)
@@ -1611,14 +1622,14 @@ def _unittest_collection(
 
 def _unittest_replay_outcomes(records: list[list[object]]) -> dict[str, str]:
     statuses = {
-        "blocked": "not run",
-        "error": "errored",
-        "expected failure": "passed",
-        "failure": "failed",
-        "fixture skipped": "skipped",
-        "unexpected success": "failed",
+        _BLOCKED: "not run",
+        _ERROR: "errored",
+        _EXPECTED_FAILURE: _PASSED,
+        _FAILURE: "failed",
+        _FIXTURE_SKIPPED: _SKIPPED,
+        _UNEXPECTED_SUCCESS: "failed",
     }
-    priority = {"failed": 0, "errored": 0, "not run": 1, "skipped": 1, "passed": 2}
+    priority = {"failed": 0, "errored": 0, "not run": 1, _SKIPPED: 1, _PASSED: 2}
     outcomes: dict[str, str] = {}
     for _, name, native, *_ in records:
         assert isinstance(name, str) and isinstance(native, str)

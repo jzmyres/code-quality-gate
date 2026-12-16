@@ -34,10 +34,10 @@ _GLOB_LITERALS = str.maketrans({"[": "[[]", "*": "[*]", "?": "[?]"})
 def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str]) -> policy.Config:
     languages = sorted(set(code.values()))
     classes = {
-        name: policy.ClassDef(name=name, code=True, description=name, checks=(_GRAPH,))
+        name: policy.ClassDef(name=name, code=True, description=name)
         for name in languages
     }
-    classes[_OTHER] = policy.ClassDef(name=_OTHER, code=False, description="Other tracked files", checks=())
+    classes[_OTHER] = policy.ClassDef(name=_OTHER, code=False, description="Other tracked files")
     path = root / _POLICY_FILE
     check = survey_graph_check(root, path, languages)
     digest = hashlib.sha256(json.dumps([check.metric_version, classified], sort_keys=True).encode())

@@ -25,8 +25,8 @@ See the [policy schema](#compatibility-shims-policy).
 
 ## Compatibility shims policy
 
-The `compat_shims` adapter belongs to the `interface` layer and measures files
-in the classes that list the check. It accepts the common check keys. Its metric version is
+The `compat_shims` adapter belongs to the `interface` layer and measures the code and
+test-flagged files its adapter judges, never non-code files. It accepts the common check keys. Its metric version is
 `compat-shims/1` and its fixed threshold is zero. The result reports aliases in `findings`.
 Each finding contains the locations of matching occurrences,
 and `measurement.findings` lists the individual aliases.

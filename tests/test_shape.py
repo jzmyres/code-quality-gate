@@ -236,8 +236,8 @@ class SharedShapeTests(FixtureCase):
         self.add_file("consumer.py", "from sample import helper\ncallbacks = [helper]\n")
         check = fixture_check("shape", "shape")
         classes = {
-            "selected": ClassDef("selected", "Selected", ("shape",), code=True),
-            "consumer": ClassDef("consumer", "Consumer", (), code=True),
+            "selected": ClassDef("selected", "Selected", code=True),
+            "consumer": ClassDef("consumer", "Consumer", code=True),
         }
         context = fixture_context(
             root=self.repo,
@@ -285,7 +285,7 @@ class SharedShapeTests(FixtureCase):
     def test_a_file_without_a_language_is_not_read_as_python(self) -> None:
         path = "src/tool"
         code = self.read_file("quality-gate.toml")
-        python_shape = code.replace('checks = ["smoke"]', 'checks = ["smoke", "shape"]', 1)
+        python_shape = code
         self.write_config(python_shape + shape_checks("shape") + f"""
 [[rule]]
 pattern = "{path}"
@@ -320,7 +320,6 @@ reason = "Suffixless source"
 [classes.native]
 code = true
 description = "Native shape fixtures"
-checks = ["shape"]
 
 [[rule]]
 pattern = "src/*.{suffix}"
@@ -336,7 +335,6 @@ reason = "Native suite"
 code = true
 test = true
 description = "Native suite"
-checks = ["fixture-tests"]
 """ + shape_checks(adapter))
 
     def assert_rules(self, cases: dict[str, tuple[str, str]]) -> None:
@@ -408,7 +406,6 @@ checks = ["fixture-tests"]
 [classes.native]
 code = true
 description = "Native shape fixtures"
-checks = ["shape"]
 
 [[rule]]
 pattern = "src/*.el"
@@ -423,7 +420,6 @@ reason = "Native suite"
 [classes.native-suite]
 code = true
 test = true
-checks = ["shape"]
 description = "Native suite flagged as tests, naming no tests check"
 """ + shape_checks("shape"))
         self.commit_all("fixture base")
@@ -544,7 +540,7 @@ description = "Native suite flagged as tests, naming no tests check"
 
     def test_python_protocol_method_is_not_uncalled(self) -> None:
         code = self.read_file("quality-gate.toml")
-        python_shape = code.replace('checks = ["smoke"]', 'checks = ["smoke", "shape"]', 1)
+        python_shape = code
         self.write_config(python_shape + shape_checks("shape"))
         self.assert_cases("src/sample.py", {
             case: (rule, PYTHON_PROTOCOL_BASE, after) for case, (rule, after) in PYTHON_PROTOCOL_CASES.items()

@@ -170,8 +170,6 @@ def _run_directories(root: Path) -> list[Path]:
 
 def slow_config() -> str:
     return BASE_CONFIG.replace(
-        "checks = [\"smoke\"]", "checks = [\"slow\"]"
-    ).replace(
         '[checks.smoke]\nadapter = "command"',
         '[checks.slow]\nadapter = "sleep-stub"',
     ).replace('enforcement = "enforced"', 'enforcement = "advisory"').replace(

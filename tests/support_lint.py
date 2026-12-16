@@ -34,6 +34,6 @@ CLEAN_MODULE = LISP_SOURCE.replace('value"', 'value."').replace("lint-sample-mis
 
 
 def config(options: str = "", extra_rules: str = "") -> str:
-    return BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]').replace(
+    return BASE_CONFIG.replace(
         'pattern = "*.py"', 'pattern = "src/*.el"',
     ) + LINT_CONFIG + options + extra_rules

@@ -62,7 +62,8 @@ class RemovedInputTests(FixtureCase):
 
     def test_direction_policy_key_is_refused(self) -> None:
         self.write_config(BASE_CONFIG.replace(
-            'enforcement = "enforced"\nrun', 'enforcement = "enforced"\ndirection = "max"\nrun',
+            'classes = ["python"]\nrun',
+            'classes = ["python"]\ndirection = "max"\nrun',
         ))
         result = self.run_qg_process("inventory")
         self.assertEqual(result.returncode, 2, output(result))

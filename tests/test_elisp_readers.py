@@ -77,7 +77,7 @@ class BindingReaderTests(FixtureCase):
             self.assertFalse(generality.errors)
 
         api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),
-                         entry_files=frozenset(), import_roots=(), error_root="")
+                         entry_files=frozenset(), tests=frozenset(), import_roots=(), error_root="")
         function = NativeFunction(path, "bindings-sample", 10, 18, 0, "", ())
         readers: dict[str, Callable[[], object]] = {
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),

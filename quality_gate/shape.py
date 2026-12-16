@@ -729,7 +729,9 @@ def current_shape_indexes(
     context: AdapterContext,
 ) -> Iterator[tuple[set[str], ShapeIndexes[FunctionShape]]]:
     """Read the selected languages across the current source and test corpus."""
-    selected_paths, _ = select_files(context.config, context.check, context.files, context.classes)
+    selected_paths, _ = select_files(
+        context.config, context.check, context.files, context.classes, context.language_drivers,
+    )
     selected = set(selected_paths)
     kinds = registered_languages(context, context.inventory_files)
     if not selected.intersection(kinds):
@@ -796,7 +798,10 @@ def _shape_inputs(
     driver_for: Callable[[str], ShapeDriver],
 ) -> list[_ShapeInput]:
     diff = diff_lines(context.root, base.commit)
-    selected, _ = select_files(context.config, context.check, context.inventory_files, context.classes)
+    selected, _ = select_files(
+        context.config, context.check, context.inventory_files, context.classes,
+        context.language_drivers,
+    )
     kinds = registered_languages(context, context.inventory_files)
     selected_kinds = registered_languages(context, selected)
     sources = BaseSources(context.root, base.commit)

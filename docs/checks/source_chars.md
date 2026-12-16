@@ -13,7 +13,7 @@ Standard profile: required; threshold 0; judges test files; judges files the inv
     allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]
     deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]
 
-`source-chars` reads the files of every class that lists it and scans their actual characters. Only a
+`source-chars` reads every file its adapter judges — production, test-flagged and non-code alike — and scans their actual characters. Only a
 regular file is read: a tracked symlink, FIFO, socket or device is reported as `PATH:not-scanned` and is
 never followed and never read, and that subject gates like any other.
 The table is fixed: TAB, LF, and CR only as part of CRLF are allowed; a form feed is allowed only at

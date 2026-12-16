@@ -77,7 +77,6 @@ TEST_RULE = """
 code = true
 test = true
 description = "Python test sources and support"
-checks = ["unit"]
 
 [[rule]]
 pattern = "tests/*.py"
@@ -111,7 +110,6 @@ suite = "tests/suite.el"
 code = true
 test = true
 description = "ERT suites and runners"
-checks = ["ert"]
 
 [[rule]]
 pattern = "[!t]*.el"
@@ -530,6 +528,7 @@ class Feature(unittest.TestCase):
     def test_class_named_tests_can_keep_base_files(self) -> None:
         config = self.read_file("quality-gate.toml").replace("[classes.python]", "[classes.tests]")
         config = config.replace('class = "python"', 'class = "tests"')
+        config = config.replace('classes = ["python"]', 'classes = ["tests"]')
         self.write_config(config)
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         self.add_file("a.py", "answer = 2\n")
@@ -545,7 +544,6 @@ class Feature(unittest.TestCase):
 code = true
 test = true
 description = "Support for the test suite"
-checks = ["unit"]
 
 [[rule]]
 pattern = "tests/support.py"
@@ -1307,8 +1305,6 @@ new_value = 2
     def test_invalid_diff_base_with_advisory_check_is_not_measured(self) -> None:
         config = self.read_file("quality-gate.toml")
         config = config.replace(
-            'checks = ["unit", "fails-first"]', 'checks = ["unit", "fails-first", "smoke"]',
-        ).replace(
             '[checks.smoke]\nadapter = "command"\nenforcement = "enforced"',
             '[checks.smoke]\nadapter = "command"\nenforcement = "advisory"\nlayer = "detail"',
         )

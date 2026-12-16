@@ -3,7 +3,7 @@
 Standard profile: required; threshold 6; skips test files; skips files the inventory does not decide are code.
 
 The standard profile requires an enforced CRAP check for each detected language with a driver.
-Each check takes its files from the classes that list it and names exactly one language sub-table.
+Each check takes the production code files its adapter judges for exactly one language sub-table; test-flagged and non-code files are skipped, and an optional `classes` key narrows the production classes.
 
 ```toml
 [checks.crap]
@@ -117,8 +117,8 @@ branch-mode data without arcs. A check that fails with partly scored functions s
 
 ## Emacs Lisp
 
-Add `[checks.<id>.lisp]` and name a suite with a Lisp runner. Every selected file's class
-must also list the required suite so that the suite instruments it. CRAP consumes the Edebug
+Add `[checks.<id>.lisp]` and name a suite with a Lisp runner. Every selected file must be
+instrumented by the required suite. CRAP consumes the Edebug
 evidence recorded by that run.
 
 Subjects are top-level `defun`, `defsubst`, `defmacro` and `cl-defun` forms in the selected files.
@@ -155,8 +155,8 @@ metric version is `elisp-edebug/1`.
 
 ## Bash
 
-Add `[checks.<id>.bash]` and name a suite with a Python runner. Every selected file's class
-must also list the required suite.
+Add `[checks.<id>.bash]` and name a suite with a Python runner. Every selected file must be
+instrumented by the required suite.
 
 The test check runs its suite once. Its child environment sets `BASH_ENV` to a private
 copy of the gate's `quality_gate/shell_trace.sh`. Each non-interactive Bash that reads

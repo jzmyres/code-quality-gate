@@ -29,8 +29,8 @@ The check belongs to the `interface` layer and has a fixed threshold of zero.
 
 ## Untyped data boundaries
 
-The `untyped_interior` adapter selects files through the classes that list its
-check ID. It supplies `static` evidence and complete finding locations in the
+The `untyped_interior` adapter selects the production code files its adapter judges; test-flagged
+files are skipped. It supplies `static` evidence and complete finding locations in the
 `interface` layer, with metric version `untyped-interior/1` and a fixed maximum
 threshold of zero.
 

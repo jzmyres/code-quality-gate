@@ -33,8 +33,8 @@ make -k check DIFF_BASE=origin/main
 
 See [the README](README.md#check) for how the gate judges a candidate tree.
 
-Policy declares `schema = 2`, code classes with their `checks`, and one `[checks.ID]` table per check
-using an adapter from the registry in `adapters.py`. Adapters declare evidence
+Policy declares `schema = 2`, inventory classes (code classes carry the authoritative `test` flag), and one `[checks.ID]` table per check
+using an adapter from the registry in `adapters.py`. Each check selects the files by the kinds its adapter judges — production code always, test-flagged and non-code files only when the adapter judges them — narrowed by the check's optional `classes` key; a `[classes.NAME].checks` list is refused at load. Adapters declare evidence
 (`tests`, `crap`, `duplication`, `static`) and the result reports each configured class with its checks.
 Adapters measure subjects; the core in `ratchet.py` decides raw outcome and policy satisfaction
 against the configured threshold. Every subprocess goes through `runner.py`. Python

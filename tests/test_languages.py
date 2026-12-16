@@ -295,8 +295,8 @@ class TestFilesTests(unittest.TestCase):
             config = replace(
                 fixture_config(root),
                 classes={
-                    "suite": ClassDef("suite", "Suite inputs", (), code=True, test=True),
-                    "python": ClassDef("python", "Source", (), code=True),
+                    "suite": ClassDef("suite", "Suite inputs", code=True, test=True),
+                    "python": ClassDef("python", "Source", code=True),
                 },
                 rules=(Rule(0, "tests/*", "suite", "suite"),),
             )

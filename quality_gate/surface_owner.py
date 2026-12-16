@@ -9,7 +9,6 @@ from . import languages, policy, ratchet
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, optional_driver
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
-from .languages import shape_suites as _shape_suites
 from .policy import GateError, ParsedSpec, RawTable
 
 
@@ -75,20 +74,20 @@ def _shared_finding(
 
 
 type _DriverLookup = Callable[[str | None], languages.SurfaceDriver]
-type _Suites = Callable[[AdapterContext, str], frozenset[str]]
 
 
-def _production_paths(paths: list[str], suites: frozenset[str]) -> list[str]:
-    return [path for path in paths if not languages.is_native_test_path(path, suites)]
+def _production_paths(paths: list[str], tests: frozenset[str]) -> list[str]:
+    return [path for path in paths if path not in tests]
 
 
 def _read_surfaces(
-    context: AdapterContext, selected: list[str], driver_for: _DriverLookup, suites_for: _Suites,
+    context: AdapterContext, selected: list[str], driver_for: _DriverLookup,
 ) -> list[languages.Surface]:
     classified = source_languages(context.root, selected, context.classes)
+    tests = languages.shape_test_paths(context)
     rows: list[languages.Surface] = []
     for language, paths in partition_languages(classified).items():
-        production = _production_paths(paths, suites_for(context, language or ""))
+        production = _production_paths(paths, tests)
         if not production:
             continue
         reader = optional_driver(driver_for, language)
@@ -106,7 +105,7 @@ def _run(context: AdapterContext) -> CheckResult:
         driver_for = languages.driver_lookup(
             context.language_drivers, ADAPTER.name, lambda record: record.surfaces,
         )
-        rows = _read_surfaces(context, selected, driver_for, _shape_suites)
+        rows = _read_surfaces(context, selected, driver_for)
     except (GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     findings = [*_shared_surfaces(rows), *_duplicate_launches(rows)]

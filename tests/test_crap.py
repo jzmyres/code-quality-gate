@@ -39,8 +39,6 @@ class CrapCheckTests(FixtureCase):
             "(ert-run-tests-batch-and-exit t)\n",
         )
         self.write_config(BASE_CONFIG.replace(
-            'checks = ["smoke"]', 'checks = ["python-tests", "crap"]',
-        ).replace(
             'pattern = "*.py"', 'pattern = "a.py"',
         ) + r"""
 [checks.python-tests]
@@ -59,11 +57,10 @@ suite = "tests/suite.el"
 [classes.lisp]
 code = true
 description = "Lisp source"
-checks = ["lisp-tests", "lisp-crap"]
 [classes.suite]
 code = true
+test = true
 description = "Test suites"
-checks = ["smoke"]
 [[rule]]
 pattern = "src/*.el"
 class = "lisp"

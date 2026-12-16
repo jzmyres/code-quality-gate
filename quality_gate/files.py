@@ -24,15 +24,20 @@ from typing import NotRequired, TypedDict
 from .policy import (
     STANDALONE_BUILTINS,
     CheckDef,
+    ClassDef,
     Config,
     ConfigError,
     GateError,
+    PolicyAdapter,
     Rule,
     UnsupportedError,
     UsageError,
+    check_language,
 )
 from .runner import RunLimits, RunResult, execution_outcome
 from .runner import run as run
+
+type DriverRegistry = Mapping[str, object]
 
 PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
@@ -52,6 +57,7 @@ SOURCE_LANGUAGE_BY_SUFFIX = {
     ".bash": "bash",
     ".el": "lisp",
     ".pyi": "python",
+    ".pyw": "python",
     ".js": "javascript",
     ".jsx": "jsx",
     ".mjs": "javascript",
@@ -526,13 +532,41 @@ class CheckScope:
         }
 
 
-def selection_classes(config: Config, check: CheckDef) -> list[str]:
-    """Return the classes that list a check, narrowed by its own classes key when it has one."""
+def _class_kind_selected(descriptor: PolicyAdapter | None, class_def: ClassDef) -> bool:
+    """Report whether an adapter reads the kind of files a class holds."""
+    if descriptor is None:
+        return True
+    if class_def.test and not descriptor.judges_tests:
+        return False
+    return class_def.code or descriptor.judges_non_code
+
+
+def selection_classes(
+    config: Config, check: CheckDef, classes: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Return the classes a check selects, by the kinds its adapter judges, narrowed by its classes key."""
+    descriptor = check.descriptor
     return sorted(
         name
         for name, class_def in config.classes.items()
-        if check.id in class_def.checks and (check.classes is None or name in check.classes)
+        if (check.classes is None or name in check.classes)
+        and _selection_class_selected(descriptor, class_def, name, classes)
     )
+
+
+def _selection_class_selected(
+    descriptor: PolicyAdapter | None, class_def: ClassDef, name: str,
+    classes: Mapping[str, str] | None,
+) -> bool:
+    """Report whether an adapter judges any inventoried file of a class, by declared kind when empty."""
+    if descriptor is None:
+        return True
+    if not isinstance(classes, InventoryClasses):
+        return _class_kind_selected(descriptor, class_def)
+    paths = [path for path, owner in classes.items() if owner == name]
+    if not paths:
+        return _class_kind_selected(descriptor, class_def)
+    return any(_kind_selected(descriptor, class_def, path, classes) for path in paths)
 
 
 def _inventory_code_selection(files: list[str], classes: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -542,18 +576,84 @@ def _inventory_code_selection(files: list[str], classes: dict[str, str]) -> tupl
     return selected, sorted({classes[path] for path in selected})
 
 
+def _non_code_file(path: str, class_def: ClassDef | None, classes: dict[str, str]) -> bool:
+    """Report whether a file lies outside the inventory's code paths, by its class when unrecorded."""
+    if isinstance(classes, InventoryClasses):
+        return path not in classes.code_paths
+    return class_def is not None and not class_def.code
+
+
+def _kind_selected(
+    descriptor: PolicyAdapter | None, class_def: ClassDef | None, path: str, classes: dict[str, str],
+) -> bool:
+    """Report whether an adapter judges a file's test and code kind."""
+    if descriptor is None:
+        return True
+    if class_def is not None and class_def.test and not descriptor.judges_tests:
+        return False
+    if descriptor.judges_non_code:
+        return True
+    return not _non_code_file(path, class_def, classes)
+
+
+def _bound_language_selected(check: CheckDef, language: str | None) -> bool:
+    """Report whether a file's language matches the evidence language a check is bound to."""
+    bound = check_language(check)
+    return bound is None or language == bound
+
+
+def _driver_supported(check: CheckDef, language: str | None, drivers: DriverRegistry | None) -> bool:
+    """Report whether a known language provides the driver a check's profile rule requires."""
+    descriptor = check.descriptor
+    if drivers is None or descriptor is None:
+        return True
+    rule = descriptor.profile_rule
+    if rule.repository_wide or rule.driver is None:
+        return True
+    return language is not None and rule.supports(language, drivers)
+
+
+def _language_selected(
+    check: CheckDef, path: str, classes: dict[str, str], drivers: DriverRegistry | None,
+) -> bool:
+    """Report whether a file's recorded language satisfies the check's binding and driver rule."""
+    if not isinstance(classes, InventoryClasses) or path not in classes.languages:
+        return True
+    language = classes.languages[path]
+    return _bound_language_selected(check, language) and _driver_supported(check, language, drivers)
+
+
+def _file_selected(
+    config: Config, check: CheckDef, path: str, classes: dict[str, str],
+    drivers: DriverRegistry | None,
+) -> bool:
+    """Report whether one file passes a check's narrowing, kind, language binding and driver rule."""
+    class_name = classes.get(path)
+    if class_name is None:
+        return False
+    if check.classes is not None and class_name not in check.classes:
+        return False
+    return (
+        _kind_selected(check.descriptor, config.classes.get(class_name), path, classes)
+        and _language_selected(check, path, classes, drivers)
+    )
+
+
 def select_files(
     config: Config,
     check: CheckDef,
     files: list[str],
     classes: dict[str, str],
+    drivers: DriverRegistry | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Return the inventoried paths and code class names selected by a check definition."""
+    """Return the inventoried paths and selected class names for a check definition."""
     descriptor = check.descriptor
     if descriptor is not None and descriptor.selects_inventory_code:
         return _inventory_code_selection(files, classes)
-    names = selection_classes(config, check)
-    selected = sorted(relative for relative in files if classes.get(relative) in names)
+    names = selection_classes(config, check, classes)
+    selected = sorted(
+        path for path in files if _file_selected(config, check, path, classes, drivers)
+    )
     return selected, names
 
 
@@ -1146,7 +1246,6 @@ class _InventoryValidator:
 
     def validate(self) -> tuple[list[str], InventoryClasses, list[str]]:
         files = [entry.path for entry in self.entries]
-        self._check_classes()
         self._check_rules()
         self._classify_files()
         modules = self.config.module_dirs
@@ -1161,21 +1260,6 @@ class _InventoryValidator:
             ),
         )
         return files, classes, self.violations
-
-    def _check_classes(self) -> None:
-        known = _known_names(self.config.checks)
-        for name, class_def in self.config.classes.items():
-            for check_id in class_def.checks:
-                if check_id not in self.config.checks:
-                    self.violations.append(
-                        f"classes.{name}: unknown check {check_id!r} "
-                        f"(known checks: {known})"
-                    )
-            if class_def.code and not class_def.checks:
-                self.violations.append(
-                    f"classes.{name}: code class lists no check "
-                    "(expected at least one check id)"
-                )
 
     def _check_rules(self) -> None:
         known = _known_names(sorted(self.config.classes))
