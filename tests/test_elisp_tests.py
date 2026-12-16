@@ -1,7 +1,6 @@
 """Real Emacs fixture tests for the ERT and Edebug collector."""
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import shlex
@@ -1176,13 +1175,13 @@ class ElispShardSupervisionTests(FixtureCase):
         self.directory.mkdir()
         self.temporary.mkdir()
 
-    def worker(self, index: int, *, seconds: float) -> list[str]:
+    def worker(self, index: int) -> list[str]:
         ready = self.directory / "workers.json"
         publish = f"mv {shlex.quote(f'{ready}.tmp')} {shlex.quote(str(ready))}; " if index == 0 else ""
         pid = shlex.quote(str(self.base / f"pid-{index}"))
         return ["sh", "-c", (
             f"echo $$ > {pid}.tmp; mv {pid}.tmp {pid}; echo 2 > {shlex.quote(f'{ready}.tmp')}; "
-            f"{publish}exec sleep {seconds}"
+            f"{publish}exec sleep 30"
         )]
 
     def start(self, commands: list[list[str]]) -> subprocess.Popen[bytes]:
@@ -1191,7 +1190,9 @@ class ElispShardSupervisionTests(FixtureCase):
         stdin = self.base / "request.json"
         stdin.write_text(request, encoding="utf-8")
         with stdin.open("rb") as source, (self.base / "stderr").open("wb") as errors:
-            process = subprocess.Popen([*self.python_prefix(), script], stdin=source, stderr=errors)
+            process = subprocess.Popen(
+                [*self.python_prefix(), script], stdin=source, stderr=errors, start_new_session=True,
+            )
         self.addCleanup(self.stop_leftovers, process)
         return process
 
@@ -1201,10 +1202,7 @@ class ElispShardSupervisionTests(FixtureCase):
 
     def stop_leftovers(self, process: subprocess.Popen[bytes]) -> None:
         with process:
-            process.kill()
-        for path in self.base.glob("pid-?"):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(path.read_text(encoding="utf-8")), signal.SIGKILL)
+            self.assertIsNone(gate_runner._signal_group(process.pid, signal.SIGKILL))
 
     def worker_pid(self, index: int) -> int:
         path = self.base / f"pid-{index}"
@@ -1219,7 +1217,7 @@ class ElispShardSupervisionTests(FixtureCase):
             os.kill(pid, 0)
 
     def test_interrupted_emacs_batch_stops_and_reaps_running_workers(self) -> None:
-        process = self.start([self.worker(0, seconds=30), self.worker(1, seconds=30)])
+        process = self.start([self.worker(0), self.worker(1)])
         pids = [self.worker_pid(index) for index in range(2)]
         process.send_signal(signal.SIGINT)
         status, stderr = self.finish(process)
@@ -1229,7 +1227,7 @@ class ElispShardSupervisionTests(FixtureCase):
             self.assert_gone(pid)
 
     def test_failed_emacs_worker_launch_stops_the_earlier_worker(self) -> None:
-        process = self.start([self.worker(0, seconds=30), ["sh\0"]])
+        process = self.start([self.worker(0), ["sh\0"]])
         pid = self.worker_pid(0)
         status, stderr = self.finish(process)
         self.assertEqual(status, 1, stderr)

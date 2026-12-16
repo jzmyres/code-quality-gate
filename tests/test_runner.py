@@ -1169,9 +1169,9 @@ class SupervisedProcessTests(unittest.TestCase):
             captured = io.StringIO()
             stop: Callable[[ChildProcess], str | None] = runner._stop_child
 
-            def stop_with_failure(child: ChildProcess) -> str:
+            def stop_with_failure(child: ChildProcess) -> str | None:
                 self.assertIsNone(stop(child))
-                return runner.CLEANUP_ERROR
+                return f"child {child.pid}: {runner.CLEANUP_ERROR}"
 
             with (
                 mock.patch.object(runner, "_stop_child", stop_with_failure),
@@ -1184,7 +1184,7 @@ class SupervisedProcessTests(unittest.TestCase):
                         raise KeyboardInterrupt("primary interruption")
             error = caught.exception
             self.assertEqual(str(error), "primary interruption")
-            self.assertIn(runner.CLEANUP_ERROR, error.__notes__)
+            self.assertEqual(error.__notes__, [f"child {pid}: {runner.CLEANUP_ERROR}"])
             self.assertIn(runner.CLEANUP_ERROR, captured.getvalue())
             self.assert_reaped(pid)
 
@@ -1248,23 +1248,16 @@ class SupervisedProcessTests(unittest.TestCase):
                 self.assertIsNone(child.cleanup_error)
                 self.assertEqual(status, -signal.SIGKILL)
                 self.assert_reaped(child.pid)
-                self.assert_reaped(descendant)
+                self.assertFalse(runner._group_alive(child.pid))
 
     def test_independent_normal_exit_cleans_surviving_group_members(self) -> None:
         with self._supervision():
-            with tempfile.TemporaryDirectory() as directory:
-                marker = Path(directory) / "descendant"
-                code = (
-                    "import pathlib, subprocess, sys\n"
-                    "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(30)'])\n"
-                    f"pathlib.Path({str(marker)!r}).write_text(str(child.pid))\n"
-                )
-                with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes:
-                    child = processes.start([sys.executable, "-I", "-c", code])
-                    self.assertEqual(child.wait(timeout=5), 0)
-                    descendant = int(marker.read_text(encoding="utf-8"))
-                self.assert_reaped(child.pid)
-                self.assert_reaped(descendant)
+            with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes:
+                child = processes.start(["sh", "-c", "sleep 30 &"])
+                self.assertEqual(child.wait(timeout=5), 0)
+                self.assertTrue(runner._group_alive(child.pid))
+            self.assert_reaped(child.pid)
+            self.assertFalse(runner._group_alive(child.pid))
 
     def test_a_failed_launch_stops_previously_started_children(self) -> None:
         with self._supervision():
@@ -1324,11 +1317,9 @@ class SupervisedProcessTests(unittest.TestCase):
             "os": ("system", "popen", "fork", "spawn", "posix_spawn"),
             "pty": ("",), "multiprocessing": ("",),
         }
-        offenders = []
-        owner = GATE / "quality_gate" / "runner.py"
-        for path in (*sorted((GATE / "quality_gate").glob("*.py")), GATE / "qg.py", GATE / "tests" / "mutate_gate.py"):
-            if path == owner:
-                continue
+        offenders: list[str] = []
+        sources = {*(GATE / "quality_gate").glob("*.py"), GATE / "qg.py", GATE / "tests" / "mutate_gate.py"}
+        for path in sorted(sources - {GATE / "quality_gate" / "runner.py"}):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                     module, names = node.value.id, [node.attr]

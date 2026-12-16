@@ -94,9 +94,8 @@ class MutationScheduleTests(unittest.TestCase):
             (root / "sample" / "decision.py").write_text("VALUE = 1\n", encoding="utf-8")
             (root / "sample" / "slow.py").write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
             settings = mutate_gate._SuiteInvocation(timeout=20, driver=Path(mutate_gate.__file__).resolve())
-            with mock.patch.object(
-                runner, "supervised_processes", wraps=getattr(runner, "supervised_processes", None), create=True,
-            ) as supervise:
+            launch = runner.ProcessSupervisor.start
+            with mock.patch.object(runner.ProcessSupervisor, "start", autospec=True, side_effect=launch) as start:
                 status, result, detail = mutate_gate._run_suite(root, "tests", root, settings=settings)
                 valid = mutate_gate._import_check(root, "sample/decision.py", 20)
                 slow = mutate_gate._import_check(root, "sample/slow.py", 0.2)
@@ -104,5 +103,5 @@ class MutationScheduleTests(unittest.TestCase):
         self.assertEqual(result["ids"], ["test_sample.Sample.test_passes"])
         self.assertIsNone(valid)
         self.assertEqual(slow, "module sample.slow import exceeded 0.2 seconds")
-        modes = [call.args[0].value for call in supervise.call_args_list]
-        self.assertEqual(modes, ["independent"] * 3)
+        modes = [call.args[0].mode for call in start.call_args_list]
+        self.assertEqual(modes, [runner.ProcessMode.INDEPENDENT] * 3)
