@@ -10,7 +10,7 @@ from quality_gate.adapter_core import ElispTestsSpec
 from quality_gate.elisp_batch import batch_command
 from quality_gate.elisp_tests import probe_suite
 from quality_gate.json_input import load_json
-from quality_gate.run_state import READ_MANIFEST, RunState, read_result
+from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import read_child
 from quality_gate.suite_probe import _ProbeRequest
 
@@ -27,8 +27,12 @@ class RunStateTests(FixtureCase):
         manifest = state.write_source_manifest(files, ensure_ascii=False)
         self.assertEqual(manifest, self.base / "files.json")
         self.assertEqual(manifest.read_text(encoding="utf-8"), '["source-é.el"]')
-        form = f"(progn (require 'json) {READ_MANIFEST} (princ (json-encode (qg-reader-manifest))))"
-        command = [*batch_command(None, form), str(manifest)]
+        form = (
+            "(progn (require 'json) (require 'qg-elisp-list) "
+            "(princ (json-encode (qg-elisp-list-manifest))))"
+        )
+        helper = GATE / "quality_gate" / "elisp" / "qg-elisp-list.el"
+        command = [*batch_command(helper, form), str(manifest)]
         self.assertEqual(json.loads(read_child(command, cwd=self.repo, budget=30)), files)
         manifest.unlink()
         with self.assertRaisesRegex(OSError, r"Opening input file.*files\.json"):

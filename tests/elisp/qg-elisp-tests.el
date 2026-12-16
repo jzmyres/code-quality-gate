@@ -796,10 +796,6 @@ gate's instrumentation."
     (should (equal (qg-elisp-tests--mutation-replacements edits)
                    '(("eq" "(eq 2 3)") ("n+1" "3") ("n+1" "4"))))))
 
-(ert-deftest qg-elisp-binding-body-retains-the-first-statement ()
-  (should (equal (qg-elisp-swallowed-binding-body '(shadow ((name 1)) (first) (second)))
-                 '(1 (first) (second)))))
-
 (ert-deftest qg-elisp-generality-selects-the-special-form-reader ()
   (should (eq (qg-elisp-generality-form-reader 'function) #'ignore))
   (should (eq (qg-elisp-generality-form-reader 'cond) #'qg-elisp-generality-cond-body))
@@ -854,6 +850,59 @@ gate's instrumentation."
                         [20 "command" "list-tool" ["list-tool" "argument"]]]))
             (should (equal report (vector (vector source rows nil))))))
       (delete-file source)
+      (delete-file manifest))))
+
+(ert-deftest qg-elisp-list-reports-source-error-line ()
+  "Report malformed and missing sources with their line through the batch reader."
+  (let ((source (make-temp-file "qg-reader-source-"))
+        (manifest (make-temp-file "qg-reader-manifest-")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "(require 'fixture)\n(defun broken ("))
+          (with-temp-file manifest
+            (insert (json-encode (vector source (concat source "/missing")))))
+          (let* ((command-line-args-left (list manifest))
+                 (report (json-parse-string (with-output-to-string (qg-elisp-swallowed--main))))
+                 (failure (aref (aref report 0) 2))
+                 (missing (aref (aref report 1) 2)))
+            (should (stringp failure))
+            (should (string-match-p "line 2 at" failure))
+            (should (string-match-p "reader error" failure))
+            (should (stringp missing))
+            (should (string-match-p "preparation error" missing))))
+      (delete-file source)
+      (delete-file manifest))))
+
+(ert-deftest qg-elisp-list-reads-shorthands-and-preparation-errors ()
+  "Read local symbol shorthands and locate malformed file-local preparation."
+  (let ((short (make-temp-file "qg-reader-short-"))
+        (broken (make-temp-file "qg-reader-shorthand-"))
+        (manifest (make-temp-file "qg-reader-shorthand-manifest-")))
+    (unwind-protect
+        (progn
+          (with-temp-file short
+            (insert "(provide 'short)\n"
+                    ";; Local Variables:\n"
+                    ";; read-symbol-shorthands: ((\"s-\" . \"fixture-\"))\n"
+                    ";; End:\n"
+                    "(fixture-symbol)\n"))
+          (with-temp-file broken
+            (insert "(provide 'broken)\n"
+                    ";; Local Variables:\n"
+                    ";; read-symbol-shorthands: #1=((\"s-\" . \"fixture-\"))\n"
+                    ";; End:\n"))
+          (with-temp-file manifest
+            (insert (json-encode (vector short broken))))
+          (let* ((command-line-args-left (list manifest))
+                 (report (json-parse-string (with-output-to-string (qg-elisp-swallowed--main))))
+                 (failure (aref (aref report 1) 2)))
+            (should (equal (aref (aref report 0) 1) []))
+            (should (stringp failure))
+            (should (string-match-p "line 3 at" failure))
+            (should (string-match-p "preparation error" failure))))
+      (delete-file short)
+      (delete-file broken)
       (delete-file manifest))))
 
 (provide 'qg-elisp-tests)

@@ -6,12 +6,6 @@
 (require 'json)
 (require 'qg-elisp-complexity)
 (require 'qg-elisp-list)
-(declare-function qg-elisp-swallowed-children "qg-elisp-swallowed")
-(declare-function qg-elisp-swallowed-list-body "qg-elisp-swallowed")
-(declare-function qg-elisp-swallowed-body-reader "qg-elisp-swallowed")
-(declare-function qg-elisp-swallowed-binding-order "qg-elisp-swallowed")
-(declare-function qg-elisp-swallowed-read-manifest "qg-elisp-swallowed")
-(defvar qg-elisp-swallowed-definition-forms)
 
 (defvar qg-elisp-generality--locals nil
   "Bindings visible to the reader in the current Lisp body.")
@@ -59,7 +53,7 @@
 (defun qg-elisp-generality--parameters (arguments)
   "Describe positional and keyword parameters in ARGUMENTS."
   (let ((mode 'required) rows)
-    (dolist (arg (nreverse (qg-elisp-swallowed-list-body arguments)))
+    (dolist (arg (nreverse (qg-elisp-list-elements arguments)))
       (let ((symbol (qg-elisp-generality--symbol arg)))
         (if (and symbol (string-prefix-p "&" (symbol-name symbol)))
             (setq mode symbol)
@@ -255,7 +249,7 @@
 (defun qg-elisp-generality--events (form head)
   "Return definition and use events in FORM headed by HEAD."
   (unless (memq head '(quote function \`))
-    (let ((reader (or (nth 1 (alist-get head qg-elisp-swallowed-definition-forms))
+    (let ((reader (or (nth 1 (alist-get head qg-elisp-list-definition-forms))
                       (alist-get head qg-elisp-generality--readers))))
       (puthash (symbol-with-pos-pos head) t qg-elisp-generality--call-heads)
       (when (memq reader '(qg-elisp-generality-function qg-elisp-generality-generic
@@ -274,7 +268,7 @@
 
 (defun qg-elisp-generality-cond-body (form)
   "Return evaluated expressions from the clauses of FORM."
-  (apply #'append (mapcar #'qg-elisp-swallowed-list-body (cdr form))))
+  (apply #'append (mapcar #'qg-elisp-list-elements (cdr form))))
 
 (defun qg-elisp-generality--pattern-body (form)
   "Return the expression and clause bodies in pattern dispatch FORM."
@@ -296,14 +290,14 @@
 
 (defun qg-elisp-generality--children (form head)
   "Return evaluated children of FORM headed by HEAD."
-  (let ((reader (or (nth 2 (alist-get head qg-elisp-swallowed-definition-forms))
+  (let ((reader (or (nth 2 (alist-get head qg-elisp-list-definition-forms))
                     (alist-get head qg-elisp-generality--body-readers))))
     (cond
      (reader (copy-sequence (funcall reader form)))
-     ((or (eq head '\`) (qg-elisp-swallowed-body-reader head))
-      (qg-elisp-swallowed-children form head))
-     ((symbolp head) (qg-elisp-swallowed-list-body (cdr form)))
-     (t (qg-elisp-swallowed-list-body form)))))
+     ((or (eq head '\`) (qg-elisp-list-body-reader head))
+      (qg-elisp-list-children form head))
+     ((symbolp head) (qg-elisp-list-elements (cdr form)))
+     (t (qg-elisp-list-elements form)))))
 
 (defun qg-elisp-generality--let-binding (binding)
   "Describe BINDING with its initializer and positioned name."
@@ -336,7 +330,7 @@
         (when (consp current)
           (if (memq head '(let let*))
               (setq rows (nconc (qg-elisp-generality--let
-                                 current (eq (qg-elisp-swallowed-binding-order head) 'sequential))
+                                 current (eq (qg-elisp-list-binding-order head) 'sequential))
                                 rows))
             (when (and (symbol-with-pos-p head) (proper-list-p current))
               (setq rows (nconc (qg-elisp-generality--events current head) rows)))
@@ -370,8 +364,7 @@
 
 (defun qg-elisp-generality--main ()
   "Write one reader report for every file in the batch manifest."
-  (require 'qg-elisp-swallowed)
-  (qg-elisp-swallowed-read-manifest #'qg-elisp-generality--report-forms))
+  (qg-elisp-list-report #'qg-elisp-generality--report-forms))
 
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 

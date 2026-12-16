@@ -3,10 +3,7 @@
 ;;; Code:
 
 (require 'json)
-(declare-function qg-elisp-swallowed-children "qg-elisp-swallowed")
-(declare-function qg-elisp-swallowed-read-forms "qg-elisp-swallowed")
-
-(defvar qg-elisp-swallowed-definition-forms)
+(require 'qg-elisp-list)
 
 (defconst qg-elisp-shims--aliases
   '((defalias . function) (define-obsolete-function-alias . function)
@@ -50,7 +47,7 @@
     (while pending
       (let* ((current (pop pending))
              (head (car-safe current))
-             (definition (car (alist-get head qg-elisp-swallowed-definition-forms)))
+             (definition (car (alist-get head qg-elisp-list-definition-forms)))
              (kind (alist-get head qg-elisp-shims--aliases)))
         (cond
          (definition
@@ -59,18 +56,15 @@
          (kind
           (when-let* ((row (qg-elisp-shims--alias-row current head kind definitions)))
             (push row rows))))
-        (setq pending (nconc (qg-elisp-swallowed-children current head) pending))))
+        (setq pending (nconc (qg-elisp-list-children current head) pending))))
     (nreverse rows)))
 
-(defun qg-elisp-shims--read (path definitions)
-  "Read PATH as data and collect its DEFINITIONS and aliases."
+(defun qg-elisp-shims--read (forms definitions)
+  "Read FORMS as data and collect its DEFINITIONS and aliases."
   (let ((local (make-hash-table :test #'equal))
         rows)
-    (qg-elisp-swallowed-read-forms
-     path
-     (lambda (forms)
-       (dolist (form forms)
-         (setq rows (nconc (qg-elisp-shims--forms form local) rows)))))
+    (dolist (form forms)
+      (setq rows (nconc (qg-elisp-shims--forms form local) rows)))
     (maphash (lambda (key value) (puthash key value definitions)) local)
     (nreverse rows)))
 
@@ -86,28 +80,25 @@
 (defun qg-elisp-shims--report (report definitions)
   "Resolve the aliases in REPORT using the collected DEFINITIONS."
   (pcase-let ((`(,path ,rows ,error) report))
-    (vector path
-            (vconcat
-             (mapcar (lambda (row)
-                       (pcase-let ((`(,line ,alias ,target ,kind) row))
-                         (vector line (qg-elisp-shims--name alias) (qg-elisp-shims--name target)
-                                 (qg-elisp-shims--status alias target kind definitions))))
-                     rows))
-            error)))
+    (if error
+        (vector path nil error)
+      (vector path
+              (vconcat
+               (mapcar (lambda (row)
+                         (pcase-let ((`(,line ,alias ,target ,kind) row))
+                           (vector line (qg-elisp-shims--name alias) (qg-elisp-shims--name target)
+                                   (qg-elisp-shims--status alias target kind definitions))))
+                       rows))
+              nil))))
 
 (defun qg-elisp-shims--main ()
   "Write one alias report for each path in the batch manifest."
-  (require 'qg-elisp-swallowed)
-  (let* ((manifest (pop command-line-args-left))
-         (paths (with-temp-buffer
-                  (insert-file-contents manifest)
-                  (json-parse-buffer :array-type 'list)))
-         (definitions (make-hash-table :test #'equal))
-         (reports (mapcar (lambda (path)
-                            (condition-case failure
-                                (list path (qg-elisp-shims--read path definitions) nil)
-                              (error (list path nil (error-message-string failure)))))
-                          paths)))
+  (let* ((definitions (make-hash-table :test #'equal))
+         (reports (mapcar
+                   (lambda (path)
+                     (qg-elisp-list-file
+                      path (lambda (forms) (qg-elisp-shims--read forms definitions))))
+                   (qg-elisp-list-manifest))))
     (princ (json-encode (vconcat (mapcar (lambda (report)
                                          (qg-elisp-shims--report report definitions))
                                        reports))))))

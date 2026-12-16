@@ -47,8 +47,7 @@ def _command(
             f"(qg-elisp-complexity--run {lisp_string(str(root) + os.sep)} '({names}) "
             f"{lisp_string(str(result))}))")
     return [
-        *BATCH_PREFIX, "-L", str(helper.parent), "-l", str(helper.with_name("qg-elisp-swallowed.el")),
-        "-l", str(helper), "--eval", form,
+        *BATCH_PREFIX, "-L", str(helper.parent), "-l", str(helper), "--eval", form,
     ]
 
 

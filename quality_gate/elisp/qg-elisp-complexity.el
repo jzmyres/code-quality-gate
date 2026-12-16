@@ -6,8 +6,7 @@
 
 (require 'cl-lib)
 (require 'json)
-(declare-function qg-elisp-swallowed-body-reader "qg-elisp-swallowed" (head))
-(declare-function qg-elisp-swallowed-children "qg-elisp-swallowed" (form head))
+(require 'qg-elisp-list)
 
 (defvar qg-elisp-complexity--rules nil
   "Effective decision families, loop clauses and catch-all symbols.")
@@ -113,7 +112,7 @@ the value of EXP.")
 
 (defun qg-elisp-complexity--named-p (head)
   "Check whether HEAD can define a named function or macro."
-  (eq (qg-elisp-swallowed-body-reader head) 'cdddr))
+  (eq (qg-elisp-list-body-reader head) 'cdddr))
 
 (defun qg-elisp-complexity--local (form name body)
   "Return FORM's source span, NAME and BODY."
@@ -137,7 +136,7 @@ enclosing body, so only the definitions inside EXP are returned."
   "Find definitions immediately owned by the function containing FORM."
   (when (consp form)
     (let* ((head (car form))
-           (reader (qg-elisp-swallowed-body-reader head)))
+           (reader (qg-elisp-list-body-reader head)))
       (cond
        ((memq reader '(cddr cdddr))
         (list (qg-elisp-complexity--local
@@ -148,7 +147,7 @@ enclosing body, so only the definitions inside EXP are returned."
                        (cadr form))
                (mapcan #'qg-elisp-complexity--direct (cddr form))))
        (t (mapcan #'qg-elisp-complexity--direct
-                  (qg-elisp-swallowed-children form head)))))))
+                  (qg-elisp-list-children form head)))))))
 
 (defun qg-elisp-complexity--entries (file definition identity)
   "Describe DEFINITION and its children in FILE, using IDENTITY."
@@ -174,24 +173,27 @@ enclosing body, so only the definitions inside EXP are returned."
 
 (defun qg-elisp-complexity--read-file (root file)
   "Read FILE under ROOT and return its top-level and nested definitions."
-  (condition-case failure
-      (with-temp-buffer
-        (insert-file-contents (expand-file-name file root))
-        (emacs-lisp-mode)
-        (let ((symbols-with-pos-enabled t) definitions)
-          (forward-comment (point-max))
-          (while (not (eobp))
-            (let* ((form (read-positioning-symbols (current-buffer)))
-                   (end (point)))
-              (when (qg-elisp-complexity--named-p (car-safe form))
-                (let* ((record (qg-elisp-complexity--definition file form end))
-                       (name (alist-get 'name record))
-                       (definition (list name (alist-get 'start record) end (cdddr form))))
-                  (push (qg-elisp-complexity--entries file definition (list name))
-                        definitions))))
-            (forward-comment (point-max)))
-          (apply #'append (nreverse definitions))))
-    (error (error "Cannot read %s: %s" file (error-message-string failure)))))
+  (let ((input (qg-elisp-list-read-file (expand-file-name file root))))
+    (if (stringp (car input))
+        (qg-elisp-list-at-source
+         (car input)
+         (lambda ()
+           (delay-mode-hooks (emacs-lisp-mode))
+           (goto-char (point-min))
+           (let ((forms (cadr input))
+                 definitions)
+             (while forms
+               (let* ((source (qg-elisp-list-positioned-form (pop forms)))
+                      (form (car source))
+                      (end (point)))
+                 (when (qg-elisp-complexity--named-p (car-safe form))
+                   (let* ((record (qg-elisp-complexity--definition file form end))
+                          (name (alist-get 'name record))
+                          (definition (list name (alist-get 'start record) end (cdddr form))))
+                     (push (qg-elisp-complexity--entries file definition (list name))
+                           definitions)))))
+             (apply #'append (nreverse definitions)))))
+      (error "Cannot read %s: %s" file (qg-elisp-list-error file input)))))
 
 (defun qg-elisp-complexity--run (root files result-file)
   "Read FILES under ROOT and write complexity JSON to RESULT-FILE.

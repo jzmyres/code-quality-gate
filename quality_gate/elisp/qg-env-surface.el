@@ -113,7 +113,7 @@
     (cond
      ((memq head '(getenv setenv))
       (qg-env-surface--named head name path position))
-     ((eq head 'with-environment-variables)
+     ((eq (nth 3 (assq head qg-elisp-list-body-readers)) 'environment)
       (qg-env-surface--bindings name path position))
      ((qg-env-surface--reference-p form)
       (qg-env-surface--reference form path position))
@@ -124,7 +124,7 @@
   "Return the role of child INDEX of HEAD in CONTEXT."
   (cond
    ((eq context 'bindings) 'binding)
-   ((and (= index 1) (memq head '(let let*))) 'bindings)))
+   ((and (= index 1) (eq (nth 3 (assq head qg-elisp-list-body-readers)) 'variable)) 'bindings)))
 
 (defun qg-env-surface--covered-child (child values suppress)
   "Return whether CHILD is already covered by VALUES or SUPPRESS."
@@ -210,16 +210,20 @@ Use VALUES and SUPPRESS to avoid recounting operands."
 
 (defun qg-env-surface--file (path)
   "Read PATH and return its environment rows."
-  (with-temp-buffer
-    (insert-file-contents path)
-    (set-syntax-table emacs-lisp-mode-syntax-table)
-    (goto-char (point-min))
-    (forward-comment (point-max))
-    (let ((read-circle nil) rows)
-      (while (not (eobp))
-        (setq rows (nconc rows (qg-env-surface--read path nil nil)))
-        (forward-comment (point-max)))
-      rows)))
+  (let ((input (qg-elisp-list-read-file path)))
+    (if (stringp (car input))
+        (qg-elisp-list-at-source
+         (car input)
+         (lambda ()
+           (set-syntax-table emacs-lisp-mode-syntax-table)
+           (goto-char (point-min))
+           (forward-comment (point-max))
+           (let ((read-circle nil) rows)
+             (while (not (eobp))
+               (setq rows (nconc rows (qg-env-surface--read path nil nil)))
+               (forward-comment (point-max)))
+             rows)))
+      (error "%s" (qg-elisp-list-error path input)))))
 
 (defun qg-env-surface--run (paths report)
   "Read PATHS and write environment rows and reader errors to REPORT."

@@ -5,8 +5,6 @@
 (require 'qg-elisp-list)
 (require 'seq)
 
-(declare-function qg-elisp-swallowed-read-manifest "qg-elisp-swallowed" (reader))
-(declare-function qg-elisp-swallowed-binding-order "qg-elisp-swallowed" (head))
 
 (defvar qg-elisp-surface-owner--paths nil
   "Positioned literal filenames visible in local bindings.")
@@ -117,7 +115,7 @@
   "Find surface rows at SOURCE and in its executable forms."
   (let* ((parts (qg-elisp-list-positioned-parts source))
          (head (car-safe (car-safe source)))
-         (binding-order (qg-elisp-swallowed-binding-order head))
+         (binding-order (qg-elisp-list-binding-order head))
          (arguments (cdr parts)))
     (cond
       (binding-order
@@ -139,8 +137,7 @@
 
 (defun qg-elisp-surface-owner--main ()
   "Report surfaces for the files in the batch reader manifest."
-  (require 'qg-elisp-swallowed)
-  (qg-elisp-swallowed-read-manifest #'qg-elisp-surface-owner--rows))
+  (qg-elisp-list-report #'qg-elisp-surface-owner--rows))
 
 (provide 'qg-elisp-surface-owner)
 ;;; qg-elisp-surface-owner.el ends here

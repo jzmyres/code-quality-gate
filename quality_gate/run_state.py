@@ -68,10 +68,3 @@ def read_result[Document](path: Path, decode: Callable[[str], Document]) -> Docu
     """Read a UTF-8 child result with the decoder for its report format."""
     return decode(path.read_text(encoding="utf-8"))
 
-
-READ_MANIFEST = r"""
-  (defun qg-reader-manifest (&rest options)
-    (with-temp-buffer
-      (insert-file-contents (pop command-line-args-left))
-      (apply #'json-parse-buffer :array-type 'list options)))
-"""

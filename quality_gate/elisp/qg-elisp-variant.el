@@ -5,7 +5,6 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'qg-elisp-list)
-(require 'qg-elisp-swallowed)
 
 (declare-function qg-variant-atom "ext:qg-variant-reader" (form))
 (declare-function qg-variant-literal "ext:qg-variant-reader" (form))
@@ -225,14 +224,14 @@
 
 (defun qg-elisp-variant--arguments (head arguments)
   "Read evaluated ARGUMENTS with the syntax of HEAD."
-  (let ((reader (qg-elisp-swallowed-body-reader head)))
+  (let ((reader (qg-elisp-list-body-reader head)))
     (cond
      ((eq reader #'cddr)
       (qg-elisp-variant--function arguments))
-     ((qg-elisp-swallowed-binding-order head)
+     ((qg-elisp-list-binding-order head)
       (append (qg-elisp-variant--initializers (car arguments) nil)
               (qg-elisp-variant--sequence (cdr arguments))))
-     ((eq reader #'qg-elisp-swallowed-case-body)
+     ((eq reader #'qg-elisp-list-case-body)
       (append (qg-elisp-variant--uses (cadr arguments))
               (seq-mapcat (lambda (part)
                             (qg-elisp-variant--sequence (cdr (qg-elisp-list-positioned-parts part))))
@@ -261,7 +260,7 @@
   (let* ((head (car-safe (car source)))
          (parts (qg-elisp-list-positioned-parts source))
          (arguments (cdr parts))
-         (definition (alist-get head qg-elisp-swallowed-definition-forms)))
+         (definition (alist-get head qg-elisp-list-definition-forms)))
     (cond
      ((consp head)
       (append (qg-elisp-variant--uses (car parts))

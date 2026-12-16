@@ -161,7 +161,7 @@ def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
         state = RunState(Path(directory))
         report = state.result
         manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
-        command = elisp_batch.batch_command(None, elisp_batch.MODULE_GRAPH_READER)
+        command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.MODULE_GRAPH_READER)
         child = run(
             [*command, str(manifest), str(report)],
             cwd=root,

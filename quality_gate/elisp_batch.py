@@ -2,7 +2,8 @@
 from pathlib import Path
 
 from .elisp_tests import BATCH_PREFIX
-from .run_state import READ_MANIFEST
+
+LIST_HELPER = Path(__file__).with_name("elisp") / "qg-elisp-list.el"
 
 
 def batch_command(
@@ -19,84 +20,9 @@ def batch_command(
     return [*command, "--eval", form]
 
 
-_POSITIONED_READER = r"""
+_NAMES_FILE_READER = r"""
 (progn
-  (require 'cl-lib)
-  (require 'json)
-  (require 'seq)
-  (require 'subr-x)
-
-  (defun qg-reader-file (path)
-    (let ((read-circle nil)
-          (caller-buffer (current-buffer))
-          (error-line 1)
-          (error-stage "preparation")
-          (read-shorthands hack-read-symbol-shorthands-function)
-          shorthand-source-buffer
-          content forms)
-      (condition-case failure
-          (handler-bind
-              ((error
-                (lambda (_failure)
-                  (setq error-line
-                        (cond
-                         ((eq (current-buffer) caller-buffer) 1)
-                         ((and shorthand-source-buffer
-                               (not (eq (current-buffer) shorthand-source-buffer)))
-                          (+ (line-number-at-pos)
-                             (with-current-buffer shorthand-source-buffer
-                               (1- (line-number-at-pos)))))
-                         (t (line-number-at-pos)))))))
-            (let ((hack-read-symbol-shorthands-function
-                   (when read-shorthands
-                     (lambda ()
-                       (setq shorthand-source-buffer (current-buffer))
-                       (unwind-protect
-                           (funcall read-shorthands)
-                         (setq shorthand-source-buffer nil))))))
-              (load-with-code-conversion
-               (expand-file-name path) path nil t
-               (lambda (buffer _filename)
-                 (setq error-stage "reader")
-                 (with-current-buffer buffer
-                   (setq content (buffer-string))
-                   (goto-char (point-min))
-                   (let ((load-read-function
-                          (lambda (stream)
-                            (let ((load-read-function nil)
-                                  (symbols-with-pos-enabled t))
-                              (push (read-positioning-symbols stream) forms))
-                            nil)))
-                     (eval-buffer buffer)))))
-              (list content (nreverse forms))))
-        (error
-         (list (list 'reader-error error-line error-stage
-                     (format "Emacs Lisp source with a %s error (%s)"
-                             error-stage (error-message-string failure))))))))
-
-  (defun qg-reader-at-source (content function)
-    ;; Use the decoded text for positioned heads after the reader handler has exited.
-    (with-temp-buffer
-      (insert content)
-      (let ((symbols-with-pos-enabled t))
-        (funcall function))))
-
-"""
-
-
-_NAMES_FILE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
-  (defun qg-reader-names-file (path read-forms)
-    (let ((input (qg-reader-file path)))
-      (if (stringp (car input))
-          (qg-reader-at-source
-           (car input)
-           (lambda () (vector path (vconcat (funcall read-forms (cadr input))) nil)))
-        (vector path nil (nth 3 (car input))))))
-
-  (defun qg-reader-print-names (read-forms)
-    (princ (json-encode
-            (vconcat (mapcar (lambda (path) (qg-reader-names-file path read-forms))
-                             (qg-reader-manifest))))))
+  (require 'qg-elisp-list)
 """
 
 
@@ -216,7 +142,7 @@ NAMES_READER = _NAMES_FILE_READER + r"""
     (when (proper-list-p forms)
       (mapcan #'qg-names-form forms)))
 
-  (qg-reader-print-names (lambda (forms) (delq nil (qg-names-forms forms)))))
+  (qg-elisp-list-report (lambda (forms) (delq nil (qg-names-forms forms)))))
 """
 
 
@@ -238,11 +164,14 @@ DEFINITIONS_READER = _NAMES_FILE_READER + r"""
         ((or 'quote 'function '\`) nil)
         (_ (mapcan #'qg-definitions (cdr form))))))
 
-  (qg-reader-print-names (lambda (forms) (mapcan #'qg-definitions forms))))
+  (qg-elisp-list-report (lambda (forms) (mapcan #'qg-definitions forms))))
 """
 
 
-MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+MODULE_GRAPH_READER = r"""
+(progn
+  (require 'qg-elisp-list)
+
   (defvar qg-graph-bound-variables nil
     "Variables bound in the evaluation position currently being visited.")
 
@@ -648,7 +577,7 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 
   (defun qg-graph-protocol (row)
     (pcase row
-      (`(reader-error ,line ,stage ,description)
+      (`(reader-error ,line ,stage ,description . ,_)
        (list (cons 'kind "reader-error") (cons 'line line) (cons 'stage stage)
              (cons 'message (format "%s is outside the extractor" description))))
       (`(provide ,line ,feature t)
@@ -659,14 +588,14 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
              (cons 'feature-key (qg-graph-feature-key feature))))
       (_ row)))
 
-  (let* ((inputs (qg-reader-manifest :object-type 'alist))
+  (let* ((inputs (qg-elisp-list-manifest :object-type 'alist))
          (report (pop command-line-args-left))
          (paths (alist-get 'sources inputs))
          (results (make-hash-table :test 'equal))
          (definitions (make-hash-table :test 'equal))
          (providers (make-hash-table :test 'eq)))
     (dolist (path paths)
-      (let ((input (qg-reader-file path)))
+      (let ((input (qg-elisp-list-read-file path)))
         (puthash path input results)
         (when (stringp (car input))
           (let ((forms (cadr input)) (symbols-with-pos-enabled t))
@@ -678,7 +607,7 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
     (dolist (path paths)
       (let* ((input (gethash path results))
              (rows (if (stringp (car input))
-                       (qg-reader-at-source
+                       (qg-elisp-list-at-source
                         (car input)
                         (lambda ()
                           (let ((qg-graph-file-load-bases
@@ -692,7 +621,10 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 """
 
 
-VARIANT_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+VARIANT_READER = r"""
+(progn
+  (require 'qg-elisp-list)
+
   (defun qg-variant-form (form head length)
     (and (eq (car-safe form) head) (eq (proper-list-p form) length)))
 
@@ -803,25 +735,17 @@ VARIANT_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                (push (qg-variant-row form (cadr form) "table" (vector keys)) rows))))))
       (vconcat (nreverse rows))))
 
-  (defun qg-variant-file (path)
-    (let ((input (qg-reader-file path)))
-      (if (stringp (car input))
-          (qg-reader-at-source
-           (car input)
-           (lambda ()
-             (delay-mode-hooks (emacs-lisp-mode))
-             (vector path (qg-variant-rows (cadr input)) nil)))
-        (vector path nil (nth 3 (car input))))))
-
-  (let ((rows (mapcar #'qg-variant-file (qg-reader-manifest))))
-    (princ (json-encode (vconcat rows)))))
+  (qg-elisp-list-report
+   (lambda (forms)
+     (delay-mode-hooks (emacs-lisp-mode))
+     (qg-variant-rows forms))))
 """
 
 
-SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+SHAPE_READER = r"""
+(progn
   (require 'qg-elisp-complexity)
   (require 'qg-elisp-list)
-  (require 'qg-elisp-swallowed)
 
   (defvar qg-shape-functions nil)
   (defvar qg-shape-calls nil)
@@ -904,8 +828,8 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
   (defun qg-shape-children (form head)
     (pcase head
       ('cond (apply #'append (cdr form)))
-      (_ (if (qg-elisp-swallowed-body-reader head)
-             (qg-elisp-swallowed-children form head)
+      (_ (if (qg-elisp-list-body-reader head)
+             (qg-elisp-list-children form head)
            (if (consp head) form (cdr form))))))
 
   (defun qg-shape-record-reference (symbol enclosing namespace &optional direct)
@@ -1038,9 +962,9 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
     (condition-case failure
         (let* ((path (car entry))
                (source (cadr entry))
-               (input (qg-reader-file source)))
+               (input (qg-elisp-list-read-file source)))
           (if (stringp (car input))
-              (qg-reader-at-source
+              (qg-elisp-list-at-source
                (car input)
                (lambda ()
                  (delay-mode-hooks (emacs-lisp-mode))
@@ -1054,10 +978,10 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                            (vconcat (nreverse qg-shape-values)) nil
                            (vconcat (nreverse qg-shape-references))
                            (qg-shape-strings)))))
-            (vector path nil nil nil (nth 3 (car input)) [] [])))
+            (vector path nil nil nil (qg-elisp-list-error path input) [] [])))
       (error (vector (car entry) nil nil nil (error-message-string failure) [] []))))
 
-  (let* ((manifest (qg-reader-manifest))
+  (let* ((manifest (qg-elisp-list-manifest))
          (qg-elisp-complexity--rules
           (mapcar (lambda (rule) (cons (intern (car rule)) (mapcar #'intern (cadr rule))))
                   (gethash "rules" manifest))))
@@ -1065,7 +989,10 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 """
 
 
-API_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+API_READER = r"""
+(progn
+  (require 'qg-elisp-list)
+
   (defvar qg-api-rows nil)
   (defun qg-api-entry-name (form)
     (cond ((symbol-with-pos-p form) (symbol-name form))
@@ -1142,39 +1069,40 @@ API_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                     (symbol-name form) nil nil)
             qg-api-rows))))
 
-  (defun qg-api-file (path)
-    (let ((input (qg-reader-file path)))
-      (if (stringp (car input))
-          (qg-reader-at-source
-           (car input)
-           (lambda ()
-             (let (qg-api-rows)
-               (mapc #'qg-api-walk (cadr input))
-               (vector path (vconcat qg-api-rows) nil))))
-        (vector path nil (nth 3 (car input))))))
-
-  (princ (json-encode (vconcat (mapcar #'qg-api-file (qg-reader-manifest))))))
+  (qg-elisp-list-report
+   (lambda (forms)
+     (let (qg-api-rows)
+       (mapc #'qg-api-walk forms)
+       qg-api-rows))))
 """
 
 
 MUTATION_READER = r"""
 (progn
   (require 'qg-elisp-mutation)
+  (require 'qg-elisp-list)
   (defvar qg-mutation-name (pop command-line-args-left))
   (defvar qg-mutation-line (string-to-number (pop command-line-args-left)))
   (defvar qg-mutation-report nil)
-
-  (advice-add 'qg-shape-definition :before
-    (lambda (form head _enclosing)
-      (save-excursion
-        (goto-char (symbol-with-pos-pos head))
-        (backward-up-list)
-        (when (and (equal (symbol-name (cadr form)) qg-mutation-name)
-                   (= (line-number-at-pos) qg-mutation-line))
-          (setq qg-mutation-report (vconcat (qg-elisp-mutation--definition head)))))))
-
-  (let ((standard-output #'ignore))
+  (let* ((manifest-path (car command-line-args-left))
+         (manifest (with-temp-buffer
+                     (insert-file-contents manifest-path)
+                     (json-parse-buffer :array-type 'list :object-type 'alist)))
+         (entry (car (alist-get 'sources manifest)))
+         (input (qg-elisp-list-read-file (cadr entry))))
+    (if (stringp (car input))
+        (progn
+          (advice-add 'qg-shape-definition :before
+            (lambda (form head _enclosing)
+              (save-excursion
+                (goto-char (symbol-with-pos-pos head))
+                (backward-up-list)
+                (when (and (equal (symbol-name (cadr form)) qg-mutation-name)
+                           (= (line-number-at-pos) qg-mutation-line))
+                  (setq qg-mutation-report (vconcat (qg-elisp-mutation--definition head)))))))
+          (let ((standard-output #'ignore))
 """ + SHAPE_READER + r"""
-  )
-  (princ (json-encode qg-mutation-report)))
+          )
+          (princ (json-encode qg-mutation-report)))
+      (error "%s" (qg-elisp-list-error (car entry) input)))))
 """

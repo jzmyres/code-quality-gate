@@ -4,10 +4,8 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'qg-elisp-list)
 (require 'qg-elisp-generality)
-(declare-function qg-elisp-swallowed-binding-body "qg-elisp-swallowed" (form))
-(declare-function qg-elisp-swallowed-body-reader "qg-elisp-swallowed" (head))
-(defvar qg-elisp-swallowed-definition-forms)
 
 (defconst qg-elisp-mutation--comparisons
   '((< . <=) (> . >=) (= . /=))
@@ -117,12 +115,12 @@
 (defun qg-elisp-mutation--shared-reader (head)
   "Choose a mutation reader based on the shared evaluation rules for HEAD."
   (let ((rule (or (qg-elisp-generality-form-reader head)
-                  (qg-elisp-swallowed-body-reader head))))
+                  (qg-elisp-list-body-reader head))))
     (cond
      ((eq rule #'ignore) #'ignore)
-     ((eq rule #'qg-elisp-swallowed-binding-body) #'qg-elisp-mutation--bindings)
+     ((eq rule #'qg-elisp-list-binding-body) #'qg-elisp-mutation--bindings)
      ((eq rule #'qg-elisp-generality-cond-body) #'qg-elisp-mutation--branches)
-     ((alist-get head qg-elisp-swallowed-definition-forms) #'ignore))))
+     ((alist-get head qg-elisp-list-definition-forms) #'ignore))))
 
 (defun qg-elisp-mutation--operands (head entries returned)
   "Walk ENTRIES according to the evaluation and return semantics of HEAD."
@@ -191,7 +189,6 @@
 
 (defun qg-elisp-mutation--definition (head)
   "Read a selected definition at HEAD and generate edits for its body."
-  (require 'qg-elisp-swallowed)
   (save-excursion
     (goto-char (symbol-with-pos-pos head))
     (backward-up-list)
