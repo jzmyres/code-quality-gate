@@ -653,7 +653,6 @@ def finish_ert(
 
 type PythonSummary = tuple[int | None, int | None, str | None, CheckResult | None]
 type UnittestEvidence = tuple[list[TestRecord] | None, str | None]
-type SuiteTranslation = Callable[..., list[TestRecord] | UnittestEvidence]
 
 
 class _SuiteProbe(Protocol):
@@ -790,11 +789,6 @@ def _with_coverage(
     return result
 
 
-def translate[Native, Evidence](driver: Callable[[Native], Evidence], evidence: Native) -> Evidence:
-    """Translate native suite evidence through its registered driver."""
-    return driver(evidence)
-
-
 def _verdict_before_summary(
     context: _SuiteContext,
     start: float,
@@ -815,13 +809,7 @@ def _verdict_before_summary(
     )
     if failure is not None:
         return finish_test_result(failure, temporary_reason, context.prefix, child.combined_text)
-    try:
-        records, error = translate(translator, report_files.report)
-    except MeasurementUnavailableError as unavailable:
-        result = tests_result(
-            str(unavailable), evidence=TestEvidence(outcome="unsupported", report=False), source=source,
-        )
-        return finish_test_result(result, temporary_reason, context.prefix, child.combined_text)
+    records, error = translator(report_files.report)
     if _selection_collected_no_test(child, records, report_files):
         return no_selected_test(source)
     return records, error

@@ -280,7 +280,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
         elisp_lang.measure_comments,
         elisp_lang.measure_edges,
         elisp_crap.DRIVER,
-        elisp_tests.ert_records,
         elisp_lang.measure_swallowed_errors,
         elisp_lang.measure_compat_shims,
         elisp_lang.measure_speculative_generality,
@@ -337,7 +336,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
             ),
         ),
-        python_tests.result_report,
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
         env_surface=shell_lang.measure_env_surface,
@@ -360,7 +358,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
         comments.measure_python,
         python_lang.measure_edges,
         python_crap.DRIVER,
-        python_tests.result_report,
         python_lang.measure_swallowed_errors,
         python_lang.measure_compat_shims,
         python_lang.measure_speculative_generality,
@@ -403,13 +400,13 @@ LANGUAGE_DRIVERS = MappingProxyType({
         private_name=python_syntax.is_private_name,
     ),
     languages.MAKE: languages.Language(
-        comments.measure_make, None, None, None, None, profile=False,
+        comments.measure_make, None, None, None, profile=False,
     ),
     languages.TOML: languages.Language(
-        comments.measure_toml, None, None, None, None, profile=False,
+        comments.measure_toml, None, None, None, profile=False,
     ),
     languages.YAML: languages.Language(
-        comments.measure_yaml, None, None, None, None, profile=False,
+        comments.measure_yaml, None, None, None, profile=False,
     ),
 })
 
@@ -514,7 +511,7 @@ def _selection_can_skip_adapter(
     if not isinstance(descriptor, AdapterDescriptor):
         return False
     rule = descriptor.profile_rule
-    if rule.driver in ("suite_translation", "suite"):
+    if rule.driver == "suite":
         return False
     predicate = descriptor.can_skip_empty_selection
     return not rule.repository_wide if predicate is None else predicate(context)

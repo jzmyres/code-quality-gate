@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from support import GATE, fixture_context
 
 from quality_gate import adapters, elisp_tests, resources, runner, test_results
-from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult, ReaderGap, check_result
 from quality_gate.policy import CheckDef
 from quality_gate.runner import RunResult
@@ -155,16 +154,11 @@ class SuiteResultsTests(unittest.TestCase):
         budget = RunResult(argv=(), execution=runner.BUDGET_EXCEEDED, returncode=None)
         record = TestRecord("t", Outcome.PASSED, 0.1, None, "native")
 
-        def unavailable(_report: Path | None) -> test_results.UnittestEvidence:
-            raise MeasurementUnavailableError("python: suite translation not measured")
-
         selection = test_results.PythonReportFiles(report=None, temporary_reason=None, file_selection=True)
         whole = test_results.PythonReportFiles(report=None, temporary_reason=None)
         for name, child, translator, files, expected in (
             ("execution failure", budget, lambda _report: ([record], None), whole,
              ("fail", "second budget")),
-            ("unavailable report", completed, unavailable, whole,
-             ("unsupported", "python: suite translation not measured")),
             ("empty file selection", empty, lambda _report: ([], None), selection,
              ("pass", "no test file imports the change: no test ran")),
             ("summary needed", completed, lambda _report: ([record], None), selection, None),

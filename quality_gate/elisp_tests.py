@@ -7,21 +7,18 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
 
 from quality_gate import lint, resources, test_results
-from quality_gate.adapter_core import (
-    AdapterContext,
-    deferred_suite_translation,
-)
+from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import STAGE_FILENAME, selected_worker_count, stage_worker
-from quality_gate.files import MeasurementUnavailableError, select_files
+from quality_gate.files import select_files
 from quality_gate.gate_result import (
     CheckResult,
     EdebugDefinition,
@@ -229,9 +226,6 @@ class _ErtReport(TypedDict):
     definitions: list[EdebugDefinition]
 
 
-type ErtTranslator = Callable[[list[_ErtResult]], list[test_results.TestRecord]]
-
-
 def ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
     """Translate native ERT outcomes and timing into the common test evidence model."""
     return [_ert_record(row) for row in rows]
@@ -244,7 +238,6 @@ class _Shards:
     selected: list[str]
     directory: Path
     temporary: Path
-    translate: ErtTranslator = ert_records
     only: str | None = None
 
     @property
@@ -437,14 +430,14 @@ def _compare_selection(expected: list[str], actual: list[str]) -> None:
 
 
 def _validate_result_totals(
-    document: JsonObject, selected: int, rows: list[_ErtResult], translate: ErtTranslator
+    document: JsonObject, selected: int, rows: list[_ErtResult],
 ) -> None:
     for row in rows:
         try:
             resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
         except ValueError as error:
             raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
-    counts = test_results.ert_native_counts(test_results.translate(translate, rows))
+    counts = test_results.ert_native_counts(ert_records(rows))
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
         raise ValueError("ERT result counts disagree with native totals: "
@@ -457,7 +450,6 @@ def _validate_results(
     index: int,
     workers: int,
     expected: list[str] | None,
-    translate: ErtTranslator,
 ) -> None:
     match document:
         case {"selected_ids": list(ids), "test_results": list(rows)}:
@@ -469,7 +461,7 @@ def _validate_results(
     if expected is not None:
         _compare_selection(expected, ids)
     positions = range(index, len(ids), workers)
-    _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions), translate)
+    _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions))
 
 
 def _reached(visits: list[int]) -> int:
@@ -533,13 +525,11 @@ class _ErtCompletion:
 def _validate_document[Value](
     document: Value,
     *,
-    translate: ErtTranslator = ert_records,
     selection: _ShardSelection,
 ) -> _ErtReport:
     """Validate a child measurement, raising ValueError on malformed evidence."""
     if not _valid_document(
         document,
-        translate,
         selection=_ErtValidation(
             selected=selection.selected,
             index=selection.index,
@@ -553,14 +543,13 @@ def _validate_document[Value](
 
 def _valid_document[Value](
     document: Value,
-    translate: ErtTranslator,
     *,
     selection: _ErtValidation,
 ) -> TypeGuard[_ErtReport]:
     if not _validate_shape(document):
         raise AssertionError("validation returned without a verdict")
     _validate_counts(document)
-    _validate_results(document, selection.index, selection.workers, selection.expected, translate)
+    _validate_results(document, selection.index, selection.workers, selection.expected)
     _validate_definitions(document, selection.selected, selection.workers)
     return True
 
@@ -712,7 +701,6 @@ def _child_document(
         raise _ChildProcessError(f"expected child exit 0 with a result, got exit {child.returncode}", "fail")
     validated = _validate_document(
         document,
-        translate=shards.translate,
         selection=_ShardSelection(
             selected=shards.selected,
             index=identity.index,
@@ -740,8 +728,6 @@ def _inspect_child(
                    child,
                    first,
                    identity=identity), None
-    except MeasurementUnavailableError as error:
-        return None, (index, str(error), "unsupported", child)
     except _ChildProcessError as error:
         return None, (index, str(error), error.outcome, child)
     except ValueError as error:
@@ -821,7 +807,7 @@ def _finish_shards(
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
-    records = test_results.translate(shards.translate, document["test_results"])
+    records = ert_records(document["test_results"])
     return test_results.finish_ert(
         context,
         start,
@@ -895,10 +881,7 @@ def _run_suite(
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
     temporary = temporary_test_directory()
-    translate: ErtTranslator = deferred_suite_translation(
-        context.language_drivers, spec.runner_language,
-    )
-    shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate, only)
+    shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, only)
     mark_step("Emacs test command")
     try:
         with sampler:

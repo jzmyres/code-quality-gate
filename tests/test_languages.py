@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 import importlib
-import time
 import unittest
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import mock
 
-from support import GATE, fixture_check, fixture_context
+from support import fixture_check, fixture_context
 
 from quality_gate import (
     adapters,
@@ -29,7 +27,6 @@ from quality_gate import (
     shape,
     shell_lang,
     shell_syntax,
-    test_results,
     variant_dispatch,
 )
 from quality_gate.adapter_core import language_measurement
@@ -58,7 +55,7 @@ class LanguageRegistryTests(unittest.TestCase):
     def test_missing_measurements_are_explicit(self) -> None:
         shell = self.drivers["bash"]
         self.assertIsNotNone(shell.crap)
-        self.assertIsNotNone(shell.suite_translation)
+        self.assertIsNone(shell.suite)
         self.assertIsNone(shell.names)
         self.assertEqual(
             self.drivers.keys(),
@@ -157,45 +154,6 @@ class LanguageRegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(MeasurementUnavailableError, "bash: shape facts not measured"):
                 shape._shape_driver(self.drivers)(languages.BASH)
 
-    def test_suite_translation_refuses_an_unavailable_measurement(self) -> None:
-        self.drivers["bash"] = replace(self.drivers["bash"], suite_translation=None)
-        with self.assertRaisesRegex(MeasurementUnavailableError, "bash: suite translation not measured"):
-            language_measurement(self.drivers, "suite_translation", "bash")
-
-    def test_suite_result_reports_a_missing_translator(self) -> None:
-        from quality_gate.adapter_core import deferred_suite_translation
-
-        record = replace(self.drivers["python"], suite_translation=None)
-        check = adapters.load_config(GATE).checks["tests"]
-        context = SimpleNamespace(check=check, prefix="check: tests")
-        child = runner.RunResult(argv=(), execution="completed", returncode=0)
-        read_summary, collect_coverage = mock.Mock(), mock.Mock()
-        with mock.patch.dict(self.drivers, {"python": record}):
-            result = test_results.finish_python(
-                context,
-                time.monotonic(),
-                child,
-                report_tools=test_results.PythonReportTools(
-                    translator=deferred_suite_translation(self.drivers, "python"),
-                    read_summary=read_summary,
-                    collect_coverage=collect_coverage,
-                ),
-                report_files=test_results.PythonReportFiles(report=None, temporary_reason=None),
-            )
-        self.assertEqual(result.outcome, "unsupported")
-        self.assertEqual(result.reason, "python: suite translation not measured")
-        elisp = replace(self.drivers[languages.LISP], suite_translation=None)
-        elisp_translation: elisp_tests.ErtTranslator = deferred_suite_translation(
-            self.drivers, "lisp",
-        )
-        with (
-            mock.patch.dict(self.drivers, {languages.LISP: elisp}),
-            self.assertRaisesRegex(MeasurementUnavailableError, "lisp: suite translation not measured"),
-        ):
-            elisp_translation([])
-        read_summary.assert_not_called()
-        collect_coverage.assert_not_called()
-
     def test_registry_exposes_the_measurement_entry_points(self) -> None:
         for language, implementation, comment_driver in (
             (languages.PYTHON, python_lang, comments.measure_python),
@@ -237,14 +195,12 @@ class LanguageRegistryTests(unittest.TestCase):
         measure = shell_driver.measure.keywords["measure"]
         self.assertIs(measure.func, shell_lang.measure_coverage)
         self.assertIs(measure.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
-        translate: elisp_tests.ErtTranslator = language_measurement(self.drivers, "suite_translation", "lisp")
-        self.assertIs(translate, elisp_tests.ert_records)
         rows: list[elisp_tests._ErtResult] = [{
             "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
             "duration_seconds": 0.25, "file": "tests/suite.el", "worker_pid": 123, "started_at": 1.0,
             "ended_at": 1.25, "assertions": 1,
         }]
-        translated, = translate(rows)
+        translated, = elisp_tests.ert_records(rows)
         self.assertEqual((translated.name, translated.duration), ("passing", 0.25))
 
     def test_shell_mutation_edits_only_pinned_parser_spans(self) -> None:

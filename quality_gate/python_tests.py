@@ -20,7 +20,6 @@ from . import test_shards as test_shards
 from .adapter_core import (
     AdapterContext,
     SelectedRun,
-    deferred_suite_translation,
 )
 from .coverage_tool import (
     CoverageMode,
@@ -795,7 +794,7 @@ def _run_suite(
         context,
         run_result,
         start,
-        translate=_suite_translator(context, result_report, selection=selection, coverage=coverage),
+        translate=_suite_translator(result_report, selection=selection, coverage=coverage),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
             data_dir=data_dir,
@@ -813,17 +812,12 @@ def _is_pytest_report(report: Path | None) -> bool:
 
 
 def _suite_translator(
-    context: AdapterContext, report: Path | None, *, selection: tuple[str, ...] = (),
-    coverage: bool = True,
+    report: Path | None, *, selection: tuple[str, ...] = (), coverage: bool = True,
 ) -> _Translator:
     only = selection[1] if selection[:1] == ("--only",) else None
     if _is_pytest_report(report):
         return partial(_pytest_result_report, only=only, coverage=coverage)
-    if only is not None:
-        return partial(result_report, only=only)
-    return deferred_suite_translation(
-        context.language_drivers, languages.PYTHON,
-    )
+    return partial(result_report, only=only)
 
 
 def _finish_python_tests(

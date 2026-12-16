@@ -453,14 +453,3 @@ def optional_driver[Language, Driver](
         return driver_for(language)
     except MeasurementUnavailableError:
         return None
-
-
-def deferred_suite_translation[**Args, Result](
-    registry: LanguageRegistry, language: str,
-) -> Callable[Args, Result]:
-    """Resolve a suite translator when its inputs are ready and failures can be reported."""
-    def measure(*args: Args.args, **kwargs: Args.kwargs) -> Result:
-        driver: Callable[Args, Result] = language_measurement(registry, "suite_translation", language)
-        return driver(*args, **kwargs)
-
-    return measure

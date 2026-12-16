@@ -317,8 +317,8 @@ See the [publication and forbidden-path policy](docs/SCHEMA.md#hygiene-path-poli
 ### Source language registry
 
 [The language registry](quality_gate/languages.py) defines how checks resolve comments,
-environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
-selection, and result translation. Each measurement field of a language record is one capability.
+environment access, swallowed errors, names, module edges, CRAP, and native suites.
+Each measurement field of a language record is one capability.
 Registration refuses a check whose profile rule names anything else, and the standard profile, file
 selection, and execution all look the reader up in the same record.
 [The adapter composition](quality_gate/adapters.py) owns the immutable driver table for Python (`python`),

@@ -53,8 +53,7 @@ adapter = "comments"
 ```
 
 `quality_gate/languages.py` resolves measurement functions for comments,
-environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
-selection, and result translation. The driver table in
+environment access, swallowed errors, names, module edges, CRAP, and native suites. The driver table in
 `quality_gate/adapters.py` binds one immutable record per supported language and supplies
 the registry through the run context. A `None` entry
 marks an unavailable measurement.

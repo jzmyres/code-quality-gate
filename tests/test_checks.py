@@ -179,7 +179,7 @@ reason = "Test inputs without a detected language"
         ])
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertNotIn("lint not measured", result.stderr)
-        self.assertNotIn("not measured (no suite_translation reader)", result.stderr)
+        self.assertNotIn("not measured (no suite reader)", result.stderr)
         for check_id in ("tests", "source-chars"):
             self.assertNotIn(f"check: {check_id}: unknown language: not measured", result.stderr)
             other = self.check_by_id(document, check_id)

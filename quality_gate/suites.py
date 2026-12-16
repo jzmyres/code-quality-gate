@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -61,6 +61,18 @@ def _with_language(
     )
 
 
+@dataclass(frozen=True)
+class _TracedSuiteRule(ProfileRule):
+    """Require suite evidence for every language whose code a declared native suite traces."""
+
+    def supports(self, language: str, drivers: LanguageRegistry) -> bool:
+        """Check whether any declared suite traces the language."""
+        return any(
+            language in driver.instrumented_languages
+            for driver in languages.suite_drivers(drivers).values()
+        )
+
+
 ADAPTER = AdapterDescriptor(
     NAME,
     (),
@@ -72,7 +84,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
-    profile_rule=ProfileRule(required=True, driver="suite_translation", coverage_priority=7),
+    profile_rule=_TracedSuiteRule(required=True, driver="suite", coverage_priority=7),
     read_languages=_read_languages,
     layer="no_debt",
 )

@@ -17,7 +17,7 @@ from support import (
 from quality_gate import adapter_core, adapters, checks, gate_result, languages, names, profile
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
-from quality_gate.policy import ConfigError
+from quality_gate.policy import ConfigError, GateError
 
 __all__ = ()
 
@@ -475,6 +475,27 @@ run = ["missing-command", "{files}"]
         self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
         with self.assertRaisesRegex(
             ConfigError, r"env_surface check that measures bash code .*entry\.sh .*\(no env_surface reader\)",
+        ):
+            load_config(self.repo)
+
+    def test_the_declared_native_suite_alone_supports_the_tests_check(self) -> None:
+        config = load_config(self.repo)
+        tests, complete = adapters.ADAPTERS["tests"], adapters.language_drivers()
+        drivers = {**complete, languages.PYTHON: replace(complete[languages.PYTHON], suite=None)}
+        for language, remains in ((languages.PYTHON, False), (languages.BASH, False), (languages.LISP, True)):
+            with self.subTest(language=language):
+                self.assertTrue(tests.profile_rule.supports(language, complete))
+                self.assertIs(tests.profile_rule.supports(language, drivers), remains)
+        context = adapter_core.AdapterContext(
+            self.repo, config, config.checks["tests"], ["a.py"], {"a.py": "python"}, "check: tests", {},
+            self.base, language_drivers=drivers, inventory_files=["a.py"],
+        )
+        assert tests.run is not None
+        with self.assertRaisesRegex(GateError, "check tests: no suite driver for python"):
+            tests.run(context)
+        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
+        with self.assertRaisesRegex(
+            ConfigError, r"tests check that measures python code .*a\.py .*\(no suite reader\)",
         ):
             load_config(self.repo)
 

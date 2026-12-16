@@ -28,7 +28,7 @@ from .policy import (
     RawTable,
 )
 from .runner import RunResult
-from .test_results import SuiteDriver, SuiteTranslation, suite_driver
+from .test_results import SuiteDriver, suite_driver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
@@ -139,7 +139,6 @@ class Language:
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
     crap: CrapDriver | None
-    suite_translation: SuiteTranslation | None
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None
