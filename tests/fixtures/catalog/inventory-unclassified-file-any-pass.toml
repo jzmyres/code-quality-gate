@@ -1,0 +1,7 @@
+rule = "inventory/unclassified-file"
+language = "any"
+expect = "pass"
+
+[files]
+"quality-gate.toml" = "schema = 2\n\n[classes.support]\ncode = false\ndescription = \"Configuration and documentation\"\n\n[[rule]]\npattern = \"*.toml\"\nclass = \"support\"\nreason = \"configuration\"\n\n[[rule]]\npattern = \"*.txt\"\nclass = \"support\"\nreason = \"note\"\n\n[checks.clones]\nadapter = \"clones\"\n\n[checks.source-chars]\nadapter = \"source_chars\"\n\n[checks.path-scope]\nadapter = \"path_scope\"\n\n[checks.secrets]\nadapter = \"secrets\"\n"
+"note.txt" = "classified\n"

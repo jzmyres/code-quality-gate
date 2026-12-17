@@ -70,6 +70,24 @@ class _CatalogCase(FixtureCase):
             shutil.copy2(path, self.cases() / path.name)
         return [path.name for path in paths]
 
+    def assert_unproven_gaps(self) -> None:
+        gaps = checks._catalog_gaps(checks._catalog_languages(), ())
+        self.assertIn(
+            "lint/shellcheck bash: not proven: requires shellcheck, which the gate does not pin", gaps,
+        )
+
+    def prove_fixtures(self, *patterns: str) -> set[str]:
+        for pattern in patterns:
+            self.collect(pattern)
+        result = self.catalog()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_unproven_gaps()
+        return set(result.stdout.splitlines())
+
+    def assert_proven(self, proven: set[str], identifier: str, *verdicts: str) -> None:
+        for verdict in verdicts or ("flag", "pass"):
+            self.assertIn(f"{identifier} {verdict} {verdict}", proven)
+
 
 class CatalogFixtureTests(_CatalogCase):
     """Run every code-shape fixture under the policy profile a consumer gets."""
@@ -119,6 +137,78 @@ class CatalogFixtureTests(_CatalogCase):
 
     def test_names_rules(self) -> None:
         self.prove("names", "python", "lisp")
+
+    def test_lint_ruff_fixtures(self) -> None:
+        self.assert_proven(self.prove_fixtures("lint-*.toml"), "lint/ruff python")
+
+    def test_types_mypy_flag_fixture(self) -> None:
+        self.assert_proven(
+            self.prove_fixtures("types-mypy-python-flag.toml"), "types/mypy python", "flag",
+        )
+
+    def test_types_mypy_pass_fixture(self) -> None:
+        self.assert_proven(
+            self.prove_fixtures("types-mypy-python-pass.toml"), "types/mypy python", "pass",
+        )
+
+    def test_types_cast_flag_fixture(self) -> None:
+        self.assert_proven(
+            self.prove_fixtures("types-cast-python-flag.toml"), "types/cast python", "flag",
+        )
+
+    def test_types_cast_pass_fixture(self) -> None:
+        self.assert_proven(
+            self.prove_fixtures("types-cast-python-pass.toml"), "types/cast python", "pass",
+        )
+
+    def test_types_dynamic_attribute_flag_fixture(self) -> None:
+        self.assert_proven(
+            self.prove_fixtures("types-dynamic-attribute-python-flag.toml"),
+            "types/dynamic-attribute python", "flag",
+        )
+
+    def test_types_dynamic_attribute_pass_fixture(self) -> None:
+        self.assert_proven(
+            self.prove_fixtures("types-dynamic-attribute-python-pass.toml"),
+            "types/dynamic-attribute python", "pass",
+        )
+
+    def test_command_fixtures(self) -> None:
+        proven = self.prove_fixtures("command-*.toml")
+        for rule in ("exit-status", "output-mismatch", "no-test-executed"):
+            self.assert_proven(proven, f"command/{rule} any")
+
+    def test_test_only_fixtures(self) -> None:
+        proven = self.prove_fixtures("test_only-*.toml")
+        for language in _LANGUAGES:
+            self.assert_proven(proven, f"test_only/test-only {language}")
+
+    def test_inventory_policy_fixtures(self) -> None:
+        proven = self.prove_fixtures(
+            "inventory-empty-*.toml", "inventory-unused-rule-*.toml", "inventory-unknown-class-*.toml",
+        )
+        for rule in ("empty-pattern", "empty-reason", "unknown-class", "unused-rule"):
+            self.assert_proven(proven, f"inventory/{rule} any")
+
+    def test_inventory_classification_fixtures(self) -> None:
+        proven = self.prove_fixtures(
+            "inventory-unclassified-file-*.toml", "inventory-ambiguous-file-*.toml",
+            "inventory-unused-module-directory-*.toml",
+        )
+        for rule in ("unclassified-file", "ambiguous-file", "unused-module-directory"):
+            self.assert_proven(proven, f"inventory/{rule} any")
+
+    def test_inventory_code_fixtures(self) -> None:
+        proven = self.prove_fixtures(
+            "inventory-misclassified-code-*.toml", "inventory-misplaced-code-*.toml",
+        )
+        for rule in ("misclassified-code", "misplaced-code"):
+            self.assert_proven(proven, f"inventory/{rule} any")
+
+    def test_hygiene_fixtures(self) -> None:
+        proven = self.prove_fixtures("hygiene-*.toml")
+        for rule in ("ignored-file", "forbidden-path"):
+            self.assert_proven(proven, f"hygiene/{rule} any")
 
 
 class CatalogBoundTests(_CatalogCase):
@@ -202,6 +292,38 @@ class CatalogCommandTests(_CatalogCase):
             "names/banned lisp: no flag fixture", "names/min_length python: no pass fixture",
             "inventory/unclassified-file any: no flag fixture", flags=("--complete",),
         )
+
+    def test_complete_names_every_unproven_rule_and_its_reason(self) -> None:
+        self.write_case("flag.toml", "tmp = 1\n")
+        self.write_case("pass.toml", "value = 1\n", expect="pass")
+        result = self.catalog("--complete")
+        self.assertEqual(result.returncode, 1, output(result))
+        for rule, language, reason in (
+            ("lint/shellcheck", "bash", "requires shellcheck, which the gate does not pin"),
+            ("lint/byte-compile", "lisp", "requires emacs, which the gate does not pin"),
+            ("lint/checkdoc", "lisp", "requires emacs, which the gate does not pin"),
+            (
+                "inventory/unsupported-file", "any",
+                "fixture data holds regular files, not a path that is neither a regular file nor a symlink",
+            ),
+            (
+                "inventory/unreadable-file", "any",
+                "fixture data holds readable regular files, not an unreadable path",
+            ),
+            (
+                "hygiene/unsupported-file", "any",
+                "fixture data holds regular files, not a path that is neither a regular file nor a symlink",
+            ),
+            (
+                "hygiene/unreadable-file", "any",
+                "fixture data holds readable regular files, not an unmeasurable path",
+            ),
+            (
+                "hygiene/oversized-file", "any",
+                "a fixture over the 10485760-byte bound would itself exceed this repository's hygiene bound",
+            ),
+        ):
+            self.assertIn(f"{rule} {language}: not proven: {reason}", output(result))
 
     def test_built_in_rule_is_measured(self) -> None:
         self.write_case(

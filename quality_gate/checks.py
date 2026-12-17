@@ -1691,6 +1691,37 @@ _FLAG: Final = "flag"
 _VERDICTS = (_FLAG, gate_result.PASS)
 _UNPROVEN: Final = "not measured"
 _ANY_LANGUAGE = ("any",)
+_UNPROVEN_FIXTURES: Final[dict[tuple[str, str], str]] = {
+    ("lint/shellcheck", "bash"): (
+        "lint/shellcheck bash: not proven: requires shellcheck, which the gate does not pin"
+    ),
+    ("lint/byte-compile", "lisp"): (
+        "lint/byte-compile lisp: not proven: requires emacs, which the gate does not pin"
+    ),
+    ("lint/checkdoc", "lisp"): (
+        "lint/checkdoc lisp: not proven: requires emacs, which the gate does not pin"
+    ),
+    ("inventory/unsupported-file", "any"): (
+        "inventory/unsupported-file any: not proven: fixture data holds regular files, "
+        "not a path that is neither a regular file nor a symlink"
+    ),
+    ("inventory/unreadable-file", "any"): (
+        "inventory/unreadable-file any: not proven: fixture data holds readable regular files, "
+        "not an unreadable path"
+    ),
+    ("hygiene/unsupported-file", "any"): (
+        "hygiene/unsupported-file any: not proven: fixture data holds regular files, "
+        "not a path that is neither a regular file nor a symlink"
+    ),
+    ("hygiene/unreadable-file", "any"): (
+        "hygiene/unreadable-file any: not proven: fixture data holds readable regular files, "
+        "not an unmeasurable path"
+    ),
+    ("hygiene/oversized-file", "any"): (
+        "hygiene/oversized-file any: not proven: a fixture over the 10485760-byte bound "
+        "would itself exceed this repository's hygiene bound"
+    ),
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1857,12 +1888,16 @@ def _judge_fixture(
 
 
 def _catalog_gaps(catalog: dict[str, tuple[str, ...]], fixtures: Iterable[_CatalogFixture]) -> list[str]:
-    present = {(fixture.rule, fixture.language, fixture.expect) for fixture in fixtures}
-    return [
-        f"{rule} {language}: no {expect} fixture"
-        for rule, languages in catalog.items() for language in languages for expect in _VERDICTS
+    present = {(row.rule, row.language, row.expect) for row in fixtures}
+    return list(dict.fromkeys(
+        _UNPROVEN_FIXTURES.get(
+            (rule, language), f"{rule} {language}: no {expect} fixture",
+        )
+        for rule, languages in catalog.items()
+        for language in languages
+        for expect in _VERDICTS
         if (rule, language, expect) not in present
-    ]
+    ))
 
 
 def _read_fixtures(directory: str | None) -> dict[str, _CatalogFixture]:

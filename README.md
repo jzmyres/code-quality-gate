@@ -675,7 +675,9 @@ stderr when
 * a `pass` fixture gives any finding;
 * a fixture is not measured;
 * a fixture names a rule this catalog lacks, or a language the rule does not read;
-* `--complete` is given and a rule lacks a `flag` or a `pass` fixture for a language it reads.
+* `--complete` is given and a rule lacks a `flag` or a `pass` fixture for a language it reads;
+* `--complete` is given and a rule cannot be proven by a data-only fixture, naming the rule and the
+  reason.
 
 A malformed fixture, or a directory without fixtures, is a usage error.
 
@@ -684,9 +686,17 @@ gate can judge a candidate without running the candidate's own `catalog`. A fixt
 candidate's document cannot be read is not measured.
 
 This repository has fixtures for every rule and language of `shape`, `speculative_generality`,
-`api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments` and
-`names`. For a rule with a standard bound, the `flag` fixture is the nearest case that the bound flags
-and the `pass` fixture the nearest that it allows, so a raised bound fails the `flag` fixture.
+`api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
+`names`, `types`, `command` and `test_only`, for `lint/ruff`, and for every rule of `inventory` and
+`hygiene` that fixture data can represent. For a rule with a standard bound, the `flag` fixture is the
+nearest case that the bound flags and the `pass` fixture the nearest that it allows, so a raised bound
+fails the `flag` fixture.
+
+`catalog --complete` fails naming each rule that no data-only fixture proves and why. `lint/shellcheck`
+needs ShellCheck and `lint/byte-compile` and `lint/checkdoc` need Emacs, none of which the gate pins. The
+`unsupported-file` and `unreadable-file` rules of `inventory` and `hygiene` need a path type or permission
+that fixture data cannot carry, and `hygiene/oversized-file` needs a file above the 10485760-byte standard
+bound, which would itself exceed this repository's hygiene bound.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.
