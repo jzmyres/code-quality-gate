@@ -664,8 +664,9 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 `catalog` proves catalog rules against fixtures, the TOML files of `tests/fixtures/catalog/` or of the
 directory that `--fixtures` names. A fixture names its `rule`, its `language`, whether the gate must
 `flag` or `pass` it, and the `files` of a minimal consumer tree with its policy. A rule that judges
-history or a diff base also lists `commits`. [The schema](docs/SCHEMA.md#catalog-fixtures) defines each
-field.
+history or a diff base also lists `commits`; its first commit is the base and each later commit is the
+candidate, so a diff-sensitive check judges from that base. [The schema](docs/SCHEMA.md#catalog-fixtures)
+defines each field.
 
 The command commits each tree to a temporary repository, runs this gate's `check` limited to the rule's
 check, and prints the rule id, language, expected verdict and outcome. It exits 1 and names each case on
@@ -688,11 +689,13 @@ candidate's document cannot be read is not measured.
 This repository has fixtures for every rule and language of `shape`, `speculative_generality`,
 `api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
 `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`, `module_depth`,
-`surface_owner`, `env_surface` and `secrets`. For a rule with a standard bound, the `flag` fixture is
-the nearest case that the bound flags and the `pass` fixture the nearest that it allows, so a raised
-bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a language when a
-fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink, or when the
-language's reader cannot complete with a finding of the rule. `catalog --complete` fails on it.
+`surface_owner`, `env_surface` and `secrets`, and for the rules of `tests`, `test_cost`, `fails_first`,
+`mutation` and `verification` that a fixture tree can prove. For a rule with a standard bound, the
+`flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
+allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
+language when a fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink,
+when its finding is only non-blocking, or when the language's reader cannot complete with a finding of
+the rule. `catalog --complete` fails on it.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.

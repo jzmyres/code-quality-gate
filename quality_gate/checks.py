@@ -1708,6 +1708,24 @@ _UNBUILT_GAPS: Final = MappingProxyType({
         ": an Emacs Lisp reader refusal is a check error, not a completed finding",
     ("module_graph/module-extraction", "bash", _FLAG):
         ": a shell reader failure is a check error, not a completed finding",
+    ("fails_first/not_runnable_on_base", "python", _FLAG):
+        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
+    ("fails_first/not_runnable_on_base", "lisp", _FLAG):
+        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
+    ("fails_first/setup_changed", "python", _FLAG):
+        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
+    ("fails_first/setup_changed", "lisp", _FLAG):
+        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
+    ("fails_first/exempted", "python", _FLAG):
+        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
+    ("fails_first/exempted", "lisp", _FLAG):
+        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
+    ("verification/no-cover", "lisp", _FLAG):
+        ": only the Python CRAP check supplies excluded-line evidence",
+    ("verification/no-cover", "bash", _FLAG):
+        ": only the Python CRAP check supplies excluded-line evidence",
+    ("verification/not-run", "bash", _FLAG):
+        ": Bash has no native test definition, so verification reads no Bash test source",
 })
 
 
@@ -1768,7 +1786,7 @@ def _catalog_languages() -> dict[str, tuple[str, ...]]:
     }
 
 
-def _build_fixture(root: Path, fixture: _CatalogFixture) -> None:
+def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
     git(root, ["init", "-q", "--template="], "catalog fixture repository")
     settings = ("user.name=catalog", "user.email=catalog@example.invalid", "commit.gpgsign=false")
     identity = [argument for setting in settings for argument in ("-c", setting)]
@@ -1779,6 +1797,10 @@ def _build_fixture(root: Path, fixture: _CatalogFixture) -> None:
             target.write_text(content, encoding="utf-8")
         git(root, ["add", "--all"], "catalog fixture files")
         git(root, [*identity, "commit", "-q", "-m", message], "catalog fixture commit")
+    if len(fixture.commits) > 1:
+        base = git(root, ["rev-list", "--max-parents=0", "HEAD"], "catalog fixture base commit")
+        return base.decode("ascii").strip()
+    return None
 
 
 def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
@@ -1792,21 +1814,23 @@ def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
     return matches[0], matches
 
 
-def _run_this_gate(root: Path, only: list[str] | None) -> str:
+def _run_this_gate(root: Path, only: list[str] | None, base: str | None) -> str:
     """Return the result document without the run identity and guidance, which prove no rule."""
     with contextlib.redirect_stderr(io.StringIO()), complete_reads():
+        selection = _check_selection(root, CheckOptions(json_output=True, only_ids=only))
+        selection.scope.judged = resolve_diff_base(root, base)
         _code, document = _run_check_engine(
-            root, load_config(root, PolicyRecord()), results=[],
-            selection=_check_selection(root, CheckOptions(json_output=True, only_ids=only)),
+            root, load_config(root, PolicyRecord()), results=[], selection=selection,
         )
     return json.dumps(document, allow_nan=False)
 
 
-def _run_gate_at(root: Path, only: list[str] | None, *, gate: Path) -> str:
+def _run_gate_at(root: Path, only: list[str] | None, base: str | None, *, gate: Path) -> str:
     selection = [] if only is None else ["--only", *only]
+    diff = [] if base is None else ["--diff-base", base]
     result = runner.run(
         [sys.executable, "-I", str(gate / "qg.py"), "--repo", str(root),
-         "--tools-dir", str(tool_cache_dir()), "check", "--json", *selection],
+         "--tools-dir", str(tool_cache_dir()), "check", "--json", *diff, *selection],
         cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS, capture_limit=None),
     )
     if result.execution != COMPLETED:
@@ -1847,7 +1871,7 @@ def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
     return rules
 
 
-type _CatalogGate = Callable[[Path, list[str] | None], str]
+type _CatalogGate = Callable[[Path, list[str] | None, str | None], str]
 
 
 def _measure_fixture(
@@ -1860,9 +1884,9 @@ def _measure_fixture(
         raise ValueError(f"expected language {' or '.join(languages)}, got {fixture.language!r}")
     with temporary_directory(prefix="qg-catalog-") as directory:
         root = Path(directory)
-        _build_fixture(root, fixture)
+        base = _build_fixture(root, fixture)
         identifier, only = _fixture_check(root, fixture.rule.partition("/")[0])
-        return _reported_rules(_result_row(gate(root, only), identifier), identifier)
+        return _reported_rules(_result_row(gate(root, only, base), identifier), identifier)
 
 
 def _judge_fixture(

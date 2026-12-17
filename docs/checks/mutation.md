@@ -19,9 +19,8 @@ a selected language has no mutation site reader. `python_mutation` is an unknown
 Use `requires` to name an earlier test check. Emacs Lisp uses the ERT suite and load paths
 from the required `tests` check with a Lisp runner. Python and Bash accept the same required
 checks: a command check with test summary patterns, a Python unittest suite, or an ERT suite.
-The suite can establish that it reaches a Bash
-function in a separate copy with a function-entry probe. A Bash function no test reaches is
-a finding.
+The suite can establish that it reaches an Emacs Lisp or Bash function in a separate copy with a
+function-entry probe. A function in either language no test reaches is a finding.
 
 All three languages use the changed-definition selection shared with `shape`. The gate compares
 definitions by path, qualified name and the language reader's structural representation. It

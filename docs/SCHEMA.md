@@ -722,7 +722,8 @@ Unknown keys are refused. A fixture has these keys:
   They form the first commit. The policy configures exactly one check of the rule's adapter; `inventory`
   and `hygiene` need none.
 * `commits` - optional array of tables with `message` and `files`. Each one writes its files over the
-  tree and commits the result.
+  tree and commits the result. When commits are present, the first commit is the base that a
+  diff-sensitive check judges from, and the latest commit is the candidate.
 
 `catalog --gate DIR` judges the document that `DIR/qg.py check --json` writes. It reads only `schema`, which
 must be `3`, and from the row of the rule's check `id`, `execution`, `outcome`, and each finding's `rule` and

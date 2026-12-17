@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
@@ -28,10 +29,14 @@ _MEASURED_AND_OWNERSHIP = (
     "crap", "clones", "source_chars", "path_scope", "module_graph", "module_depth", "surface_owner",
     "env_surface", "secrets",
 )
+_EVIDENCE_ADAPTERS = ("tests", "test_cost", "fails_first", "mutation", "verification")
 _LANGUAGES = ("python", "lisp", "bash")
 _NEEDS_PATH_TYPE = "fixture data holds regular files only"
 _NEEDS_PERMISSION = "fixture data holds readable files only"
 _NEEDS_EMACS = "the gate does not pin Emacs"
+_NON_BLOCKING_ONLY = ": the rule reports only a non-blocking finding, and the catalog flags blocking findings"
+_ONLY_PYTHON_CRAP = ": only the Python CRAP check supplies excluded-line evidence"
+_NO_BASH_SUITE_SOURCE = ": Bash has no native test definition, so verification reads no Bash test source"
 _NOT_PROVEN = {
     "lint/shellcheck bash": "the gate does not pin ShellCheck",
     "lint/byte-compile lisp": _NEEDS_EMACS,
@@ -72,6 +77,19 @@ adapter = "names"
 """
 
 
+_EVIDENCE_UNBUILT_GAPS = {
+    f"fails_first/{rule} {language}: no flag fixture{_NON_BLOCKING_ONLY}"
+    for rule in ("not_runnable_on_base", "setup_changed", "exempted")
+    for language in ("python", "lisp")
+} | {
+    f"verification/no-cover {language}: no flag fixture{_ONLY_PYTHON_CRAP}"
+    for language in ("lisp", "bash")
+} | {
+    f"verification/not-run bash: no flag fixture{_NO_BASH_SUITE_SOURCE}",
+}
+_VERIFICATION_GAPS = {
+    gap for gap in _EVIDENCE_UNBUILT_GAPS if gap.startswith("verification/")
+}
 _UNBUILT_GAPS = {
     "source_chars/decode any: no flag fixture: "
     "fixture files are UTF-8 text and cannot contain invalid UTF-8 bytes",
@@ -121,6 +139,20 @@ class CatalogFixtureTests(_CatalogCase):
         result = self.catalog()
         self.assertEqual(result.returncode, 0, output(result))
         return set(result.stdout.splitlines())
+
+    def prove_complete(self, *patterns: str) -> None:
+        """Prove matching fixtures and that complete names the group's unbuilt fixtures and reasons."""
+        names = [name for pattern in patterns for name in self.collect(pattern)]
+        expected: set[str] = set()
+        for name in names:
+            fixture = tomllib.loads((self.cases() / name).read_text(encoding="utf-8"))
+            verdict = fixture["expect"]
+            expected.add(f"{fixture['rule']} {fixture['language']} {verdict} {verdict}")
+        result = self.catalog("--complete")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(set(result.stdout.splitlines()), expected)
+        for gap in _VERIFICATION_GAPS:
+            self.assertIn(f"catalog: {gap}\n", result.stderr)
 
     def prove(self, adapter: str, *languages: str) -> None:
         proven = self.prove_files(*(f"{adapter}-*-{language}-*.toml" for language in languages))
@@ -235,6 +267,81 @@ class CatalogFixtureTests(_CatalogCase):
             _NOT_PROVEN,
         )
 
+    def test_only_the_named_test_evidence_rules_lack_a_fixture(self) -> None:
+        gaps = checks._catalog_gaps(checks._catalog_languages(), checks._read_fixtures(None).values())
+        self.assertEqual(
+            {gap for gap in gaps if gap.partition("/")[0] in _EVIDENCE_ADAPTERS},
+            _EVIDENCE_UNBUILT_GAPS,
+            _EVIDENCE_UNBUILT_GAPS,
+        )
+
+    def test_test_cost_rules(self) -> None:
+        self.prove_files("test_cost-*.toml")
+
+    def test_fails_first_checked_rules_for_python(self) -> None:
+        self.prove_files("fails_first-passed_on_base-python-*.toml",
+                         "fails_first-hidden_behaviour_change-python-*.toml")
+
+    def test_fails_first_permitted_outcomes_for_python(self) -> None:
+        self.prove_files("fails_first-not_runnable_on_base-python-*.toml",
+                         "fails_first-setup_changed-python-*.toml", "fails_first-exempted-python-*.toml")
+
+    def test_tests_rules_and_fails_first_passed_on_base_lisp_flag(self) -> None:
+        self.prove_files("tests-*-lisp-*.toml", "fails_first-passed_on_base-lisp-flag.toml")
+
+    def test_fails_first_passed_on_base_lisp_pass(self) -> None:
+        self.prove_files("fails_first-passed_on_base-lisp-pass.toml")
+
+    def test_fails_first_hidden_behaviour_change_lisp_flag(self) -> None:
+        self.prove_files("fails_first-hidden_behaviour_change-lisp-flag.toml")
+
+    def test_fails_first_hidden_behaviour_change_lisp_pass(self) -> None:
+        self.prove_files("fails_first-hidden_behaviour_change-lisp-pass.toml")
+
+    def test_fails_first_not_runnable_on_base_lisp_pass(self) -> None:
+        self.prove_files("fails_first-not_runnable_on_base-lisp-pass.toml")
+
+    def test_fails_first_setup_changed_lisp_pass(self) -> None:
+        self.prove_files("fails_first-setup_changed-lisp-pass.toml")
+
+    def test_fails_first_exempted_lisp_pass(self) -> None:
+        self.prove_files("fails_first-exempted-lisp-pass.toml")
+
+    def test_tests_and_mutation_rules_for_python(self) -> None:
+        self.prove_files("tests-*-python-*.toml", "mutation-*-python-*.toml")
+
+    def test_tests_and_mutation_rules_for_bash(self) -> None:
+        self.prove_files("tests-*-bash-*.toml", "mutation-*-bash-*.toml")
+
+    def test_mutation_survived_lisp(self) -> None:
+        self.prove_files("mutation-SURVIVED-lisp-*.toml")
+
+    def test_mutation_no_test_lisp(self) -> None:
+        self.prove_files("mutation-NO-TEST-lisp-*.toml")
+
+    def test_mutation_over_budget_lisp(self) -> None:
+        self.prove_files("mutation-OVER-BUDGET-lisp-*.toml")
+
+    def test_verification_python_suppression_and_coverage_rules(self) -> None:
+        self.prove_complete("verification-noqa-python-*.toml", "verification-file-suppression-python-*.toml",
+                            "verification-no-cover-python-*.toml",
+                            "verification-config-ignore-python-*.toml")
+
+    def test_verification_python_suite_evidence_rules(self) -> None:
+        self.prove_complete("verification-skipped-python-*.toml", "verification-not-run-python-*.toml")
+
+    def test_verification_lisp_suppression_rules(self) -> None:
+        self.prove_complete("verification-noqa-lisp-*.toml", "verification-file-suppression-lisp-*.toml")
+
+    def test_verification_lisp_configuration_and_coverage_rules(self) -> None:
+        self.prove_complete("verification-config-ignore-lisp-*.toml", "verification-no-cover-lisp-*.toml")
+
+    def test_verification_lisp_suite_evidence_rules(self) -> None:
+        self.prove_complete("verification-skipped-lisp-*.toml", "verification-not-run-lisp-*.toml")
+
+    def test_verification_bash_rules(self) -> None:
+        self.prove_complete("verification-*-bash-*.toml")
+
 
 class CatalogBoundTests(_CatalogCase):
     def test_a_raised_standard_bound_fails_its_flag_fixtures(self) -> None:
@@ -277,6 +384,27 @@ class CatalogBoundTests(_CatalogCase):
                     self.assertEqual(result.returncode, 1, output(result))
                     for fixture in fixtures:
                         self.assertRegex(result.stderr, rf"{fixture}: {adapter}/\w+: expected {expect}, got ")
+
+    def test_a_moved_test_cost_bound_fails_the_fixtures_beside_it(self) -> None:
+        moves = {
+            "flag": ("2.0", "expected flag, got no finding"),
+            "pass": ("0.999", "expected pass, got test_cost/test-cost"),
+        }
+        for expect, (moved, problem) in moves.items():
+            with self.subTest(expect=expect):
+                shutil.rmtree(self.cases())
+                fixture = self.collect(f"test_cost-*-any-{expect}.toml")[0]
+                path = self.cases() / fixture
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace(
+                        "max_changed_test_cost_medians = 1.0",
+                        f"max_changed_test_cost_medians = {moved}",
+                    ),
+                    encoding="utf-8",
+                )
+                result = self.catalog()
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertIn(f"{fixture}: test_cost/test-cost: {problem}", result.stderr)
 
 
 class CatalogCommandTests(_CatalogCase):
@@ -334,6 +462,13 @@ class CatalogCommandTests(_CatalogCase):
         for gap in _UNBUILT_GAPS:
             self.assertIn(f"catalog: {gap}\n", result.stderr)
 
+    def test_complete_names_an_unbuilt_evidence_fixture_with_its_reason(self) -> None:
+        self.write_case("flag.toml", "tmp = 1\n")
+        result = self.catalog("--complete")
+        self.assertEqual(result.returncode, 1, output(result))
+        for gap in _EVIDENCE_UNBUILT_GAPS:
+            self.assertIn(f"catalog: {gap}\n", result.stderr)
+
     def test_complete_names_every_missing_fixture(self) -> None:
         self.write_case("flag.toml", "tmp = 1\n")
         self.write_case("pass.toml", "value = 1\n", expect="pass")
@@ -343,6 +478,16 @@ class CatalogCommandTests(_CatalogCase):
             "names/banned lisp: no flag fixture", "names/min_length python: no pass fixture",
             "inventory/unclassified-file any: no flag fixture", flags=("--complete",),
         )
+
+    def test_complete_over_own_fixtures_names_a_deleted_fixture(self) -> None:
+        self.collect("tests-failure-python-*.toml")
+        (self.cases() / "tests-failure-python-pass.toml").unlink()
+        result = self.catalog("--complete")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("tests/failure python flag flag", output(result))
+        self.assertIn("catalog: tests/failure python: no pass fixture", result.stderr)
+        for gap in _EVIDENCE_UNBUILT_GAPS:
+            self.assertIn(f"catalog: {gap}\n", result.stderr)
 
     def test_blocking_findings_decide_a_fixture_verdict(self) -> None:
         passing: JsonObject = {
@@ -420,11 +565,20 @@ class CatalogGateTests(_CatalogCase):
             self.assertRegex(result.stderr, rf"{flag}: shape/[\w-]+: not measured: ")
         runs = calls.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(runs), len(flags))
-        for run in runs:
-            self.assertTrue(run.endswith("check --json --only shape"), run)
+        for flag, run in zip(flags, runs, strict=True):
+            fixture = tomllib.loads((self.cases() / flag).read_text(encoding="utf-8"))
+            if "commits" in fixture:
+                self.assertRegex(run, r"check --json --diff-base [0-9a-f]{40} --only shape$")
+            else:
+                self.assertTrue(run.endswith("check --json --only shape"), run)
 
     def test_another_gate_proves_a_fixture_by_its_result_document(self) -> None:
         self.collect("names-banned-python-*.toml")
+        result = self.catalog("--gate", str(GATE))
+        self.assertEqual(result.returncode, 0, output(result))
+
+    def test_another_gate_proves_a_change_fixture_from_its_base_commit(self) -> None:
+        self.collect("fails_first-passed_on_base-python-flag.toml")
         result = self.catalog("--gate", str(GATE))
         self.assertEqual(result.returncode, 0, output(result))
 

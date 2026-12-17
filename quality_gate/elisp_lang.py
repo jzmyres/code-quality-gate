@@ -25,6 +25,7 @@ from .comments import (
     shebang_words,
 )
 from .elisp_rules import DEFAULT_RULES
+from .elisp_tests import lisp_string
 from .graph_evidence import (
     DependencyEvidence, FunctionEvidence, FunctionSite, Provider, ReaderRefusal, SourceReadError,
 )
@@ -1342,10 +1343,34 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
         raise _source_read_error(function.path, str(error)) from error
     if report is None:
         raise ValueError(f"{function.path}:{function.start_line}: cannot locate definition {function.name}")
-    return _elisp_mutation_spans(source, list(array(report, "Emacs mutation spans")[:limit]))
+    return _elisp_mutation_spans(
+        function, source, list(array(report, "Emacs mutation spans")[:limit]),
+    )
 
 
-def _elisp_mutation_spans(source: bytes, rows: list[object]) -> Mutants:
+def _elisp_mutation_spans(
+    function: FunctionShape, source: bytes, rows: list[object],
+) -> Mutants:
+    """Build the mutation list and its reachability probe from the source spans."""
     line_starts = [3 if source.startswith(b"\xef\xbb\xbf") else 0]
     line_starts.extend(offset + 1 for offset, byte in enumerate(source) if byte == 10)
-    return Mutants([_elisp_mutant(source, line_starts, row) for row in rows])
+    line_starts.append(len(source))
+    return Mutants(
+        [_elisp_mutant(source, line_starts, row) for row in rows],
+        reach=partial(_elisp_reach_mutation, function, line_starts),
+    )
+
+
+def _elisp_reach_mutation(
+    function: FunctionShape, line_starts: list[int], marker: Path,
+) -> Mutation:
+    """Replace the function definition with a marker write to detect a test call."""
+    start = line_starts[function.start_line - 1]
+    end = line_starts[function.end_line]
+    replacement = (
+        f"(defun {function.final_name} (&rest _qg-reach)\n"
+        f"  (with-temp-file {lisp_string(str(marker))}\n"
+        f"    (insert \"reached\"))\n"
+        f"  nil)\n"
+    )
+    return Mutation("reach", function.start_line, start, end, replacement, replacement.strip())
