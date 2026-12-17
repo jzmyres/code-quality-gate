@@ -91,6 +91,7 @@ REQUIRES_STUB = adapters.AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=STUB_PROFILE_RULE,
+    rules=(adapters.CatalogRule("stub", ()),),
     guidance=adapters.ADAPTERS["command"].guidance,
 )
 
@@ -316,7 +317,7 @@ class CheckTests(FixtureCase):
         self.assertIn("check: hygiene", text)
         self.assertIn("hygiene: 4 files within 10485760 bytes", text)
         self.assertIn("check: smoke (command)", text)
-        self.assertIn("check: passed (3 checks)", text)
+        self.assertIn("check: passed (3 checks; ", text)
 
     def test_check_reports_inventory_failure_and_still_runs_hygiene(self) -> None:
         self.add_file("mystery.txt", "x\n")
@@ -350,7 +351,7 @@ class CheckTests(FixtureCase):
         self.assertEqual(result.returncode, 0, text)
         self.assertIn("check: clones (clones)", text)
         self.assertIn("check: clones: 0 clones", text)
-        self.assertIn("check: passed (4 checks)", text)
+        self.assertIn("check: passed (4 checks; ", text)
 
     def check_failure(self, *needles: str, env: dict[str, str] | None = None) -> None:
         result = self.run_qg("check", env=env)
@@ -427,7 +428,7 @@ class PartialRunTests(FixtureCase):
         self.assertNotIn("check: lint (command)", text)
         self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["selected"], ["smoke"])
-        self.assertIn("check: partial run passed (3 checks)", text)
+        self.assertIn("check: partial run passed (3 checks; ", text)
 
     def test_only_runs_selected_checks_in_policy_order(self) -> None:
         marker = self.repo / "smoke-ran"
@@ -616,7 +617,8 @@ class ConcurrentCheckTests(FixtureCase):
             "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree",
             judges_tests=True, judges_non_code=True,
             profile_rule=STUB_PROFILE_RULE,
-            guidance=adapters.ADAPTERS["command"].guidance,
+            rules=(adapters.CatalogRule("stub", ()),),
+    guidance=adapters.ADAPTERS["command"].guidance,
         )
         self.enterContext(mock.patch.dict(adapters.ADAPTERS, {
             "pooled-stub": pooled,

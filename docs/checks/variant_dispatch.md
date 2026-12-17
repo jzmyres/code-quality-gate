@@ -1,6 +1,8 @@
 # variant_dispatch
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
+Rules: `variant_dispatch/VSD` (python, lisp, bash); `variant_dispatch/TRIAL` (python, lisp, bash); `variant_dispatch/vocabulary-literal` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Variant dispatch
 

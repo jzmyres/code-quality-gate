@@ -1,6 +1,8 @@
 # swallowed_errors
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
+Rules: `swallowed_errors/swallowed-error` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Swallowed errors
 

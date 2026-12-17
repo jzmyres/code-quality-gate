@@ -1,6 +1,8 @@
 # clones
 
 Standard profile: required; threshold 0; `min_tokens` at most 50; judges test files; skips files the inventory does not decide are code.
+Rules: `clones/clone` (repository-wide).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Clone checks
 

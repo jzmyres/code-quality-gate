@@ -227,7 +227,7 @@ def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
         ):
             path = paths.get(Path(filename))
             if path is not None:
-                return Diagnostic(path, line, rule, message)
+                return Diagnostic(path, line, rule, message, catalog_rule="ruff")
     raise ValueError("invalid Ruff diagnostic")
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from . import languages, policy, ratchet
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
+from .adapter_core import CatalogRule
 from .files import DynamicEvaluation, partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
 from .policy import GateError, ParsedSpec, RawTable
@@ -57,6 +58,7 @@ def _duplicate_finding(
             "recommendation": recommendation,
         },
         locations,
+        rule=f"{ADAPTER.name}/{ratchet.DUPLICATE_LAUNCH}",
     )
 
 
@@ -71,6 +73,7 @@ def _shared_finding(
     return ratchet.Finding(
         f"{role} {spelling}", len(owners) - 1, ", ".join(map(str, locations)),
         {"role": role, "literal": literal}, locations,
+        rule=f"{ADAPTER.name}/{role}",
     )
 
 
@@ -132,5 +135,8 @@ ADAPTER = AdapterDescriptor(
             "Adding a second owner for the same surface.",
             "Using an open-ended ownership declaration to preserve a bypass.",
         ),
+    ),
+    rules=(
+        CatalogRule('command', ('python', 'lisp', 'bash')), CatalogRule('state path', ('python', 'lisp', 'bash')), CatalogRule('data format', ('python', 'lisp', 'bash')), CatalogRule('duplicate launch', ('python', 'lisp', 'bash')),
     ),
 )

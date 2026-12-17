@@ -1,6 +1,8 @@
 # fails_first
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
+Rules: `fails_first/passed_on_base` (python, lisp); `fails_first/hidden_behaviour_change` (python, lisp); `fails_first/not_runnable_on_base` (python, lisp); `fails_first/setup_changed` (python, lisp); `fails_first/exempted` (python, lisp).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Tests that fail on the base
 

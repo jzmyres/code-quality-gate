@@ -11,6 +11,7 @@ from typing import TypedDict
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     optional_driver,
     AdapterContext,
     AdapterDescriptor,
@@ -74,6 +75,7 @@ class Finding:
             _OccurrenceDetail(
                 path=self.path, line=self.line, code=self.code, expression=self.expression, message=message,
             ),
+            rule=f"{ADAPTER.name}/{self.code}",
         )
 
 
@@ -181,5 +183,8 @@ ADAPTER = AdapterDescriptor(
             "Passing unchecked untyped values through the implementation.",
             "Using a cast or alias to disguise an unvalidated shape.",
         ),
+    ),
+    rules=(
+        CatalogRule('object-annotation', ('python',)), CatalogRule('untyped-source', ('python',)),
     ),
 )

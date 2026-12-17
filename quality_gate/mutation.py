@@ -12,6 +12,7 @@ from typing import TypedDict
 from . import policy, shape
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
 )
 from .files import (
@@ -676,6 +677,7 @@ def _survived_finding(
     return Finding(
         subject, 1, function.identity, dict(measurement),
         (Location(function.path, function.start_line, function.end_line),),
+        rule=f"{ADAPTER.name}/SURVIVED",
     )
 
 
@@ -697,6 +699,7 @@ def _no_test_finding(function: FunctionShape, tests: tuple[str, ...] = ()) -> Fi
     return Finding(
         subject, 1, function.identity, dict(measurement),
         (Location(function.path, function.start_line, function.end_line),),
+        rule=f"{ADAPTER.name}/NO-TEST",
     )
 
 
@@ -715,6 +718,7 @@ def _over_budget_finding(
     return Finding(
         subject, 1, function.identity, dict(measurement),
         (Location(function.path, function.start_line, function.end_line),),
+        rule=f"{ADAPTER.name}/OVER-BUDGET",
     )
 
 
@@ -1362,6 +1366,9 @@ ADAPTER = AdapterDescriptor(
             "Asserting implementation spellings or reproducing the mutated expression in the test.",
             "Treating a runner failure or timeout as evidence that the test caught a mutation.",
         ),
+    ),
+    rules=(
+        CatalogRule('SURVIVED', ('python', 'lisp', 'bash')), CatalogRule('NO-TEST', ('python', 'lisp', 'bash')), CatalogRule('OVER-BUDGET', ('python', 'lisp', 'bash')),
     ),
 )
 

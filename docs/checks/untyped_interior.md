@@ -1,6 +1,8 @@
 # untyped_interior
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
+Rules: `untyped_interior/object-annotation` (python); `untyped_interior/untyped-source` (python).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Untyped data boundaries
 

@@ -13,6 +13,7 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 from . import adapter_core, languages, policy
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
+from .adapter_core import CatalogRule
 from .files import selection_classes
 from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
 from .policy import (
@@ -27,6 +28,7 @@ from .ratchet import Location
 from .runner import EXECUTION_ERROR
 
 DEFAULT_CRAP_THRESHOLD = 6.0
+SCORE_RULE = "score"
 STATEMENTS = "statements"
 EXECUTED = "executed"
 _CC_FIELD = "cc"
@@ -248,6 +250,7 @@ def _finding(record: adapter_core.Measurement, location: str) -> Finding:
         },
         (Location(record.path, record.start_line, record.end_line),),
         threshold=0.0 if record.requires_execution and own_hits == 0 else None,
+        rule=f"{ADAPTER.name}/{record.reporting.rule}",
     )
 
 
@@ -291,6 +294,9 @@ ADAPTER = AdapterDescriptor(
             "Fragmenting a function to move complexity outside its reported span.",
             "Exercising lines without asserting behavior.",
         ),
+    ),
+    rules=(
+        CatalogRule('score', ('python', 'lisp', 'bash')),
     ),
 )
 

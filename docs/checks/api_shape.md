@@ -1,6 +1,8 @@
 # api_shape
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
+Rules: `api_shape/cross-file-private` (python, lisp); `api_shape/foreign-exception` (python, lisp); `api_shape/placeholder-docstring` (python, lisp); `api_shape/unused-public` (python, lisp).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## API shape
 

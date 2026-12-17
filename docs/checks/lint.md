@@ -1,6 +1,8 @@
 # lint
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
+Rules: `lint/ruff` (python); `lint/shellcheck` (bash); `lint/byte-compile` (lisp); `lint/checkdoc` (lisp).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Lint
 

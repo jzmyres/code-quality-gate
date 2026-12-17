@@ -12,6 +12,7 @@ from pathlib import Path
 from . import policy, shape, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
+from .adapter_core import CatalogRule
 from .files import DiffBaseOverride, read_regular
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
 from .policy import ConfigError, GateError, ParsedSpec, RawTable
@@ -71,6 +72,7 @@ def _file_occurrences(
         if _violates_scope(root, relative, literal, test_file=test_file):
             yield static_findings.Occurrence.from_line(
                 relative, line, literal, {PATH_FIELD: relative, LINE_FIELD: line, "literal": literal},
+                rule=f"{ADAPTER.name}/path-scope",
             )
 
 
@@ -126,6 +128,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
             subject=row.subject, value=row.value, threshold=0,
             blocking=True, location=row.location,
             measurement=row.measurement, locations=row.locations,
+            rule=f"{ADAPTER.name}/path-scope",
         )
         for row in static_findings.aggregate("path-scope", occurrences)
     ]
@@ -156,5 +159,8 @@ ADAPTER = AdapterDescriptor(
             "Substituting a different user's or machine's absolute path.",
             "Obscuring a hard-coded location with string construction.",
         ),
+    ),
+    rules=(
+        CatalogRule('path-scope', ()),
     ),
 )

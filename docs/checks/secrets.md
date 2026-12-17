@@ -1,6 +1,8 @@
 # secrets
 
 Standard profile: required; no threshold; judges test files; judges files the inventory does not decide are code.
+Rules: `secrets/secret` (repository-wide).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Secrets
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from . import policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -114,7 +115,10 @@ def _run(context: AdapterContext) -> CheckResult:
     except (GateError, OSError, SyntaxError, ValueError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     occurrences = (
-        static_findings.Occurrence.from_line(row.path, row.line, (row.name, row.rule), asdict(row))
+        static_findings.Occurrence.from_line(
+            row.path, row.line, (row.name, row.rule), asdict(row),
+            rule=f"{ADAPTER.name}/{row.rule}",
+        )
         for row in rows
     )
     return finish_ratchet(
@@ -155,5 +159,8 @@ ADAPTER = AdapterDescriptor(
             "Making internals public solely for a test or a bypass.",
             "Adding a docstring that repeats the definition's name.",
         ),
+    ),
+    rules=(
+        CatalogRule('cross-file-private', ('python', 'lisp')), CatalogRule('foreign-exception', ('python', 'lisp')), CatalogRule('placeholder-docstring', ('python', 'lisp')), CatalogRule('unused-public', ('python', 'lisp')),
     ),
 )

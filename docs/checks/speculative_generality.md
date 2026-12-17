@@ -1,6 +1,8 @@
 # speculative_generality
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
+Rules: `speculative_generality/constant_argument` (python, lisp); `speculative_generality/unused_default` (python, lisp); `speculative_generality/unchanged_defcustom` (python, lisp); `speculative_generality/single_entry_dispatch` (python, lisp); `speculative_generality/single_implementation` (python, lisp).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Speculative generality
 

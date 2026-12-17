@@ -1,6 +1,8 @@
 # command
 
 Standard profile: optional; no threshold; judges test files; judges files the inventory does not decide are code.
+Rules: `command/command` (repository-wide).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Policy
 

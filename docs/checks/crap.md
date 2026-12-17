@@ -1,6 +1,8 @@
 # crap
 
 Standard profile: required; threshold 6; skips test files; skips files the inventory does not decide are code.
+Rules: `crap/score` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 The standard profile requires a CRAP check for each detected language with a driver.
 Each check takes the production code files its adapter judges for exactly one language sub-table; test-flagged and non-code files are skipped, and an optional `classes` key narrows the production classes.

@@ -9,6 +9,7 @@ from pathlib import Path
 from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -80,5 +81,8 @@ ADAPTER = AdapterDescriptor(
             "Using an unchecked cast to silence a mismatch.",
             "Widening a type or ignoring diagnostics to hide invalid cases.",
         ),
+    ),
+    rules=(
+        CatalogRule('mypy', ('python',)),
     ),
 )

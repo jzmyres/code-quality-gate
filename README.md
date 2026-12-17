@@ -181,8 +181,15 @@ and budget. It also declares whether the check runs a test suite or other reposi
 (`runs_suite`). Checks with `runs_suite` run alone.
 The parser declares each configured check's evidence. A check produces tests exactly when that evidence
 includes `tests`.
-The registry is the only list of supported adapters. A test adapter reports how many tests ran and
-were skipped, and its outcome. A metric adapter returns findings. Verification's
+The registry is the only list of supported adapters, and it is also the rule catalog. Each adapter
+descriptor names its rules: a rule id unique within the adapter plus the exact languages its evidence
+drivers read. Every distinct kind of finding is its own rule, and the built-in `inventory` and
+`hygiene` checks are catalog entries in the same form. A rule id is `<adapter>/<rule>`. For a
+delegated analyser the rule is the analyser run for its language: Ruff and mypy for Python,
+ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
+`command`, `mutation`, `module_depth` and `test_cost` run only when a consumer's policy enables them.
+Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and finding
+lines print it. Verification's
 test prerequisite is every earlier check with `tests` evidence: `tests`,
 and `command` checks with `tests_pattern`; a policy lists every Python `crap` check before its
 `verification` check, and checks run in policy order.
@@ -560,12 +567,14 @@ subprocesses, Git-configured external helpers, partial-clone lazy fetching, and 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`. Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
-`checks`, `ledger`. A `decision = "error"` document also has `error`, a
+`checks`, `ledger`, `rules`. A `decision = "error"` document also has `error`, a
 `check --only` document has `selected`, and a finalized `check --preflight` document has
-`preflight`.
+`preflight`. The `rules` object has `ran` and `not_run` arrays listing the catalog rule ids of the
+rules that ran and the rules that did not run. A clean result proves every rule that ran found nothing,
+and it names the rules that did not run; the summary line lists both groups too.
 
 `checks` contains inventory, hygiene, and the configured
-checks, in that order. Each check has `id`,
+checks, in that order. Each check document states its catalog rules on one `Rules:` line. Each check has `id`,
 `kind` (`inventory`, `hygiene` or `check`), `adapter`,
 `evidence` (the evidence names the adapter produces), `metric_version`, `execution`, `outcome`,
 `satisfied`, `caused_by`, `duration_seconds`, `budget_seconds`, `diagnostics`, `findings`,
@@ -633,7 +642,9 @@ has to parse stderr to learn why a check failed.
 A `--only` result's `selected` lists the selected check ids in policy order, including
 prerequisites.
 
-A numeric finding has `subject`, `value`, `threshold`, `blocking`, `location` and `locations`.
+Every finding in result JSON carries `rule`, a catalog rule id of its adapter, and finding lines
+print that rule id. A numeric finding has `subject`, `rule`, `value`, `threshold`, `blocking`,
+`location` and `locations`.
 Python CRAP findings carry `cc`, `statements`, `executed` and `excluded_lines` in `measurement`.
 Emacs Lisp CRAP findings carry `cc`, `points` and `hits`. The gate compares unrounded values.
 A value at its threshold passes.

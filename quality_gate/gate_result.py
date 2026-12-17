@@ -1135,6 +1135,12 @@ class PreflightReport(TypedDict):
     selected: list[PreflightSelected]
 
 
+class RuleReport(TypedDict):
+    """List the catalog rules that ran and the ones that did not."""
+    ran: list[str]
+    not_run: list[str]
+
+
 class RunDocument(ScopeReport, LayerReport, total=False):
     """Represent the versioned JSON payload emitted after checks or policy errors."""
     schema: int
@@ -1155,6 +1161,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     preflight: PreflightReport
     change_cost: dict[str, int | dict[str, str]]
     ledger: list[LedgerEntry]
+    rules: RuleReport
 
 
 def add_scope(document: RunDocument, scope: CheckScope) -> None:

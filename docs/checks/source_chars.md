@@ -1,6 +1,8 @@
 # source_chars
 
 Standard profile: required; threshold 0; judges test files; judges files the inventory does not decide are code.
+Rules: `source_chars/character` (repository-wide); `source_chars/decode` (repository-wide); `source_chars/not-scanned` (repository-wide).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Source-character checks
 

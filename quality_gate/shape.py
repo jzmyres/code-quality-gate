@@ -24,6 +24,7 @@ from typing import Final, Protocol
 from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
+from .adapter_core import CatalogRule
 from .files import (
     GitInspectionError,
     DiffBase,
@@ -1113,7 +1114,7 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
         }
         findings[function.identity] = Finding(
             subject, 1, _span(function), measurement,
-            (_location(function),),
+            (_location(function),), rule=f"{ADAPTER.name}/UNCALLED",
         )
     return list(findings.values())
 
@@ -1151,7 +1152,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
             }
             findings.append(Finding(
                 subject, 1, _span(function), measurement,
-                (_location(function), _location(helper)),
+                (_location(function), _location(helper)), rule=f"{ADAPTER.name}/CPF",
             ))
             continue
         if not helper.is_method and site.path == helper.path:
@@ -1174,7 +1175,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
         }
         findings.append(Finding(
             subject, 1, _span(helper), measurement,
-            (_location(helper),),
+            (_location(helper),), rule=f"{ADAPTER.name}/CPF",
         ))
     return findings
 
@@ -1207,7 +1208,7 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
             }
             findings.append(Finding(
                 subject, 1, _span(function), measurement,
-                (_location(function),),
+                (_location(function),), rule=f"{ADAPTER.name}/PTW-SU",
             ))
     return findings
 
@@ -1263,7 +1264,7 @@ def _scc_findings(shape: _ShapeInput) -> list[Finding]:
             members = [candidates[identity] for identity in chain]
             findings.append(Finding(
                 subject, 1, _span(members[0]), measurement,
-                tuple(_location(member) for member in members),
+                tuple(_location(member) for member in members), rule=f"{ADAPTER.name}/SCC",
             ))
     return findings
 
@@ -1359,7 +1360,7 @@ def _clone_finding(
     }
     return Finding(
         subject, 1, _span(first), measurement,
-        (_location(first), _location(second)),
+        (_location(first), _location(second)), rule=f"{ADAPTER.name}/LTC",
     )
 
 
@@ -1514,5 +1515,8 @@ ADAPTER = AdapterDescriptor(
             "Shattering a duplicate into smaller clones.",
             "Moving lines into untested single-use helpers to qualify on complexity.",
         ),
+    ),
+    rules=(
+        CatalogRule('CPF', ('python', 'lisp', 'bash')), CatalogRule('PTW-SU', ('python', 'lisp', 'bash')), CatalogRule('SCC', ('python', 'lisp', 'bash')), CatalogRule('LTC', ('python', 'lisp', 'bash')), CatalogRule('UNCALLED', ('python', 'lisp', 'bash')),
     ),
 )

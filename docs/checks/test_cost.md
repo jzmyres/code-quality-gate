@@ -1,6 +1,8 @@
 # test_cost
 
 Standard profile: optional; no threshold; judges test files; skips files the inventory does not decide are code.
+Rules: `test_cost/test-cost` (repository-wide).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Per-test CPU budgets
 

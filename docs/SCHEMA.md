@@ -329,7 +329,7 @@ error and also keep their partial measurements, with each refused file in
 `reader_refusals` or in the printed module notices. `secrets` withholds digest proof for
 content it cannot parse and continues scanning it.
 
-Each [check document](checks/) states its standard profile rule.
+Each [check document](checks/) states its standard profile rule and its catalog rules.
 
 The `secrets` check targets the private snapshot directory and scans
 root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targets when present.
@@ -647,7 +647,16 @@ Top-level keys:
   measured, then findings; a consequence follows every root. A finding prints its adapter's
   principle, fixes and refusals. Every other failure prints its cause and one `Command:`, which
   is the command the cause names or else the one that repeats the check once the cause is gone.
-  Finding lines and finding JSON name the `kind` and `subject`.
+  Finding lines and finding JSON name the `kind`, `rule` and `subject`.
+* `rules` - the catalog rule ids that ran and the ones that did not. `ran` lists the rule ids
+  whose adapter ran in this result, and `not_run` names the rest, including the optional
+  adapters `command`, `mutation`, `module_depth` and `test_cost` when the policy does not enable
+  them. Every catalog rule id is `<adapter>/<rule>`; each adapter descriptor names its rules with
+  the exact languages its evidence drivers read, and the built-in `inventory` and `hygiene`
+  checks are catalog entries in the same form. A delegated analyser is one rule for its
+  language: Ruff for Python, mypy for Python, ShellCheck for Bash, and the Emacs byte compiler
+  and Checkdoc for Emacs Lisp; its upstream code stays in the finding's existing field. Each
+  check document states its rule ids and languages on its one `Rules:` line.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.
 * `preflight` - present only on a finalized `check --preflight` result. It has three keys, each in
@@ -868,8 +877,10 @@ pytest-xdist worker ID that ran the test, or null when the controller ran it or 
 A row naming a worker that saved no `.coverage.WORKER_ID` dataset in the data directory fails
 the check with a reason naming the worker and the directory.
 
-A numeric finding has `subject`, `value`, `threshold`, `blocking`, `location` and `locations`.
-`threshold` is the subject's own ceiling when it has one. An accepted finding also has `accepted: true`.
+Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and
+finding lines print that rule id. A numeric finding has `subject`, `rule`, `value`, `threshold`,
+`blocking`, `location` and `locations`. `threshold` is the subject's own ceiling when it has one.
+An accepted finding also has `accepted: true`.
 `locations` is an array of objects with `path`, `start_line` and `end_line`, or null when source
 locations are incomplete.
 
@@ -956,7 +967,7 @@ Under the strict rule, a Git commit in `BASE..HEAD` can exempt an exact ID with 
 (`new` or `altered`),
 `status = "exempted"`, `blocking = false` and the commit SHA in `commit`.
 An ID passing on the base has `status = "passed_on_base"` and blocks only
-strict changes. Replay findings have `subject`, `file`, `kind` (`new` or
+strict changes. Replay findings have `subject`, `rule`, `file`, `kind` (`new` or
 `altered`), `status` and `blocking`. A `not_runnable_on_base` finding also lists
 the verified `missing_definitions`. The result's `measurement` records
 `commit_kind` (`strict` or `preserving`) and counts in `new_tests`,
@@ -1037,12 +1048,12 @@ interface and capability diagnostics. Reader errors include `file`, `stage`,
 ownership resolution ran, including when dependency extraction was skipped or failed. An empty
 object records that no files received owners.
 Each distinct violating edge produces a `module-interface` finding ordered by source path, line,
-target path and edge kind. It has `rule`, `edge` (`source`, `line`, `target`, `kind` and `via`
-for a re-routed import),
+target path and edge kind. Its top-level `rule` is the catalog id `module_graph/module-interface`;
+it has `edge` (`source`, `line`, `target`, `kind` and `via` for a re-routed import),
 `source_module`, `target_module`, `failed_conditions` and `permitted_entry_points`.
 `failed_conditions` lists each applicable condition, `dependency-not-allowed` and
 `target-not-entry-point`. `permitted_entry_points` is sorted and can be empty.
-Invalid capability paths report `invalid-entry-point` with `key` set to
+Invalid capability paths report `module_graph/invalid-entry-point` with `key` set to
 `capabilities.NAME.entry_points[INDEX]`, `file`, `module` (the declared owner), `reason` and
 `message`. Each `capability-owner` finding has the caller `file` and one-based `line`, `capability`,
 `owner`, `source_module`, `edge` (`source`, `line`, `target`, `kind`), and `message` naming the
@@ -1078,7 +1089,9 @@ a `sourcer-call` edge. Cycle findings cover components with at least two files a
 each self-dependency. Suite and program findings include their offending `edge`.
 The reported structural rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
 `module-cycle`, `program-dependency`, `subtree-internal`, and
-`suite-import`. When `[modules]` is declared, `rules` also lists the contract rule IDs.
+`suite-import`; each finding's top-level `rule` prefixes these with `module_graph/`. The
+`measurement.rules` array lists the local structural rule IDs. When `[modules]` is declared,
+`measurement.rules` also lists the contract rule IDs.
 
 After successful ownership validation, `module-cycle` reports one finding per strongly
 connected component of at least two declared modules. Its edges come from the same resolved

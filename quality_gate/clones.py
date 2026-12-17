@@ -13,6 +13,7 @@ from typing import NamedTuple
 from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     OCCURRENCE_FAILURE_WORDING,
     AdapterContext,
     AdapterDescriptor,
@@ -600,6 +601,7 @@ def _clone_finding(fingerprint: str, actual: list[_Clone], selected: set[str]) -
     return Finding(
         fingerprint, len(actual), locations,
         locations=spans if _complete_clone_locations(actual, selected) else None,
+        rule=f"{ADAPTER.name}/clone",
     )
 
 
@@ -937,5 +939,8 @@ ADAPTER = AdapterDescriptor(
             "Renaming, reordering or splitting copies to escape detection.",
             "Replacing two copies with two wrappers that still implement the same rule.",
         ),
+    ),
+    rules=(
+        CatalogRule('clone', ()),
     ),
 )

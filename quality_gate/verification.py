@@ -11,6 +11,7 @@ from typing import Protocol, runtime_checkable
 from . import module_graph, policy
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap
+from .adapter_core import CatalogRule
 from .files import partition_languages, ruff_exemptions, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import (
@@ -84,6 +85,7 @@ def _measure_exclusions(
             _location(relative, lines),
             locations=tuple(Location(relative, line, line) for line in lines),
             kind="exclusion",
+            rule=f"{ADAPTER.name}/noqa",
         ),
         Finding(
             f"exclusions:{relative}:file-suppression",
@@ -93,6 +95,7 @@ def _measure_exclusions(
                 Location(relative, line, line) for line, _ in file_suppressions
             ),
             kind="exclusion",
+            rule=f"{ADAPTER.name}/file-suppression",
         ),
     ]
 
@@ -104,6 +107,7 @@ def _skipped_finding(check_id: str, ran: int, skipped: int) -> Finding:
         f"test summary {check_id}",
         measurement={"ran": ran, "skipped": skipped},
         kind="skipped",
+        rule=f"{ADAPTER.name}/skipped",
     )
 
 
@@ -145,7 +149,10 @@ def _not_run_findings(
     declared = set(spec.declared_paths).intersection(context.inventory_files)
     reached = _reached(context, sorted(seeds.union(files).union(declared)), seeds.union(declared))
     return [
-        Finding(f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run")
+        Finding(
+            f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run",
+            rule=f"{ADAPTER.name}/not-run",
+        )
         for path in candidates if path not in reached
     ]
 
@@ -228,6 +235,7 @@ class _CrapExclusions:
                         Location(relative, line, line) for line in lines
                     ),
                     kind="exclusion",
+                    rule=f"{ADAPTER.name}/no-cover",
                 )
             )
         return findings
@@ -247,7 +255,10 @@ def _config_ignore_findings(root: Path, config: Config) -> list[Finding]:
         if setting.removeprefix("lint.") in _COUNTED_CONFIG_IGNORES
     }
     return [
-        Finding(f"exclusions:{name}:config-ignore:{ignore}", 1, name, kind="exclusion")
+        Finding(
+            f"exclusions:{name}:config-ignore:{ignore}", 1, name, kind="exclusion",
+            rule=f"{ADAPTER.name}/config-ignore",
+        )
         for name, ignore in sorted(ignores)
     ]
 
@@ -422,5 +433,8 @@ ADAPTER = AdapterDescriptor(
             "Searching for text or implementation details in place of executing the surface.",
             "Claiming a guarantee backed only by a test that would also pass on the defect.",
         ),
+    ),
+    rules=(
+        CatalogRule('noqa', ('python', 'lisp', 'bash')), CatalogRule('file-suppression', ('python', 'lisp', 'bash')), CatalogRule('no-cover', ('python', 'lisp', 'bash')), CatalogRule('config-ignore', ('python', 'lisp', 'bash')), CatalogRule('skipped', ('python', 'lisp', 'bash')), CatalogRule('not-run', ('python', 'lisp', 'bash')),
     ),
 )

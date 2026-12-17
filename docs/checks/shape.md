@@ -1,6 +1,8 @@
 # shape
 
 Standard profile: required; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95; skips test files; skips files the inventory does not decide are code.
+Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/LTC` (python, lisp, bash); `shape/UNCALLED` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Function shape
 

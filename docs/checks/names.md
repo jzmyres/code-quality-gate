@@ -1,6 +1,8 @@
 # names
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
+Rules: `names/banned` (python, lisp); `names/min_length` (python, lisp); `names/private_prefix` (python, lisp); `names/file_prefix` (python, lisp).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Source names
 

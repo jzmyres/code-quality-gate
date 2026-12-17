@@ -229,6 +229,7 @@ _REPORTING = Reporting(
     crap.HITS,
     "no Edebug stop point in this definition",
     line_only=True,
+    rule=crap.SCORE_RULE,
 )
 
 

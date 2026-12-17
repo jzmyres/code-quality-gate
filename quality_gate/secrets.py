@@ -26,6 +26,7 @@ from typing import Final, NamedTuple
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import CatalogRule
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
 from .gate_result import (
     PATH_FIELD,
@@ -1423,5 +1424,8 @@ ADAPTER = AdapterDescriptor(
             "Encoding, splitting or renaming a credential to conceal it.",
             "Exempting an unverified value or an entire file.",
         ),
+    ),
+    rules=(
+        CatalogRule('secret', ()),
     ),
 )

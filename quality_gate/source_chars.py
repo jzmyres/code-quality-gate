@@ -18,6 +18,7 @@ from typing import TypedDict, TypeVar
 from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import CatalogRule
 from .files import (
     DiffBase,
     diff_base,
@@ -184,6 +185,7 @@ def _finding(
             path=relative, line=first_line, column=first_column, codepoint=label,
         )),
         locations=_line_ranges(relative, positions),
+        rule=f"{ADAPTER.name}/character",
     )
 
 
@@ -201,6 +203,7 @@ def _decode_finding(
         )),
         locations=(Location(relative, line, line),),
         kind="decode",
+        rule=f"{ADAPTER.name}/decode",
     )
 
 
@@ -213,6 +216,7 @@ def _not_scanned_finding(relative: str) -> Finding:
         measurement={PATH_FIELD: relative},
         locations=None,
         kind="not-scanned",
+        rule=f"{ADAPTER.name}/not-scanned",
     )
 
 
@@ -322,5 +326,8 @@ ADAPTER = AdapterDescriptor(
             "Replacing a flagged character with another visually deceptive character.",
             "Disabling source scanning to preserve ambiguous text.",
         ),
+    ),
+    rules=(
+        CatalogRule('character', ()), CatalogRule('decode', ()), CatalogRule('not-scanned', ()),
     ),
 )

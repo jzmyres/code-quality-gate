@@ -39,11 +39,15 @@ class Occurrence:
     identity: FindingIdentity
     locations: tuple[Location, ...]
     detail: ReportFields
+    rule: str | None = None
 
     @classmethod
-    def from_line(cls, path: str, line: int, identity: FindingIdentity, detail: ReportFields) -> Occurrence:
+    def from_line(
+        cls, path: str, line: int, identity: FindingIdentity, detail: ReportFields,
+        *, rule: str | None = None,
+    ) -> Occurrence:
         """Create a point occurrence whose start and end refer to the same source line."""
-        return cls(path, identity, (Location(path, line, line),), detail)
+        return cls(path, identity, (Location(path, line, line),), detail, rule)
 
     def subject(self, family: str) -> str:
         """Hash the identity fields into a location-independent key scoped by file and rule family."""
@@ -56,7 +60,9 @@ def _finding(subject: str, rows: list[Occurrence]) -> Finding:
         {location for row in rows for location in row.locations},
         key=lambda row: (row.path, row.start_line, row.end_line),
     ))
-    return Finding(subject, len(rows), str(locations[0]), dict(rows[0].detail), locations)
+    return Finding(
+        subject, len(rows), str(locations[0]), dict(rows[0].detail), locations, rule=rows[0].rule,
+    )
 
 
 def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:

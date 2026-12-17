@@ -1,6 +1,8 @@
 # tests
 
 Standard profile: required; no threshold; skips test files; skips files the inventory does not decide are code.
+Rules: `tests/failure` (python, lisp, bash); `tests/no-assertion` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 The standard profile requires a test check for every detected language whose code a
 declared native suite traces.

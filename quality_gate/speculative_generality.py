@@ -9,6 +9,7 @@ from pathlib import Path
 from . import policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -72,7 +73,10 @@ class Finding:
         """Use the definition, rule and subject to identify this occurrence."""
         definition = self.definition
         identity = (definition.name, self.kind, self.subject)
-        return static_findings.Occurrence.from_line(definition.path, definition.line, identity, self.report())
+        return static_findings.Occurrence.from_line(
+            definition.path, definition.line, identity, self.report(),
+            rule=f"{ADAPTER.name}/{self.kind}",
+        )
 
 
 @dataclass(frozen=True)
@@ -251,5 +255,8 @@ ADAPTER = AdapterDescriptor(
             "Adding plugin layers, hooks or settings for hypothetical needs.",
             "Keeping a test-only consumer to justify an unnecessary feature.",
         ),
+    ),
+    rules=(
+        CatalogRule('constant_argument', ('python', 'lisp')), CatalogRule('unused_default', ('python', 'lisp')), CatalogRule('unchanged_defcustom', ('python', 'lisp')), CatalogRule('single_entry_dispatch', ('python', 'lisp')), CatalogRule('single_implementation', ('python', 'lisp')),
     ),
 )

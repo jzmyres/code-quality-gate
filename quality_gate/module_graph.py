@@ -18,6 +18,7 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 from . import languages, policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
+from .adapter_core import CatalogRule
 from .files import (
     PYTHON_SUFFIX,
     CheckSelection,
@@ -205,7 +206,7 @@ def _pattern_owners(
             if not paths:
                 key = f"modules.{name}.files[{index}]"
                 findings.append(_UnusedPattern(
-                    rule=ratchet.UNUSED_PATTERN, module=name, key=key, pattern=pattern,
+                    rule=_rule(ratchet.UNUSED_PATTERN), module=name, key=key, pattern=pattern,
                     message=f"{key}: pattern {pattern!r} matches no inventoried code file",
                 ))
         for path in owned:
@@ -233,7 +234,7 @@ def _entry_point_findings(
         if reason := _entry_point_reason(path, owner, present, matches):
             item = f"{key}.entry_points[{index}]"
             yield _InvalidEntry(
-                rule=ratchet.INVALID_ENTRY_POINT, module=owner, key=item, file=path,
+                rule=_rule(ratchet.INVALID_ENTRY_POINT), module=owner, key=item, file=path,
                 reason=reason, message=f"{item}: {path}: {reason}",
             )
 
@@ -263,12 +264,12 @@ def resolve_ownership(
             ownership[path] = owners[0]
         elif owners:
             findings.append(_FileOwnership(
-                rule=ratchet.AMBIGUOUS_OWNERSHIP, file=path, owners=owners,
+                rule=_rule(ratchet.AMBIGUOUS_OWNERSHIP), file=path, owners=owners,
                 message=f"{path}: multiple module owners: {', '.join(owners)}",
             ))
         else:
             findings.append(_FileOwnership(
-                rule=ratchet.UNCOVERED_FILE, file=path, message=f"{path}: no declared module owner",
+                rule=_rule(ratchet.UNCOVERED_FILE), file=path, message=f"{path}: no declared module owner",
             ))
     present = set(files)
     for name, module in sorted(modules.items()):
@@ -313,7 +314,7 @@ def _module_interface_findings(
             continue
         if failed := _module_interface_failures(modules, source, target, edge, test_suites):
             findings.append(_InterfaceFinding(
-                rule=ratchet.MODULE_INTERFACE, edge=edge.to_json(),
+                rule=_rule(ratchet.MODULE_INTERFACE), edge=edge.to_json(),
                 source_module=source, target_module=target,
                 failed_conditions=failed, permitted_entry_points=sorted(modules[target].entry_points),
             ))
@@ -340,7 +341,7 @@ def _capability_findings(
         for name, owner in by_target.get(edge.target, ()):
             if source != owner:
                 yield _CapabilityFinding(
-                    rule=ratchet.CAPABILITY_OWNER, file=edge.source, line=edge.line,
+                    rule=_rule(ratchet.CAPABILITY_OWNER), file=edge.source, line=edge.line,
                     capability=name, owner=owner, source_module=source, edge=edge.to_json(),
                     message=f"capability {name!r} can only be invoked by its owner {owner!r}",
                 )
@@ -510,7 +511,7 @@ def _module_cycle_findings(owners: dict[str, str], edges: list[Edge]) -> Iterato
         yield ratchet.Finding(
             _subject((_MODULE_CYCLE, *component)), 1, f"Module cycle [{', '.join(component)}] via {evidence}",
             dict(rule=_MODULE_CYCLE, component=component, cycle=[edge.to_json() for edge in cycle]),
-            _located_edges(cycle),
+            _located_edges(cycle), rule=_rule(_MODULE_CYCLE),
         )
 
 
@@ -817,7 +818,7 @@ def _interface_finding(
     return ratchet.Finding(
         _subject(identity), 1, message,
         dict(rule=rule, folder=folder, source=source, target=target, interface=entry_points,
-             occurrences=[edge.to_json() for edge in edges]), locations,
+             occurrences=[edge.to_json() for edge in edges]), locations, rule=_rule(rule),
     )
 
 
@@ -848,6 +849,7 @@ def _folder_cycle_finding(
         _subject((_FOLDER_CYCLE, *component)), 1, message,
         dict(rule=_FOLDER_CYCLE, component=list(component), interfaces=entry_points,
              occurrences=[edge.to_json() for edge in edges]), _located_edges(edges),
+        rule=_rule(_FOLDER_CYCLE),
     )
 
 
@@ -1047,6 +1049,7 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
 def _graph_finding(
     subject: str,
     edges: tuple[Edge, ...],
+    rule: str,
     **measurement: str | list[str] | list[EdgeRow] | EdgeRow | None,
 ) -> ratchet.Finding:
     """Report measured edges under a stable graph subject."""
@@ -1061,7 +1064,9 @@ def _graph_finding(
             target = ratchet.Location(edge.target, edge.target_line, edge.target_line)
             locations.append(target)
             descriptions.append(f"{source} -> {target}")
-    return ratchet.Finding(subject, 1, ", ".join(descriptions), dict(measurement), tuple(locations))
+    return ratchet.Finding(
+        subject, 1, ", ".join(descriptions), dict(measurement), tuple(locations), rule=rule,
+    )
 
 
 def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratchet.Finding:
@@ -1069,7 +1074,7 @@ def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratch
     kinds = {edge.kind for edge in cycle}
     kind = cycle[0].kind if len(kinds) == 1 else "dependency"
     return _graph_finding(
-        f"Cyclic {kind} ({route}), component [{', '.join(component)}]", cycle,
+        f"Cyclic {kind} ({route}), component [{', '.join(component)}]", cycle, _rule("cycle"),
         component=component, cycle=[edge.to_json() for edge in cycle],
     )
 
@@ -1082,14 +1087,14 @@ def _graph_findings(
     findings.extend(
         _graph_finding(
             f"Suite {edge.kind} ({edge.source} -> {edge.target}) at line {edge.line}",
-            (edge,), edge=edge.to_json(),
+            (edge,), _rule("suite-import"), edge=edge.to_json(),
         )
         for edge in suite_edges
     )
     findings.extend(
         _graph_finding(
             f"Dependency on program ({edge.source} -> {edge.target}) at line {edge.line}",
-            (edge,), edge=edge.to_json(),
+            (edge,), _rule("program-dependency"), edge=edge.to_json(),
         )
         for edge in program_edges
     )
@@ -1179,6 +1184,10 @@ _GRAPH_RULES = (
 )
 
 
+def _rule(rule: str) -> str:
+    return f"module_graph/{rule}"
+
+
 class _ExtractionFinding(TypedDict):
     rule: str
     message: str
@@ -1194,7 +1203,7 @@ type _ContractRow = OwnershipFinding | ContractFinding | _ExtractionFinding
 
 
 def _is_interface_finding(finding: _ContractRow) -> TypeGuard[_InterfaceFinding]:
-    return finding["rule"] == ratchet.MODULE_INTERFACE
+    return finding["rule"] == _rule(ratchet.MODULE_INTERFACE)
 
 
 def _contract_message(finding: _ContractRow) -> str:
@@ -1203,7 +1212,7 @@ def _contract_message(finding: _ContractRow) -> str:
         failed = ", ".join(finding["failed_conditions"])
         permitted = json.dumps(finding["permitted_entry_points"], ensure_ascii=False)
         return (
-            f"{ratchet.MODULE_INTERFACE}: {edge['source']}:{edge[LINE_FIELD]} -> "
+            f"{finding['rule']}: {edge['source']}:{edge[LINE_FIELD]} -> "
             f"{edge['target']} ({edge['kind']}), "
             f"{finding['source_module']} -> {finding['target_module']}: {failed}; "
             f"permitted entry points: {permitted}"
@@ -1315,12 +1324,12 @@ def _evaluate_contract_edges(
 def _reader_findings(evidence: DependencyEvidence) -> list[_ContractRow]:
     return [
         *(_ExtractionFinding(
-            rule=ratchet.MODULE_EXTRACTION, file=row["file"], line=row["line"], message=row["message"],
-            kind=row["kind"], stage=row["stage"],
+            rule=_rule(ratchet.MODULE_EXTRACTION), file=row["file"], line=row["line"],
+            message=row["message"], kind=row["kind"], stage=row["stage"],
         ) for row in evidence.reader_refusals),
         *(_ExtractionFinding(
-            rule=ratchet.MODULE_EXTRACTION, file=row["file"], line=row["line"], message=row["message"],
-            kind=row["kind"], operand=row["operand"], reason=row["reason"],
+            rule=_rule(ratchet.MODULE_EXTRACTION), file=row["file"], line=row["line"],
+            message=row["message"], kind=row["kind"], operand=row["operand"], reason=row["reason"],
         ) for row in evidence.unresolved if row.get("extraction_finding")),
     ]
 
@@ -1339,7 +1348,7 @@ def _contract_graph_error(
     )
     _record_contracts(result, context.check.id, [
         *_reader_findings(partial),
-        _ExtractionFinding(rule=ratchet.MODULE_EXTRACTION, stage=stage, message=message),
+        _ExtractionFinding(rule=_rule(ratchet.MODULE_EXTRACTION), stage=stage, message=message),
     ])
     return result
 
@@ -1476,5 +1485,8 @@ ADAPTER = AdapterDescriptor(
             "Bypassing an interface through a private import or dynamic load.",
             "Declaring every implementation file public to preserve the edges.",
         ),
+    ),
+    rules=(
+        CatalogRule('ancestor-internal', ('python', 'lisp', 'bash')), CatalogRule('cycle', ('python', 'lisp', 'bash')), CatalogRule('folder-cycle', ('python', 'lisp', 'bash')), CatalogRule('module-cycle', ('python', 'lisp', 'bash')), CatalogRule('program-dependency', ('python', 'lisp', 'bash')), CatalogRule('subtree-internal', ('python', 'lisp', 'bash')), CatalogRule('suite-import', ('python', 'lisp', 'bash')), CatalogRule('ambiguous-ownership', ('python', 'lisp', 'bash')), CatalogRule('capability-owner', ('python', 'lisp', 'bash')), CatalogRule('invalid-entry-point', ('python', 'lisp', 'bash')), CatalogRule('module-extraction', ('python', 'lisp', 'bash')), CatalogRule('module-interface', ('python', 'lisp', 'bash')), CatalogRule('uncovered-file', ('python', 'lisp', 'bash')), CatalogRule('unused-pattern', ('python', 'lisp', 'bash')),
     ),
 )

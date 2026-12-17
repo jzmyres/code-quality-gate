@@ -36,7 +36,7 @@ def _diagnostic[Value](row: Value, files: list[str]) -> Diagnostic:
         case {"file": str(path), "line": int(line), "code": int(code), "message": str(message)} if (
             path in files and line > 0 and message
         ):
-            return Diagnostic(path, line, f"SC{code}", message)
+            return Diagnostic(path, line, f"SC{code}", message, catalog_rule="shellcheck")
     raise ValueError("invalid ShellCheck diagnostic")
 
 

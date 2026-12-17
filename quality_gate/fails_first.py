@@ -12,6 +12,7 @@ from typing import Final, Literal, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import CatalogRule
 from .files import (
     DiffBaseOverride,
     GitExecution,
@@ -496,6 +497,7 @@ class _TestFinding(TypedDict):
     kind: _TestKind | Literal["setup"]
     blocking: bool
     status: _FindingStatus
+    rule: str
     commit: NotRequired[str]
     missing_definitions: NotRequired[list[str]]
 
@@ -503,7 +505,7 @@ class _TestFinding(TypedDict):
 def _finding_line(row: FindingDocument) -> str:
     status = str(row["status"])
     kind = "" if status == _SETUP_CHANGED else f"{row[KIND_FIELD]} "
-    return f"{kind}test {_FINDING_TEXT[status].format_map(row)}"
+    return f"{row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
 
 
 def _finding(
@@ -512,12 +514,13 @@ def _finding(
 ) -> _TestFinding:
     finding = _TestFinding(
         subject=test.name, file=test.file, kind=test.kind,
-        blocking=blocking, status=status,
+        blocking=blocking, status=status, rule=f"{ADAPTER.name}/{status}",
     )
     if commit is not None:
         finding["commit"] = commit
         finding["status"] = _EXEMPTED
         finding["blocking"] = False
+        finding["rule"] = f"{ADAPTER.name}/{_EXEMPTED}"
     return finding
 
 
@@ -604,6 +607,7 @@ def _changed_tests(
         elif change == "setup":
             setup.append(_TestFinding(
                 subject=name, file=file, kind="setup", blocking=False, status=_SETUP_CHANGED,
+                rule=f"{ADAPTER.name}/{_SETUP_CHANGED}",
             ))
     return tests, setup
 
@@ -900,5 +904,8 @@ ADAPTER = AdapterDescriptor(
             "Treating a string search as evidence that an executable surface works.",
             "Relying on unrelated setup failures, skips or changed fixtures for a red result.",
         ),
+    ),
+    rules=(
+        CatalogRule('passed_on_base', ('python', 'lisp')), CatalogRule('hidden_behaviour_change', ('python', 'lisp')), CatalogRule('not_runnable_on_base', ('python', 'lisp')), CatalogRule('setup_changed', ('python', 'lisp')), CatalogRule('exempted', ('python', 'lisp')),
     ),
 )

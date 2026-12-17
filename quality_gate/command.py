@@ -11,6 +11,7 @@ from typing import Final, TypedDict, Unpack
 from . import output_patterns, policy
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
+from .adapter_core import CatalogRule
 from .files import select_files
 from .gate_result import (
     FAIL,
@@ -515,5 +516,8 @@ ADAPTER = AdapterDescriptor(
             "Ignoring a nonzero exit or making the command always succeed.",
             "Counting skipped tests as executed or fabricating test totals.",
         ),
+    ),
+    rules=(
+        CatalogRule('command', ()),
     ),
 )

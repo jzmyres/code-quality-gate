@@ -26,7 +26,7 @@ from typing import Final, Literal, TextIO
 
 from . import gate_result as gate_result
 from . import ledger, runner
-from .adapter_core import AdapterContext
+from .adapter_core import AdapterContext, BUILTIN_RULES
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
@@ -67,8 +67,10 @@ from .files import (
     resolve_scope as resolve_scope,
 )
 from .gate_result import (
+    FAIL,
     KIND_FIELD,
     NOT_APPLICABLE,
+    PASS,
     PATH_FIELD,
     check_result,
     check_unsatisfied,
@@ -1097,6 +1099,7 @@ def _result_document(
         },
         checks=[result.to_json() for result in evidence.results],
         ledger=list(chain.from_iterable(result.ledger for result in evidence.results)),
+        rules=rule_report(evidence.results),
     ))
     if selection.preflight is not None:
         document[_PREFLIGHT] = selection.preflight
@@ -1202,12 +1205,37 @@ def _print_failing_layers(document: gate_result.RunDocument) -> None:
               file=sys.stderr)
 
 
+def rule_report(results: list[CheckResult]) -> gate_result.RuleReport:
+    """List every catalog rule that ran and every rule that did not."""
+    ran_adapters = {
+        result.adapter for result in results
+        if result.execution == COMPLETED and result.outcome in (PASS, FAIL)
+    }
+    groups = {
+        **{name: rules for name, rules in BUILTIN_RULES.items()},
+        **{name: descriptor.rules for name, descriptor in ADAPTERS.items()},
+    }
+    ran: list[str] = []
+    not_run: list[str] = []
+    for adapter, rules in groups.items():
+        target = ran if adapter in ran_adapters else not_run
+        target.extend(f"{adapter}/{rule.id}" for rule in rules)
+    return gate_result.RuleReport(ran=ran, not_run=not_run)
+
+
 def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
     omitted = sum(result.outcome == NOT_APPLICABLE for result in results)
     verdict = DECISION_MESSAGES[decision]
     if omitted:
         verdict = f"{verdict} with {omitted} not applicable"
-    print(f"{verdict} ({len(results) - omitted} checks)", flush=True)
+    report = rule_report(results)
+    ran = ", ".join(report["ran"]) or "none"
+    not_run = ", ".join(report["not_run"]) or "none"
+    print(
+        f"{verdict} ({len(results) - omitted} checks; {len(report['ran'])} rules ran: {ran}; "
+        f"{len(report['not_run'])} rules not run: {not_run})",
+        flush=True,
+    )
 
 
 def _error_lines(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:

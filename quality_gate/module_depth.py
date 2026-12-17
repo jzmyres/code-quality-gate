@@ -16,6 +16,7 @@ from . import languages, module_graph, policy
 from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import CatalogRule
 from .files import InventoryClasses, MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
     FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, ratchet_error,
@@ -141,7 +142,7 @@ def _split_finding(name: str, parts: list[_Part]) -> FindingDocument | None:
         return None
     listed = "; ".join(part.text(number) for number, part in enumerate(parts, 1))
     message = f"module {name} has {len(parts)} parts with no dependency between them: {listed}; {_SPLIT_FIX}"
-    return {SUBJECT_FIELD: name, "message": message, "parts": len(parts)}
+    return {SUBJECT_FIELD: name, "message": message, "parts": len(parts), "rule": f"{ADAPTER.name}/split"}
 
 
 def _report(graph: _MeasuredGraph) -> tuple[list[_ModuleDepth], list[FindingDocument]]:
@@ -493,7 +494,7 @@ def _run(context: AdapterContext) -> CheckResult:
     rows.sort(key=lambda row: (row["interface"] is None, -(row["interface"] or 0), row["module"]))
     _print_rows(rows)
     for finding in findings:
-        print(f"{context.prefix}: {finding['message']}", file=sys.stderr)
+        print(f"{context.prefix}: {finding['rule']}: {finding['message']}", file=sys.stderr)
     outcome, reason = (FAIL, f"{len(findings)} modules split into parts") if findings else (PASS, _SUMMARY)
     print(f"{context.prefix}: {reason}", file=sys.stderr)
     payload = _depth_payload(rows, gaps)
@@ -528,5 +529,8 @@ ADAPTER = AdapterDescriptor(
         refused=(
             "Treating unavailable source evidence as a measured interface of zero.",
         ),
+    ),
+    rules=(
+        CatalogRule('split', ('python', 'lisp', 'bash')),
     ),
 )

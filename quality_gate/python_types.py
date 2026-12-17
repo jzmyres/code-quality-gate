@@ -107,10 +107,12 @@ class _TypeEscapes(ast.NodeVisitor):
         if name in _CAST_NAMES:
             self.rows.append(Diagnostic(
                 self.path, node.lineno, "cast", "Replace typing.cast with validation",
+                catalog_rule="mypy",
             ))
         if name in _BUILTIN_NAMES.values() and _literal_attribute(node):
             self.rows.append(Diagnostic(
                 self.path, node.lineno, "dynamic-attribute", "Use a direct attribute reference",
+                catalog_rule="mypy",
             ))
         self.generic_visit(node)
 
@@ -143,13 +145,16 @@ def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
     return Diagnostic(
         path, _blocker_line(row.get(LINE_FIELD)), _blocker_rule(row.get(DIAGNOSTIC_CODE_FIELD)), message,
+        catalog_rule="mypy",
     )
 
 
 def _blocker_diagnostic(blocker: re.Match[str], root: Path) -> Diagnostic:
     filename, position, _severity, message, code = blocker.groups()
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
-    return Diagnostic(path, _blocker_line(int(position or 0)), _blocker_rule(code), message)
+    return Diagnostic(
+        path, _blocker_line(int(position or 0)), _blocker_rule(code), message, catalog_rule="mypy",
+    )
 
 
 def _mypy_blockers(lines: list[str], root: Path, stderr: str) -> list[Diagnostic]:

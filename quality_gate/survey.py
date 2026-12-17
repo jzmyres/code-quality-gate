@@ -179,6 +179,7 @@ def _survey_document(
         decision=decision, state=decision, classes={},
         checks=[result.to_json() for result in results],
         guidance=run_guidance(catalog, (result.adapter for result in results)),
+        rules=checks.rule_report(results),
     ))
     gate_result.add_scope(document, CheckScope("full"))
     document["history"] = measure_history(root, config.history, document["revision"], results)

@@ -1,6 +1,8 @@
 # verification
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
+Rules: `verification/noqa` (python, lisp, bash); `verification/file-suppression` (python, lisp, bash); `verification/no-cover` (python, lisp, bash); `verification/config-ignore` (python, lisp, bash); `verification/skipped` (python, lisp, bash); `verification/not-run` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 The requirement applies to languages with a suppression reader.
 

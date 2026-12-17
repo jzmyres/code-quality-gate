@@ -103,6 +103,7 @@ CHAIN_STUB = adapters.AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=STUB_PROFILE_RULE,
+    rules=(adapters.CatalogRule("stub", ()),),
     guidance=adapters.ADAPTERS["command"].guidance,
 )
 
@@ -146,6 +147,7 @@ TEST_CHAIN_STUB = adapters.AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=STUB_PROFILE_RULE,
+    rules=(adapters.CatalogRule("stub", ()),),
     guidance=adapters.ADAPTERS["command"].guidance,
 )
 
@@ -651,7 +653,7 @@ adapter = "comments"
         result, document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted")
-        self.assertEqual(result.stderr.splitlines()[-1], "check: passed (3 checks)")
+        self.assertTrue(result.stderr.splitlines()[-1].startswith("check: passed (3 checks; "))
 
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
         config = _policy_with([
@@ -678,10 +680,8 @@ adapter = "comments"
     def test_no_flag_ignores_former_destination_and_takes_one_sample(self) -> None:
         with mock.patch.object(gate_result, "run_document", wraps=gate_result.run_document) as sample:
             result, document = self.run_json()
-        self.assertEqual(
-            (result.returncode, document["decision"], result.stderr.splitlines()[-1]),
-            (0, "accepted", "check: passed (3 checks)"), output(result),
-        )
+        self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
+        self.assertTrue(result.stderr.splitlines()[-1].startswith("check: passed (3 checks; "))
         sample.assert_called_once_with(self.repo, document["policy_sha256"])
 
     def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self) -> None:

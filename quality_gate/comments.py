@@ -14,6 +14,7 @@ from typing import Final
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -464,7 +465,9 @@ def _measure(
 
 def _comment_occurrence(row: Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
-    return static_findings.Occurrence(row.path, row.signature, (location,), dict(row.report()))
+    return static_findings.Occurrence(
+        row.path, row.signature, (location,), dict(row.report()), rule=f"{ADAPTER.name}/comment",
+    )
 
 
 def _run_comments(context: AdapterContext) -> CheckResult:
@@ -515,5 +518,8 @@ ADAPTER = AdapterDescriptor(
             "Moving the same comment to another place to avoid the check.",
             "Preserving disabled code in comments.",
         ),
+    ),
+    rules=(
+        CatalogRule('comment', ('python', 'lisp', 'bash', 'make', 'toml', 'yaml')),
     ),
 )

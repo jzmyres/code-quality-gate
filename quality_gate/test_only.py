@@ -8,6 +8,7 @@ from pathlib import Path
 from . import policy, shape
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import CatalogRule
 from .files import MeasurementUnavailableError
 from .gate_result import NAME_FIELD, CheckResult, RatchetRecord, configuration_error, finish_ratchet
 from .languages import FunctionShape, ShapeIndexes
@@ -27,7 +28,7 @@ def _findings(
         yield Finding(
             f"TEST-ONLY {function.identity} (used by {test})",
             1, f"{path}:{line}", {NAME_FIELD: function.name, "test": test},
-            (Location(path, line, line),),
+            (Location(path, line, line),), rule=f"{ADAPTER.name}/test-only",
         )
 
 
@@ -69,5 +70,8 @@ ADAPTER = AdapterDescriptor(
         refused=(
             "Adding a production call solely to silence the finding.",
         ),
+    ),
+    rules=(
+        CatalogRule('test-only', ('python', 'lisp', 'bash')),
     ),
 )

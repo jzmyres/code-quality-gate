@@ -18,6 +18,19 @@ class CheckDocsTests(unittest.TestCase):
     def _assert_check_docs(self, directory: Path, expected: set[str]) -> None:
         self.assertEqual({path.name for path in directory.glob("*")}, expected)
 
+    def _assert_rules_line(self, doc: Path, adapter: str, descriptor: object) -> None:
+        parts = []
+        for rule in descriptor.rules:
+            languages = ", ".join(rule.languages) or "repository-wide"
+            parts.append(f"`{adapter}/{rule.id}` ({languages})")
+        expected = "Rules: " + "; ".join(parts) + "."
+        lines = doc.read_text(encoding="utf-8").splitlines()
+        found = [line for line in lines if line.startswith("Rules:")]
+        if found != [expected]:
+            for rule in descriptor.rules:
+                self.assertIn(f"`{adapter}/{rule.id}`", found[0] if found else "", f"{doc.name}: {adapter}/{rule.id}")
+        self.assertEqual(found, [expected], doc.name)
+
     def test_every_adapter_has_its_check_doc(self) -> None:
         self._assert_check_docs(_CHECK_DOCS, _EXPECTED_DOCS)
         for filename in sorted(_EXPECTED_DOCS):
@@ -44,6 +57,22 @@ class CheckDocsTests(unittest.TestCase):
                 doc = _CHECK_DOCS / f"{adapter}.md"
                 lines = doc.read_text(encoding="utf-8").splitlines()
                 self.assertEqual([line for line in lines if line.startswith("Standard profile:")], [expected])
+
+    def test_each_check_doc_states_its_rules(self) -> None:
+        for adapter, descriptor in sorted(ADAPTERS.items()):
+            with self.subTest(adapter=adapter):
+                self._assert_rules_line(_CHECK_DOCS / f"{adapter}.md", adapter, descriptor)
+
+    def test_a_missing_rule_from_a_check_doc_names_the_document_and_rule(self) -> None:
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "checks"
+            shutil.copytree(_CHECK_DOCS, directory)
+            doc = directory / "shape.md"
+            descriptor = ADAPTERS["shape"]
+            missing = f"`shape/{descriptor.rules[0].id}`"
+            doc.write_text(doc.read_text(encoding="utf-8").replace(missing, ""), encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, r"shape\.md.*shape/CPF"):
+                self._assert_rules_line(doc, "shape", descriptor)
 
     def test_no_check_doc_without_an_adapter(self) -> None:
         with TemporaryDirectory() as temporary:

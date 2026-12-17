@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from . import comments, policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     optional_driver,
     AdapterContext,
     AdapterDescriptor,
@@ -123,6 +124,7 @@ def _report(context: AdapterContext, start: float, findings: list[_Finding]) -> 
     occurrences = (
         static_findings.Occurrence(
             row.path, (row.name, row.rule), (ratchet.Location(row.path, row.line, row.line),), asdict(row),
+            rule=f"{ADAPTER.name}/{row.rule}",
         )
         for row in findings
     )
@@ -182,5 +184,8 @@ ADAPTER = AdapterDescriptor(
             "Padding a vague name to reach the required length.",
             "Using a spelling that hides private intent.",
         ),
+    ),
+    rules=(
+        CatalogRule('banned', ('python', 'lisp')), CatalogRule('min_length', ('python', 'lisp')), CatalogRule('private_prefix', ('python', 'lisp')), CatalogRule('file_prefix', ('python', 'lisp')),
     ),
 )

@@ -17,8 +17,6 @@ CAPABILITY_OWNER: Final = "capability-owner"
 INVALID_ENTRY_POINT: Final = "invalid-entry-point"
 MODULE_EXTRACTION: Final = "module-extraction"
 MODULE_INTERFACE: Final = "module-interface"
-MULTI_MODULE_FILE: Final = "multi-module-file"
-SHARED_ENTRY_POINT: Final = "shared-entry-point"
 UNCOVERED_FILE: Final = "uncovered-file"
 UNUSED_PATTERN: Final = "unused-pattern"
 
@@ -28,8 +26,6 @@ MODULE_CONTRACT_RULES = (
     INVALID_ENTRY_POINT,
     MODULE_EXTRACTION,
     MODULE_INTERFACE,
-    MULTI_MODULE_FILE,
-    SHARED_ENTRY_POINT,
     UNCOVERED_FILE,
     UNUSED_PATTERN,
 )
@@ -75,6 +71,7 @@ class Finding:
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
     threshold: float | None = field(default=None, kw_only=True)
+    rule: str | None = field(default=None, kw_only=True)
 
 
 @dataclass
@@ -89,11 +86,13 @@ class FindingResult:
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
+    rule: str | None = field(default=None, kw_only=True)
 
     def to_json(self) -> dict[str, object]:
         """Serialize the finding's evidence and omit fields that do not apply."""
         result: dict[str, object] = {
             "subject": self.subject,
+            "rule": self.rule,
             "kind": self.kind,
             "value": self.value,
             "threshold": self.threshold,
@@ -170,7 +169,8 @@ def _format_failure(
         detail = _occurrence_detail(finding, threshold)
     else:
         detail = _metric_detail(finding, threshold, descriptor)
-    return f"{prefix}: {finding.kind}: {label}: {detail} at {finding.location}"
+    rule = f"{finding.rule}: " if finding.rule else ""
+    return f"{prefix}: {rule}{finding.kind}: {label}: {detail} at {finding.location}"
 
 
 def _require_finite(value: float, message: str) -> None:
@@ -234,6 +234,7 @@ def _verdict(
         measurement=finding.measurement,
         locations=finding.locations,
         kind=finding.kind,
+        rule=finding.rule,
     )
     failure = None
     if outside:

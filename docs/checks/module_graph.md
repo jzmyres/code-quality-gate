@@ -1,6 +1,8 @@
 # module_graph
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
+Rules: `module_graph/ancestor-internal` (python, lisp, bash); `module_graph/cycle` (python, lisp, bash); `module_graph/folder-cycle` (python, lisp, bash); `module_graph/module-cycle` (python, lisp, bash); `module_graph/program-dependency` (python, lisp, bash); `module_graph/subtree-internal` (python, lisp, bash); `module_graph/suite-import` (python, lisp, bash); `module_graph/ambiguous-ownership` (python, lisp, bash); `module_graph/capability-owner` (python, lisp, bash); `module_graph/invalid-entry-point` (python, lisp, bash); `module_graph/module-extraction` (python, lisp, bash); `module_graph/module-interface` (python, lisp, bash); `module_graph/uncovered-file` (python, lisp, bash); `module_graph/unused-pattern` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Module graph
 
@@ -158,8 +160,9 @@ Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
 ### Folder interfaces and cycles
 
 The graph evaluates the three folder rules from the same dependency extraction as its file rules.
-Each folder finding includes its `rule`. The JSON `measurement.rules` lists all evaluated rules,
-and `measurement.value` counts findings.
+Each folder finding carries its catalog rule id in its top-level `rule` field, and its
+`measurement.rule` holds the local folder rule. The JSON `measurement.rules` lists all evaluated
+rules, and `measurement.value` counts findings.
 
 | Rule | Finding |
 | --- | --- |
@@ -197,7 +200,7 @@ module with the number of owned code files and how many are declared entry point
 ### Declared module contracts
 
 When policy declares `[modules]`, the `module-graph` check also applies the
-following rules to its inventory and dependency graph. It reports the rule on each finding
+following rules to its inventory and dependency graph. It reports the catalog rule id on each finding's `rule` field
 and includes the ownership map in `measurement.owners`. Ownership findings stop evaluation
 of cross-module edges. Class selection must include every owned code file.
 Test files may import any file of another module listed in their module's `allowed_dependencies`.

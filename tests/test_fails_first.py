@@ -947,6 +947,7 @@ reason = "Test support"
         self.assertEqual(_preserving_finding(test, result, definitions), {
             "subject": TEST_ID, "file": TEST_FILE, "kind": "new",
             "blocking": False, "status": "not_runnable_on_base", "missing_definitions": ["render"],
+            "rule": "fails_first/not_runnable_on_base",
         })
         self.assertIsNone(_preserving_finding(test, result, _DefinitionChanges()))
 
@@ -1105,8 +1106,8 @@ reason = "Test support"
         self.assertEqual(evidence.hidden_changes(), [])
         self.assertEqual(evidence.proof_summary(), ", 2 proved red")
         self.assertEqual(evidence.lines("check"), [
-            "check: new test c passed on the base",
-            "check: altered test d exempted by abc",
+            "check: fails_first/passed_on_base: new test c passed on the base",
+            "check: fails_first/exempted: altered test d exempted by abc",
             "check: not measured (missing receipt)",
             "check: altered test a proved red",
             "check: new test b proved red",

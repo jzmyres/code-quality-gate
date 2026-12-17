@@ -1,6 +1,8 @@
 # surface_owner
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
+Rules: `surface_owner/command` (python, lisp, bash); `surface_owner/state path` (python, lisp, bash); `surface_owner/data format` (python, lisp, bash); `surface_owner/duplicate launch` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## External surface ownership
 

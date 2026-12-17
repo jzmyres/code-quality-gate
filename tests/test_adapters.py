@@ -75,6 +75,7 @@ STUB = adapters.AdapterDescriptor(
     budget=lambda spec: 3,
     layer="detail",
     profile_rule=STUB_PROFILE_RULE,
+    rules=(adapters.CatalogRule("stub", ()),),
     guidance=adapters.ADAPTERS["command"].guidance,
 )
 
@@ -554,7 +555,7 @@ requires = "python-suite"
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')
                           .replace(STUB_COUNT, ""))
         config = load_config(self.repo)
-        driver = mock.Mock(return_value=[lint.Diagnostic("a.py", 3, "fixture", "a diagnostic")])
+        driver = mock.Mock(return_value=[lint.Diagnostic("a.py", 3, "fixture", "a diagnostic", catalog_rule="ruff")])
         registry = dict(adapters.language_drivers())
         registry["python"] = dataclasses.replace(registry["python"], lint=driver)
         with mock.patch.object(checks, "language_drivers", return_value=registry):
@@ -678,7 +679,7 @@ class AdapterRegistrationTests(unittest.TestCase):
         moved = swallowed_errors._swallowed_occurrence(dataclasses.replace(row, line=8))
         self.assertEqual(occurrence, static_findings.Occurrence(
             "a.py", ("python", "bare except: pass", "handler"), (ratchet.Location("a.py", 3, 3),),
-            dict(row.report()),
+            dict(row.report()), rule="swallowed_errors/swallowed-error",
         ))
         self.assertEqual(occurrence.identity, moved.identity)
 
@@ -790,7 +791,8 @@ class CheckDependencyTests(unittest.TestCase):
             judges_non_code=True,
             measures="tree",
             profile_rule=STUB_PROFILE_RULE,
-            guidance=adapters.ADAPTERS["command"].guidance,
+            rules=(adapters.CatalogRule("stub", ()),),
+    guidance=adapters.ADAPTERS["command"].guidance,
         )
 
     def test_test_dependencies_use_the_configured_check(self) -> None:

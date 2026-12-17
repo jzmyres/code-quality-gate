@@ -9,6 +9,7 @@ from pathlib import Path
 from . import languages, policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, spec_budget,
 )
 from .gate_result import CheckResult
@@ -96,6 +97,9 @@ ADAPTER = AdapterDescriptor(
             "Counting skipped or undiscovered tests as evidence.",
             "Swallowing runner failures or supplying fabricated totals.",
         ),
+    ),
+    rules=(
+        CatalogRule('failure', ('python', 'lisp', 'bash')), CatalogRule('no-assertion', ('python', 'lisp', 'bash')),
     ),
 )
 

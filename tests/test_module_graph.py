@@ -457,7 +457,7 @@ allowed_dependencies = []
         self.assertEqual(unresolved_row["possible_targets"], ["a.py", "client.py"])
         self.assertEqual(report_rows(check, "measurement", "reader_refusals"), [])
         self.assertEqual(report_rows(check, "findings"), [{
-            "rule": "module-extraction", "file": "client.py", "line": 2, "kind": "import",
+            "rule": "module_graph/module-extraction", "file": "client.py", "line": 2, "kind": "import",
             "operand": "importlib.import_module", "reason": "module name must be a string literal",
             "message": "dynamic import not measured: module name must be a string literal",
         }])
@@ -2960,13 +2960,19 @@ reason = "Python source"
         findings, diagnostics = [], []
         for name, rows, measurement in expected:
             location = ", ".join(f"{row['source']}:{row['line']}" for row in rows)
+            prefix = name.split(" ", 1)[0]
+            rule = {
+                "Cyclic": "cycle", "Suite": "suite-import", "Dependency": "program-dependency",
+            }[prefix]
             findings.append({
-                "subject": name, "kind": "metric", "value": 1, "threshold": 0,
+                "subject": name, "rule": f"module_graph/{rule}", "kind": "metric",
+                "value": 1, "threshold": 0,
                 "blocking": True,
                 "location": location, "locations": locations(rows), "measurement": measurement,
             })
             diagnostics.append(
-                f"check: module-graph: metric: {name}: value 1 exceeds threshold 0 at {location}"
+                f"check: module-graph: module_graph/{rule}: metric: {name}: "
+                f"value 1 exceeds threshold 0 at {location}"
             )
         self.assertEqual([row for row in report_rows(check, "findings")
                           if "rule" not in report_object(row, "measurement")], findings)

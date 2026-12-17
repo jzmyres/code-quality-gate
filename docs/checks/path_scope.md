@@ -1,6 +1,8 @@
 # path_scope
 
 Standard profile: required; threshold 0; judges test files; judges files the inventory does not decide are code.
+Rules: `path_scope/path-scope` (repository-wide).
+Each finding carries its catalog rule id in the `rule` field.
 
 ## Path scope
 

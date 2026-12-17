@@ -17,6 +17,8 @@ from .graph_evidence import GraphCache
 from .guidance import AdapterGuidance, validate_advice
 from .policy import (
     COMMON_CHECK_KEYS,
+    HYGIENE,
+    INVENTORY,
     RATCHET_BUDGET_SECONDS,
     REQUIRED_STRING,
     AdapterSpec,
@@ -36,6 +38,33 @@ from .policy import (
     unique,
 )
 from .runner import mark_step
+
+
+@dataclass(frozen=True)
+class CatalogRule:
+    """Name one finding rule and the languages its evidence drivers read."""
+    id: str
+    languages: tuple[str, ...]
+
+
+BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
+    INVENTORY: (
+        CatalogRule("unclassified-file", ()),
+        CatalogRule("ambiguous-file", ()),
+        CatalogRule("non-code-class", ()),
+        CatalogRule("invalid-rule", ()),
+        CatalogRule("unused-rule", ()),
+        CatalogRule("unreadable-file", ()),
+        CatalogRule("module-placement", ()),
+    ),
+    HYGIENE: (
+        CatalogRule("ignored-file", ()),
+        CatalogRule("file-size", ()),
+        CatalogRule("forbidden-path", ()),
+        CatalogRule("unsupported-file", ()),
+        CatalogRule("unreadable-file", ()),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -135,6 +164,7 @@ class AdapterDescriptor:
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
     profile_rule: ProfileRule = field(kw_only=True)
+    rules: tuple[CatalogRule, ...] = field(kw_only=True)
     judges_tests: bool = field(kw_only=True)
     judges_non_code: bool = field(kw_only=True)
     guidance: AdapterGuidance = field(kw_only=True)
@@ -222,24 +252,81 @@ OCCURRENCE_FAILURE_WORDING = "occurrences"
 ADAPTERS: dict[str, AdapterDescriptor] = {}
 
 
-def register_adapter(descriptor: AdapterDescriptor, *, capabilities: Collection[str]) -> AdapterDescriptor:
+def register_adapter(
+    descriptor: AdapterDescriptor, *, capabilities: Collection[str],
+    language_drivers: LanguageRegistry | None = None,
+) -> AdapterDescriptor:
     """Validate and install a descriptor whose rule asks for one of the CAPABILITIES languages declare."""
     name = descriptor.name
     label = f"adapter {name!r}"
     if name in ADAPTERS:
         raise ValueError(f"{label}: duplicate name")
-    _validate_descriptor(descriptor, label)
-    driver = descriptor.profile_rule.driver
-    if driver is not None and driver not in capabilities:
-        raise ValueError(
-            f"{label}: profile_rule.driver {driver!r} is not a measurement, "
-            f"expected one of {', '.join(capabilities)}",
-        )
+    _validate_descriptor(descriptor, label, language_drivers, capabilities)
     ADAPTERS[name] = descriptor
     return descriptor
 
 
-def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
+def _descriptor_languages(
+    descriptor: AdapterDescriptor, language_drivers: LanguageRegistry,
+) -> frozenset[str]:
+    rule = descriptor.profile_rule
+    if rule.driver is None:
+        return frozenset()
+    if rule.measured_languages is not None:
+        return frozenset(rule.measured_languages(language_drivers))
+    return frozenset(
+        language for language, record in language_drivers.items()
+        if isinstance(record, _LanguageRecord) and record.measurement(rule.driver) is not None
+    )
+
+
+def _validate_catalog_rules(
+    descriptor: AdapterDescriptor, label: str, language_drivers: LanguageRegistry | None,
+) -> None:
+    rules = vars(descriptor).get("rules")
+    if not isinstance(rules, tuple) or not rules or not all(isinstance(rule, CatalogRule) for rule in rules):
+        raise ValueError(f"{label}: rules must be a nonempty tuple of CatalogRule")
+    expected = None if language_drivers is None else _descriptor_languages(descriptor, language_drivers)
+    identifiers: set[str] = set()
+    covered: set[str] = set()
+    for rule in rules:
+        if not isinstance(rule.id, str) or not rule.id.strip():
+            raise ValueError(f"{label}: rule id must be a non-empty string")
+        if rule.id in identifiers:
+            raise ValueError(f"{label}: duplicate rule id {rule.id!r}")
+        identifiers.add(rule.id)
+        if (
+            not isinstance(rule.languages, tuple)
+            or len(set(rule.languages)) != len(rule.languages)
+            or not all(isinstance(language, str) and language.strip() for language in rule.languages)
+        ):
+            raise ValueError(
+                f"{label}: rule {rule.id!r}: languages must be a tuple of distinct non-empty strings",
+            )
+        if expected is None:
+            continue
+        extra = set(rule.languages) - expected
+        if extra:
+            raise ValueError(
+                f"{label}: rule {rule.id!r} lists language {sorted(extra)[0]!r} its drivers do not read",
+            )
+        covered.update(rule.languages)
+    if expected is None:
+        return
+    if missing := expected - covered:
+        raise ValueError(f"{label}: rules omit language {sorted(missing)[0]!r} its drivers read")
+    if any(set(rule.languages) == expected for rule in rules):
+        for rule in rules:
+            if languages := expected - set(rule.languages):
+                raise ValueError(
+                    f"{label}: rule {rule.id!r} omits language {sorted(languages)[0]!r} its drivers read",
+                )
+
+
+def _validate_descriptor(
+    descriptor: AdapterDescriptor, label: str, language_drivers: LanguageRegistry | None,
+    capabilities: Collection[str],
+) -> None:
     checks: tuple[tuple[Callable[[], bool], str], ...] = (
         (
             lambda: isinstance(vars(descriptor).get("profile_rule"), ProfileRule),
@@ -256,6 +343,13 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
     for predicate, message in checks:
         if not predicate():
             raise ValueError(f"{label}: {message.format(descriptor=descriptor)}")
+    driver = descriptor.profile_rule.driver
+    if driver is not None and driver not in capabilities:
+        raise ValueError(
+            f"{label}: profile_rule.driver {driver!r} is not a measurement, "
+            f"expected one of {', '.join(capabilities)}",
+        )
+    _validate_catalog_rules(descriptor, label, language_drivers)
     try:
         validate_advice(descriptor.guidance, label)
     except ConfigError as error:
@@ -310,6 +404,7 @@ class Reporting:
     hits_key: str
     zero_points_reason: str
     line_only: bool = False
+    rule: str = "score"
 
 
 class _CoverageDetails(TypedDict, total=False):

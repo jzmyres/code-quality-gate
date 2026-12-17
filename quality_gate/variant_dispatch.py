@@ -24,6 +24,7 @@ from typing import Final
 from . import languages, module_graph, policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
 )
 from .files import (
@@ -523,5 +524,8 @@ ADAPTER = AdapterDescriptor(
             "Repeating the same variant tests across scattered conditionals.",
             "Using a silent default to hide a missing case.",
         ),
+    ),
+    rules=(
+        CatalogRule('VSD', ('python', 'lisp', 'bash')), CatalogRule('TRIAL', ('python', 'lisp', 'bash')), CatalogRule('vocabulary-literal', ('python', 'lisp', 'bash')),
     ),
 )

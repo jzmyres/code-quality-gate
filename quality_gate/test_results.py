@@ -315,7 +315,7 @@ class _TestFindingMeasurement(TypedDict, total=False):
 
 
 def _test_finding(
-    record: TestRecord, location: str, measurement: _TestFindingMeasurement,
+    record: TestRecord, location: str, measurement: _TestFindingMeasurement, rule: str,
 ) -> FindingResult:
     source = record.source
     line = None if source is None else source[1]
@@ -323,6 +323,7 @@ def _test_finding(
     return FindingResult(
         subject=record.name, value=1, threshold=0,
         blocking=True, location=location, locations=locations, measurement=dict(measurement),
+        rule=rule,
     )
 
 
@@ -335,7 +336,7 @@ def _findings(
     return [
         _test_finding(record, location, {
             "failure": record.failure_text, OUTCOME_FIELD: record.native_outcome,
-        })
+        }, "tests/failure")
         for _, record in sorted(first_failures.items())
     ]
 
@@ -352,7 +353,7 @@ def _assertion_findings(
         _test_finding(record, location, {
             "failure": "test executed no assertion", OUTCOME_FIELD: record.native_outcome,
             "assertions": 0,
-        })
+        }, "tests/no-assertion")
         for _, record in sorted(first.items())
     ]
 

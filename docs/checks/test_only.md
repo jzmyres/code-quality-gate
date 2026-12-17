@@ -1,6 +1,8 @@
 # Test-only definitions
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
+Rules: `test_only/test-only` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 The `test_only` adapter belongs to the elimination layer. It reports definitions reached from
 policy-selected tests whose production calls and value references come only from other reported

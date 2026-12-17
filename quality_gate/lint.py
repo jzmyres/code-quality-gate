@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
@@ -11,6 +11,7 @@ from typing import NamedTuple
 from . import policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     optional_driver,
     AdapterContext,
     AdapterDescriptor,
@@ -94,6 +95,13 @@ class Diagnostic:
     line: int
     rule: str
     message: str
+    catalog_rule: str = field(kw_only=True)
+
+
+def _diagnostic_detail(row: Diagnostic) -> dict[str, str | int]:
+    return {
+        "path": row.path, "line": row.line, "rule": row.rule, "message": row.message,
+    }
 
 
 class LintToolError(GateError):
@@ -102,9 +110,12 @@ class LintToolError(GateError):
         super().__init__(f"{tool} for {', '.join(files)}: {reason}")
 
 
-def _occurrence(row: Diagnostic) -> static_findings.Occurrence:
+def _occurrence(row: Diagnostic, adapter: str) -> static_findings.Occurrence:
     """Map a diagnostic to a stable occurrence keyed by tool rule and message."""
-    return static_findings.Occurrence.from_line(row.path, row.line, (row.rule, row.message), asdict(row))
+    return static_findings.Occurrence.from_line(
+        row.path, row.line, (row.rule, row.message), _diagnostic_detail(row),
+        rule=f"{adapter}/{row.catalog_rule}",
+    )
 
 
 type DiagnosticDriver[Spec] = Callable[[Path, list[str], Spec], list[Diagnostic]]
@@ -135,7 +146,7 @@ def _report(prefix: str, diagnostics: list[Diagnostic]) -> Measurement:
     for row in diagnostics:
         print(f"{prefix}: {row.path}:{row.line}: {row.rule}: {row.message}", file=sys.stderr)
     report: dict[str, list[dict[str, str | int]]] = {
-        "diagnostics": [asdict(row) for row in diagnostics],
+        "diagnostics": [_diagnostic_detail(row) for row in diagnostics],
         "not_measured": [],
     }
     return measurement_payload(report)
@@ -152,7 +163,7 @@ def measure_diagnostics(
     except GateError as error:
         return tests_result(str(error), source=source)
     findings = static_findings.aggregate(
-        source.check.adapter, (_occurrence(row) for row in batch.diagnostics),
+        source.check.adapter, (_occurrence(row, source.check.adapter) for row in batch.diagnostics),
     )
     return finish_ratchet(
         source.check,
@@ -260,5 +271,8 @@ ADAPTER = AdapterDescriptor(
             "Disabling or suppressing the diagnostic.",
             "Treating an unavailable tool or unreadable report as a pass.",
         ),
+    ),
+    rules=(
+        CatalogRule('ruff', ('python',)), CatalogRule('shellcheck', ('bash',)), CatalogRule('byte-compile', ('lisp',)), CatalogRule('checkdoc', ('lisp',)),
     ),
 )

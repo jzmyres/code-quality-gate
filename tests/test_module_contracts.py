@@ -160,7 +160,10 @@ def capability(*paths: str, name: str = "run-library", owner: str = "library") -
 
 
 def contract_rows(check: _Report) -> list[_Report]:
-    return [row for row in report_rows(check, "findings") if row.get("rule") in ratchet.MODULE_CONTRACT_RULES]
+    return [
+        row for row in report_rows(check, "findings")
+        if row.get("rule", "").removeprefix("module_graph/") in ratchet.MODULE_CONTRACT_RULES
+    ]
 
 
 class DeclaredModuleGraphTests(FixtureCase):
@@ -311,7 +314,7 @@ allowed_dependencies = []
         self.assertEqual(result.returncode, 1, output(result))
         finding, = contract_rows(self.check_by_id(document, "module-graph"))
         self.assertEqual((finding["rule"], finding["file"], finding["line"]),
-                         ("module-extraction", source, 3))
+                         ("module_graph/module-extraction", source, 3))
         self.assertIn("dynamic import not measured", report_text(finding, "message"))
 
     def test_crap_measurement_modules_cannot_import_finding(self) -> None:
@@ -400,7 +403,7 @@ class ModuleContractTests(SharedRepoCase):
         self.add_file("app/main.py", "import library.private\n")
         result, document = self.run_json("--only", "module-graph")
         check = self.check_by_id(document, "module-graph")
-        self.assertIn("module-interface", [row.get("rule") for row in report_rows(check, "findings")])
+        self.assertIn("module_graph/module-interface", [row.get("rule") for row in report_rows(check, "findings")])
         self.assertEqual(result.returncode, 1, output(result))
 
     def test_module_graph_checks_dependency_through_reexport(self) -> None:
@@ -422,7 +425,7 @@ allowed_dependencies = []
         result, document = self.run_json("--only", "module-graph")
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(contract_rows(check), [{
-            "rule": "module-interface",
+            "rule": "module_graph/module-interface",
             "edge": {"source": "app/main.py", "target": "library/origin.py", "line": 1,
                      "kind": "import", "via": ["library/api.py"]},
             "source_module": "app",
@@ -497,7 +500,7 @@ adapter = "module_contracts"
         permitted: list[str] = ENTRY_POINTS,
     ) -> None:
         self.assertEqual(finding, {
-            "rule": "module-interface",
+            "rule": "module_graph/module-interface",
             "edge": {"source": "app/main.py", "line": 2, "target": target, "kind": "import"},
             "source_module": "app",
             "target_module": "library",
@@ -648,7 +651,7 @@ adapter = "module_contracts"
         interface_findings = module_graph._module_interface_findings(config.modules, owners, edges)
         self.assertEqual(interface_findings, [
             module_graph._InterfaceFinding(
-                rule="module-interface", edge=edge.to_json(), source_module="app", target_module="library",
+                rule="module_graph/module-interface", edge=edge.to_json(), source_module="app", target_module="library",
                 failed_conditions=["target-not-entry-point"], permitted_entry_points=ENTRY_POINTS,
             )
             for edge in (imported, path_load)
@@ -663,11 +666,11 @@ adapter = "module_contracts"
         kind = reference.kind
         message = "capability 'run-library' can only be invoked by its owner 'library'"
         self.assertEqual(finding, {
-            "rule": "capability-owner", "file": source, "line": line, "capability": "run-library",
+            "rule": "module_graph/capability-owner", "file": source, "line": line, "capability": "run-library",
             "owner": "library", "source_module": "app", "message": message,
             "edge": {"source": source, "target": target, "line": line, "kind": kind},
         })
-        diagnostic = f"module-graph: capability-owner: {source}:{line}: {message}"
+        diagnostic = f"module-graph: module_graph/capability-owner: {source}:{line}: {message}"
         self.assertIn(diagnostic, result.stderr.splitlines())
 
     def test_resolved_python_path_loaders_enforce_capability_ownership(self) -> None:
@@ -695,7 +698,7 @@ adapter = "module_contracts"
         self.add_file("app/main.py", 'import runpy\nrunpy.run_path("../library/private.py")\n')
         result, _, check = self.contract(1)
         interface, ownership = report_rows(check, "findings")
-        self.assertEqual(interface["rule"], "module-interface")
+        self.assertEqual(interface["rule"], "module_graph/module-interface")
         self.assertEqual(interface["failed_conditions"], ["target-not-entry-point"])
         self.assertEqual(interface["edge"], ownership["edge"])
         self.assert_capability_finding(
@@ -805,7 +808,7 @@ adapter = "module_contracts"
         self.add_file("app/test_main.py", "import library.private\n")
         _, _, check = self.contract(1, "--only", "module-graph")
         finding, = report_rows(check, "findings")
-        self.assertEqual(finding["rule"], "module-interface")
+        self.assertEqual(finding["rule"], "module_graph/module-interface")
         self.assertEqual(report_value(finding, "edge", "source"), "app/test_main.py")
         self.assertEqual(report_value(finding, "edge", "target"), "library/private.py")
         self.assertEqual(finding["failed_conditions"], ["dependency-not-allowed"])
@@ -856,18 +859,18 @@ adapter = "module_contracts"
         self.add_file("orphan.py", "value = 0\n")
         result, findings = self.assert_map_failure()
         self.assertIn(
-            "module-graph: uncovered-file: orphan.py: no declared module owner",
+            "module-graph: module_graph/uncovered-file: orphan.py: no declared module owner",
             result.stderr.splitlines(),
         )
         finding, = findings
-        self.assertEqual((finding["rule"], finding["file"]), ("uncovered-file", "orphan.py"))
+        self.assertEqual((finding["rule"], finding["file"]), ("module_graph/uncovered-file", "orphan.py"))
 
     def test_untracked_nonignored_code_outside_modules_fails(self) -> None:
         self.add_file("orphan.py", "value = 0\n")
         self.assertEqual(self.git("ls-files", "orphan.py").stdout, "")
         result, findings = self.assert_map_failure(stage=False)
         self.assertIn(
-            "module-graph: uncovered-file: orphan.py: no declared module owner",
+            "module-graph: module_graph/uncovered-file: orphan.py: no declared module owner",
             result.stderr.splitlines(),
         )
         self.assertEqual(findings[0]["file"], "orphan.py")
@@ -927,9 +930,9 @@ adapter = "module_contracts"
         ))
         _, findings = self.assert_map_failure()
         unused, overlap = findings
-        self.assertEqual((unused["rule"], unused["pattern"]), ("unused-pattern", "missing/*.py"))
+        self.assertEqual((unused["rule"], unused["pattern"]), ("module_graph/unused-pattern", "missing/*.py"))
         self.assertEqual((overlap["rule"], overlap["file"], overlap["owners"]),
-                         ("ambiguous-ownership", "app/main.py", ["app", "library"]))
+                         ("module_graph/ambiguous-ownership", "app/main.py", ["app", "library"]))
 
     def test_residual_entry_points_require_owned_code(self) -> None:
         config = (CONTRACT_CONFIG + RESIDUAL_MAP).replace(
@@ -957,14 +960,14 @@ adapter = "module_contracts"
         _, document, check = self.contract(1, "--only", "module-graph", "--base", "HEAD")
         self.assertEqual(document["changed_paths"], [])
         private_target, undeclared_dependency, capability_owner = report_rows(check, "findings")
-        self.assertEqual(private_target["rule"], "module-interface")
+        self.assertEqual(private_target["rule"], "module_graph/module-interface")
         self.assertEqual(private_target["failed_conditions"], ["target-not-entry-point"])
         self.assertEqual(private_target["target_module"], "fallback")
-        self.assertEqual(undeclared_dependency["rule"], "module-interface")
+        self.assertEqual(undeclared_dependency["rule"], "module_graph/module-interface")
         self.assertEqual(undeclared_dependency["failed_conditions"],
                          ["dependency-not-allowed", "target-not-entry-point"])
         self.assertEqual(undeclared_dependency["source_module"], "fallback")
-        self.assertEqual(capability_owner["rule"], "capability-owner")
+        self.assertEqual(capability_owner["rule"], "module_graph/capability-owner")
         self.assertEqual((capability_owner["owner"], capability_owner["source_module"]), ("fallback", "app"))
 
     def test_patterns_may_overlap_within_a_module(self) -> None:
@@ -981,7 +984,7 @@ adapter = "module_contracts"
         for index, pattern in enumerate(("README.md", "APP/*.py"), 1):
             key = f"modules.app.files[{index}]"
             self.assertIn(
-                f"module-graph: unused-pattern: {key}: pattern {pattern!r}"
+                f"module-graph: module_graph/unused-pattern: {key}: pattern {pattern!r}"
                 " matches no inventoried code file",
                 result.stderr.splitlines(),
             )
@@ -993,7 +996,7 @@ adapter = "module_contracts"
             "entry_points = []", 'entry_points = ["missing.py", "README.md", "library/api.py"]', 1,
         ))
         result, findings = self.assert_map_failure()
-        self.assertEqual([row["rule"] for row in findings], ["invalid-entry-point"] * 3)
+        self.assertEqual([row["rule"] for row in findings], ["module_graph/invalid-entry-point"] * 3)
         for row, reason in zip(findings, ("absent from inventory", "not an inventoried code file",
                                           "owned by library"), strict=True):
             self.assertEqual(row["module"], "app")
@@ -1006,7 +1009,7 @@ adapter = "module_contracts"
             "entry_points = []", 'entry_points = ["orphan.py", "app/main.py"]', 1,
         ).replace('files = ["library/*.py"]', 'files = ["library/*.py", "app/main.py"]'))
         _, findings = self.assert_map_failure()
-        self.assertEqual([row["reason"] for row in findings if row["rule"] == "invalid-entry-point"],
+        self.assertEqual([row["reason"] for row in findings if row["rule"] == "module_graph/invalid-entry-point"],
                          ["has no module owner", "has multiple module owners: app, library"])
 
     def test_capability_entry_points_require_present_code_and_the_declared_owner(self) -> None:
@@ -1016,7 +1019,7 @@ adapter = "module_contracts"
             'files = ["library/*.py"]', 'files = ["library/*.py", "app/helper.py"]',
         ) + capability(*paths))
         result, findings = self.assert_map_failure()
-        invalid = [row for row in findings if row["rule"] == "invalid-entry-point"]
+        invalid = [row for row in findings if row["rule"] == "module_graph/invalid-entry-point"]
         reasons = ("absent from inventory", "not an inventoried code file", "owned by app",
                    "has no module owner", "has multiple module owners: app, library")
         for index, (row, path, reason) in enumerate(zip(invalid, paths, reasons, strict=True)):
@@ -1167,7 +1170,7 @@ reason = "Python source"
         self.add_file("app/main.py", "import (\n")
         result, _, check = self.contract(1)
         finding, = report_rows(check, "findings")
-        self.assertEqual(finding["rule"], "module-extraction")
+        self.assertEqual(finding["rule"], "module_graph/module-extraction")
         self.assertIn("app/main.py: expected readable, valid Python source", report_text(finding, "message"))
         self.assertIn(finding["message"], result.stderr)
 
@@ -1262,14 +1265,14 @@ reason = "Lisp source"
                 self.configure_elisp(source)
                 result, _, check = self.contract(1)
                 finding, = report_rows(check, "findings")
-                self.assertEqual(finding["rule"], "module-extraction")
+                self.assertEqual(finding["rule"], "module_graph/module-extraction")
                 self.assertEqual(
                     (finding["file"], finding["line"], finding["stage"]), ("app/use.el", line, stage),
                 )
                 message = f"Emacs Lisp source with a {stage} error ({detail}) is outside the extractor"
                 self.assertEqual(finding["message"], message)
                 self.assertIn(
-                    f"module-graph: module-extraction: app/use.el:{line}: {message}",
+                    f"module-graph: module_graph/module-extraction: app/use.el:{line}: {message}",
                     result.stderr.splitlines(),
                 )
 
@@ -1285,17 +1288,17 @@ reason = "Lisp source"
             "app/main.py: expected readable, valid Python source, got invalid syntax (main.py, line 1)"
         )
         self.assertEqual(report_rows(check, "findings"), [
-            {"rule": "module-extraction", "file": "app/use.el", "line": 2, "kind": "reader-error",
+            {"rule": "module_graph/module-extraction", "file": "app/use.el", "line": 2, "kind": "reader-error",
              "stage": "reader", "message": reader_message},
-            {"rule": "module-extraction", "file": "app/main.py", "line": 1, "kind": "reader-error",
+            {"rule": "module_graph/module-extraction", "file": "app/main.py", "line": 1, "kind": "reader-error",
              "stage": "reader", "message": python_message},
         ])
         self.assertIn(
-            f"module-graph: module-extraction: app/use.el:2: {reader_message}",
+            f"module-graph: module_graph/module-extraction: app/use.el:2: {reader_message}",
             result.stderr.splitlines(),
         )
         self.assertIn(
-            f"module-graph: module-extraction: app/main.py:1: {python_message}", result.stderr.splitlines(),
+            f"module-graph: module_graph/module-extraction: app/main.py:1: {python_message}", result.stderr.splitlines(),
         )
 
     def test_elisp_outside_record_is_nonblocking(self) -> None:
@@ -1309,7 +1312,7 @@ reason = "Lisp source"
         with mock.patch.object(elisp_lang, "run", return_value=offline):
             _, _, check = self.contract(1)
         finding, = report_rows(check, "findings")
-        self.assertEqual(finding["rule"], "module-extraction")
+        self.assertEqual(finding["rule"], "module_graph/module-extraction")
         self.assertIn("cannot read Emacs Lisp module graph for app/use.el, library/fixture.el: offline",
                       report_text(finding, "message"))
 

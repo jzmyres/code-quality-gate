@@ -62,6 +62,8 @@ from . import (
 from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
+from .adapter_core import BUILTIN_RULES as BUILTIN_RULES
+from .adapter_core import CatalogRule as CatalogRule
 from .adapter_core import adapter_for as adapter_for
 from .files import input_sha256, read_input, read_utf8, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
@@ -79,7 +81,6 @@ from .runner import COMPLETED, RunLimits, run, temporary_directory
 from .shell_syntax import GRAPH_SHELL_PARSER
 
 _adapter_names = adapter_core.adapter_names
-_register_adapter = partial(adapter_core.register_adapter, capabilities=languages.CAPABILITIES)
 _remove_adapter = adapter_core.remove_adapter
 bounded_graph_report = module_graph.bounded_report
 measure_history = history.measure
@@ -413,6 +414,12 @@ LANGUAGE_DRIVERS = MappingProxyType({
         comments.measure_yaml, None, None, None, profile=False,
     ),
 })
+
+
+def _register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
+    return adapter_core.register_adapter(
+        descriptor, capabilities=languages.CAPABILITIES, language_drivers=LANGUAGE_DRIVERS,
+    )
 
 
 def language_drivers() -> Mapping[str, languages.Language]:

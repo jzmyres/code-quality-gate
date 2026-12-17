@@ -390,7 +390,8 @@ requires = "legacy-tests"
             judges_non_code=True,
             measures="tree",
             profile_rule=STUB_PROFILE_RULE,
-            guidance=adapters.ADAPTERS["command"].guidance,
+            rules=(adapters.CatalogRule("stub", ()),),
+    guidance=adapters.ADAPTERS["command"].guidance,
         )
         with mock.patch.dict(adapters.ADAPTERS, {"evidence_consumer": descriptor}):
             result = self.run_qg("check", "--json")

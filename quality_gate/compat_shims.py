@@ -7,6 +7,7 @@ from functools import partial
 
 from . import comments, policy, ratchet, static_findings
 from .adapter_core import (
+    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -70,7 +71,10 @@ def _measure(
 
 def _shim_occurrence(row: Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
-    return static_findings.Occurrence(row.path, (row.alias, row.target), (location,), dict(row.report()))
+    return static_findings.Occurrence(
+        row.path, (row.alias, row.target), (location,), dict(row.report()),
+        rule=f"{ADAPTER.name}/compat-shim",
+    )
 
 
 def _run_compat_shims(context: AdapterContext) -> CheckResult:
@@ -118,5 +122,8 @@ ADAPTER = AdapterDescriptor(
             "Keeping old behavior through a fallback, shim, alias or migration.",
             "Using compatibility as the rationale for a default.",
         ),
+    ),
+    rules=(
+        CatalogRule('compat-shim', ('python', 'lisp', 'bash')),
     ),
 )

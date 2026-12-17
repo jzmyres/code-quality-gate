@@ -142,7 +142,7 @@ class CrapTests(unittest.TestCase):
                     Finding("example.py:f", value, "example.py:2-7",
                             {"cc": 4, "statements": 2, "executed": hits, "excluded_lines": [5]},
                             (Location("example.py", 2, 7),),
-                            threshold=0.0 if hits == 0 else None),
+                            threshold=0.0 if hits == 0 else None, rule="crap/score"),
                 ])
 
     def test_zero_points_never_produce_a_finding(self) -> None:

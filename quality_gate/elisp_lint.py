@@ -94,7 +94,10 @@ def _compile_diagnostics(path: str, child: RunResult) -> list[Diagnostic]:
     matches = re.findall(pattern, child.combined_text, re.MULTILINE)
     if not matches:
         raise ValueError(f"could not read a location from compiler output: {child.combined_text.strip()}")
-    return [Diagnostic(path, int(line), "byte-compile", message) for line, message in matches]
+    return [
+        Diagnostic(path, int(line), "byte-compile", message, catalog_rule="byte-compile")
+        for line, message in matches
+    ]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -126,7 +129,7 @@ def _batch_diagnostics(
     except ValueError as error:
         raise LintToolError(f"Emacs {mode} ({EMACS})", files, str(error)) from error
     return [
-        Diagnostic(issue["file"], issue["line"], "checkdoc", issue["message"])
+        Diagnostic(issue["file"], issue["line"], "checkdoc", issue["message"], catalog_rule="checkdoc")
         for issue in document["issues"]
     ]
 

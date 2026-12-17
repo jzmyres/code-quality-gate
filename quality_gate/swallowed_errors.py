@@ -7,6 +7,7 @@ from functools import partial
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
+    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -65,7 +66,9 @@ def _measure_language(
 def _swallowed_occurrence(row: Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
     identity = (row.language, row.construct, row.signature)
-    return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
+    return static_findings.Occurrence(
+        row.path, identity, (location,), dict(row.report()), rule=f"{ADAPTER.name}/swallowed-error",
+    )
 
 
 def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
@@ -120,5 +123,8 @@ ADAPTER = AdapterDescriptor(
             "Catching broadly to return an empty or default result.",
             "Continuing silently after a required operation fails.",
         ),
+    ),
+    rules=(
+        CatalogRule('swallowed-error', ('python', 'lisp', 'bash')),
     ),
 )

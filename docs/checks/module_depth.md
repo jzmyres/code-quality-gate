@@ -1,6 +1,8 @@
 # module_depth
 
 Standard profile: optional; no threshold; skips test files; skips files the inventory does not decide are code.
+Rules: `module_depth/split` (python, lisp, bash).
+Each finding carries its catalog rule id in the `rule` field.
 
 `module-depth` measures how much of each declared module's production code other modules use.
 It uses the same Python, Emacs Lisp and shell readers as the shape check's `UNCALLED` rule and

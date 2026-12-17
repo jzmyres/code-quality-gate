@@ -10,6 +10,7 @@ from typing import NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
+from .adapter_core import CatalogRule
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import (
@@ -170,6 +171,7 @@ def _finding(row: _Cost, changed_ceiling: float | None) -> Finding:
     return Finding(
         row["subject"], row["cost_medians"], f"suite {row['suite']}", dict(row),
         threshold=changed_ceiling if changed else None,
+        rule=f"{ADAPTER.name}/test-cost",
     )
 
 
@@ -465,5 +467,8 @@ ADAPTER = AdapterDescriptor(
             "Splitting the test to move work between measurements without reducing it.",
             "Skipping assertions or raising the budget to accommodate the same work.",
         ),
+    ),
+    rules=(
+        CatalogRule('test-cost', ()),
     ),
 )

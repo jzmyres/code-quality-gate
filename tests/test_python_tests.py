@@ -485,7 +485,10 @@ class PythonTestsTests(FixtureCase):
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 2, assertions_unmeasured=True)
         self.assertEqual(
-            [line for line in result.stderr.splitlines() if "assertion" in line],
+            [
+                line for line in result.stderr.splitlines()
+                if "assertion" in line and not line.startswith("check: passed")
+            ],
             [
                 "check: tests: python: not measured (no test assertions reader)",
                 "check: tests: ledger tests/python: measured "
@@ -602,7 +605,7 @@ class PackageOrigin(unittest.TestCase):
         self.assertEqual([
             {key: value for key, value in finding.items() if key != "measurement"} for finding in findings
         ], [{
-            "subject": test_id, "value": 1, "threshold": 0, "blocking": True,
+            "subject": test_id, "rule": "tests/failure", "value": 1, "threshold": 0, "blocking": True,
             "location": "unittest", "locations": None, "kind": "metric",
         } for test_id, _, _ in failures])
         for finding, (_, outcome, text) in zip(findings, failures, strict=True):

@@ -16,6 +16,7 @@ from typing import Final, TypeGuard
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
+    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -627,7 +628,9 @@ def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
 def _env_occurrence(row: EnvironmentFinding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
     identity = (row.access, row.name, row.signature)
-    return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
+    return static_findings.Occurrence(
+        row.path, identity, (location,), dict(row.report()), rule=f"{ADAPTER.name}/{row.access}",
+    )
 
 
 def _run_env_surface(context: AdapterContext) -> CheckResult:
@@ -695,5 +698,8 @@ ADAPTER = AdapterDescriptor(
             "Inventing or renaming a private environment variable.",
             "Using a broad declaration to hide undeclared access.",
         ),
+    ),
+    rules=(
+        CatalogRule('read', ('python', 'lisp', 'bash')), CatalogRule('write', ('python', 'lisp', 'bash')), CatalogRule('computed', ('python', 'lisp', 'bash')),
     ),
 )
