@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import median
 from typing import NotRequired, TypedDict
 
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
@@ -453,4 +454,16 @@ ADAPTER = AdapterDescriptor(
     can_skip_empty_selection=lambda _context: True,
     layer=DETAIL_LAYER,
     sampled=True,
+    guidance=AdapterGuidance(
+        principle="Reduce the work required to prove the same test guarantee.",
+        fixes=(
+            "Delete expensive redundant tests whose guarantee is already proven elsewhere.",
+            "Use a smaller input that still reproduces the behavior.",
+            "Share suitable setup or reduce the production work the test needs.",
+        ),
+        refused=(
+            "Splitting the test to move work between measurements without reducing it.",
+            "Skipping assertions or raising the budget to accommodate the same work.",
+        ),
+    ),
 )

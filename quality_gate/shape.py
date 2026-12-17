@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from . import policy
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
 from .files import (
     GitInspectionError,
@@ -1499,4 +1500,19 @@ ADAPTER = AdapterDescriptor(
         },
     ),
     layer=policy.SHAPE_LAYER,
+    guidance=AdapterGuidance(
+        principle=(
+            "Improve the shape of a change by removing duplication and giving each abstraction a real "
+            "purpose."
+        ),
+        fixes=(
+            "Delete unused definitions and redundant forwarding functions.",
+            "Replace cloned behavior with one cohesive implementation.",
+            "Shorten single-caller chains and keep a helper only when it owns a clear responsibility.",
+        ),
+        refused=(
+            "Shattering a duplicate into smaller clones.",
+            "Moving lines into untested single-use helpers to qualify on complexity.",
+        ),
+    ),
 )

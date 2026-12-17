@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import comments, policy, ratchet, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
     AdapterContext,
@@ -168,4 +169,18 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "names", required=True, coverage_priority=12),
     layer=policy.INTERFACE_LAYER,
     required_policy_table=policy.NAMES_KEY,
+    guidance=AdapterGuidance(
+        principle=(
+            "Names should reveal a binding's role and follow the language's public and private conventions."
+        ),
+        fixes=(
+            "Delete unused bindings.",
+            "Rename vague or underspecified bindings for their domain role.",
+            "Use the owning module's naming convention for public and private definitions.",
+        ),
+        refused=(
+            "Padding a vague name to reach the required length.",
+            "Using a spelling that hides private intent.",
+        ),
+    ),
 )

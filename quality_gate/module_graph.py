@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import languages, policy, ratchet, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
 from .files import (
     PYTHON_SUFFIX,
@@ -1461,4 +1462,19 @@ ADAPTER = AdapterDescriptor(
     map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
     read_only_graph=True,
     enforces_module_contracts=True,
+    guidance=AdapterGuidance(
+        principle=(
+            "Keep dependencies acyclic and route access through the target module's declared or "
+            "conventional interface."
+        ),
+        fixes=(
+            "Remove an unnecessary dependency.",
+            "Direct callers to the module that owns the capability through its public entry point.",
+            "Move related state and behavior behind one interface to break cycles or upward dependencies.",
+        ),
+        refused=(
+            "Bypassing an interface through a private import or dynamic load.",
+            "Declaring every implementation file public to preserve the edges.",
+        ),
+    ),
 )

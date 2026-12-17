@@ -18,6 +18,7 @@ from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, TARGET_FIELD, CheckResult
 from .runner import remaining_budget
+from .guidance import AdapterGuidance
 
 
 @dataclass(frozen=True)
@@ -107,4 +108,15 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5),
     layer=policy.INTERFACE_LAYER,
+    guidance=AdapterGuidance(
+        principle="Keep one current contract and remove obsolete compatibility paths.",
+        fixes=(
+            "Delete the obsolete path and update callers to the current contract.",
+            "For a necessary default, state the real reason it exists and enforce its contract.",
+        ),
+        refused=(
+            "Keeping old behavior through a fallback, shim, alias or migration.",
+            "Using compatibility as the rationale for a default.",
+        ),
+    ),
 )

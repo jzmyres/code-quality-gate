@@ -18,6 +18,7 @@ from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
 from .runner import remaining_budget
+from .guidance import AdapterGuidance
 
 
 @dataclass(frozen=True)
@@ -106,4 +107,18 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "swallowed_errors", required=True, coverage_priority=24),
     layer=policy.DETAIL_LAYER,
+    guidance=AdapterGuidance(
+        principle=(
+            "Make missing or invalid inputs explicit failures and exercise deliberate degraded behavior."
+        ),
+        fixes=(
+            "Remove an unnecessary catch or fallback so the original error reaches its owner.",
+            "Report what failed, the offending input and the expected and actual values.",
+            "If degraded operation is required, report that mode and test it.",
+        ),
+        refused=(
+            "Catching broadly to return an empty or default result.",
+            "Continuing silently after a required operation fails.",
+        ),
+    ),
 )

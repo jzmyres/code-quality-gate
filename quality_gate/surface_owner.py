@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import languages, policy, ratchet
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import DynamicEvaluation, partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
@@ -120,4 +121,16 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "surfaces", required=True, coverage_priority=21),
     layer=policy.ARCHITECTURE_LAYER,
+    guidance=AdapterGuidance(
+        principle="Give each externally visible surface one owner that can maintain its contract.",
+        fixes=(
+            "Remove duplicate or obsolete external entry points.",
+            "Put the operation and its declaration under the module that owns the capability.",
+            "Have other components use that public interface.",
+        ),
+        refused=(
+            "Adding a second owner for the same surface.",
+            "Using an open-ended ownership declaration to preserve a bypass.",
+        ),
+    ),
 )

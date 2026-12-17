@@ -91,6 +91,7 @@ REQUIRES_STUB = adapters.AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=STUB_PROFILE_RULE,
+    guidance=adapters.ADAPTERS["command"].guidance,
 )
 
 
@@ -615,6 +616,7 @@ class ConcurrentCheckTests(FixtureCase):
             "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree",
             judges_tests=True, judges_non_code=True,
             profile_rule=STUB_PROFILE_RULE,
+            guidance=adapters.ADAPTERS["command"].guidance,
         )
         self.enterContext(mock.patch.dict(adapters.ADAPTERS, {
             "pooled-stub": pooled,

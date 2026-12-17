@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import policy, shape, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
 from .files import DiffBaseOverride, read_regular
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
@@ -144,4 +145,16 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=19),
     layer=policy.DETAIL_LAYER,
+    guidance=AdapterGuidance(
+        principle="Tracked files must work independently of anyone's home directory or checkout location.",
+        fixes=(
+            "Delete machine-specific paths and unused path settings.",
+            "Resolve repository inputs relative to a known root or the owning file.",
+            "Accept a caller-specific location as an explicit input when needed.",
+        ),
+        refused=(
+            "Substituting a different user's or machine's absolute path.",
+            "Obscuring a hard-coded location with string construction.",
+        ),
+    ),
 )

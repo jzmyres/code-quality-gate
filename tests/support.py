@@ -18,7 +18,7 @@ import tempfile
 import textwrap
 import traceback
 import unittest
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
@@ -30,7 +30,6 @@ if TYPE_CHECKING:
     from quality_gate.adapter_core import AdapterContext
     from quality_gate.gate_result import CheckResult, CoverageEvidence
     from quality_gate.graph_evidence import Extraction
-    from quality_gate.guidance import Guidance
     from quality_gate.languages import Language
     from quality_gate.policy import AdapterSpec, CheckDef, Config
     from quality_gate.python_lang import ShapeFunction
@@ -348,22 +347,7 @@ class FixtureCase(unittest.TestCase):
     enforce_profile = False
 
     def setUp(self) -> None:
-        from quality_gate import checks, profile
-        from quality_gate.adapters import ADAPTERS
-
-        shipped_adapters = tuple(ADAPTERS)
-
-        def fixture_guidance(adapters: Iterable[str]) -> Guidance:
-            from quality_gate.guidance import load_guidance
-
-            catalog = load_guidance(shipped_adapters)
-            entries = catalog["adapters"]
-            entries.update({name: entries["command"] for name in adapters if name not in entries})
-            return catalog
-
-        self.enterContext(
-            mock.patch.object(checks, "load_guidance", side_effect=fixture_guidance, create=True)
-        )
+        from quality_gate import profile
 
         if not self.enforce_profile:
             self.enterContext(mock.patch.object(profile, "validate", side_effect=self.adapter_policy))

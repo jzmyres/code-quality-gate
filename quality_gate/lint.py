@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import policy, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
     AdapterContext,
@@ -248,4 +249,16 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "lint", required=True, coverage_priority=10),
     layer=policy.DETAIL_LAYER,
     full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
+    guidance=AdapterGuidance(
+        principle="Resolve the source issue reported by the language tool while preserving behavior.",
+        fixes=(
+            "Delete unused constructs or redundant expressions.",
+            "Rewrite the construct in the language's supported, idiomatic form.",
+            "Restore the declared tool and its required inputs if the check could not run.",
+        ),
+        refused=(
+            "Disabling or suppressing the diagnostic.",
+            "Treating an unavailable tool or unreadable report as a pass.",
+        ),
+    ),
 )

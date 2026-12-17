@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import (
     DiffBaseOverride,
@@ -884,4 +885,20 @@ ADAPTER = AdapterDescriptor(
     location_coverage="partial",
     layer="no_debt",
     change_check=True,
+    guidance=AdapterGuidance(
+        principle=(
+            "Every new or altered test for a behavior change must fail on the base for the defect it proves."
+        ),
+        fixes=(
+            "Remove a redundant test when existing evidence already proves its guarantee.",
+            "Execute the real surface and assert its observable behavior, including failure paths.",
+            "Replay the test on the base and verify that the original defect causes the failure.",
+            "Keep each test file loadable on the base: reach definitions that are new in this change "
+            "inside the tests that use them, so each test fails on the base by itself.",
+        ),
+        refused=(
+            "Treating a string search as evidence that an executable surface works.",
+            "Relying on unrelated setup failures, skips or changed fixtures for a red result.",
+        ),
+    ),
 )

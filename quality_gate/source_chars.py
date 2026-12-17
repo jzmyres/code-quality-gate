@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TypedDict, TypeVar
 
 from . import policy
+from .guidance import AdapterGuidance
 from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, ProfileRule
 from .files import (
     DiffBase,
@@ -308,4 +309,18 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=20),
     can_skip_empty_selection=lambda _context: True,
     layer=policy.DETAIL_LAYER,
+    guidance=AdapterGuidance(
+        principle=(
+            "Keep source text readable and use visible, deliberate representations of special characters."
+        ),
+        fixes=(
+            "Remove unintended invisible, control or deceptive characters.",
+            "Use the language's explicit escape when a character is intentional data.",
+            "Normalize source encoding or line endings where they violate the declared format.",
+        ),
+        refused=(
+            "Replacing a flagged character with another visually deceptive character.",
+            "Disabling source scanning to preserve ambiguous text.",
+        ),
+    ),
 )

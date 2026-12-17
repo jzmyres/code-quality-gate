@@ -14,6 +14,7 @@ from .files import (
 )
 from .gate_result import CheckResult
 from .graph_evidence import GraphCache
+from .guidance import AdapterGuidance, refuse_gaming
 from .policy import (
     COMMON_CHECK_KEYS,
     RATCHET_BUDGET_SECONDS,
@@ -136,6 +137,7 @@ class AdapterDescriptor:
     profile_rule: ProfileRule = field(kw_only=True)
     judges_tests: bool = field(kw_only=True)
     judges_non_code: bool = field(kw_only=True)
+    guidance: AdapterGuidance = field(kw_only=True)
     layer: str | None = None
     map_fields: tuple[str, ...] = ()
     change_check: bool = False
@@ -243,6 +245,10 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
             lambda: isinstance(vars(descriptor).get("profile_rule"), ProfileRule),
             "profile_rule must be a ProfileRule",
         ),
+        (
+            lambda: isinstance(vars(descriptor).get("guidance"), dict),
+            "guidance must be an AdapterGuidance table",
+        ),
         (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
         (lambda: descriptor.budget is None or callable(descriptor.budget), "budget must be callable"),
         (lambda: descriptor.measures in ("tree", "history"), "measures must be 'tree' or 'history'"),
@@ -254,6 +260,7 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
     for predicate, message in checks:
         if not predicate():
             raise ValueError(f"{label}: {message.format(descriptor=descriptor)}")
+    refuse_gaming(descriptor.guidance, label)
 
 
 def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> bool:

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Final, TypeGuard
 
 from . import policy, ratchet, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -680,4 +681,19 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "env_surface", required=True, coverage_priority=8),
     layer=policy.INTERFACE_LAYER,
+    guidance=AdapterGuidance(
+        principle=(
+            "Give callers explicit choices through arguments or flags and keep the environment to "
+            "declared external interfaces."
+        ),
+        fixes=(
+            "Remove a private environment variable and its readers and writers.",
+            "Pass a caller's choice directly as an argument or flag.",
+            "Declare the real owner of a required external environment interface.",
+        ),
+        refused=(
+            "Inventing or renaming a private environment variable.",
+            "Using a broad declaration to hide undeclared access.",
+        ),
+    ),
 )

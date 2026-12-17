@@ -14,6 +14,7 @@ from typing import NotRequired, TypedDict
 
 from . import languages, module_graph, policy
 from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import InventoryClasses, MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
@@ -517,4 +518,15 @@ ADAPTER = AdapterDescriptor(
     read_languages=_read_languages,
     can_skip_empty_selection=lambda _context: False,
     layer=policy.INTERFACE_LAYER,
+    guidance=AdapterGuidance(
+        principle="Measure how much production code a module exposes to other modules.",
+        fixes=(
+            "Restore the language reader or its required inputs when measurement is unavailable.",
+            "Declare each part of a split module as its own module, or connect the parts through a "
+            "real dependency.",
+        ),
+        refused=(
+            "Treating unavailable source evidence as a measured interface of zero.",
+        ),
+    ),
 )

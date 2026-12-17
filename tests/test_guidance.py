@@ -3,21 +3,16 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Iterable
 from unittest import mock
 
-from quality_gate import checks, gate_result
+from quality_gate import adapters, checks, gate_result
 from quality_gate.adapters import ADAPTERS
 from quality_gate.json_input import load_json, mapping
-from quality_gate.policy import STANDALONE_BUILTINS
 from support import (
     BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, stub_check_result,
 )
 
 __all__ = ()
-
-_GENERAL = '[general]\norder = ["order"]\nprinciples = ["principles"]\nrefused = ["refused"]\n'
-_ADAPTER = 'principle = "principle"\nfixes = ["fix"]\nrefused = ["refused"]\n'
 
 
 class GuidanceTests(FixtureCase):
@@ -170,69 +165,35 @@ class GuidanceTests(FixtureCase):
             json.dumps(document), checks.DECISION_MESSAGES, adapters=ADAPTERS,
         )
 
-    def assert_guidance_refused(self, contents: str | None, expected: str) -> None:
-        """Run the command with a temporary catalog containing the specified defect."""
-        path = self.base / ("missing.toml" if contents is None else "guidance.toml")
-        if contents is not None:
-            path.write_text(contents, encoding="utf-8")
+    def test_registration_refuses_gaming_advice_naming_the_adapter(self) -> None:
+        """Refuse a descriptor whose principle or fixes game a check instead of fixing it."""
+        from dataclasses import replace
 
-        def read_catalog(adapters: Iterable[str]) -> object:
-            from quality_gate.guidance import load_guidance
+        for remedy in ("Raise the threshold.", "Fragment the code."):
+            for placement in ("principle", "fixes"):
+                with self.subTest(remedy=remedy, placement=placement):
+                    descriptor = replace(ADAPTERS["command"], name="gaming-fixture")
+                    vars(descriptor)["guidance"] = {
+                        "principle": remedy if placement == "principle" else "Fix the cause.",
+                        "fixes": (remedy,) if placement == "fixes" else ("Fix the cause.",),
+                        "refused": ("Do not game the check.",),
+                    }
+                    with mock.patch.dict(adapters.ADAPTERS):
+                        with self.assertRaisesRegex(
+                            ValueError,
+                            r"gaming-fixture.*expected a remedy that fixes the finding",
+                        ):
+                            adapters._register_adapter(descriptor)
+                        self.assertNotIn(descriptor.name, adapters.ADAPTERS)
 
-            return load_guidance(adapters, path=path)
+        from quality_gate.guidance import AdapterGuidance, refuse_gaming
 
-        with mock.patch.object(checks, "load_guidance", side_effect=read_catalog, create=True):
-            result, document = self.run_json()
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
-        self.assertNotIn("guidance", document)
-        self.assertIn(expected, result.stderr)
-        self.assertIn("expected ", result.stderr)
-        self.assertIn("got ", result.stderr)
-
-    def adapter_tables(self, *, omit: str = "") -> str:
-        """Generate fixture catalog entries from the registered names."""
-        return "".join(
-            f"\n[adapters.{name}]\n{_ADAPTER}" for name in (*ADAPTERS, *STANDALONE_BUILTINS) if name != omit
+        advice = AdapterGuidance(
+            principle="Fix the cause.",
+            fixes=("Raise the threshold.",),
+            refused=("Do not game the check.",),
         )
-
-    def test_missing_adapter_guidance_is_a_configuration_error(self) -> None:
-        """Refuse missing files, tables, and invalid required values."""
-        tables = self.adapter_tables()
-        for contents, expected in (
-            (_GENERAL + self.adapter_tables(omit="command"), "adapters.command"),
-            (None, "expected a guidance file, got missing"),
-            (tables, "general: expected a table, got missing"),
-            (_GENERAL, "adapters: expected a table, got missing"),
-            (_GENERAL.replace('order = ["order"]\n', "") + tables, "general.order"),
-            (_GENERAL.replace('["order"]', "[]") + tables, "general.order"),
-            (_GENERAL.replace('["order"]', '[" "]') + tables, "general.order[0]"),
-            (_GENERAL.replace('["order"]', "[1]") + tables, "general.order"),
-            (_GENERAL + tables.replace('principle = "principle"', 'principle = ""'), "principle"),
+        with self.assertRaisesRegex(
+            ValueError, r"direct-fixture.*expected a remedy that fixes the finding",
         ):
-            with self.subTest(expected=expected):
-                self.assert_guidance_refused(contents, expected)
-
-    def test_unknown_guidance_key_or_adapter_is_a_configuration_error(self) -> None:
-        """Identify unknown fields and adapter names in the configuration error."""
-        text = _GENERAL + self.adapter_tables()
-        for defect, expected in (
-            ("unexpected = true\n", "adapters.hygiene.unexpected"),
-            ("\n[adapters.unregistered]\n", "adapters.unregistered"),
-        ):
-            with self.subTest(expected=expected):
-                self.assert_guidance_refused(text + defect, expected)
-
-    def test_guidance_that_suggests_a_gaming_remedy_is_refused(self) -> None:
-        text = _GENERAL + self.adapter_tables()
-        for remedy in (
-            "Add a baseline entry.", "Raise the threshold.", "Suppress the finding.",
-            "Exclude the file.", "Reclassify the input.", "Write a test only to satisfy the rule.",
-        ):
-            for defect, expected in (
-                (text.replace('["order"]', f'["{remedy}"]'), "general"),
-                (text.replace('principle = "principle"', f'principle = "{remedy}"'), "adapters."),
-            ):
-                with self.subTest(remedy=remedy, expected=expected):
-                    refusal = f"expected a remedy that fixes the finding, got '{remedy}'"
-                    self.assert_guidance_refused(defect, refusal)
+            refuse_gaming(advice, "adapter 'direct-fixture'")

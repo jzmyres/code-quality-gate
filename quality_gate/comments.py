@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Final
 
 from . import policy, ratchet, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -503,4 +504,16 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "comments", required=True, coverage_priority=4),
     layer=policy.DETAIL_LAYER,
+    guidance=AdapterGuidance(
+        principle="Express intent through code, names, types or tests so it stays tied to behavior.",
+        fixes=(
+            "Delete comments that repeat the code or describe obsolete behavior.",
+            "Rename or simplify the code to express its intent directly.",
+            "Encode a guarantee in a type, validation or test where it can be enforced.",
+        ),
+        refused=(
+            "Moving the same comment to another place to avoid the check.",
+            "Preserving disabled code in comments.",
+        ),
+    ),
 )

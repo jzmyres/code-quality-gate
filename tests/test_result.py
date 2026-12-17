@@ -103,6 +103,7 @@ CHAIN_STUB = adapters.AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=STUB_PROFILE_RULE,
+    guidance=adapters.ADAPTERS["command"].guidance,
 )
 
 
@@ -145,6 +146,7 @@ TEST_CHAIN_STUB = adapters.AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=STUB_PROFILE_RULE,
+    guidance=adapters.ADAPTERS["command"].guidance,
 )
 
 

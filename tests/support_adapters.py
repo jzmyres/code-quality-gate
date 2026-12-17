@@ -89,4 +89,5 @@ SLEEP_STUB = adapters.AdapterDescriptor(
     measures="tree",
     budget=adapter_core.spec_budget,
     profile_rule=STUB_PROFILE_RULE,
+    guidance=adapters.ADAPTERS["command"].guidance,
 )

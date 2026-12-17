@@ -892,11 +892,11 @@ complexity. See the [repository map field reference](docs/SCHEMA.md#repository-m
 
 ### Fix guidance
 
-The gate bundles its fix order, general principles, and adapter-specific guidance in
-[`quality_gate/guidance.toml`](quality_gate/guidance.toml). The JSON run document and repository-map
-snapshot include guidance for every reported adapter. Rejected checks print the general guidance
-and the recommended and refused fixes for each failing check. Every registered adapter must have
-a guidance table for the gate to run.
+The gate carries its fix order, general principles, and adapter-specific guidance with the
+adapter descriptors in the registry, and the built-in `inventory` and `hygiene` checks. The JSON
+run document and repository-map snapshot include guidance for every reported adapter. Rejected
+checks print the general guidance and the recommended and refused fixes for each failing check.
+Every registered adapter descriptor carries its own guidance.
 
 ### Exit codes
 

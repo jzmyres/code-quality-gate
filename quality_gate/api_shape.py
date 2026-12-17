@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 
 from . import policy, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -143,4 +144,16 @@ ADAPTER = AdapterDescriptor(
     layer=policy.INTERFACE_LAYER,
     full_measurement_reason="interface dependencies require the full source corpus",
     required_policy_table=policy.API_SHAPE_KEY,
+    guidance=AdapterGuidance(
+        principle="Expose only the contract production callers need and keep implementation details private.",
+        fixes=(
+            "Remove unused public definitions or make them private.",
+            "Route cross-module calls through the owning module's public interface.",
+            "Use the declared error hierarchy and document guarantees that names alone cannot express.",
+        ),
+        refused=(
+            "Making internals public solely for a test or a bypass.",
+            "Adding a docstring that repeats the definition's name.",
+        ),
+    ),
 )

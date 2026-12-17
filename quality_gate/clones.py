@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import policy
+from .guidance import AdapterGuidance
 from .adapter_core import (
     OCCURRENCE_FAILURE_WORDING,
     AdapterContext,
@@ -925,4 +926,16 @@ ADAPTER = AdapterDescriptor(
     selects_inventory_code=True,
     can_skip_empty_selection=lambda _context: True,
     full_measurement_reason="the pinned detector requires the complete clone corpus",
+    guidance=AdapterGuidance(
+        principle="Give each quantity or behavior one definition and make every mirror track it.",
+        fixes=(
+            "Delete the duplicate or the need for it.",
+            "Give the common behavior one owner and have each caller use it.",
+            "Derive required copies from their authoritative definition.",
+        ),
+        refused=(
+            "Renaming, reordering or splitting copies to escape detection.",
+            "Replacing two copies with two wrappers that still implement the same rule.",
+        ),
+    ),
 )

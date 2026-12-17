@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Final
 
 from . import languages, module_graph, policy, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
 )
@@ -511,4 +512,16 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27),
     layer=policy.INTERFACE_LAYER,
+    guidance=AdapterGuidance(
+        principle="Give each variant vocabulary one definition and route decisions through it.",
+        fixes=(
+            "Remove unnecessary variants or collapse branches that share the same behavior.",
+            "Declare the vocabulary in one table or exhaustive dispatch and have callers use it.",
+            "Make unknown values fail explicitly at the boundary.",
+        ),
+        refused=(
+            "Repeating the same variant tests across scattered conditionals.",
+            "Using a silent default to hide a missing case.",
+        ),
+    ),
 )

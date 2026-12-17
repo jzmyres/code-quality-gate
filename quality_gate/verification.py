@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from . import module_graph, policy
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap
 from .files import partition_languages, ruff_exemptions, select_files
 from .graph_evidence import DependencyGraph, Direction
@@ -407,4 +408,19 @@ ADAPTER = AdapterDescriptor(
         "verification counts the exclusions of every CRAP check, so it must come after them"
     ),
     source_gaps=_source_gaps,
+    guidance=AdapterGuidance(
+        principle=(
+            "Every documented guarantee needs a test that executes the relevant surface and asserts "
+            "the behavior."
+        ),
+        fixes=(
+            "Delete an obsolete guarantee along with the behavior it described.",
+            "Exercise the real interface and assert both the promised result and the failure path.",
+            "Show that the new or altered test fails on the original defect.",
+        ),
+        refused=(
+            "Searching for text or implementation details in place of executing the surface.",
+            "Claiming a guarantee backed only by a test that would also pass on the defect.",
+        ),
+    ),
 )

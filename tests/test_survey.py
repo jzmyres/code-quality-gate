@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Mapping
 from unittest import mock
 
 from support import FixtureCase, output, report_array
 from support_json import report_object, report_rows
 
 from quality_gate import adapters, files, gate_result, policy, survey, tools
+from quality_gate.adapter_core import AdapterDescriptor
 from quality_gate.guidance import Guidance, load_guidance
 from quality_gate.json_input import JsonObject
 from quality_gate.map_derived import MapFile
@@ -110,7 +111,7 @@ class SurveyTests(FixtureCase):
         lock.unlink()
         self.commit_all()
 
-        def restore_before_the_graph(adapters: Iterable[str]) -> Guidance:
+        def restore_before_the_graph(adapters: Mapping[str, AdapterDescriptor]) -> Guidance:
             lock.write_bytes(pins)
             with self.assertRaisesRegex(policy.UsageError, "expected a tool lock file, got missing"):
                 tools._pinned_tool("shfmt")
@@ -129,7 +130,7 @@ class SurveyTests(FixtureCase):
         self.commit_all()
         resolved: list[tools.Tool] = []
 
-        def repin_before_the_graph(adapters: Iterable[str]) -> Guidance:
+        def repin_before_the_graph(adapters: Mapping[str, AdapterDescriptor]) -> Guidance:
             self.set_tool_version("shfmt", "0.0.0")
             resolved.append(tools._pinned_tool("shfmt")[1])
             return load_guidance(adapters)

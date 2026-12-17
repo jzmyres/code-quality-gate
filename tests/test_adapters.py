@@ -75,6 +75,7 @@ STUB = adapters.AdapterDescriptor(
     budget=lambda spec: 3,
     layer="detail",
     profile_rule=STUB_PROFILE_RULE,
+    guidance=adapters.ADAPTERS["command"].guidance,
 )
 
 
@@ -789,6 +790,7 @@ class CheckDependencyTests(unittest.TestCase):
             judges_non_code=True,
             measures="tree",
             profile_rule=STUB_PROFILE_RULE,
+            guidance=adapters.ADAPTERS["command"].guidance,
         )
 
     def test_test_dependencies_use_the_configured_check(self) -> None:

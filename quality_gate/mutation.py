@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from . import policy, shape
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
 )
@@ -1349,6 +1350,19 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "mutants", required=False),
     layer=policy.DETAIL_LAYER,
+    guidance=AdapterGuidance(
+        principle="A behavioral test should detect a meaningful change to the behavior it claims to protect.",
+        fixes=(
+            "Delete redundant behavior that the surviving mutation shows has no consumer.",
+            "Add the smallest input and assertion that distinguishes the original behavior from the "
+            "mutation.",
+            "Check the observable result, including boundaries and failure paths.",
+        ),
+        refused=(
+            "Asserting implementation spellings or reproducing the mutated expression in the test.",
+            "Treating a runner failure or timeout as evidence that the test caught a mutation.",
+        ),
+    ),
 )
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core, languages, policy
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule
 from .files import selection_classes
 from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
@@ -277,6 +278,20 @@ ADAPTER = AdapterDescriptor(
     map_fields=MAP_CRAP_FIELDS,
     reports_function_measurements=True,
     coverage_scored_functions=True,
+    guidance=AdapterGuidance(
+        principle="Reduce decision complexity through cohesive design and cover real behavior.",
+        fixes=(
+            "Delete decisions that no requirement needs.",
+            "Move remaining decisions into tables, maps, pattern dispatch or configuration values.",
+            "Give related state and behavior one owner with a small interface.",
+            "Extract a meaningfully named helper when it is reused or independently tested.",
+            "Add a test for an uncovered behavior or failure path.",
+        ),
+        refused=(
+            "Fragmenting a function to move complexity outside its reported span.",
+            "Exercising lines without asserting behavior.",
+        ),
+    ),
 )
 
 

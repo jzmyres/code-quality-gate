@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import policy, shape
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import MeasurementUnavailableError
 from .gate_result import NAME_FIELD, CheckResult, RatchetRecord, configuration_error, finish_ratchet
@@ -60,4 +61,13 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "shape_facts", required=True, coverage_priority=17),
     layer=policy.ELIMINATION_LAYER,
+    guidance=AdapterGuidance(
+        principle="Keep a definition when it has a production consumer.",
+        fixes=(
+            "Remove the unused definition and tests that exist only to exercise it.",
+        ),
+        refused=(
+            "Adding a production call solely to silence the finding.",
+        ),
+    ),
 )

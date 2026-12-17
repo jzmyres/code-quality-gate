@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 
 from . import policy
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -68,4 +69,16 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "types", required=True, coverage_priority=25),
     layer=policy.INTERFACE_LAYER,
     full_measurement_reason="mypy requires the full Python batch and its imports",
+    guidance=AdapterGuidance(
+        principle="Use precise types to make the actual contract and possible failures visible.",
+        fixes=(
+            "Remove unnecessary variants or type conversions.",
+            "Align declarations, returned values and callers with the real contract.",
+            "Narrow external values with validation before passing them to typed code.",
+        ),
+        refused=(
+            "Using an unchecked cast to silence a mismatch.",
+            "Widening a type or ignoring diagnostics to hide invalid cases.",
+        ),
+    ),
 )

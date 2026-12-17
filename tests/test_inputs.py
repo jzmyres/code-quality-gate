@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Mapping
 from pathlib import Path
 from typing import IO
 from unittest import mock
@@ -20,6 +20,7 @@ from support import BASE_CONFIG, SECRETS_CHECK, FixtureCase, output, report_rows
 from support_lint import LINT_CONFIG
 
 from quality_gate import checks, policy, runner
+from quality_gate.adapter_core import AdapterDescriptor
 from quality_gate import tools as gate_tools
 from quality_gate.adapters import load_config
 from quality_gate.guidance import Guidance, load_guidance
@@ -252,7 +253,7 @@ class IdentityTests(FixtureCase):
         self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
         resolved: list[gate_tools.Tool] = []
 
-        def repin_before_the_checks(adapters: Iterable[str]) -> Guidance:
+        def repin_before_the_checks(adapters: Mapping[str, AdapterDescriptor]) -> Guidance:
             self.set_tool_version("ruff", "0.0.0")
             resolved.append(gate_tools._pinned_tool("ruff")[1])
             return load_guidance(adapters)

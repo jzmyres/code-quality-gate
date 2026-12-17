@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 
 from . import languages, policy
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, spec_budget,
 )
@@ -84,6 +85,18 @@ ADAPTER = AdapterDescriptor(
     ),
     read_languages=_read_languages,
     layer="no_debt",
+    guidance=AdapterGuidance(
+        principle="Run the designated suite and require executed cases that prove real behavior.",
+        fixes=(
+            "Delete redundant cases whose guarantee is already demonstrated.",
+            "Repair failing behavior, test discovery or fixture setup so required cases execute.",
+            "Assert the observable guarantee and exercise its failure paths.",
+        ),
+        refused=(
+            "Counting skipped or undiscovered tests as evidence.",
+            "Swallowing runner failures or supplying fabricated totals.",
+        ),
+    ),
 )
 
 

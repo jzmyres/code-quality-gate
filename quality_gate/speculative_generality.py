@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 
 from . import policy, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -239,4 +240,16 @@ ADAPTER = AdapterDescriptor(
         0, "speculative_generality", required=True, coverage_priority=23,
     ),
     layer=policy.SHAPE_LAYER,
+    guidance=AdapterGuidance(
+        principle="Choose the simplest implementation that fully meets current requirements.",
+        fixes=(
+            "Retire code with no real consumer, including code used only by its own tests.",
+            "Inline indirection that adds no responsibility and remove speculative options.",
+            "Keep only abstractions required by real callers.",
+        ),
+        refused=(
+            "Adding plugin layers, hooks or settings for hypothetical needs.",
+            "Keeping a test-only consumer to justify an unnecessary feature.",
+        ),
+    ),
 )

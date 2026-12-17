@@ -24,6 +24,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Final, NamedTuple
 
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
 from .gate_result import (
@@ -1408,4 +1409,19 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(required=True, coverage_priority=18, repository_wide=True),
     layer="no_debt",
+    guidance=AdapterGuidance(
+        principle=(
+            "Keep credentials out of tracked content and establish provenance for public values that "
+            "resemble secrets."
+        ),
+        fixes=(
+            "Remove the credential from tracked content and revoke or rotate it if exposed.",
+            "Supply required credentials through a dedicated secret store or runtime interface.",
+            "For a public digest, prove its provenance from its tracked payload.",
+        ),
+        refused=(
+            "Encoding, splitting or renaming a credential to conceal it.",
+            "Exempting an unverified value or an entire file.",
+        ),
+    ),
 )

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from . import policy, ratchet, static_findings
+from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
     AdapterContext,
@@ -167,4 +168,18 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "untyped_interior", required=True, coverage_priority=26),
     layer=policy.INTERFACE_LAYER,
+    guidance=AdapterGuidance(
+        principle=(
+            "Validate untyped input at the boundary and carry a precise type through the implementation."
+        ),
+        fixes=(
+            "Remove unnecessary untyped representations and conversions.",
+            "Parse and validate external values once into an explicit type.",
+            "Express internal records and contracts with precise field and value types.",
+        ),
+        refused=(
+            "Passing unchecked untyped values through the implementation.",
+            "Using a cast or alias to disguise an unvalidated shape.",
+        ),
+    ),
 )

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Final, TypedDict, Unpack
 
 from . import output_patterns, policy
+from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
 from .files import select_files
 from .gate_result import (
@@ -503,4 +504,16 @@ ADAPTER = AdapterDescriptor(
     layer="configured",
     full_measurement_reason="command runtime dependencies have no measurement contract",
     can_skip_empty_selection=_uses_file_selection,
+    guidance=AdapterGuidance(
+        principle="Make the command verify a real guarantee and reliably signal success or failure.",
+        fixes=(
+            "Remove redundant work when another check already proves the same guarantee.",
+            "Correct the underlying behavior or the command's arguments and required inputs.",
+            "For test commands, count actual executed tests and exercise the original failure.",
+        ),
+        refused=(
+            "Ignoring a nonzero exit or making the command always succeed.",
+            "Counting skipped tests as executed or fabricating test totals.",
+        ),
+    ),
 )

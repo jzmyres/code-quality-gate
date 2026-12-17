@@ -640,8 +640,8 @@ Top-level keys:
 * `ledger` - rows per check and language, per policy allowance and per dynamic evaluation, described under
   [missing readers](#standard-profile).
 * `guidance` - required except when `decision` is `error`, when it may be absent.
-  `general` contains the bundled `order`, `principles`, and `refused` arrays of strings.
-  `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
+  `general` contains the gate's `order`, `principles`, and `refused` arrays of strings.
+  `adapters` maps every adapter in `checks` to its principle, ordered `fixes`, and
   `refused` array, regardless of the check’s outcome. The printed guidance and the
   final `check: failed` line list failures by severity: errors, then checks that were not
   measured, then findings; a consequence follows every root. A finding prints its adapter's
@@ -1312,7 +1312,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |
 | `checks` | Rows with the result's `id`, `adapter`, `execution`, `outcome`, `satisfied` and `reason`. |
-| `guidance` | The run's general fix order, principles and refusals, and the adapter guidance for every adapter in `checks`. May be absent when `decision` is `error`. |
+| `guidance` | The run's general fix order, principles and refusals, and the descriptor guidance for every adapter in `checks`. May be absent when `decision` is `error`. |
 | `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
 | `not_measured` | Rows with `check` and `reason` for applicable checks whose execution or outcome indicates unavailable measurement, and for applicable graph checks that lack an `edges` measurement. A partial measurement can still have measured nodes and edges. |
 | `check_states` | An object keyed by every check ID in `checks`, `failed_checks`, `finding_totals`, `not_run`, `not_measured`, or `layers[].checks`. Each entry has `state` and the gate's `reason` when available. When a check has a report, its adapter declares `change_check`, and a diff base is recorded, `judged_from` contains `diff_base.commit`. The report supplies `pass` or its outcome with underscores replaced by spaces. `failed_checks` supplies `fail` for a passing or absent outcome. A `not_run` row overrides those states, and a `not_measured` row takes precedence over all other sources. With no report or state row, the state is `not measured` and the reason is `no check report in result`. |

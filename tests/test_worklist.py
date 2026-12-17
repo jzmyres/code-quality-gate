@@ -151,6 +151,7 @@ CEILING_ADAPTER = adapters.AdapterDescriptor(
     "ceiling-stub", ("subjects",), _parse_ceiling, _run_ceiling,
     runs_suite=False, judges_tests=True, judges_non_code=True, measures="tree",
     profile_rule=STUB_PROFILE_RULE, layer=policy.DETAIL_LAYER,
+    guidance=adapters.ADAPTERS["command"].guidance,
 )
 
 
@@ -481,6 +482,7 @@ class WorklistProducerTests(FixtureCase):
             "bridge", ("requires",), _bridge_parse, _bridge_run,
             runs_suite=False, judges_tests=True, judges_non_code=True, measures="tree",
             requires_adapter="tests", profile_rule=STUB_PROFILE_RULE,
+            guidance=adapters.ADAPTERS["command"].guidance,
         )
         config = verification_config(requires="bridge").replace(
             '[checks.verification]\nadapter = "verification"',
