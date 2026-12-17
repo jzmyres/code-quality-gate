@@ -15,7 +15,8 @@ from .files import (
 )
 from .module_graph import validate_contract_selection
 from .policy import (
-    CheckDef, Config, ConfigError, RawTable, evidence_languages, ruff_settings, test_class_names,
+    NAMES_FLOOR_RULE, RUFF_FLOOR_RULE, CheckDef, Config, ConfigError, RawTable, StandardRefusal,
+    evidence_languages, ruff_settings, test_class_names,
 )
 
 
@@ -217,48 +218,28 @@ def _ruff_covers(codes: tuple[str, ...], required: str) -> bool:
     return any(code.upper() == "ALL" or target.startswith(code.upper()) for code in codes)
 
 
-def _ruff_number[Value](value: Value) -> int | float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return value
-
-
-def _ruff_limit_settings(settings: RawTable) -> tuple[tuple[str, int | float], ...]:
-    values: list[tuple[str, int | float]] = []
-    for table in _ruff_tables(settings):
-        pylint_table = table.get("pylint")
-        if isinstance(pylint_table, dict):
-            number = _ruff_number(pylint_table.get("max-args"))
-            if number is not None:
-                values.append(("max-args", number))
-    length = _ruff_number(settings.get("line-length"))
-    if length is not None:
-        values.append(("line-length", length))
-    return tuple(values)
-
-
 def _validate_ruff_selection(
     config: Config, check: CheckDef, name: str, selection: tuple[str, ...],
 ) -> None:
     missing = [rule for rule in lint.RUFF_FLOOR_RULES if not _ruff_covers(selection, rule)]
     if missing:
-        raise ConfigError(
+        raise StandardRefusal(
+            RUFF_FLOOR_RULE,
             f"{config.path}: checks.{check.id}.ruff_config: {name}: select omits "
-            f"{', '.join(missing)}, standard requires {', '.join(lint.RUFF_FLOOR_RULES)}"
+            f"{', '.join(missing)}, standard requires {', '.join(lint.RUFF_FLOOR_RULES)}",
         )
 
 
 def _validate_ruff_limits(
     config: Config, check: CheckDef, name: str, settings: RawTable,
 ) -> None:
-    for key, value in _ruff_limit_settings(settings):
-        standard = (
-            lint.RUFF_FLOOR_MAX_ARGS if key == "max-args" else lint.RUFF_FLOOR_LINE_LENGTH
-        )
+    for key, value in lint.ruff_limits(settings).items():
+        standard = lint.RUFF_FLOOR_LIMITS[key]
         if value > standard:
-            raise ConfigError(
+            raise StandardRefusal(
+                RUFF_FLOOR_RULE,
                 f"{config.path}: checks.{check.id}.ruff_config: {name}: "
-                f"{key} {value}, standard is at most {standard}"
+                f"{key} {value}, standard is at most {standard}",
             )
 
 
@@ -282,14 +263,16 @@ def _validate_names_standard(config: Config) -> None:
         return
     missing = [name for name in names.STANDARD_BANNED_NAMES if name not in policy.banned]
     if missing:
-        raise ConfigError(
+        raise StandardRefusal(
+            NAMES_FLOOR_RULE,
             f"{config.path}: names.banned: missing {', '.join(missing)}, "
-            f"standard requires {', '.join(names.STANDARD_BANNED_NAMES)}"
+            f"standard requires {', '.join(names.STANDARD_BANNED_NAMES)}",
         )
     if policy.min_length < names.STANDARD_MIN_NAME_LENGTH:
-        raise ConfigError(
+        raise StandardRefusal(
+            NAMES_FLOOR_RULE,
             f"{config.path}: names.min_length: {policy.min_length}, "
-            f"standard is {names.STANDARD_MIN_NAME_LENGTH}"
+            f"standard is {names.STANDARD_MIN_NAME_LENGTH}",
         )
 
 

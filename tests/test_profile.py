@@ -572,6 +572,13 @@ reason = "Configuration"
         self.add_file("ruff.toml", 'line-length = 100\n[lint]\nextend-select = ["I001"]\n')
         load_config(self.repo)
 
+    def test_ruff_floor_refuses_a_loosened_line_limit_for_line_too_long(self) -> None:
+        self.add_file("ruff.toml", "line-length = 100\n[lint.pycodestyle]\nmax-line-length = 500\n")
+        with self.assertRaisesRegex(
+            ConfigError, r"pycodestyle\.max-line-length 500, standard is at most 110",
+        ):
+            load_config(self.repo)
+
     def test_names_floor_refuses_missing_names_and_short_bindings(self) -> None:
         load_config(self.repo)
         self.write_config(PROFILE_POLICY.replace('"tmp", ', ""))

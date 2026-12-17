@@ -63,8 +63,10 @@ RUFF_FLOOR_RULES = (
     "E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", "FBT", "PLR0913",
     "D100", "D101", "D102", "D103",
 )
-RUFF_FLOOR_MAX_ARGS = 5
-RUFF_FLOOR_LINE_LENGTH = 110
+_LINE_LENGTH = "line-length"
+_MAX_LINE_LENGTH = "pycodestyle.max-line-length"
+_MAX_ARGS = "pylint.max-args"
+RUFF_FLOOR_LIMITS = {_LINE_LENGTH: 110, _MAX_LINE_LENGTH: 110, _MAX_ARGS: 5}
 _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", "pyproject.toml")
 _EXTEND_PER_FILE = "extend-per-file-ignores"
 
@@ -81,8 +83,37 @@ def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
     return name
 
 
-def validate_ruff_config(root: Path, name: str) -> None:
-    """Refuse a Ruff config that is not one regular file or whose ignores no Ruff option can override."""
+def ruff_limits(settings: RawTable) -> dict[str, int]:
+    """Read each floor limit a Ruff configuration sets, its lint table's value over its top level's."""
+    limits: dict[str, int] = {}
+    for table in (settings, settings.get("lint")):
+        for key in RUFF_FLOOR_LIMITS:
+            section, _, option = key.rpartition(".")
+            scope = table.get(section) if section and isinstance(table, dict) else table
+            value = scope.get(option) if isinstance(scope, dict) else None
+            if type(value) is int:
+                limits[key] = value
+    return limits
+
+
+def ruff_floor_limits(settings: RawTable) -> tuple[str, ...]:
+    """Give the floor run the consumer's line and argument limits, capped at the standard."""
+    limits = ruff_limits(settings)
+    line_standard, arguments_standard = RUFF_FLOOR_LIMITS[_LINE_LENGTH], RUFF_FLOOR_LIMITS[_MAX_ARGS]
+    line = min(limits.get(_MAX_LINE_LENGTH, limits.get(_LINE_LENGTH, line_standard)), line_standard)
+    arguments = min(limits.get(_MAX_ARGS, arguments_standard), arguments_standard)
+    return (
+        f"--line-length={line}",
+        f"--config=lint.{_MAX_LINE_LENGTH}={line}",
+        f"--config=lint.{_MAX_ARGS}={arguments}",
+    )
+
+
+def validate_ruff_config(root: Path, name: str) -> RawTable:
+    """Refuse a Ruff config that is not one regular file or whose ignores no Ruff option can override.
+
+    Return its settings.
+    """
     content = read_regular(root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
@@ -92,6 +123,7 @@ def validate_ruff_config(root: Path, name: str) -> None:
     tables = (settings, settings.get("lint"))
     if any(isinstance(table, dict) and _EXTEND_PER_FILE in table for table in tables):
         raise GateError(f"{name}: {_EXTEND_PER_FILE} is unsupported; use per-file-ignores")
+    return settings
 
 
 @dataclass(frozen=True, order=True)

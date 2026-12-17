@@ -350,8 +350,25 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
         self.add_file("pyproject.toml", "[tool.ruff]\nline-length = 88\n")
         self.add_file("a.py", "import os\n" f"VALUE = '{'x' * 100}'\n")
         self.assertEqual(
-            self.lint_diagnostics(), [("a.py", 1, "D100"), ("a.py", 1, "F401"), ("a.py", 1, "I001")],
+            self.lint_diagnostics(),
+            [("a.py", 1, "D100"), ("a.py", 1, "F401"), ("a.py", 1, "I001"), ("a.py", 2, "E501")],
         )
+
+    def test_gate_floor_keeps_the_consumers_tighter_limits(self) -> None:
+        self.add_file(
+            "pyproject.toml",
+            '[tool.ruff]\nline-length = 88\n[tool.ruff.lint]\nselect = ["F401"]\n'
+            "[tool.ruff.lint.pylint]\nmax-args = 3\n",
+        )
+        self.add_file(
+            "a.py",
+            '"""Add four numbers."""\n\n\n'
+            "def add(first: int, second: int, third: int, fourth: int) -> int:\n"
+            '    """Return the sum."""\n'
+            "    return first + second + third + fourth\n\n\n"
+            f"VALUE = '{'x' * 90}'\n",
+        )
+        self.assertEqual(self.lint_diagnostics(), [("a.py", 4, "PLR0913"), ("a.py", 9, "E501")])
 
     def test_a_diagnostic_of_both_the_config_and_the_floor_is_reported_once_per_occurrence(self) -> None:
         self.add_file("pyproject.toml", '[tool.ruff.lint]\nselect = ["E741"]\n')

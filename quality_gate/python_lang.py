@@ -72,12 +72,11 @@ from .languages import (
     is_vocabulary_literal,
 )
 from .lint import (
-    RUFF_FLOOR_LINE_LENGTH,
-    RUFF_FLOOR_MAX_ARGS,
     RUFF_FLOOR_RULES,
     Diagnostic,
     LintSpec,
     LintToolError,
+    ruff_floor_limits,
     validate_ruff_config,
 )
 from .module_graph import (
@@ -90,7 +89,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import WORKERS_TOKEN, CheckDef, GateError, suite_language
+from .policy import WORKERS_TOKEN, CheckDef, GateError, RawTable, suite_language
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -242,19 +241,16 @@ def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
 _RUFF_FLOOR = (
     f"--select={','.join(RUFF_FLOOR_RULES)}",
     "--config=lint.per-file-ignores={}",
-    f"--config=lint.pylint.max-args={RUFF_FLOOR_MAX_ARGS}",
-    f"--line-length={RUFF_FLOOR_LINE_LENGTH}",
     "--no-force-exclude",
     "--no-preview",
 )
 
 
-def _ruff_config(root: Path, spec: LintSpec) -> tuple[str, ...]:
-    """Select the check's Ruff configuration, or Ruff's built-in settings when the default file is absent."""
+def _ruff_config(root: Path, spec: LintSpec) -> tuple[tuple[str, ...], RawTable]:
+    """Select the check's Ruff configuration and settings, or Ruff's built-in ones when the default file is absent."""
     if spec.ruff_config is None and not os.path.lexists(root / spec.ruff_path):
-        return ("--isolated",)
-    validate_ruff_config(root, spec.ruff_path)
-    return ("--config", spec.ruff_path)
+        return ("--isolated",), {}
+    return ("--config", spec.ruff_path), validate_ruff_config(root, spec.ruff_path)
 
 
 def _run_ruff(root: Path, files: list[str], command: tuple[str, ...], budget_seconds: int) -> RunResult:
@@ -281,13 +277,12 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
     mark_step("Ruff lint command")
     paths = {root / path: path for path in files}
     try:
-        command = (
-            str(tool_binary("ruff")), "check", "--no-cache", "--no-fix", "--no-fix-only",
-            *_ruff_config(root, spec),
-        )
+        ruff = str(tool_binary("ruff"))
+        config, settings = _ruff_config(root, spec)
+        command = (ruff, "check", "--no-cache", "--no-fix", "--no-fix-only", *config)
         configured, floor = (
             Counter(_ruff_report(_run_ruff(root, files, command + rules, spec.budget_seconds), paths))
-            for rules in ((), _RUFF_FLOOR)
+            for rules in ((), (*_RUFF_FLOOR, *ruff_floor_limits(settings)))
         )
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error

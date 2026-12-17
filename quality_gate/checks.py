@@ -103,11 +103,12 @@ from .policy import (
     Config,
     INVENTORY,
     POLICY_NAME,
-    PROFILE_RULES,
+    PROFILE,
     RATCHET_BUDGET_SECONDS,
     RULE_FIELD,
     PolicyRecord,
     RawTable,
+    StandardRefusal,
     UsageError,
     check_keys,
     config_error,
@@ -1814,14 +1815,11 @@ def _catalog_languages() -> dict[str, tuple[str, ...]]:
     }
 
 
-def _probe_refusal(root: Path, rule: str) -> set[str]:
-    marker = "ruff_config" if rule.rsplit("/", 1)[1] == PROFILE_RULES[0] else "names."
+def _probe_refusal(root: Path) -> set[str]:
     try:
         load_config(root, PolicyRecord())
-    except GateError as error:
-        if marker not in str(error):
-            raise
-        return {rule}
+    except StandardRefusal as error:
+        return {f"{PROFILE}/{error.rule}"}
     return set()
 
 
@@ -1939,7 +1937,7 @@ def _measure_fixture(
         root = Path(directory)
         base = _build_fixture(root, fixture)
         if rule.kind == REFUSAL_RULE:
-            return _probe_refusal(root, fixture.rule)
+            return _probe_refusal(root)
         if rule.kind == ALLOWANCE_RULE:
             return _probe_allowance(root, fixture.rule)
         identifier, only = _fixture_check(root, fixture.rule.partition("/")[0])

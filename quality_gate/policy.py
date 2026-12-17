@@ -13,7 +13,9 @@ from typing import Callable, ClassVar, Final, Generic, Literal, Protocol, TypeVa
 INVENTORY = "inventory"
 HYGIENE = "hygiene"
 PROFILE = "profile"
-PROFILE_RULES = ("ruff-floor", "names-floor")
+RUFF_FLOOR_RULE = "ruff-floor"
+NAMES_FLOOR_RULE = "names-floor"
+PROFILE_RULES = (RUFF_FLOOR_RULE, NAMES_FLOOR_RULE)
 STANDALONE_BUILTINS = (INVENTORY, HYGIENE)
 RATCHET_BUDGET_SECONDS = 600
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -82,6 +84,14 @@ class UsageError(GateError):
 
 class ConfigError(UsageError):
     """quality-gate.toml is missing or invalid."""
+
+
+class StandardRefusal(ConfigError):
+    """Refuse a configuration that narrows a gate-owned standard, naming the profile rule it breaks."""
+
+    def __init__(self, rule: str, message: str) -> None:
+        super().__init__(message)
+        self.rule = rule
 
 
 @dataclass(frozen=True)

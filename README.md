@@ -96,10 +96,11 @@ coverage error names the adapter and, when applicable,
 the language and file count, and the first unselected file with its class. A threshold error
 names the check, configured threshold and standard.
 The gate owns the Ruff floor: a Ruff configuration that sets `select` must include `E`, `F`, `W`,
-`B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, with `line-length` at most
-110 and `lint.pylint.max-args` at most 5. A consumer may add rules (including with `extend-select`)
-and tighten either limit; a narrowed selection or loosened limit is refused while the policy loads
-and names the rule or limit.
+`B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
+configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
+`lint.pylint.max-args` to at most 5. A consumer may add rules (including with `extend-select`) and
+tighten any limit; a narrowed selection or loosened limit is refused while the policy loads and
+names the rule or limit.
 The gate also owns the naming minimums: `[names].banned` must include `x`, `tmp`, `temp`, `data`,
 `obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l` and `s`, and `min_length` must be at least 2.
 A consumer may add banned names and raise the length; a missing banned name or a shorter length is

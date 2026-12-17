@@ -352,9 +352,10 @@ applicable, the language and file count. A
 threshold looser than the standard causes a load error naming the check's key, its value and
 the standard.
 The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
-`F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and must set
-`line-length` to at most 110 and `lint.pylint.max-args` at most 5. A consumer may add rules
-(including with `extend-select`) and tighten either limit; a missing selected rule or a limit above
+`F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
+configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
+`lint.pylint.max-args` to at most 5. A consumer may add rules (including with `extend-select`) and
+tighten any limit; a missing selected rule or a limit above
 the standard is refused while the policy loads, naming the rule or limit. The standard profile also owns the naming minimums:
 `[names].banned` must include `x`, `tmp`, `temp`, `data`, `obj`, `res`, `val`, `ret`, `foo`, `bar`,
 `baz`, `l` and `s`, and `min_length` must be at least 2. A consumer may add banned names and raise

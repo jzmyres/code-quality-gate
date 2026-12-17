@@ -23,10 +23,11 @@ the config file. An explicitly selected file must exist, and `pyproject.toml` mu
 override. Ruff runs twice and lint joins the diagnostics: once with the consumer's rules, and once
 with the gate's floor, which no ignore, exclusion or fix setting in the config can hide. The gate's
 floor selects `E`, `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`,
-enforces `lint.pylint.max-args` at most 5 and `line-length` at most 110, and applies the consumer's
-tighter limits. A Ruff configuration that sets `select` must include every floor rule, and it must
-set those two limits no looser than the standard; it may add rules (including with `extend-select`)
-and tighten either limit. Narrowing a selected rule or loosening a limit is refused by the standard
+enforces `lint.pylint.max-args` at most 5 and a line limit for `E501` at most 110, and applies the
+consumer's tighter `max-args`, `line-length` or `lint.pycodestyle.max-line-length`. A Ruff
+configuration that sets `select` must include every floor rule, and any Ruff configuration must set
+those limits no looser than the standard; it may add rules (including with `extend-select`) and
+tighten any limit. Narrowing a selected rule or loosening a limit is refused by the standard
 profile while the policy loads, naming the rule or limit. Verification counts each
 ignore entry of the config as a finding (see `verification`). Each entry the config exempts is an
 excluded allowance row in the ledger, with its policy key and stable id. For Emacs Lisp it runs
@@ -77,8 +78,8 @@ limit above the standard is refused by the standard profile.
   a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. The
   config must be self-contained and cannot use `extend` or `extend-per-file-ignores`. Omitting
   `ruff_config` uses `ruff.toml`, or Ruff's built-in settings when that file is absent. A present
-  config that sets `select` must include every floor rule with `max-args` at most 5 and `line-length`
-  at most 110; added rules (including with `extend-select`) and tighter limits are allowed and
+  config that sets `select` must include every floor rule, and any present config sets `max-args`
+  at most 5 and `line-length` and `pycodestyle.max-line-length` at most 110; added rules (including with `extend-select`) and tighter limits are allowed and
   narrower selections or looser limits are refused. Emacs
   Lisp runs batch byte compilation and Checkdoc without directory-local variables.
   The optional `load_path` lists repository-relative directories in lookup

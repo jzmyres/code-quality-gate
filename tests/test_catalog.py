@@ -227,6 +227,17 @@ class CatalogFixtureTests(_CatalogCase):
             for expect in ("flag", "pass"):
                 self.assertIn(f"{rule} any {expect} {expect}", proven)
 
+    def test_a_profile_flag_fixture_needs_its_own_refusal(self) -> None:
+        fixture = self.collect("profile-names-any-flag.toml")[0]
+        path = self.cases() / fixture
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("min_length = 2", 'min_length = \\"two\\"'),
+            encoding="utf-8",
+        )
+        result = self.catalog()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn(f"{fixture}: profile/names-floor: not measured: ", result.stderr)
+
     def test_test_only_rules(self) -> None:
         self.prove("test_only", *_LANGUAGES)
 
