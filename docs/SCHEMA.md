@@ -729,11 +729,6 @@ must be `3`, and from the row of the rule's check `id`, `execution`, `outcome` a
 fields are a stable contract. A fixture is measured when `execution` is `completed` and `outcome` is
 `pass`, or `fail` with findings. Every other document is `not measured`, which fails the fixture.
 
-With `--complete`, every catalog rule and language a rule reads needs a `flag` and a `pass` fixture. A rule
-that no data-only fixture can prove fails with the rule and the reason, such as a delegated analyser whose
-tool the gate does not pin or a built-in rule that needs a path type, permission or file size that fixture
-data cannot carry.
-
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.
 
