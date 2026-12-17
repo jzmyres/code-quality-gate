@@ -1691,41 +1691,51 @@ _FLAG: Final = "flag"
 _VERDICTS = (_FLAG, gate_result.PASS)
 _UNPROVEN: Final = "not measured"
 _ANY_LANGUAGE = ("any",)
-_UNBUILT_GAPS: Final = MappingProxyType({
-    ("source_chars/decode", "any", _FLAG):
-        ": fixture files are UTF-8 text and cannot contain invalid UTF-8 bytes",
-    ("source_chars/not-scanned", "any", _FLAG):
-        ": fixture files are regular files and cannot create a tracked symlink or special file",
-    ("surface_owner/state path", "bash", _FLAG):
-        ": the shell surface reader does not read state path",
-    ("surface_owner/data format", "bash", _FLAG):
-        ": the shell surface reader does not read data format",
-    ("surface_owner/duplicate launch", "bash", _FLAG):
-        ": the shell surface reader supplies no command vector for duplicate launch",
-    ("module_graph/suite-import", "bash", _FLAG):
-        ": Bash has no test definition, so a Bash file is never a suite",
-    ("module_graph/module-extraction", "lisp", _FLAG):
-        ": an Emacs Lisp reader refusal is a check error, not a completed finding",
-    ("module_graph/module-extraction", "bash", _FLAG):
-        ": a shell reader failure is a check error, not a completed finding",
-    ("fails_first/not_runnable_on_base", "python", _FLAG):
-        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
-    ("fails_first/not_runnable_on_base", "lisp", _FLAG):
-        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
-    ("fails_first/setup_changed", "python", _FLAG):
-        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
-    ("fails_first/setup_changed", "lisp", _FLAG):
-        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
-    ("fails_first/exempted", "python", _FLAG):
-        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
-    ("fails_first/exempted", "lisp", _FLAG):
-        ": the rule reports only a non-blocking finding, and the catalog flags blocking findings",
-    ("verification/no-cover", "lisp", _FLAG):
-        ": only the Python CRAP check supplies excluded-line evidence",
-    ("verification/no-cover", "bash", _FLAG):
-        ": only the Python CRAP check supplies excluded-line evidence",
-    ("verification/not-run", "bash", _FLAG):
-        ": Bash has no native test definition, so verification reads no Bash test source",
+_NON_BLOCKING_ONLY: Final = (
+    "the rule reports only a non-blocking finding, and the catalog flags blocking findings"
+)
+_ONLY_PYTHON_CRAP: Final = "only the Python CRAP check supplies excluded-line evidence"
+_NEEDS_EMACS: Final = "the gate does not pin Emacs"
+_NEEDS_PATH_TYPE: Final = "fixture data holds regular files only"
+_NEEDS_PERMISSION: Final = "fixture data holds readable files only"
+_NO_FIXTURE: Final = MappingProxyType({
+    ("lint/shellcheck", "bash"): "the gate does not pin ShellCheck",
+    ("lint/byte-compile", "lisp"): _NEEDS_EMACS,
+    ("lint/checkdoc", "lisp"): _NEEDS_EMACS,
+    ("inventory/unsupported-file", "any"): _NEEDS_PATH_TYPE,
+    ("inventory/unreadable-file", "any"): _NEEDS_PERMISSION,
+    ("hygiene/unsupported-file", "any"): _NEEDS_PATH_TYPE,
+    ("hygiene/unreadable-file", "any"): _NEEDS_PERMISSION,
+    ("hygiene/oversized-file", "any"):
+        "a fixture over the standard bound is over this repository's own bound",
+})
+_NO_FLAG_FIXTURE: Final = MappingProxyType({
+    ("source_chars/decode", "any"):
+        "fixture files are UTF-8 text and cannot contain invalid UTF-8 bytes",
+    ("source_chars/not-scanned", "any"):
+        "fixture files are regular files and cannot create a tracked symlink or special file",
+    ("surface_owner/state path", "bash"):
+        "the shell surface reader does not read state path",
+    ("surface_owner/data format", "bash"):
+        "the shell surface reader does not read data format",
+    ("surface_owner/duplicate launch", "bash"):
+        "the shell surface reader supplies no command vector for duplicate launch",
+    ("module_graph/suite-import", "bash"):
+        "Bash has no test definition, so a Bash file is never a suite",
+    ("module_graph/module-extraction", "lisp"):
+        "an Emacs Lisp reader refusal is a check error, not a completed finding",
+    ("module_graph/module-extraction", "bash"):
+        "a shell reader failure is a check error, not a completed finding",
+    ("fails_first/not_runnable_on_base", "python"): _NON_BLOCKING_ONLY,
+    ("fails_first/not_runnable_on_base", "lisp"): _NON_BLOCKING_ONLY,
+    ("fails_first/setup_changed", "python"): _NON_BLOCKING_ONLY,
+    ("fails_first/setup_changed", "lisp"): _NON_BLOCKING_ONLY,
+    ("fails_first/exempted", "python"): _NON_BLOCKING_ONLY,
+    ("fails_first/exempted", "lisp"): _NON_BLOCKING_ONLY,
+    ("verification/no-cover", "lisp"): _ONLY_PYTHON_CRAP,
+    ("verification/no-cover", "bash"): _ONLY_PYTHON_CRAP,
+    ("verification/not-run", "bash"):
+        "Bash has no native test definition, so verification reads no Bash test source",
 })
 
 
@@ -1904,10 +1914,18 @@ def _judge_fixture(
     return outcome, f"expected {fixture.expect}, got {', '.join(sorted(rules)) or 'no finding'}"
 
 
+def _unbuilt_reason(rule: str, language: str, expect: str) -> str:
+    """Say why no fixture tree can prove the verdict, or nothing for a fixture that is only absent."""
+    reason = _NO_FIXTURE.get((rule, language))
+    if reason is None and expect == _FLAG:
+        reason = _NO_FLAG_FIXTURE.get((rule, language))
+    return f": {reason}" if reason else ""
+
+
 def _catalog_gaps(catalog: dict[str, tuple[str, ...]], fixtures: Iterable[_CatalogFixture]) -> list[str]:
     present = {(fixture.rule, fixture.language, fixture.expect) for fixture in fixtures}
     return [
-        f"{rule} {language}: no {expect} fixture{_UNBUILT_GAPS.get((rule, language, expect), '')}"
+        f"{rule} {language}: no {expect} fixture{_unbuilt_reason(rule, language, expect)}"
         for rule, languages in catalog.items() for language in languages for expect in _VERDICTS
         if (rule, language, expect) not in present
     ]

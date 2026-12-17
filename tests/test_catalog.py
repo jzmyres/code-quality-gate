@@ -34,9 +34,8 @@ _LANGUAGES = ("python", "lisp", "bash")
 _NEEDS_PATH_TYPE = "fixture data holds regular files only"
 _NEEDS_PERMISSION = "fixture data holds readable files only"
 _NEEDS_EMACS = "the gate does not pin Emacs"
-_NON_BLOCKING_ONLY = ": the rule reports only a non-blocking finding, and the catalog flags blocking findings"
-_ONLY_PYTHON_CRAP = ": only the Python CRAP check supplies excluded-line evidence"
-_NO_BASH_SUITE_SOURCE = ": Bash has no native test definition, so verification reads no Bash test source"
+_NON_BLOCKING_ONLY = "the rule reports only a non-blocking finding, and the catalog flags blocking findings"
+_ONLY_PYTHON_CRAP = "only the Python CRAP check supplies excluded-line evidence"
 _NOT_PROVEN = {
     "lint/shellcheck bash": "the gate does not pin ShellCheck",
     "lint/byte-compile lisp": _NEEDS_EMACS,
@@ -77,19 +76,6 @@ adapter = "names"
 """
 
 
-_EVIDENCE_UNBUILT_GAPS = {
-    f"fails_first/{rule} {language}: no flag fixture{_NON_BLOCKING_ONLY}"
-    for rule in ("not_runnable_on_base", "setup_changed", "exempted")
-    for language in ("python", "lisp")
-} | {
-    f"verification/no-cover {language}: no flag fixture{_ONLY_PYTHON_CRAP}"
-    for language in ("lisp", "bash")
-} | {
-    f"verification/not-run bash: no flag fixture{_NO_BASH_SUITE_SOURCE}",
-}
-_VERIFICATION_GAPS = {
-    gap for gap in _EVIDENCE_UNBUILT_GAPS if gap.startswith("verification/")
-}
 _UNBUILT_GAPS = {
     "source_chars/decode any: no flag fixture: "
     "fixture files are UTF-8 text and cannot contain invalid UTF-8 bytes",
@@ -105,6 +91,15 @@ _UNBUILT_GAPS = {
     "an Emacs Lisp reader refusal is a check error, not a completed finding",
     "module_graph/module-extraction bash: no flag fixture: "
     "a shell reader failure is a check error, not a completed finding",
+    "verification/not-run bash: no flag fixture: "
+    "Bash has no native test definition, so verification reads no Bash test source",
+    *(f"verification/no-cover {language}: no flag fixture: {_ONLY_PYTHON_CRAP}"
+      for language in ("lisp", "bash")),
+    *(f"fails_first/{rule} {language}: no flag fixture: {_NON_BLOCKING_ONLY}"
+      for rule in ("not_runnable_on_base", "setup_changed", "exempted")
+      for language in ("python", "lisp")),
+    *(f"{rule}: no {expect} fixture: {reason}"
+      for rule, reason in _NOT_PROVEN.items() for expect in ("flag", "pass")),
 }
 
 
@@ -126,6 +121,19 @@ class _CatalogCase(FixtureCase):
             shutil.copy2(path, self.cases() / path.name)
         return [path.name for path in paths]
 
+    def missing_without(self, *deleted: str) -> set[str]:
+        """Name what `catalog --complete` misses in the repository's fixtures without the DELETED ones.
+
+        Other tests prove each fixture, so this one judges none.
+        """
+        self.collect("*.toml")
+        for name in deleted:
+            (self.cases() / name).unlink()
+        with mock.patch.object(checks, "_judge_fixture", return_value=("pass", None)):
+            result = self.catalog("--complete")
+        self.assertEqual(result.returncode, 1, output(result))
+        return {line.removeprefix("catalog: ") for line in result.stderr.splitlines()}
+
 
 class CatalogFixtureTests(_CatalogCase):
     """Run the repository's fixtures under the policy profile a consumer gets."""
@@ -139,20 +147,6 @@ class CatalogFixtureTests(_CatalogCase):
         result = self.catalog()
         self.assertEqual(result.returncode, 0, output(result))
         return set(result.stdout.splitlines())
-
-    def prove_complete(self, *patterns: str) -> None:
-        """Prove matching fixtures and that complete names the group's unbuilt fixtures and reasons."""
-        names = [name for pattern in patterns for name in self.collect(pattern)]
-        expected: set[str] = set()
-        for name in names:
-            fixture = tomllib.loads((self.cases() / name).read_text(encoding="utf-8"))
-            verdict = fixture["expect"]
-            expected.add(f"{fixture['rule']} {fixture['language']} {verdict} {verdict}")
-        result = self.catalog("--complete")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(set(result.stdout.splitlines()), expected)
-        for gap in _VERIFICATION_GAPS:
-            self.assertIn(f"catalog: {gap}\n", result.stderr)
 
     def prove(self, adapter: str, *languages: str) -> None:
         proven = self.prove_files(*(f"{adapter}-*-{language}-*.toml" for language in languages))
@@ -183,12 +177,6 @@ class CatalogFixtureTests(_CatalogCase):
 
     def test_measured_and_module_rules_for_lisp(self) -> None:
         self.prove_files("crap-*-lisp-*.toml", "module_graph-*-lisp-*.toml", "module_depth-*-lisp-*.toml")
-
-    def test_only_the_named_measured_and_ownership_rules_lack_a_fixture(self) -> None:
-        gaps = checks._catalog_gaps(checks._catalog_languages(), checks._read_fixtures(None).values())
-        self.assertEqual(
-            {gap for gap in gaps if gap.partition("/")[0] in _MEASURED_AND_OWNERSHIP}, _UNBUILT_GAPS,
-        )
 
     def test_shape_rules_for_python(self) -> None:
         self.prove("shape", "python")
@@ -259,59 +247,53 @@ class CatalogFixtureTests(_CatalogCase):
     def test_types_dynamic_attribute_pass(self) -> None:
         self.prove_files("types-dynamic-attribute-*-pass.toml")
 
-    def test_only_the_named_analyser_and_policy_rules_lack_a_fixture(self) -> None:
-        gaps = checks._catalog_gaps(checks._catalog_languages(), checks._read_fixtures(None).values())
-        self.assertEqual(
-            {gap for gap in gaps if gap.partition("/")[0] in _ANALYSER_AND_POLICY},
-            {f"{rule}: no {expect} fixture" for rule in _NOT_PROVEN for expect in ("flag", "pass")},
-            _NOT_PROVEN,
+    def test_evidence_rules_for_python_changed_tests_and_suppressions(self) -> None:
+        self.prove_files(
+            "fails_first-passed_on_base-python-*.toml", "fails_first-hidden_behaviour_change-python-*.toml",
+            "verification-noqa-python-*.toml", "verification-file-suppression-python-*.toml",
+            "verification-no-cover-python-*.toml",
         )
 
-    def test_only_the_named_test_evidence_rules_lack_a_fixture(self) -> None:
-        gaps = checks._catalog_gaps(checks._catalog_languages(), checks._read_fixtures(None).values())
-        self.assertEqual(
-            {gap for gap in gaps if gap.partition("/")[0] in _EVIDENCE_ADAPTERS},
-            _EVIDENCE_UNBUILT_GAPS,
-            _EVIDENCE_UNBUILT_GAPS,
+    def test_evidence_rules_for_python_permitted_changes_and_suites(self) -> None:
+        self.prove_files(
+            "fails_first-not_runnable_on_base-python-*.toml", "fails_first-setup_changed-python-*.toml",
+            "fails_first-exempted-python-*.toml", "verification-config-ignore-python-*.toml",
+            "verification-skipped-python-*.toml", "verification-not-run-python-*.toml",
         )
 
-    def test_test_cost_rules(self) -> None:
-        self.prove_files("test_cost-*.toml")
-
-    def test_fails_first_checked_rules_for_python(self) -> None:
-        self.prove_files("fails_first-passed_on_base-python-*.toml",
-                         "fails_first-hidden_behaviour_change-python-*.toml")
-
-    def test_fails_first_permitted_outcomes_for_python(self) -> None:
-        self.prove_files("fails_first-not_runnable_on_base-python-*.toml",
-                         "fails_first-setup_changed-python-*.toml", "fails_first-exempted-python-*.toml")
-
-    def test_tests_rules_and_fails_first_passed_on_base_lisp_flag(self) -> None:
-        self.prove_files("tests-*-lisp-*.toml", "fails_first-passed_on_base-lisp-flag.toml")
-
-    def test_fails_first_passed_on_base_lisp_pass(self) -> None:
-        self.prove_files("fails_first-passed_on_base-lisp-pass.toml")
-
-    def test_fails_first_hidden_behaviour_change_lisp_flag(self) -> None:
-        self.prove_files("fails_first-hidden_behaviour_change-lisp-flag.toml")
-
-    def test_fails_first_hidden_behaviour_change_lisp_pass(self) -> None:
-        self.prove_files("fails_first-hidden_behaviour_change-lisp-pass.toml")
-
-    def test_fails_first_not_runnable_on_base_lisp_pass(self) -> None:
-        self.prove_files("fails_first-not_runnable_on_base-lisp-pass.toml")
-
-    def test_fails_first_setup_changed_lisp_pass(self) -> None:
-        self.prove_files("fails_first-setup_changed-lisp-pass.toml")
-
-    def test_fails_first_exempted_lisp_pass(self) -> None:
-        self.prove_files("fails_first-exempted-lisp-pass.toml")
-
-    def test_tests_and_mutation_rules_for_python(self) -> None:
+    def test_evidence_rules_for_python_suites_and_mutants(self) -> None:
         self.prove_files("tests-*-python-*.toml", "mutation-*-python-*.toml")
 
-    def test_tests_and_mutation_rules_for_bash(self) -> None:
-        self.prove_files("tests-*-bash-*.toml", "mutation-*-bash-*.toml")
+    def test_evidence_rules_for_bash_suites_and_test_cost(self) -> None:
+        self.prove_files("tests-*-bash-*.toml", "test_cost-*.toml")
+
+    def test_evidence_rules_for_bash_mutants_and_verification(self) -> None:
+        self.prove_files("mutation-*-bash-*.toml", "verification-*-bash-*.toml")
+
+    def test_evidence_rules_for_lisp_suites_and_passing_tests(self) -> None:
+        self.prove_files("tests-*-lisp-*.toml", "fails_first-passed_on_base-lisp-flag.toml")
+
+    def test_evidence_rules_for_lisp_red_and_unrunnable_tests(self) -> None:
+        self.prove_files(
+            "fails_first-passed_on_base-lisp-pass.toml", "fails_first-not_runnable_on_base-lisp-*.toml",
+        )
+
+    def test_evidence_rules_for_lisp_hidden_changes_and_suppressions(self) -> None:
+        self.prove_files(
+            "fails_first-hidden_behaviour_change-lisp-*.toml", "verification-noqa-lisp-*.toml",
+        )
+
+    def test_evidence_rules_for_lisp_setup_changes_and_exclusions(self) -> None:
+        self.prove_files(
+            "fails_first-setup_changed-lisp-*.toml", "verification-file-suppression-lisp-*.toml",
+            "verification-config-ignore-lisp-*.toml",
+        )
+
+    def test_evidence_rules_for_lisp_exemptions_and_unrun_tests(self) -> None:
+        self.prove_files(
+            "fails_first-exempted-lisp-*.toml", "verification-no-cover-lisp-*.toml",
+            "verification-skipped-lisp-*.toml", "verification-not-run-lisp-*.toml",
+        )
 
     def test_mutation_survived_lisp(self) -> None:
         self.prove_files("mutation-SURVIVED-lisp-*.toml")
@@ -322,25 +304,14 @@ class CatalogFixtureTests(_CatalogCase):
     def test_mutation_over_budget_lisp(self) -> None:
         self.prove_files("mutation-OVER-BUDGET-lisp-*.toml")
 
-    def test_verification_python_suppression_and_coverage_rules(self) -> None:
-        self.prove_complete("verification-noqa-python-*.toml", "verification-file-suppression-python-*.toml",
-                            "verification-no-cover-python-*.toml",
-                            "verification-config-ignore-python-*.toml")
+    def test_only_the_named_rules_lack_a_fixture(self) -> None:
+        self.assertEqual(self.missing_without(), _UNBUILT_GAPS)
 
-    def test_verification_python_suite_evidence_rules(self) -> None:
-        self.prove_complete("verification-skipped-python-*.toml", "verification-not-run-python-*.toml")
-
-    def test_verification_lisp_suppression_rules(self) -> None:
-        self.prove_complete("verification-noqa-lisp-*.toml", "verification-file-suppression-lisp-*.toml")
-
-    def test_verification_lisp_configuration_and_coverage_rules(self) -> None:
-        self.prove_complete("verification-config-ignore-lisp-*.toml", "verification-no-cover-lisp-*.toml")
-
-    def test_verification_lisp_suite_evidence_rules(self) -> None:
-        self.prove_complete("verification-skipped-lisp-*.toml", "verification-not-run-lisp-*.toml")
-
-    def test_verification_bash_rules(self) -> None:
-        self.prove_complete("verification-*-bash-*.toml")
+    def test_a_deleted_fixture_is_named(self) -> None:
+        self.assertEqual(
+            self.missing_without("tests-failure-python-pass.toml"),
+            {*_UNBUILT_GAPS, "tests/failure python: no pass fixture"},
+        )
 
 
 class CatalogBoundTests(_CatalogCase):
@@ -371,7 +342,10 @@ class CatalogBoundTests(_CatalogCase):
             "crap": (crap, "DEFAULT_CRAP_THRESHOLD", {"flag": 7.0, "pass": 5.999}),
             "clones": (clones, "DEFAULT_MIN_TOKENS", {"flag": 51, "pass": 49}),
         }
-        profiles = {name: adapters.ADAPTERS[name].profile_rule for name in _MEASURED_AND_OWNERSHIP}
+        profiles = {
+            name: adapters.ADAPTERS[name].profile_rule
+            for name in (*_MEASURED_AND_OWNERSHIP, *_EVIDENCE_ADAPTERS)
+        }
         bounded = {name for name, rule in profiles.items() if rule.threshold or rule.limits}
         self.assertEqual(bounded, set(bounds))
         for adapter, (module, default, moves) in bounds.items():
@@ -455,20 +429,6 @@ class CatalogCommandTests(_CatalogCase):
             "unread.toml: names/banned: not measured: expected language python or lisp, got 'bash'",
         )
 
-    def test_complete_names_an_unbuilt_fixture_with_its_reason(self) -> None:
-        self.write_case("flag.toml", "tmp = 1\n")
-        result = self.catalog("--complete")
-        self.assertEqual(result.returncode, 1, output(result))
-        for gap in _UNBUILT_GAPS:
-            self.assertIn(f"catalog: {gap}\n", result.stderr)
-
-    def test_complete_names_an_unbuilt_evidence_fixture_with_its_reason(self) -> None:
-        self.write_case("flag.toml", "tmp = 1\n")
-        result = self.catalog("--complete")
-        self.assertEqual(result.returncode, 1, output(result))
-        for gap in _EVIDENCE_UNBUILT_GAPS:
-            self.assertIn(f"catalog: {gap}\n", result.stderr)
-
     def test_complete_names_every_missing_fixture(self) -> None:
         self.write_case("flag.toml", "tmp = 1\n")
         self.write_case("pass.toml", "value = 1\n", expect="pass")
@@ -478,16 +438,6 @@ class CatalogCommandTests(_CatalogCase):
             "names/banned lisp: no flag fixture", "names/min_length python: no pass fixture",
             "inventory/unclassified-file any: no flag fixture", flags=("--complete",),
         )
-
-    def test_complete_over_own_fixtures_names_a_deleted_fixture(self) -> None:
-        self.collect("tests-failure-python-*.toml")
-        (self.cases() / "tests-failure-python-pass.toml").unlink()
-        result = self.catalog("--complete")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("tests/failure python flag flag", output(result))
-        self.assertIn("catalog: tests/failure python: no pass fixture", result.stderr)
-        for gap in _EVIDENCE_UNBUILT_GAPS:
-            self.assertIn(f"catalog: {gap}\n", result.stderr)
 
     def test_blocking_findings_decide_a_fixture_verdict(self) -> None:
         passing: JsonObject = {

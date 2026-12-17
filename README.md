@@ -694,8 +694,9 @@ This repository has fixtures for every rule and language of `shape`, `speculativ
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
 allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
 language when a fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink,
-when its finding is only non-blocking, or when the language's reader cannot complete with a finding of
-the rule. `catalog --complete` fails on it.
+when it runs an analyser that the gate does not pin, when its finding is only non-blocking, or when the
+language's reader cannot complete with a finding of the rule. `catalog --complete` fails on each such
+rule and names the reason, and the gate's suite fails when any other rule or language lacks a fixture.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.
