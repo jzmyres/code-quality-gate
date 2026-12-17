@@ -709,6 +709,35 @@ Top-level keys:
   invocation measures current inputs, including when the scope path union is empty.
 * `error` - present only on a `decision = "error"` document.
 
+### Catalog proof fixtures
+
+Catalog fixtures are TOML data under `tests/fixtures/catalog/` by default. Each fixture declares
+the catalog rule id `rule`, the language `language`, the expected verdict `expect` (`flag` or
+`pass`), a `[files]` table of repository-relative paths to contents for a minimal consumer tree
+including `quality-gate.toml`, and optional `[[commits]]` entries with `message` and
+`[commits.files]` for a rule that judges history or a diff base. Every file path must be an exact
+repository-relative path.
+
+The command `python3 -I qg.py catalog [--fixtures DIR] [--complete] [--gate DIR]` builds each
+fixture's tree in a temporary Git repository, applies its commits, locates the single configured
+check whose adapter is the rule's adapter, and runs `check --json --only CHECK` there. It prints
+one line per fixture with the rule id, language, expected verdict and outcome (`flag`, `pass` or
+`not measured`). It exits non-zero naming the case when a `flag` fixture reports no finding of its
+rule, a `pass` fixture reports any finding or is not measured, or a fixture names a rule the
+catalog lacks. `--complete` additionally requires a fixture for every catalog rule and every
+language a rule reads; it is not the default until all fixture groups exist.
+
+With `--gate DIR`, the command runs `DIR/qg.py check --json --only CHECK` for each fixture tree
+and judges that JSON here instead of running this gate's check. The stable contract it reads is
+the result document's `schema = 3`, each check row's `execution` and `outcome`, and every finding's
+`rule`, as described under [Result: `check --json`](#result-check---json). A check is measured
+only when its `execution` is `completed` and its `outcome` is `pass` or `fail`; unreadable JSON or
+any other outcome is `not measured` and fails the fixture. The candidate gate's own `catalog`
+command is never run.
+
+A passing catalog run proves each listed rule flags its fixtures and holds its bound. It does
+not prove the rule flags every instance of its defect kind.
+
 ### Change cost
 
 A finalized check compares the candidate revision with the resolved `diff_base` override,
@@ -885,7 +914,8 @@ A row naming a worker that saved no `.coverage.WORKER_ID` dataset in the data di
 the check with a reason naming the worker and the directory.
 
 Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and
-finding lines print that rule id. A numeric finding has `subject`, `rule`, `value`, `threshold`,
+finding lines print that rule id. The finding's `rule` field and each check row's `execution`
+and `outcome` fields are the stable contract that `catalog --gate` judges on a candidate gate. A numeric finding has `subject`, `rule`, `value`, `threshold`,
 `blocking`, `location` and `locations`. `threshold` is the subject's own ceiling when it has one.
 An accepted finding also has `accepted: true`.
 `locations` is an array of objects with `path`, `start_line` and `end_line`, or null when source

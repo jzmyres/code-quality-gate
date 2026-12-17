@@ -16,7 +16,7 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import (
-    Buffer, Callable, Collection, Generator, Iterable, Iterator, Sequence,
+    Buffer, Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence,
 )
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -38,6 +38,7 @@ from .adapters import (
     empty_class_selection,
     judging_files,
     language_drivers,
+    load_config,
     measure_change_cost,
     measure_history,
     validate_contract_selection,
@@ -50,8 +51,10 @@ from .files import (
     GitInspectionError,
     InventoryClasses,
     Violation,
+    complete_reads,
     failed_reads,
     format_class_names,
+    git,
     interpreter_language,
     inventory_violation,
     read_regular,
@@ -87,14 +90,28 @@ from .gate_result import (
 from .graph_evidence import DependencyGraph, Direction
 from .guidance import fix_lines, load_guidance, run_guidance
 from .identity import RunIdentity
+from .json_input import (
+    JsonObject,
+    JsonValue,
+    array,
+    field as json_field,
+    load_json,
+    mapping,
+)
 from .policy import (
+    ADAPTER_FIELD,
     HYGIENE,
+    INVENTORY,
+    POLICY_NAME,
+    RATCHET_BUDGET_SECONDS,
+    RULE_FIELD,
     CheckDef,
     Config,
-    INVENTORY,
-    RULE_FIELD,
+    PolicyRecord,
     UsageError,
+    decode_policy,
     policy_order,
+    validate_exact_path,
 )
 from .policy import (
     GateError as GateError,
@@ -104,12 +121,20 @@ from .runner import (
     EXECUTION_ERROR,
     REJECTED,
     CheckDeadline,
+    RunLimits,
     RunTimeoutError,
     check_deadline,
     make_directories_writable,
     temporary_directory,
 )
-from .tools import ResolvedTool, RunTools, default_lock_path, resolved_tools
+from .tools import (
+    ResolvedTool,
+    RunTools,
+    default_lock_path,
+    pinned_tools,
+    resolved_tools,
+    tool_cache_dir,
+)
 
 RUN_ALLOWANCE_SECONDS = 300
 _FILES_MEASURED = "files"
@@ -1630,6 +1655,564 @@ def _publish_check_map(document: gate_result.RunDocument, path: str | None) -> N
             json.dumps(document, allow_nan=False), DECISION_MESSAGES, adapters=ADAPTERS,
         )
         gate_result.write_repository_map(path, snapshot)
+
+
+_CATALOG_COMMAND = "catalog"
+_CATALOG_CHECK_COMMAND = "check"
+_CATALOG_FLAG = "flag"
+_CATALOG_NOT_MEASURED = "not measured"
+_CATALOG_VERDICTS = (_CATALOG_FLAG, gate_result.PASS)
+_CATALOG_REQUIRED_KEYS = ("rule", "language", "expect", "files")
+_CATALOG_FIXTURE_KEYS = (*_CATALOG_REQUIRED_KEYS, "commits")
+_CATALOG_COMMIT_KEYS = ("message", "files")
+_CATALOG_MEASURED_OUTCOMES = (gate_result.PASS, gate_result.FAIL)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CatalogCommit:
+    """Name one follow-up fixture commit and the files it changes."""
+
+    message: str
+    files: dict[str, str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CatalogFixture:
+    """Keep one parsed catalog fixture and its expected verdict."""
+
+    name: str
+    rule: str
+    language: str | None
+    expect: str
+    files: dict[str, str]
+    commits: tuple[_CatalogCommit, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CatalogResultRow:
+    """Keep the stable result JSON fields that a fixture judges."""
+
+    identifier: str
+    adapter: str
+    execution: str
+    outcome: str
+    rules: tuple[str, ...]
+
+
+def _catalog_text(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label}: expected a non-empty string, got {value!r}")
+    return value
+
+
+def _catalog_file_entry(relative: object, content: object, label: str) -> tuple[str, str]:
+    if not isinstance(relative, str) or not isinstance(content, str):
+        raise ValueError(f"{label}: expected string paths and contents")
+    validate_exact_path(Path(label), label, relative)
+    return relative, content
+
+
+def _catalog_files(value: object, label: str) -> dict[str, str]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{label}: expected a non-empty table of paths to contents")
+    return dict(
+        _catalog_file_entry(relative, content, label)
+        for relative, content in value.items()
+    )
+
+
+def _catalog_commit(value: object, label: str) -> _CatalogCommit:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label}: expected a table")
+    if set(value) != set(_CATALOG_COMMIT_KEYS):
+        raise ValueError(
+            f"{label}: expected keys {', '.join(_CATALOG_COMMIT_KEYS)}, "
+            f"got {', '.join(sorted(map(str, value)))}"
+        )
+    return _CatalogCommit(
+        message=_catalog_text(value.get("message"), f"{label}.message"),
+        files=_catalog_files(value.get("files"), f"{label}.files"),
+    )
+
+
+def _catalog_commits(value: object | None, label: str) -> tuple[_CatalogCommit, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError(f"{label}.commits: expected an array of tables")
+    return tuple(
+        _catalog_commit(row, f"{label}.commits[{index}]")
+        for index, row in enumerate(value)
+    )
+
+
+def _catalog_missing_keys(document: Mapping[str, object]) -> list[str]:
+    missing: list[str] = []
+    for key in _CATALOG_REQUIRED_KEYS:
+        if key not in document:
+            missing.append(key)
+    return missing
+
+
+def _catalog_keys(document: Mapping[str, object], label: str) -> None:
+    unknown = sorted(set(document) - set(_CATALOG_FIXTURE_KEYS))
+    missing = _catalog_missing_keys(document)
+    if unknown or missing:
+        unknown_text = ", ".join(unknown) if unknown else "none"
+        missing_text = ", ".join(missing) if missing else "none"
+        raise ValueError(
+            f"{label}: expected required keys {', '.join(_CATALOG_REQUIRED_KEYS)} "
+            f"and only keys {', '.join(_CATALOG_FIXTURE_KEYS)}; "
+            f"missing {missing_text}, unknown {unknown_text}"
+        )
+
+
+def _parse_catalog_fixture(path: Path, raw: bytes) -> _CatalogFixture:
+    label = str(path)
+    document = decode_policy(raw, label).document
+    _catalog_keys(document, label)
+    expect = _catalog_text(document.get("expect"), f"{label}.expect")
+    if expect not in _CATALOG_VERDICTS:
+        raise ValueError(
+            f"{label}.expect: expected one of {', '.join(_CATALOG_VERDICTS)}, got {expect!r}"
+        )
+    return _CatalogFixture(
+        name=path.name,
+        rule=_catalog_text(document.get("rule"), f"{label}.rule"),
+        language=_catalog_text(document.get("language"), f"{label}.language"),
+        expect=expect,
+        files=_catalog_files(document.get("files"), f"{label}.files"),
+        commits=_catalog_commits(document.get("commits"), label),
+    )
+
+
+def _catalog_rule_table() -> dict[str, CatalogRule]:
+    table: dict[str, CatalogRule] = {}
+    for adapter, rules in BUILTIN_RULES.items():
+        for rule in rules:
+            table[f"{adapter}/{rule.id}"] = rule
+    for adapter, descriptor in ADAPTERS.items():
+        for rule in descriptor.rules:
+            table[f"{adapter}/{rule.id}"] = rule
+    return table
+
+
+def _catalog_git(root: Path, arguments: list[str]) -> None:
+    git(root, arguments, "catalog fixture Git command")
+
+
+def _catalog_write_files(root: Path, files: dict[str, str]) -> None:
+    for relative, content in files.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+
+def _catalog_commit_tree(root: Path, message: str) -> None:
+    _catalog_git(root, ["add", "-A"])
+    _catalog_git(root, ["commit", "-q", "-m", message])
+
+
+def _build_catalog_tree(root: Path, fixture: _CatalogFixture) -> None:
+    _catalog_write_files(root, fixture.files)
+    _catalog_git(root, ["init", "-q", "-b", "main"])
+    _catalog_git(root, ["config", "user.name", "qg-catalog"])
+    _catalog_git(root, ["config", "user.email", "qg-catalog@example.invalid"])
+    _catalog_git(root, ["config", "commit.gpgsign", "false"])
+    _catalog_commit_tree(root, "fixture base")
+    for commit in fixture.commits:
+        _catalog_write_files(root, commit.files)
+        _catalog_commit_tree(root, commit.message)
+
+
+def _catalog_policy_checks(root: Path) -> dict[str, dict[str, object]]:
+    raw = read_regular(root, POLICY_NAME)
+    if raw is None:
+        raise ValueError(f"{POLICY_NAME}: expected a policy file, got missing")
+    document = decode_policy(raw, POLICY_NAME).document
+    checks = document.get("checks")
+    if not isinstance(checks, dict):
+        raise ValueError(f"{POLICY_NAME}: expected a [checks] table")
+    result: dict[str, dict[str, object]] = {}
+    for name, table in checks.items():
+        if isinstance(name, str) and isinstance(table, dict):
+            result[name] = table
+    return result
+
+
+def _fixture_check_id(root: Path, fixture: _CatalogFixture) -> tuple[str | None, str | None]:
+    adapter = fixture.rule.partition("/")[0]
+    matches = [
+        identifier for identifier, table in _catalog_policy_checks(root).items()
+        if table.get(ADAPTER_FIELD) == adapter
+    ]
+    if not matches:
+        return None, f"{POLICY_NAME}: expected one check for adapter {adapter!r}, got none"
+    if len(matches) > 1:
+        return None, (
+            f"{POLICY_NAME}: expected one check for adapter {adapter!r}, "
+            f"got {', '.join(sorted(matches))}"
+        )
+    return matches[0], None
+
+
+def _catalog_external_command(root: Path, check_id: str, gate: Path) -> list[str]:
+    return [
+        sys.executable, "-I", str(gate / "qg.py"), "--repo", str(root),
+        "--tools-dir", str(tool_cache_dir().resolve()),
+        _CATALOG_CHECK_COMMAND, "--json", "--only", check_id,
+    ]
+
+
+def _run_external_catalog_check(
+    root: Path, check_id: str, gate: Path,
+) -> tuple[str | None, str | None]:
+    result = runner.run(
+        _catalog_external_command(root, check_id, gate),
+        cwd=root,
+        limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS, capture_limit=None),
+    )
+    if result.execution != COMPLETED:
+        detail = result.error or result.stderr_text.strip() or result.execution
+        return None, f"{gate / 'qg.py'}: {detail}"
+    return result.stdout_text, None
+
+
+def _run_own_catalog_check(
+    root: Path, check_id: str, tools: RunTools,
+) -> tuple[str | None, str | None]:
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()), complete_reads():
+            config = load_config(root, PolicyRecord())
+            command_check(
+                root, config, tools,
+                options=CheckOptions(json_output=True, only_ids=[check_id]),
+            )
+    except (GateError, OSError, ValueError, RecursionError) as error:
+        return None, str(error)
+    return output.getvalue(), None
+
+
+def _run_catalog_check(
+    root: Path, check_id: str, *, tools: RunTools | None, gate: Path | None,
+) -> tuple[str | None, str | None]:
+    if gate is not None:
+        return _run_external_catalog_check(root, check_id, gate)
+    assert tools is not None
+    return _run_own_catalog_check(root, check_id, tools)
+
+
+def _catalog_result_document(text: str) -> JsonObject:
+    document = mapping(load_json(text), "catalog result")
+    schema = document.get("schema")
+    if type(schema) is not int or schema != gate_result.RESULT_SCHEMA:
+        raise ValueError(
+            f"catalog result: expected schema {gate_result.RESULT_SCHEMA}, got {schema!r}"
+        )
+    return document
+
+
+def _catalog_finding_rule(label: str, value: JsonValue) -> str:
+    finding = mapping(value, label)
+    rule: str = json_field(finding.get(RULE_FIELD), str, f"{label}.{RULE_FIELD}")
+    return rule
+
+
+def _catalog_result_row(label: str, value: JsonValue) -> _CatalogResultRow:
+    record = mapping(value, label)
+    identifier: str = json_field(record.get("id"), str, f"{label}.id")
+    adapter: str = json_field(record.get("adapter"), str, f"{label}.adapter")
+    execution: str = json_field(record.get("execution"), str, f"{label}.execution")
+    outcome: str = json_field(record.get("outcome"), str, f"{label}.outcome")
+    findings = array(record.get("findings"), f"{label}.findings")
+    rules = tuple(
+        _catalog_finding_rule(f"{label}.findings[{index}]", finding)
+        for index, finding in enumerate(findings)
+    )
+    return _CatalogResultRow(
+        identifier=identifier, adapter=adapter, execution=execution, outcome=outcome, rules=rules,
+    )
+
+
+def _catalog_result_rows(text: str) -> list[_CatalogResultRow]:
+    document = _catalog_result_document(text)
+    checks = array(document.get("checks"), "catalog result checks")
+    return [
+        _catalog_result_row(f"catalog result checks[{index}]", item)
+        for index, item in enumerate(checks)
+    ]
+
+
+def _catalog_check_row(
+    rows: list[_CatalogResultRow], check_id: str,
+) -> tuple[_CatalogResultRow | None, str | None]:
+    matching = [row for row in rows if row.identifier == check_id]
+    if len(matching) == 1:
+        return matching[0], None
+    return None, f"result JSON has {len(matching)} rows for check {check_id!r}"
+
+
+def _catalog_measurement_problem(row: _CatalogResultRow, adapter: str) -> str | None:
+    if row.adapter != adapter:
+        return f"check {row.identifier!r} reported adapter {row.adapter!r}"
+    if row.execution != COMPLETED:
+        return f"check {row.identifier!r} execution is {row.execution!r}"
+    if row.outcome not in _CATALOG_MEASURED_OUTCOMES:
+        return f"check {row.identifier!r} outcome is {row.outcome!r}"
+    return None
+
+
+def _judge_flag_fixture(
+    check: _CatalogResultRow, fixture: _CatalogFixture,
+) -> tuple[str, str | None]:
+    if fixture.rule in check.rules:
+        return _CATALOG_FLAG, None
+    outcome = _CATALOG_FLAG if check.rules else gate_result.PASS
+    return outcome, f"flag fixture reported no finding of rule {fixture.rule}"
+
+
+def _judge_pass_fixture(
+    check: _CatalogResultRow, fixture: _CatalogFixture,
+) -> tuple[str, str | None]:
+    if check.rules:
+        rules = ", ".join(sorted(set(check.rules)))
+        return _CATALOG_FLAG, f"pass fixture reported findings: {rules}"
+    if check.outcome != gate_result.PASS:
+        return _CATALOG_NOT_MEASURED, f"pass fixture check outcome is {check.outcome!r}"
+    return gate_result.PASS, None
+
+
+def _catalog_rows_or_error(text: str) -> tuple[list[_CatalogResultRow] | None, str | None]:
+    try:
+        return _catalog_result_rows(text), None
+    except (ValueError, TypeError) as problem:
+        return None, f"cannot read result JSON: {problem}"
+
+
+def _catalog_missing_text(error: str | None) -> str:
+    if error is None:
+        return "catalog check produced no JSON"
+    return error
+
+
+def _judge_catalog_result(
+    text: str | None, error: str | None, fixture: _CatalogFixture, check_id: str,
+) -> tuple[str, str | None]:
+    if text is None:
+        return _CATALOG_NOT_MEASURED, _catalog_missing_text(error)
+    rows, parse_error = _catalog_rows_or_error(text)
+    if rows is None:
+        return _CATALOG_NOT_MEASURED, parse_error
+    check, row_error = _catalog_check_row(rows, check_id)
+    if check is None:
+        return _CATALOG_NOT_MEASURED, row_error
+    adapter = fixture.rule.partition("/")[0]
+    problem = _catalog_measurement_problem(check, adapter)
+    if problem is not None:
+        return _CATALOG_NOT_MEASURED, problem
+    if fixture.expect == _CATALOG_FLAG:
+        return _judge_flag_fixture(check, fixture)
+    return _judge_pass_fixture(check, fixture)
+
+
+def _catalog_rows_for_language(
+    rows: list[_CatalogFixture], language: str,
+) -> list[_CatalogFixture]:
+    matching: list[_CatalogFixture] = []
+    for row in rows:
+        if row.language == language:
+            matching.append(row)
+    return matching
+
+
+def _catalog_language_label(language: str | None) -> str:
+    if language is None:
+        return ""
+    return f" language {language}"
+
+
+def _catalog_has_verdict(rows: list[_CatalogFixture], verdict: str) -> bool:
+    for row in rows:
+        if row.expect == verdict:
+            return True
+    return False
+
+
+def _completeness_language_failures(
+    identifier: str, language: str | None, rows: list[_CatalogFixture],
+) -> list[str]:
+    label = _catalog_language_label(language)
+    if not rows:
+        return [f"rule {identifier}{label} has no fixture"]
+    failures: list[str] = []
+    for verdict in _CATALOG_VERDICTS:
+        if not _catalog_has_verdict(rows, verdict):
+            failures.append(f"rule {identifier}{label} has no {verdict} fixture")
+    return failures
+
+
+def _completeness_rule_failures(
+    identifier: str, rule: CatalogRule, rows: list[_CatalogFixture],
+) -> list[str]:
+    if not rows:
+        return [f"rule {identifier} has no fixture"]
+    if not rule.languages:
+        return _completeness_language_failures(identifier, None, rows)
+    failures: list[str] = []
+    for language in rule.languages:
+        matching = _catalog_rows_for_language(rows, language)
+        failures.extend(_completeness_language_failures(identifier, language, matching))
+    return failures
+
+
+def _completeness_failures(
+    rules: dict[str, CatalogRule], fixtures: list[_CatalogFixture],
+) -> list[str]:
+    failures: list[str] = []
+    for identifier, rule in rules.items():
+        rows = [fixture for fixture in fixtures if fixture.rule == identifier]
+        failures.extend(_completeness_rule_failures(identifier, rule, rows))
+    return failures
+
+
+def _catalog_fixture_problem(
+    fixture: _CatalogFixture, rules: dict[str, CatalogRule],
+) -> str | None:
+    rule = rules.get(fixture.rule)
+    if rule is None:
+        return f"rule {fixture.rule!r} is not in the catalog"
+    if rule.languages and fixture.language not in rule.languages:
+        return f"rule {fixture.rule!r} does not read language {fixture.language!r}"
+    return None
+
+
+def _partition_catalog_fixtures(
+    parsed: list[_CatalogFixture], rules: dict[str, CatalogRule],
+) -> tuple[list[_CatalogFixture], list[tuple[_CatalogFixture, str, str | None]], list[str]]:
+    rows: list[_CatalogFixture] = []
+    rejected: list[tuple[_CatalogFixture, str, str | None]] = []
+    failures: list[str] = []
+    for fixture in parsed:
+        problem = _catalog_fixture_problem(fixture, rules)
+        if problem is None:
+            rows.append(fixture)
+            continue
+        rejected.append((fixture, _CATALOG_NOT_MEASURED, None))
+        failures.append(f"{fixture.name}: {fixture.rule}: {problem}")
+    return rows, rejected, failures
+
+
+def _parse_catalog_directory(directory: Path) -> tuple[list[_CatalogFixture], list[str]]:
+    parsed: list[_CatalogFixture] = []
+    failures: list[str] = []
+    for path in sorted(directory.glob("*.toml")):
+        try:
+            parsed.append(_parse_catalog_fixture(path, path.read_bytes()))
+        except (GateError, OSError, ValueError, TypeError) as problem:
+            failures.append(f"{path.name}: {problem}")
+    return parsed, failures
+
+
+def _catalog_directory(fixtures: str | None) -> Path:
+    directory = (
+        Path(fixtures).resolve() if fixtures is not None
+        else _GATE_CHECKOUT / "tests" / "fixtures" / _CATALOG_COMMAND
+    )
+    if not directory.is_dir():
+        raise UsageError(
+            f"qg.py {_CATALOG_COMMAND}: {directory}: expected a fixtures directory"
+        )
+    return directory
+
+
+def _catalog_gate_path(gate: str | None) -> Path | None:
+    if gate is None:
+        return None
+    gate_path = Path(gate).resolve()
+    if not (gate_path / "qg.py").is_file():
+        raise UsageError(
+            f"qg.py {_CATALOG_COMMAND}: {gate_path}: expected a gate checkout with qg.py"
+        )
+    return gate_path
+
+
+def _run_catalog_fixture(
+    fixture: _CatalogFixture, *, tools: RunTools | None, gate: Path | None,
+) -> tuple[str, str | None]:
+    with temporary_directory(prefix="qg-catalog-") as directory:
+        root = Path(directory)
+        try:
+            _build_catalog_tree(root, fixture)
+            check_id, check_error = _fixture_check_id(root, fixture)
+            if check_id is None:
+                return _CATALOG_NOT_MEASURED, check_error
+            text, error = _run_catalog_check(root, check_id, tools=tools, gate=gate)
+        except (GateError, OSError, ValueError) as problem:
+            return _CATALOG_NOT_MEASURED, str(problem)
+    return _judge_catalog_result(text, error, fixture, check_id)
+
+
+def _run_catalog_rows(
+    rows: list[_CatalogFixture], *, tools: RunTools | None, gate: Path | None,
+) -> list[tuple[_CatalogFixture, str, str | None]]:
+    results: list[tuple[_CatalogFixture, str, str | None]] = []
+    for fixture in rows:
+        outcome, failure = _run_catalog_fixture(fixture, tools=tools, gate=gate)
+        results.append((fixture, outcome, failure))
+    return results
+
+
+def _catalog_failure_detail(outcome: str, failure: str) -> str:
+    if outcome == _CATALOG_NOT_MEASURED and not failure.startswith(_CATALOG_NOT_MEASURED):
+        return f"{_CATALOG_NOT_MEASURED}: {failure}"
+    return failure
+
+
+def _catalog_result_failures(
+    results: list[tuple[_CatalogFixture, str, str | None]],
+) -> list[str]:
+    failures: list[str] = []
+    for fixture, outcome, failure in results:
+        if failure is not None:
+            detail = _catalog_failure_detail(outcome, failure)
+            failures.append(f"{fixture.name}: {fixture.rule}: {detail}")
+    return failures
+
+
+def _print_catalog_rows(rows: list[tuple[_CatalogFixture, str, str | None]]) -> None:
+    for fixture, outcome, _failure in rows:
+        print(f"{fixture.rule} {fixture.language} {fixture.expect} {outcome}")
+
+
+def _print_catalog_failures(failures: list[str]) -> None:
+    for failure in failures:
+        print(f"{_CATALOG_COMMAND}: {failure}", file=sys.stderr)
+
+
+def command_catalog(
+    fixtures: str | None, *, complete: bool, gate: str | None,
+) -> int:
+    """Prove catalog rules by running this gate or another checkout over TOML fixtures."""
+    directory = _catalog_directory(fixtures)
+    gate_path = _catalog_gate_path(gate)
+    rules = _catalog_rule_table()
+    parsed, failures = _parse_catalog_directory(directory)
+    rows, rejected, partition_failures = _partition_catalog_fixtures(parsed, rules)
+    failures.extend(partition_failures)
+    tools_context = (
+        pinned_tools(default_lock_path()) if gate_path is None else contextlib.nullcontext(None)
+    )
+    with tools_context as tools:
+        results = _run_catalog_rows(rows, tools=tools, gate=gate_path)
+    _print_catalog_rows([*rejected, *results])
+    failures.extend(_catalog_result_failures(results))
+    if complete:
+        failures.extend(_completeness_failures(rules, rows))
+    if failures:
+        _print_catalog_failures(failures)
+        return 1
+    return 0
 
 
 def command_check(

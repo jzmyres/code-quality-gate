@@ -41,6 +41,7 @@ from .worklist import command_worklist
 _CHECK_COMMAND = "check"
 _SURVEY_COMMAND = "survey"
 _OUTLINE_COMMAND = "outline"
+_CATALOG_COMMAND = "catalog"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -134,6 +135,16 @@ def _build_parser() -> argparse.ArgumentParser:
     node.add_argument("--module", metavar="NAME")
     node.add_argument("--file", metavar="PATH")
     outline.add_argument("--depth", type=int, metavar="N")
+    catalog = commands.add_parser(
+        _CATALOG_COMMAND, help="prove every catalog rule against its fixtures"
+    )
+    catalog.add_argument(
+        "--fixtures", metavar="DIR", help="fixture directory (default: tests/fixtures/catalog)"
+    )
+    catalog.add_argument(
+        "--complete", action="store_true", help="require every rule and language to have fixtures"
+    )
+    catalog.add_argument("--gate", metavar="DIR", help="run the gate checked out at DIR")
     return parser
 
 
@@ -162,6 +173,9 @@ class _Options:
     module: str | None = None
     file: str | None = None
     depth: int | None = None
+    fixtures: str | None = None
+    complete: bool = False
+    gate: str | None = None
 
     def check_scope(self) -> CheckScope | None:
         if self.command != _CHECK_COMMAND:
@@ -317,6 +331,11 @@ def _main(raw: list[str], args: _Options) -> int:
         with tool_cache_override(args.tools_dir):
             if args.command == "tools":
                 return _run_tools(args)
+            if args.command == _CATALOG_COMMAND:
+                with scratch_run():
+                    return checks.command_catalog(
+                        args.fixtures, complete=args.complete, gate=args.gate,
+                    )
             with complete_reads():
                 if args.command == _SURVEY_COMMAND:
                     assert args.map_path is not None
