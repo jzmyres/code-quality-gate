@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import chain, groupby
 from pathlib import Path, PurePosixPath
-from types import FrameType
+from types import FrameType, MappingProxyType
 from typing import Final, Literal, TextIO
 
 from . import gate_result as gate_result
@@ -1691,6 +1691,28 @@ _FLAG: Final = "flag"
 _VERDICTS = (_FLAG, gate_result.PASS)
 _UNPROVEN: Final = "not measured"
 _ANY_LANGUAGE = ("any",)
+_UNBUILT_GAPS: Final = MappingProxyType({
+    ("source_chars/decode", "any", _FLAG):
+        ": fixture files are UTF-8 text and cannot contain invalid UTF-8 bytes",
+    ("source_chars/not-scanned", "any", _FLAG):
+        ": fixture files are regular files and cannot create a tracked symlink or special file",
+    ("surface_owner/state path", "bash", _FLAG):
+        ": the shell surface reader does not read state path",
+    ("surface_owner/data format", "bash", _FLAG):
+        ": the shell surface reader does not read data format",
+    ("surface_owner/duplicate launch", "bash", _FLAG):
+        ": the shell surface reader supplies no command vector for duplicate launch",
+    ("module_graph/suite-import", "bash", _FLAG):
+        ": Bash has no test definition, so a Bash file is never a suite",
+    ("module_graph/module-extraction", "lisp", _FLAG):
+        ": an Emacs Lisp reader refusal is a check error, not a completed finding",
+    ("module_graph/module-extraction", "bash", _FLAG):
+        ": a shell reader failure is a check error, not a completed finding",
+})
+_REPORTED_VERDICTS: Final = MappingProxyType({
+    False: (gate_result.PASS,),
+    True: (gate_result.PASS, gate_result.FAIL),
+})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1809,12 +1831,18 @@ def _result_row(text: str, identifier: str) -> JsonObject:
 
 
 def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
-    """Read the rules that the check's findings name, refusing a check that reached no verdict."""
-    rules: set[str] = {
+    """Read the blocking rules that the check's findings name, refusing a check with no verdict."""
+    failed = row.get("outcome") == gate_result.FAIL
+    findings = array(row.get("findings"), f"{identifier}: findings")
+    rules = {
         json_field(mapping(finding, identifier).get(RULE_FIELD), str, f"{identifier}: finding rule")
-        for finding in array(row.get("findings"), f"{identifier}: findings")
+        for finding in findings
+        if json_field(
+            mapping(finding, identifier).get(BLOCKING_FIELD, failed), bool,
+            f"{identifier}: finding blocking",
+        )
     }
-    verdicts = (gate_result.PASS, gate_result.FAIL) if rules else (gate_result.PASS,)
+    verdicts = _REPORTED_VERDICTS[bool(rules)]
     if row.get("execution") != COMPLETED or row.get("outcome") not in verdicts:
         raise ValueError(
             f"check {identifier!r}: expected a measured verdict, "
@@ -1859,7 +1887,7 @@ def _judge_fixture(
 def _catalog_gaps(catalog: dict[str, tuple[str, ...]], fixtures: Iterable[_CatalogFixture]) -> list[str]:
     present = {(fixture.rule, fixture.language, fixture.expect) for fixture in fixtures}
     return [
-        f"{rule} {language}: no {expect} fixture"
+        f"{rule} {language}: no {expect} fixture{_UNBUILT_GAPS.get((rule, language, expect), '')}"
         for rule, languages in catalog.items() for language in languages for expect in _VERDICTS
         if (rule, language, expect) not in present
     ]

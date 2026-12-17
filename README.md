@@ -671,11 +671,12 @@ The command commits each tree to a temporary repository, runs this gate's `check
 check, and prints the rule id, language, expected verdict and outcome. It exits 1 and names each case on
 stderr when
 
-* a `flag` fixture gives no finding of its rule;
-* a `pass` fixture gives any finding;
+* a `flag` fixture gives no blocking finding of its rule;
+* a `pass` fixture gives any blocking finding;
 * a fixture is not measured;
 * a fixture names a rule this catalog lacks, or a language the rule does not read;
-* `--complete` is given and a rule lacks a `flag` or a `pass` fixture for a language it reads.
+* `--complete` is given and a rule lacks a `flag` or a `pass` fixture for a language it reads,
+  naming the rule, missing verdict and, when the fixture cannot be built, the reason.
 
 A malformed fixture, or a directory without fixtures, is a usage error.
 
@@ -684,9 +685,13 @@ gate can judge a candidate without running the candidate's own `catalog`. A fixt
 candidate's document cannot be read is not measured.
 
 This repository has fixtures for every rule and language of `shape`, `speculative_generality`,
-`api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments` and
-`names`. For a rule with a standard bound, the `flag` fixture is the nearest case that the bound flags
-and the `pass` fixture the nearest that it allows, so a raised bound fails the `flag` fixture.
+`api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
+`names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`, `module_depth`,
+`surface_owner`, `env_surface` and `secrets`. For a rule with a standard bound, the `flag` fixture is
+the nearest case that the bound flags and the `pass` fixture the nearest that it allows, so a raised
+bound fails the `flag` fixture. Fixtures are data only: a rule whose minimal case cannot be expressed by
+a fixture tree, such as invalid UTF-8 or a tracked symlink, is not proven; `catalog --complete` names
+the rule and the reason.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.

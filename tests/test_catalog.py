@@ -6,12 +6,14 @@ import json
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from unittest import mock
 
 from support import GATE, FixtureCase, output
 
-from quality_gate import adapters, checks, crap, shape
+from quality_gate import adapters, checks, clones, crap, shape
+from quality_gate.json_input import JsonObject
 from quality_gate.policy import UsageError
 
 __all__ = ()
@@ -66,6 +68,26 @@ adapter = "names"
 """
 
 
+_UNBUILT_GAPS = {
+    ("source_chars/decode", "any", "flag"):
+        ": fixture files are UTF-8 text and cannot contain invalid UTF-8 bytes",
+    ("source_chars/not-scanned", "any", "flag"):
+        ": fixture files are regular files and cannot create a tracked symlink or special file",
+    ("surface_owner/state path", "bash", "flag"):
+        ": the shell surface reader does not read state path",
+    ("surface_owner/data format", "bash", "flag"):
+        ": the shell surface reader does not read data format",
+    ("surface_owner/duplicate launch", "bash", "flag"):
+        ": the shell surface reader supplies no command vector for duplicate launch",
+    ("module_graph/suite-import", "bash", "flag"):
+        ": Bash has no test definition, so a Bash file is never a suite",
+    ("module_graph/module-extraction", "lisp", "flag"):
+        ": an Emacs Lisp reader refusal is a check error, not a completed finding",
+    ("module_graph/module-extraction", "bash", "flag"):
+        ": a shell reader failure is a check error, not a completed finding",
+}
+
+
 class _CatalogCase(FixtureCase):
     def catalog(self, *flags: str) -> subprocess.CompletedProcess[str]:
         """Judge the fixtures collected in the case directory."""
@@ -83,6 +105,12 @@ class _CatalogCase(FixtureCase):
         for path in paths:
             shutil.copy2(path, self.cases() / path.name)
         return [path.name for path in paths]
+
+
+_GROUP_ADAPTERS = (
+    "crap", "clones", "source_chars", "path_scope", "module_graph", "module_depth",
+    "surface_owner", "env_surface", "secrets",
+)
 
 
 class CatalogFixtureTests(_CatalogCase):
@@ -104,6 +132,55 @@ class CatalogFixtureTests(_CatalogCase):
             for language in set(rule.languages).intersection(languages):
                 for verdict in ("flag", "pass"):
                     self.assertIn(f"{adapter}/{rule.id} {language} {verdict} {verdict}", proven)
+
+    def prove_fixtures(self, patterns: tuple[str, ...]) -> None:
+        names: list[str] = []
+        for pattern in patterns:
+            names.extend(self.collect(pattern))
+        expected: set[str] = set()
+        for name in names:
+            fixture = tomllib.loads((self.cases() / name).read_text(encoding="utf-8"))
+            verdict = fixture["expect"]
+            expected.add(f"{fixture['rule']} {fixture['language']} {verdict} {verdict}")
+        result = self.catalog()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(set(result.stdout.splitlines()), expected)
+
+    def test_python_group_fixtures_prove_their_rules(self) -> None:
+        self.prove_fixtures((
+            "crap-*-python-*.toml", "clones-*-any-*.toml", "source_chars-*-any-*.toml",
+            "path_scope-*-any-*.toml", "surface_owner-*-python-*.toml",
+            "module_graph-*-python-*.toml", "secrets-*-any-*.toml",
+        ))
+
+    def test_bash_and_extra_elisp_fixtures_prove_their_rules(self) -> None:
+        self.prove_fixtures((
+            "crap-*-bash-*.toml", "env_surface-*-bash-*.toml", "surface_owner-*-bash-*.toml",
+            "module_depth-*-bash-*.toml", "module_graph-*-bash-*.toml",
+            "surface_owner-*-lisp-*.toml", "module_depth-*-lisp-*.toml",
+        ))
+
+    def test_elisp_group_fixtures_prove_their_rules(self) -> None:
+        self.prove_fixtures((
+            "crap-*-lisp-*.toml", "env_surface-*-python-*.toml", "env_surface-*-lisp-*.toml",
+            "module_depth-*-python-*.toml", "module_graph-*-lisp-*.toml",
+        ))
+
+    def test_complete_names_unbuilt_group_fixtures_with_their_reason(self) -> None:
+        fixtures: list[checks._CatalogFixture] = []
+        for path in sorted(_CATALOG.glob("*.toml")):
+            document = tomllib.loads(path.read_text(encoding="utf-8"))
+            if document["rule"].partition("/")[0] in _GROUP_ADAPTERS:
+                fixtures.append(checks._CatalogFixture(
+                    rule=document["rule"], language=document["language"],
+                    expect=document["expect"], commits=(),
+                ))
+        gaps = checks._catalog_gaps(checks._catalog_languages(), fixtures)
+        group_gaps = [gap for gap in gaps if gap.split("/", 1)[0] in _GROUP_ADAPTERS]
+        self.assertEqual(set(group_gaps), {
+            f"{rule} {language}: no {verdict} fixture{detail}"
+            for (rule, language, verdict), detail in _UNBUILT_GAPS.items()
+        })
 
     def test_shape_rules_for_python(self) -> None:
         self.prove("shape", "python")
@@ -206,6 +283,27 @@ class CatalogBoundTests(_CatalogCase):
                 for flag in flags:
                     self.assertRegex(result.stderr, rf"{flag}: shape/\w+: expected flag, got no finding")
 
+    def test_a_raised_group_bound_fails_its_flag_fixtures(self) -> None:
+        bounds = {
+            "crap-score": (crap, "DEFAULT_CRAP_THRESHOLD", 7.0),
+            "clones-clone": (clones, "DEFAULT_MIN_TOKENS", 51),
+        }
+        for prefix, (module, constant, raised) in bounds.items():
+            with self.subTest(bound=prefix):
+                directory = self.cases()
+                shutil.rmtree(directory)
+                flags = self.collect(f"{prefix}-*-flag.toml")
+                self.assertTrue(flags)
+                with mock.patch.object(module, constant, raised):
+                    result = self.catalog()
+                self.assertEqual(result.returncode, 1, output(result))
+                adapter = prefix.partition("-")[0]
+                for flag in flags:
+                    self.assertRegex(
+                        result.stderr,
+                        rf"{flag}: {adapter}/[\w-]+: expected flag, got no finding",
+                    )
+
 
 class CatalogCommandTests(_CatalogCase):
     def write_case(
@@ -255,6 +353,13 @@ class CatalogCommandTests(_CatalogCase):
             "unread.toml: names/banned: not measured: expected language python or lisp, got 'bash'",
         )
 
+    def test_complete_names_an_unbuilt_fixture_with_its_reason(self) -> None:
+        self.write_case("flag.toml", "tmp = 1\n")
+        result = self.catalog("--complete")
+        self.assertEqual(result.returncode, 1, output(result))
+        for (rule, language, verdict), detail in _UNBUILT_GAPS.items():
+            self.assertIn(f"{rule} {language}: no {verdict} fixture{detail}", result.stderr)
+
     def test_complete_names_every_missing_fixture(self) -> None:
         self.write_case("flag.toml", "tmp = 1\n")
         self.write_case("pass.toml", "value = 1\n", expect="pass")
@@ -264,6 +369,20 @@ class CatalogCommandTests(_CatalogCase):
             "names/banned lisp: no flag fixture", "names/min_length python: no pass fixture",
             "inventory/unclassified-file any: no flag fixture", flags=("--complete",),
         )
+
+    def test_blocking_findings_decide_a_fixture_verdict(self) -> None:
+        passing: JsonObject = {
+            "id": "crap-python", "execution": "completed", "outcome": "pass",
+            "findings": [{"rule": "crap/score", "blocking": False}],
+        }
+        self.assertEqual(checks._reported_rules(passing, "crap-python"), set())
+        failing: JsonObject = {
+            "id": "module-graph", "execution": "completed", "outcome": "fail",
+            "findings": [{"rule": "module_graph/module-interface"}],
+        }
+        self.assertEqual(checks._reported_rules(failing, "module-graph"), {
+            "module_graph/module-interface",
+        })
 
     def test_built_in_rule_is_measured(self) -> None:
         self.write_case(

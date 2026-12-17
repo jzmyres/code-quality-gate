@@ -716,8 +716,8 @@ Unknown keys are refused. A fixture has these keys:
 
 * `rule` - the catalog rule id, `<adapter>/<rule>`.
 * `language` - a language the rule reads, or `any` for a rule that reads no particular language.
-* `expect` - `flag` when the gate must report a finding of the rule, `pass` when the rule's check must
-  report no finding.
+* `expect` - `flag` when the gate must report a blocking finding of the rule, `pass` when the rule's
+  check must report no blocking finding.
 * `files` - a table of exact repository-relative paths and their contents, `quality-gate.toml` included.
   They form the first commit. The policy configures exactly one check of the rule's adapter; `inventory`
   and `hygiene` need none.
@@ -725,9 +725,15 @@ Unknown keys are refused. A fixture has these keys:
   tree and commits the result.
 
 `catalog --gate DIR` judges the document that `DIR/qg.py check --json` writes. It reads only `schema`, which
-must be `3`, and from the row of the rule's check `id`, `execution`, `outcome` and each finding's `rule`. These
+must be `3`, and from the row of the rule's check `id`, `execution`, `outcome`, and each finding's `rule` and
+optional `blocking`; a raw finding without `blocking` is blocking when the check's outcome is `fail`. These
 fields are a stable contract. A fixture is measured when `execution` is `completed` and `outcome` is
-`pass`, or `fail` with findings. Every other document is `not measured`, which fails the fixture.
+`pass` with no blocking finding, or `fail` with blocking findings. Every other document is `not measured`,
+which fails the fixture.
+
+`catalog --complete` names every missing fixture and, when the gate records why the fixture cannot be
+built, that reason. A rule with an impossible fixture is therefore not proven and is never skipped
+silently.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.
