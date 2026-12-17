@@ -11,8 +11,8 @@ from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
 from .files import (
-    PROCESS_LAUNCH, DynamicEvaluation, InventoryClasses, check_allowances,
-    inventoried_source_languages, partition_languages, selection_classes,
+    DynamicEvaluation, InventoryClasses, check_allowances, inventoried_source_languages,
+    partition_languages, selection_classes,
 )
 from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
 from .policy import TOOLS_FETCH, Allowance, GateError
@@ -233,11 +233,16 @@ def _dynamic_language_entries(
         sites = reader(context.root, paths)
     except (GateError, OSError, ValueError) as error:
         return [_entry(context, language, (_NOT_MEASURED, f"dynamic evaluation not read ({error})"), paths)]
-    test_paths = context.test_paths
+    return [_dynamic_entry(context, language, site) for site in sites]
+
+
+def _site_entries(
+    context: AdapterContext, read: _Paths, sites: Sequence[DynamicEvaluation],
+) -> list[LedgerEntry]:
+    """Record the SITES a check could not read in its own files."""
     return [
         _dynamic_entry(context, language, site)
-        for site in sites
-        if not (site.construct == PROCESS_LAUNCH and site.path in test_paths)
+        for language, paths in read.items() for site in sites if site.path in paths
     ]
 
 
@@ -281,6 +286,7 @@ def record(
     _add_measurement(result, "missing_readers", gaps.readers)
     result.ledger = (
         *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
+        *_site_entries(context, read, result.unmeasured_sites),
         *_allowance_entries(context),
     )
     causes = unmeasured(context.prefix, result.ledger)

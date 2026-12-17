@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import languages, policy, ratchet
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
-from .files import partition_languages, source_languages
+from .files import DynamicEvaluation, partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
 from .policy import GateError, ParsedSpec, RawTable
 
@@ -21,7 +21,8 @@ def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Find
         lambda: defaultdict(set),
     )
     for row in rows:
-        grouped[row.role, row.literal][row.path].add(row.line)
+        if row.literal is not None:
+            grouped[row.role, row.literal][row.path].add(row.line)
     for (role, literal), owners in sorted(grouped.items()):
         if len(owners) > 1:
             yield _shared_finding(role, literal, owners)
@@ -30,9 +31,8 @@ def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Find
 def _duplicate_launches(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Finding]:
     grouped: dict[tuple[str, tuple[str, ...]], list[ratchet.Location]] = defaultdict(list)
     for row in rows:
-        if row.vector is not None:
-            program = row.literal if row.executable is None else row.executable
-            grouped[program, row.vector].append(ratchet.Location(row.path, row.line, row.line))
+        if row.literal is not None and row.vector is not None:
+            grouped[row.literal, row.vector].append(ratchet.Location(row.path, row.line, row.line))
     for (program, vector), sites in sorted(grouped.items()):
         if len(sites) > 1:
             locations = tuple(sorted(sites, key=lambda site: (site.path, site.start_line)))
@@ -82,9 +82,7 @@ def _read_surfaces(
     classified = source_languages(context.root, selected, context.classes)
     rows: list[languages.Surface] = []
     for language, paths in partition_languages(classified).items():
-        rows.extend(
-            row for row in driver_for(language)(context.root, paths) if not row.unresolved
-        )
+        rows.extend(driver_for(language)(context.root, paths))
     return rows
 
 
@@ -97,13 +95,17 @@ def _run(context: AdapterContext) -> CheckResult:
     except (GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     findings = [*_shared_surfaces(rows), *_duplicate_launches(rows)]
-    return finish_ratchet(
+    result = finish_ratchet(
         context.check, context.prefix, start, f"{len(findings)} shared external surfaces measured",
         record=RatchetRecord(
             findings=findings,
             measurement={"not_measured": []},
         ),
     )
+    result.unmeasured_sites = tuple(
+        DynamicEvaluation(row.path, row.line, "process launch") for row in rows if row.literal is None
+    )
+    return result
 
 
 ADAPTER = AdapterDescriptor(

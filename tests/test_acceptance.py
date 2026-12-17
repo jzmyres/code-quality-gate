@@ -225,8 +225,7 @@ def policy_for(files: dict[str, str], selected: tuple[str, ...], suites: tuple[s
 UNREAD: dict[str, set[object]] = {
     languages.LISP: {"types", "untyped_interior"},
     languages.BASH: {
-        "api_shape", "fails_first", "names", "speculative_generality", "surface_owner", "types",
-        "untyped_interior",
+        "api_shape", "fails_first", "names", "speculative_generality", "types", "untyped_interior",
     },
 }
 

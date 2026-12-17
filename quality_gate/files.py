@@ -1158,9 +1158,6 @@ def _selected_link_source(path: Path) -> _SourceClassification:
     return _SourceClassification(language, code=_is_programming_language(language))
 
 
-PROCESS_LAUNCH = "process launch"
-
-
 @dataclass(frozen=True, order=True)
 class DynamicEvaluation:
     """Locate one dynamic evaluation construct that static readers cannot inspect."""

@@ -453,21 +453,9 @@ run = ["missing-command", "{files}"]
 
     def test_a_missing_reader_is_named_by_validation_and_by_the_check(self) -> None:
         config = load_config(self.repo)
-        self.assertIn("shell", config.checks["surface-owner"].classes or ())
+        check = replace(config.checks["surface-owner"], classes=None)
         drivers = dict(adapters.language_drivers())
         drivers[languages.BASH] = replace(drivers[languages.BASH], surfaces=None)
-        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers):
-            with self.assertRaisesRegex(
-                ConfigError,
-                r"surface_owner check that measures bash code .*entry\.sh .*\(no surfaces reader\)",
-            ):
-                load_config(self.repo)
-        check = replace(config.checks["surface-owner"], descriptor=replace(
-            config.checks["surface-owner"].descriptor,
-            profile_rule=replace(
-                config.checks["surface-owner"].descriptor.profile_rule, driver="surfaces",
-            ),
-        ))
         context = adapter_core.AdapterContext(
             self.repo, config, check, ["entry.sh"], {"entry.sh": "shell"}, "check: surface-owner", {},
             self.base, language_drivers=drivers, inventory_files=["entry.sh"],
@@ -475,6 +463,10 @@ run = ["missing-command", "{files}"]
         run = adapters.ADAPTERS["surface_owner"].run
         assert run is not None
         self.assertEqual(run(context).reason, "bash: surfaces not measured")
+        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers), self.assertRaisesRegex(
+            ConfigError, r"surface_owner check that measures bash code .*entry\.sh .*\(no surfaces reader\)",
+        ):
+            load_config(self.repo)
 
     def test_a_change_cost_reader_does_not_stand_in_for_the_environment_check(self) -> None:
         drivers = dict(adapters.language_drivers())

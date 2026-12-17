@@ -31,6 +31,7 @@ from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
     CheckSelectionReport,
+    DynamicEvaluation,
     FULL_SCOPE,
     PARTIAL_SCOPE,
     PREFLIGHT_SCOPE,
@@ -343,6 +344,7 @@ class CheckResult:
     coverage_scored_functions: bool = False
     reader_gaps: tuple[ReaderGap, ...] = ()
     partial_evidence: Mapping[str, str] = field(default_factory=dict)
+    unmeasured_sites: tuple[DynamicEvaluation, ...] = ()
     ledger: tuple[LedgerEntry, ...] = ()
     graph: Extraction | None = None
 

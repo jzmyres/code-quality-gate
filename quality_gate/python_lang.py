@@ -40,9 +40,7 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .files import (
-    PROCESS_LAUNCH, PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, DynamicEvaluation, read_utf8,
-)
+from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, DynamicEvaluation, read_utf8
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, load_json
 from .languages import (
@@ -95,6 +93,7 @@ from .python_crap import (
     literal_flags,
     start_line,
 )
+from .python_data import DataScope, binding_name
 from .python_syntax import (
     DICT_GET,
     PYTHON_EVALUATORS,
@@ -144,9 +143,7 @@ def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
     return sorted(matches, key=lambda match: match.start())
 
 
-_DYNAMIC_HINT = re.compile(
-    rb"\b(?:eval|exec|subprocess|os\s*\.\s*(?:exec|spawn|posix_spawn))\b",
-)
+_EVALUATOR_HINT = re.compile(rb"\b(?:eval|exec)\b")
 
 
 def _builtin_modules(nodes: list[ast.AST]) -> set[str]:
@@ -184,33 +181,17 @@ def _evaluators(node: ast.AST, modules: set[str], reads: frozenset[str]) -> froz
     return PYTHON_EVALUATORS.intersection(_referenced_names(node, modules))
 
 
-def _python_launch_evaluations(path: str, tree: ast.Module) -> list[DynamicEvaluation]:
-    reader = _SurfaceReader(path)
-    reader.scan(tree.body, {})
-    return [
-        DynamicEvaluation(path, row.line, PROCESS_LAUNCH)
-        for row in reader.rows if row.unresolved
-    ]
-
-
-def _python_eval_evaluations(path: str, tree: ast.Module) -> set[DynamicEvaluation]:
-    nodes = list(ast.walk(tree))
+def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
+    content = source.read_bytes()
+    if content.isascii() and _EVALUATOR_HINT.search(content) is None:
+        return []
+    nodes = list(ast.walk(read_python(path, content).tree))
     modules, reads = _builtin_modules(nodes), PYTHON_EVALUATORS - _rebound_evaluators(nodes)
-    return {
+    return sorted({
         DynamicEvaluation(path, node.lineno, name)
         for node in nodes if isinstance(node, (ast.expr, ast.stmt))
         for name in _evaluators(node, modules, reads)
-    }
-
-
-def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
-    content = source.read_bytes()
-    if content.isascii() and _DYNAMIC_HINT.search(content) is None:
-        return []
-    tree = read_python(path, content).tree
-    rows = _python_eval_evaluations(path, tree)
-    rows.update(_python_launch_evaluations(path, tree))
-    return sorted(rows)
+    })
 
 
 def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
@@ -1116,18 +1097,6 @@ class DynamicImport:
     refusal: str | None = None
 
 
-def _binding_name(node: ast.AST) -> str | None:
-    match node:
-        case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
-            return name
-        case ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name):
-            return name
-        case ast.MatchMapping(rest=name):
-            return name
-        case _:
-            return None
-
-
 def _namespace_calls(nodes: list[ast.AST]) -> list[tuple[ast.Call, tuple[str, ...]]]:
     return [(node, callee_parts(node.func)[-1:]) for node in nodes if isinstance(node, ast.Call)]
 
@@ -1229,7 +1198,7 @@ def _helper_has_one_binding(table: symtable.SymbolTable, nodes: list[ast.AST]) -
     namespaces = table.lookup(_IMPORT_MODULE).get_namespaces()
     writes = list(_loader_assignments(table, {_IMPORT_MODULE}))
     return len(namespaces) == len(writes) == 1 and not any(
-        _binding_name(node) == _IMPORT_MODULE for node in nodes
+        binding_name(node) == _IMPORT_MODULE for node in nodes
     )
 
 
@@ -3272,18 +3241,12 @@ def measure_variant_shapes(
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
 
 
-_EXEC_SIGNATURES = {
-    f"os.{name}": signature(getattr(os, name)) for name in ("execv", "execve", "execvp", "execvpe")
-}
-_POSITIONAL_LAUNCHES = {
-    **{f"os.{name}": (0, "file", None, None) for name in ("execl", "execle", "execlp", "execlpe")},
-    **{f"os.{name}": (1, "file", None, None)
-       for name in ("spawnl", "spawnle", "spawnlp", "spawnlpe")},
-    **{f"os.{name}": (1, "file", 2, "args")
-       for name in ("spawnv", "spawnve", "spawnvp", "spawnvpe")},
-    "os.posix_spawn": (0, "path", 1, "argv"),
-    "os.posix_spawnp": (0, "path", 1, "argv"),
-}
+_PROCESS_SIGNATURES = {
+    f"os.{name}": signature(getattr(os, name)) for name in dir(os) if name.startswith(("exec", "spawn"))
+} | dict.fromkeys(
+    ("os.posix_spawn", "os.posix_spawnp"), signature(lambda path, argv, env, /, **options: None),
+)
+_SHELL_TEXT_LAUNCHES = frozenset({"subprocess.getoutput", "subprocess.getstatusoutput"})
 _FILE_OPEN_PARAMETERS = {
     "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
 }
@@ -3291,22 +3254,6 @@ _PATH_IO_METHODS = frozenset({"open", "read_text", "write_text", "read_bytes", "
 _PATH_TYPES = frozenset({"pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath", "Path"})
 _FORMAT_SCHEMA_KEY = "schema"
 _FORMAT_VERSION_KEY = "version"
-_DATA_METHODS = frozenset({"keys", "values", "items"})
-
-type _SurfaceLeaf = str | int | float | bool | None
-
-
-@dataclass(frozen=True)
-class _MappingData:
-    items: tuple[tuple[_SurfaceLeaf, _SurfaceData], ...]
-
-    def get(self, key: _SurfaceLeaf) -> _SurfaceData | None:
-        return dict(self.items).get(key)
-
-
-type _SurfaceData = _SurfaceLeaf | tuple[_SurfaceData, ...] | _MappingData
-type _SurfaceValues = frozenset[_SurfaceData]
-type _SurfaceBindings = Mapping[str, _SurfaceValues]
 
 
 def _surface_operand(call: ast.Call, position: int, name: str) -> ast.expr | None:
@@ -3325,6 +3272,66 @@ def _argv_program(operand: ast.expr | None) -> ast.expr | None:
     if isinstance(operand, (ast.List, ast.Tuple)) and operand.elts:
         return operand.elts[0]
     return None
+
+
+@dataclass(frozen=True)
+class _Launch:
+    """Hold the operands that name a launched program; without either, the call does not name one."""
+
+    argv: ast.expr | None = None
+    executable: ast.expr | None = None
+
+    def program(self) -> ast.expr | None:
+        """Return the expression spelling the program, or the command that holds it."""
+        program = _argv_program(self.argv)
+        return self.executable or (self.argv if isinstance(program, ast.Starred) else program or self.argv)
+
+    def line(self, call: ast.Call) -> int:
+        """Return the line of a literal program, or that of CALL."""
+        program = self.program()
+        return program.lineno if isinstance(program, ast.Constant) else call.lineno
+
+    def vector(self) -> tuple[str, ...] | None:
+        """Return the literal arguments of a launch whose executable is not computed."""
+        computed = self.executable is not None and string_literal(self.executable) is None
+        return None if computed else _literal_vector(self.argv)
+
+
+def _runs_shell_text(call: ast.Call) -> bool:
+    shell = next((keyword.value for keyword in call.keywords if keyword.arg == "shell"), None)
+    return shell is not None and not (isinstance(shell, ast.Constant) and not shell.value)
+
+
+def _subprocess_launch(call: ast.Call) -> _Launch:
+    if _runs_shell_text(call):
+        return _Launch()
+    executable = _surface_operand(call, 2, "executable")
+    if isinstance(executable, ast.Constant) and executable.value is None:
+        executable = None
+    return _Launch(_surface_operand(call, 0, "args"), executable)
+
+
+def _process_launch(call: ast.Call, parameters: Signature) -> _Launch | None:
+    """Read an os launch, or nothing from a call its signature refuses."""
+    if _generality_unpacked(call):
+        return _Launch()
+    try:
+        arguments = _call_arguments(call, parameters)
+    except TypeError:
+        return None
+    argv = arguments.get("argv", arguments.get("args"))
+    executable = arguments.get("file", arguments.get("path"))
+    return _Launch(argv if isinstance(argv, ast.expr) else None, executable)
+
+
+def _launch(call: ast.Call, target: str) -> _Launch | None:
+    """Read the process launch CALL makes when TARGET starts a program."""
+    if target in _SHELL_TEXT_LAUNCHES:
+        return _Launch()
+    if target in SUBPROCESS_LAUNCHES:
+        return _subprocess_launch(call)
+    parameters = _PROCESS_SIGNATURES.get(target)
+    return None if parameters is None else _process_launch(call, parameters)
 
 
 def _literal_vector(operand: ast.expr | None) -> tuple[str, ...] | None:
@@ -3347,9 +3354,8 @@ def _subprocess_program(call: ast.Call) -> ast.expr | None:
 def _variant_command_operand(call: ast.Call, target: str) -> ast.expr | None:
     if target in SUBPROCESS_LAUNCHES:
         return _subprocess_program(call)
-    if target in _EXEC_SIGNATURES:
-        return _surface_operand(call, 0, "file" if target.endswith(("p", "pe")) else "path")
-    return None
+    launch = _launch(call, target)
+    return None if launch is None else launch.executable
 
 
 def _surface_name(node: ast.expr, imports: dict[str, str]) -> str:
@@ -3358,289 +3364,6 @@ def _surface_name(node: ast.expr, imports: dict[str, str]) -> str:
         return ""
     first, *rest = parts
     return ".".join((imports.get(first, first), *rest))
-
-
-def _is_data_leaf(value: _SurfaceData) -> TypeGuard[_SurfaceLeaf]:
-    return value is None or isinstance(value, (str, int, float, bool))
-
-
-def _constant_data(node: ast.Constant) -> _SurfaceValues:
-    value = node.value
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return frozenset((value,))
-    return frozenset()
-
-
-def _resolved_sequence(nodes: Sequence[ast.expr], bindings: _SurfaceBindings) -> _SurfaceValues:
-    choices = [_resolve_data(node, bindings) for node in nodes]
-    if any(not choice for choice in choices):
-        return frozenset()
-    return frozenset(tuple(items) for items in itertools.product(*choices))
-
-
-def _dict_entries(
-    keys: _SurfaceValues, values: _SurfaceValues,
-) -> list[tuple[_SurfaceLeaf, _SurfaceData]]:
-    return [
-        (key, item)
-        for key in keys if _is_data_leaf(key)
-        for item in values
-    ]
-
-
-def _extend_mappings(
-    partials: list[dict[_SurfaceLeaf, _SurfaceData]],
-    entries: list[tuple[_SurfaceLeaf, _SurfaceData]],
-) -> list[dict[_SurfaceLeaf, _SurfaceData]]:
-    return [{**prefix, key: item} for prefix in partials for key, item in entries]
-
-
-def _resolved_dict(node: ast.Dict, bindings: _SurfaceBindings) -> _SurfaceValues:
-    partials: list[dict[_SurfaceLeaf, _SurfaceData]] = [{}]
-    for key_node, value_node in zip(node.keys, node.values, strict=True):
-        if key_node is None:
-            return frozenset()
-        entries = _dict_entries(
-            _resolve_data(key_node, bindings), _resolve_data(value_node, bindings),
-        )
-        if not entries:
-            return frozenset()
-        partials = _extend_mappings(partials, entries)
-    return frozenset(_MappingData(tuple(partial.items())) for partial in partials)
-
-
-def _mapping_method(value: _MappingData, method: str) -> _SurfaceData:
-    if method == "keys":
-        return tuple(key for key, _item in value.items)
-    if method == "values":
-        return tuple(item for _key, item in value.items)
-    return value.items
-
-
-def _method_data(receiver: _SurfaceValues, method: str) -> _SurfaceValues:
-    return frozenset(
-        _mapping_method(value, method)
-        for value in receiver if isinstance(value, _MappingData)
-    )
-
-
-def _sequence_index(container: tuple[_SurfaceData, ...], index: _SurfaceData) -> _SurfaceValues:
-    if not isinstance(index, int):
-        return frozenset()
-    if isinstance(index, bool):
-        return frozenset()
-    if not -len(container) <= index < len(container):
-        return frozenset()
-    return frozenset((container[index],))
-
-
-def _mapping_index(container: _MappingData, index: _SurfaceData) -> _SurfaceValues:
-    if not _is_data_leaf(index):
-        return frozenset()
-    items = dict(container.items)
-    if index not in items:
-        return frozenset()
-    return frozenset((items[index],))
-
-
-def _indexed_data(container: _SurfaceData, index: _SurfaceData) -> _SurfaceValues:
-    if isinstance(container, tuple):
-        return _sequence_index(container, index)
-    if isinstance(container, _MappingData):
-        return _mapping_index(container, index)
-    return frozenset()
-
-
-def _all_indexed_data(container: _SurfaceData) -> _SurfaceValues:
-    if isinstance(container, tuple):
-        return frozenset(container)
-    if isinstance(container, _MappingData):
-        return frozenset(item for _key, item in container.items)
-    return frozenset()
-
-
-def _resolved_subscript(node: ast.Subscript, bindings: _SurfaceBindings) -> _SurfaceValues:
-    containers = _resolve_data(node.value, bindings)
-    if not containers:
-        return frozenset()
-    indexes = _resolve_data(node.slice, bindings)
-    options: set[_SurfaceData] = set()
-    for container in containers:
-        if indexes:
-            for index in indexes:
-                options.update(_indexed_data(container, index))
-        else:
-            options.update(_all_indexed_data(container))
-    return frozenset(options)
-
-
-def _resolved_container(
-    node: ast.List | ast.Tuple | ast.Dict | ast.Subscript, bindings: _SurfaceBindings,
-) -> _SurfaceValues:
-    if isinstance(node, ast.Subscript):
-        return _resolved_subscript(node, bindings)
-    if isinstance(node, ast.Dict):
-        return _resolved_dict(node, bindings)
-    return _resolved_sequence(node.elts, bindings)
-
-
-def _resolved_call(node: ast.Call, bindings: _SurfaceBindings) -> _SurfaceValues:
-    if not isinstance(node.func, ast.Attribute):
-        return frozenset()
-    if not node.args and not node.keywords and node.func.attr in _DATA_METHODS:
-        return _method_data(_resolve_data(node.func.value, bindings), node.func.attr)
-    return frozenset()
-
-
-def _resolve_data(node: ast.expr, bindings: _SurfaceBindings) -> _SurfaceValues:
-    match node:
-        case ast.Constant():
-            return _constant_data(node)
-        case ast.Name(id=name):
-            return bindings.get(name, frozenset())
-        case ast.List() | ast.Tuple() | ast.Dict() | ast.Subscript():
-            return _resolved_container(node, bindings)
-        case ast.Call():
-            return _resolved_call(node, bindings)
-    return frozenset()
-
-
-def _store_unpacked(value: _SurfaceData, slots: list[set[_SurfaceData]]) -> None:
-    if not isinstance(value, tuple):
-        return
-    if len(value) != len(slots):
-        return
-    for slot, item in zip(slots, value, strict=True):
-        slot.add(item)
-
-
-def _unpack_elements(
-    elements: Sequence[ast.expr], values: _SurfaceValues,
-) -> dict[str, _SurfaceValues]:
-    slots: list[set[_SurfaceData]] = [set() for _element in elements]
-    for value in values:
-        _store_unpacked(value, slots)
-    result: dict[str, _SurfaceValues] = {}
-    for element, slot in zip(elements, slots, strict=True):
-        result.update(_unpack_target(element, frozenset(slot)))
-    return result
-
-
-def _unpack_target(
-    target: ast.expr, values: _SurfaceValues,
-) -> dict[str, _SurfaceValues]:
-    if isinstance(target, ast.Name):
-        return {target.id: values}
-    if isinstance(target, (ast.Tuple, ast.List)):
-        return _unpack_elements(target.elts, values)
-    return {}
-
-
-def _assign_data(bindings: dict[str, _SurfaceValues], target: ast.expr, values: _SurfaceValues) -> None:
-    bindings.update(_unpack_target(target, values))
-
-
-def _iterated_data(values: _SurfaceValues) -> _SurfaceValues:
-    options: set[_SurfaceData] = set()
-    for value in values:
-        if isinstance(value, tuple):
-            options.update(value)
-        elif isinstance(value, str):
-            options.update(value)
-        elif isinstance(value, _MappingData):
-            options.update(key for key, _item in value.items)
-    return frozenset(options)
-
-
-def _data_strings(values: _SurfaceValues) -> frozenset[str]:
-    return frozenset(value for value in values if isinstance(value, str))
-
-
-def _program_from_data(value: _SurfaceData) -> str | None:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, tuple) and value and isinstance(value[0], str):
-        return value[0]
-    return None
-
-
-def _program_strings(values: _SurfaceValues) -> frozenset[str]:
-    return frozenset(
-        program for value in values
-        if (program := _program_from_data(value)) is not None
-    )
-
-
-def _argv_programs(operand: ast.expr | None, bindings: _SurfaceBindings) -> frozenset[str]:
-    if operand is None:
-        return frozenset()
-    if isinstance(operand, ast.Starred):
-        return _argv_programs(operand.value, bindings)
-    if isinstance(operand, (ast.List, ast.Tuple)) and operand.elts:
-        return _argv_programs(operand.elts[0], bindings)
-    return _program_strings(_resolve_data(operand, bindings))
-
-
-def _literal_line(node: ast.expr | None, call: ast.Call) -> int:
-    if isinstance(node, ast.Constant):
-        return node.lineno
-    return call.lineno
-
-
-def _argv_line(operand: ast.expr | None, call: ast.Call) -> int:
-    program = _argv_program(operand)
-    return _literal_line(program, call)
-
-
-def _subprocess_launch(
-    call: ast.Call, bindings: _SurfaceBindings,
-) -> tuple[frozenset[str], tuple[str, ...] | None, frozenset[str], int]:
-    arguments = _surface_operand(call, 0, "args")
-    executable = _surface_operand(call, 2, "executable")
-    if isinstance(executable, ast.Constant) and executable.value is None:
-        executable = None
-    vector = _literal_vector(arguments)
-    if executable is not None:
-        programs = _data_strings(_resolve_data(executable, bindings))
-        return programs, vector, programs, _literal_line(executable, call)
-    return _argv_programs(arguments, bindings), vector, frozenset(), _argv_line(arguments, call)
-
-
-def _exec_v_launch(
-    call: ast.Call, target: str, bindings: _SurfaceBindings,
-) -> tuple[frozenset[str], tuple[str, ...] | None, frozenset[str], int] | None:
-    parameters = _EXEC_SIGNATURES[target]
-    try:
-        arguments = _call_arguments(call, parameters)
-    except TypeError:
-        return None
-    executable, argv, *_environment = arguments.values()
-    programs = _data_strings(_resolve_data(executable, bindings))
-    return programs, _literal_vector(argv), programs, _literal_line(executable, call)
-
-
-def _positional_launch(
-    call: ast.Call, bindings: _SurfaceBindings, program_position: int, program_key: str,
-    argv_position: int | None, argv_key: str | None,
-) -> tuple[frozenset[str], tuple[str, ...] | None, frozenset[str], int]:
-    program = _surface_operand(call, program_position, program_key)
-    argv = None if argv_position is None or argv_key is None else _surface_operand(
-        call, argv_position, argv_key,
-    )
-    programs = frozenset() if program is None else _data_strings(_resolve_data(program, bindings))
-    return programs, _literal_vector(argv), programs, _literal_line(program, call)
-
-
-def _launch_parts(
-    call: ast.Call, target: str, bindings: _SurfaceBindings,
-) -> tuple[frozenset[str], tuple[str, ...] | None, frozenset[str], int] | None:
-    if target in SUBPROCESS_LAUNCHES:
-        return _subprocess_launch(call, bindings)
-    if target in _EXEC_SIGNATURES:
-        return _exec_v_launch(call, target, bindings)
-    if (arguments := _POSITIONAL_LAUNCHES.get(target)) is not None:
-        return _positional_launch(call, bindings, *arguments)
-    return None
 
 
 def _last_path_literal(
@@ -3653,21 +3376,20 @@ def _last_path_literal(
 
 
 class _SurfaceReader(ast.NodeVisitor):
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
+        self.data = DataScope(tree)
         self.rows: list[Surface] = []
         self.imports: dict[str, str] = {}
         self.paths: dict[str, ast.Constant | None] = {}
-        self.values: dict[str, _SurfaceValues] = {}
 
     def scan(self, body: list[ast.stmt], shadowed: dict[str, str]) -> None:
-        previous = self.imports, self.paths, self.values
+        previous = self.imports, self.paths
         self.imports = self.imports | shadowed | ScopedImports(body).names
         self.paths = self.paths | dict.fromkeys(shadowed)
-        self.values = self.values | dict.fromkeys(shadowed, frozenset())
         for statement in body:
             self.visit(statement)
-        self.imports, self.paths, self.values = previous
+        self.imports, self.paths = previous
 
     def visit_FunctionDef(self, node: _Function) -> None:
         self._header(node)
@@ -3687,30 +3409,9 @@ class _SurfaceReader(ast.NodeVisitor):
         for child in filterfalse(body.__contains__, ast.iter_child_nodes(node)):
             self.visit(child)
 
-    def _append(
-        self, role: SurfaceRole, node: ast.expr | None, vector: tuple[str, ...] | None = None,
-        executable: str | None = None,
-    ) -> None:
+    def _append(self, role: SurfaceRole, node: ast.expr | None) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            self.rows.append(Surface(self.path, node.lineno, role, node.value, vector, executable))
-
-    def _append_launch(
-        self, call: ast.Call,
-        launch: tuple[frozenset[str], tuple[str, ...] | None, frozenset[str], int] | None,
-    ) -> None:
-        if launch is None:
-            return
-        programs, vector, executable, line = launch
-        if not programs:
-            self.rows.append(
-                Surface(self.path, call.lineno, SurfaceRole.COMMAND, "", vector, None, True),
-            )
-            return
-        for program in sorted(programs):
-            self.rows.append(Surface(
-                self.path, line, SurfaceRole.COMMAND, program, vector,
-                program if executable else None,
-            ))
+            self.rows.append(Surface(self.path, node.lineno, role, node.value))
 
     def _path_literal(self, node: ast.expr | None) -> ast.Constant | None:
         match node:
@@ -3725,57 +3426,21 @@ class _SurfaceReader(ast.NodeVisitor):
         return None
 
     def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
-        if node.value is not None:
-            self.visit(node.value)
+        self.generic_visit(node)
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        options = frozenset() if node.value is None else _resolve_data(node.value, self.values)
         for target in targets:
             if isinstance(target, ast.Name):
                 self.paths[target.id] = self._path_literal(node.value)
-            _assign_data(self.values, target, options)
 
     visit_AnnAssign = visit_Assign
 
-    def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
-        self.visit(node.iter)
-        _assign_data(self.values, node.target, _iterated_data(_resolve_data(node.iter, self.values)))
-        for statement in [*node.body, *node.orelse]:
-            self.visit(statement)
-
-    visit_AsyncFor = visit_For
-
-    def _scan_comprehension(
-        self, generators: list[ast.comprehension], expressions: Sequence[ast.expr],
-    ) -> None:
-        previous = self.values
-        self.values = dict(self.values)
-        for generator in generators:
-            self.visit(generator.iter)
-            _assign_data(
-                self.values, generator.target,
-                _iterated_data(_resolve_data(generator.iter, self.values)),
-            )
-            for condition in generator.ifs:
-                self.visit(condition)
-        for expression in expressions:
-            self.visit(expression)
-        self.values = previous
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._scan_comprehension(node.generators, [node.elt])
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._scan_comprehension(node.generators, [node.elt])
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._scan_comprehension(node.generators, [node.elt])
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._scan_comprehension(node.generators, [node.key, node.value])
-
     def visit_Call(self, node: ast.Call) -> None:
         target = _surface_name(node.func, self.imports)
-        self._append_launch(node, _launch_parts(node, target, self.values))
+        if (launch := _launch(node, target)) is not None:
+            self.rows.extend(
+                Surface(self.path, launch.line(node), SurfaceRole.COMMAND, program, launch.vector())
+                for program in self.data.programs(launch.program())
+            )
         operand = None
         if (parameter := _FILE_OPEN_PARAMETERS.get(target)) is not None:
             operand = _surface_operand(node, 0, parameter)
@@ -3786,19 +3451,22 @@ class _SurfaceReader(ast.NodeVisitor):
 
     @override
     def visit(self, node: ast.AST) -> None:
+        enclosing = self.data
+        self.data = enclosing.nested(node)
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
                 if string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
                     self._append(SurfaceRole.DATA_FORMAT, value)
         super().visit(node)
+        self.data = enclosing
 
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
-    """Find process programs, paths used for file I/O, and dict format values."""
+    """Find the programs of process launches, paths used for file I/O, and dict format values."""
     rows: list[Surface] = []
     for path in paths:
-        reader = _SurfaceReader(path)
         tree = _read_source(root, path)
+        reader = _SurfaceReader(path, tree)
         reader.scan(tree.body, {})
         rows.extend(reader.rows)
     return rows

@@ -100,7 +100,7 @@ whose read syntax strips symbol positions."
   "Definition heads with their namespace, event reader and two body readers.")
 
 (defconst qg-elisp-list-body-readers
-  '((lambda cddr)
+  '((lambda cddr nil parameters)
     (let qg-elisp-list-binding-body parallel variable)
     (let* qg-elisp-list-binding-body sequential variable)
     (with-environment-variables qg-elisp-list-binding-body sequential environment)

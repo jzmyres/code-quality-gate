@@ -10,7 +10,7 @@ from .module_graph import UnresolvedReference
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import dropwhile
+from itertools import dropwhile, takewhile
 from pathlib import Path
 from types import NoneType
 
@@ -18,7 +18,7 @@ from . import comments, compat_shims, crap
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
-from .files import PROCESS_LAUNCH, DynamicEvaluation
+from .files import DynamicEvaluation
 from .graph_evidence import (
     FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
 )
@@ -722,55 +722,16 @@ def _shell_dynamic_rows(fields: _ShellFields, tree: JsonObject) -> Iterator[Dyna
             )
 
 
-_SHELL_LAUNCH_HINT = re.compile(rb"[$`]")
-
-
-def _shell_call_words(
-    node: JsonObject, fields: _ShellFields, kind: str,
-) -> list[_ShellWord] | None:
-    args = fields.nodes(node, "Args", kind)
-    if not args:
-        return None
-    return [_shell_word(arg, fields) for arg in args]
-
-
-def _shell_call_program(
-    node: JsonObject, fields: _ShellFields, kind: str,
-) -> _ShellWord | None:
-    words = _shell_call_words(node, fields, kind)
-    if words is None:
-        return None
-    return _shell_program_word(words, fields)
-
-
-def _shell_launch_rows(fields: _ShellFields, tree: JsonObject) -> Iterator[DynamicEvaluation]:
-    for node, kind in _shell_nodes(tree, fields):
-        if kind != _SHELL_CALL:
-            continue
-        word = _shell_call_program(node, fields, kind)
-        if word is None:
-            continue
-        if _source_word(word, fields, head=True) is None:
-            line = fields.read(node, "Pos.Line", int)
-            yield DynamicEvaluation(fields.source, line, PROCESS_LAUNCH)
-
-
 def measure_dynamic_evaluations(
     root: Path, files: list[str], *, parse_shell: ShellParser,
 ) -> list[DynamicEvaluation]:
-    """Find shell eval, interpreter -c and unresolved program launches."""
+    """Find shell eval and interpreter -c commands whose data is not literal."""
     rows: list[DynamicEvaluation] = []
     for path in sorted(files):
         content = (root / path).read_bytes()
-        if (
-            _SHELL_DYNAMIC_HINT.search(content) is None
-            and _SHELL_LAUNCH_HINT.search(content) is None
-        ):
-            continue
-        tree = parse_shell(content, path)
-        fields = _ShellFields(path, content)
-        rows.extend(sorted(_shell_dynamic_rows(fields, tree)))
-        rows.extend(_shell_launch_rows(fields, tree))
+        if _SHELL_DYNAMIC_HINT.search(content) is not None:
+            tree = parse_shell(content, path)
+            rows.extend(sorted(_shell_dynamic_rows(_ShellFields(path, content), tree)))
     return rows
 
 
@@ -975,6 +936,8 @@ _SHELL_OPERAND_OPTIONS = {
     b"env": {b"-u", b"--unset", b"-C", b"--chdir", b"-S", b"--split-string", b"--argv0"},
     b"read": {b"-d", b"-i", b"-n", b"-N", b"-p", b"-t", b"-u"},
     b"printenv": set(),
+    b"exec": {b"-a"},
+    b"command": set(),
 }
 
 
@@ -1029,111 +992,54 @@ def measure_env_surface(root: Path, files: list[str]) -> tuple[list[EnvironmentF
     return findings, errors
 
 
-def _shell_function_names(
-    scripts: Mapping[str, tuple[_ShellFields, JsonObject]],
-) -> frozenset[str]:
-    names: set[str] = set()
-    for fields, tree in scripts.values():
-        for node, kind in _shell_nodes(tree, fields):
-            if kind == "FuncDecl":
-                names.add(fields.read(node, "Name.Value", str))
-    return frozenset(names)
+_SHELL_WRAPPERS = frozenset({b"exec", b"command", b"env"})
 
 
-def _shell_language_program(program: str, functions: frozenset[str]) -> bool:
-    return (
-        program in _BASH_BUILTINS
-        or program in _OPEN_GROUP_POSIX_UTILITIES
-        or program in functions
-    )
+def _wrapped_command(name: bytes, args: list[JsonObject], fields: _ShellFields) -> list[JsonObject]:
+    """Return the command that the wrapper NAME runs; 'command -v' only looks one up."""
+    operands = list(_shell_operands(args, fields, name))
+    literals = [_operand_literal(arg, fields) for arg in args]
+    skipped = len(args) - len(operands)
+    if name == b"command" and b"v" in b"".join(literals[:skipped]).lower():
+        return []
+    assigned = takewhile(_ENV_ASSIGNMENT.match, literals[skipped:])
+    return operands[len(list(assigned)):]
 
 
-_SHELL_LAUNCH_WRAPPERS = frozenset({b"exec", b"command", b"builtin", b"env"})
-_SHELL_WRAPPER_ARGUMENTS = {
-    b"exec": frozenset({b"-a"}),
-    b"command": frozenset(),
-    b"builtin": frozenset(),
-    b"env": _SHELL_OPERAND_OPTIONS[b"env"],
-}
-
-
-def _shell_wrapper_query(name: bytes, literal: bytes) -> bool:
-    if name != b"command" or not literal.startswith(b"-"):
-        return False
-    return b"v" in literal or b"V" in literal
-
-
-def _shell_wrapper_skips(name: bytes, literal: bytes) -> bool:
-    if name == b"env" and _ENV_ASSIGNMENT.match(literal):
-        return True
-    return literal == b"--" or literal.startswith(b"-")
-
-
-def _shell_wrapper_width(name: bytes, literal: bytes) -> int:
-    if literal == b"--":
-        return 1
-    if literal in _SHELL_WRAPPER_ARGUMENTS[name]:
-        return 2
-    return 1
-
-
-def _shell_wrapper_operand(name: bytes, words: list[_ShellWord], fields: _ShellFields) -> list[_ShellWord]:
-    index = 0
-    while index < len(words):
-        word = words[index]
-        literal = _source_word(word, fields)
-        if literal is None:
-            return words[index:]
-        if _shell_wrapper_query(name, literal):
-            return []
-        if not _shell_wrapper_skips(name, literal):
-            return words[index:]
-        index += _shell_wrapper_width(name, literal)
-    return []
-
-
-def _shell_program_word(words: list[_ShellWord], fields: _ShellFields) -> _ShellWord | None:
-    pending = words
-    while pending:
-        literal = _source_word(pending[0], fields, head=True)
-        if literal is None:
-            return pending[0]
-        name = literal.rsplit(b"/", 1)[-1]
-        if name not in _SHELL_LAUNCH_WRAPPERS:
-            return pending[0]
-        pending = _shell_wrapper_operand(name, pending[1:], fields)
+def _launched_word(args: list[JsonObject], fields: _ShellFields) -> _ShellWord | None:
+    """Return the word that names the program of a simple command, through the wrappers before it."""
+    while args:
+        word = _shell_word(args[0], fields)
+        name = _program_name(word, fields)
+        if name not in _SHELL_WRAPPERS:
+            return word
+        args = _wrapped_command(name, args[1:], fields)
     return None
 
 
-def _shell_surface_rows(
-    path: str, fields: _ShellFields, tree: JsonObject, functions: frozenset[str],
-) -> Iterator[Surface]:
+def _shell_commands(fields: _ShellFields, tree: JsonObject) -> Iterator[Surface]:
+    """Locate the program of each simple command, without a literal for one from an expansion."""
     for node, kind in _shell_nodes(tree, fields):
-        if kind != _SHELL_CALL:
-            continue
-        word = _shell_call_program(node, fields, kind)
-        if word is None:
-            continue
-        line = fields.read(node, "Pos.Line", int)
-        literal = _source_word(word, fields, head=True)
-        if literal is None:
-            yield Surface(path, line, SurfaceRole.COMMAND, "", unresolved=True)
-            continue
-        program = literal.decode("utf-8", errors="replace")
-        if not _shell_language_program(program, functions):
-            yield Surface(path, line, SurfaceRole.COMMAND, program)
+        word = _launched_word(fields.nodes(node, "Args", kind), fields) if kind == _SHELL_CALL else None
+        if word is not None and word[1] != b"[":
+            program = _source_word(word, fields, head=True)
+            yield Surface(
+                fields.source, fields.read(node, "Pos.Line", int), SurfaceRole.COMMAND,
+                None if program is None else program.decode(errors="replace"),
+            )
 
 
-def measure_surfaces(
-    root: Path, files: list[str], *, parse_shell: ShellParser,
-) -> list[Surface]:
-    """Report shell simple-command programs except builtins, measured functions and POSIX utilities."""
-    scripts = read_shell(root, files, parse_shell)
-    functions = _shell_function_names(scripts)
-    return [
-        row for path, (fields, tree) in scripts.items()
-        for row in _shell_surface_rows(path, fields, tree, functions)
-    ]
+def measure_surfaces(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[Surface]:
+    """Find the commands shell files run that neither the shell language nor a measured file defines."""
+    defined = set(_BASH_BUILTINS.union(*_UTILITIES_BY_SOURCE.values()))
+    rows: list[Surface] = []
+    for fields, tree in read_shell(root, files, parse_shell).values():
+        rows.extend(_shell_commands(fields, tree))
+        defined.update(
+            fields.read(node, "Name.Value", str)
+            for node, kind in _shell_nodes(tree, fields) if kind == "FuncDecl"
+        )
+    return [row for row in rows if row.literal not in defined]
 
 
 def shell_dependencies(
@@ -1358,23 +1264,17 @@ _BASH_BUILTINS = frozenset("""
     type typeset ulimit umask unalias unset wait
 """.split())
 
-_OPEN_GROUP_POSIX_UTILITIES_SOURCE = (
-    "Open Group Base Specifications Issue 8, Utilities index"
-)
-_OPEN_GROUP_POSIX_UTILITIES = frozenset("""
-    admin alias ar asa at awk basename batch bc bg c17 cal calendar cat cd cflow
-    chgrp chmod chown cksum cmp comm command compress cp crontab csplit ctags cut
-    cxref date dd delta df diff dirname du echo ed env ex expand expr false fc fg
-    file find fold fort77 fuser gencat get getconf getent getopts grep hash head
-    iconv id ipcrm ipcs jobs join kill lex link ln locale localedef logger logname
-    lp ls m4 mail mailx make man mkdir mkfifo mktemp mknod more mv newgrp nice nl
-    nm nohup od paste patch pathchk pax pr print printf prs ps pwd qalter qdel
-    qhold qmove qmsg qrerun qrls qselect qsig qstat qsub read renice rm rmdel
-    rmdir sact sccs sdiff sed sh sleep sort split strings strip stty tabs tail
-    talk tee test time times tput tr true tsort tty type ulimit umask unalias
-    uname uncompress unexpand uniq unlink uucp uudecode uuencode uustat uux val
-    vi wait wc what who write xargs yacc zcat
-""".split())
+_UTILITIES_BY_SOURCE = {"https://pubs.opengroup.org/onlinepubs/9799919799/idx/utilities.html": frozenset("""
+    admin alias ar asa at awk basename batch bc bg c17 cal cat cd cflow chgrp chmod chown cksum cmp
+    comm command compress cp crontab csplit ctags cut cxref date dd delta df diff dirname du echo ed
+    env ex expand expr false fc fg file find fold fuser gencat get getconf getopts gettext grep hash
+    head iconv id ipcrm ipcs jobs join kill lex link ln locale localedef logger logname lp ls m4 mailx
+    make man mesg mkdir mkfifo more msgfmt mv newgrp ngettext nice nl nm nohup od paste patch pathchk
+    pax pr printf prs ps pwd read readlink realpath renice rm rmdel rmdir sact sccs sed sh sleep sort
+    split strings strip stty tabs tail talk tee test time timeout touch tput tr true tsort tty type
+    ulimit umask unalias uname uncompress unexpand unget uniq unlink uucp uudecode uuencode uustat uux
+    val vi wait wc what who write xargs xgettext yacc zcat
+""".split())}
 
 
 def _simple_shell_command(statement: JsonObject, fields: _ShellFields) -> JsonObject | None:

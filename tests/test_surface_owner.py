@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows
+from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
 
 from quality_gate import python_lang
 
@@ -61,7 +61,7 @@ reason = "Selected Emacs Lisp source"
 [[rule]]
 pattern = "*.sh"
 class = "shell"
-reason = "Shell source the check has no reader for"
+reason = "Shell source a test may select"
 
 [classes.shell]
 code = true
@@ -71,6 +71,52 @@ description = "Shell source"
 adapter = "surface_owner"
 classes = ["python"]
 """
+
+
+_SHELL_POLICY = _POLICY.replace('classes = ["python"]', 'classes = ["python", "shell"]')
+_PYTHON_LAUNCHES: tuple[tuple[str, list[str | None]], ...] = (
+    ("for command in TABLE.values(): os.execvp(command[0], command)", ["claude", "codex"]),
+    ("for name in TABLE: subprocess.run(TABLE[name])", ["claude", "codex"]),
+    ("for _, (program, *_) in TABLE.items(): subprocess.run([program])", [None]),
+    ("for _, (program, flag) in TABLE.items(): subprocess.run([program, flag])", ["claude", "codex"]),
+    ("subprocess.run(TABLE.get(role, ['other']))", ["claude", "codex", "other"]),
+    ("subprocess.run(TABLE['build'])", ["claude"]),
+    ("subprocess.run(TABLE['missing'])", [None]),
+    ("subprocess.run({**TABLE, role: ['third']}[role])", ["claude", "codex", "third"]),
+    ("subprocess.run({**extra}['build'])", [None]),
+    ("subprocess.run(LATER)", ["later"]),
+    ("[subprocess.run([item]) for item in ('first', 'second')]", ["first", "second"]),
+    ("name: str = 'typed'; subprocess.run([name])", ["typed"]),
+    ("name: str\nif role: name = 'one'\nelse: name = 'two'\nsubprocess.run([name])", ["one", "two"]),
+    ("name = role\nif role: name = 'one'\nsubprocess.run([name])", [None, "one"]),
+    ("name = None\nif role: name = 'one'\nsubprocess.run([name])", ["one"]),
+    ("argv = ['git']; argv += [role]; argv.append(role); argv.extend(role); subprocess.run(argv)", ["git"]),
+    ("argv = ['git']; argv = ['env', *argv, role]; subprocess.run([*argv])", ["env", "git"]),
+    ("rows = [['one']]; rows.append(['two']); [subprocess.run(row) for row in rows]", ["one", "two"]),
+    ("argv = ['git']; argv.insert(0, role); subprocess.run(argv)", [None, "git"]),
+    ("argv = ['git']; argv[0] = role; subprocess.run(argv)", [None, "git"]),
+    ("table = {'a': ['git']}; table['a'].clear(); subprocess.run(table['a'])", [None, "git"]),
+    ("subprocess.run(('one', 'two')[-1])", ["one", "two"]),
+    ("subprocess.run(('one', *role)[-1])", [None, "one"]),
+    ("subprocess.run(['one', 'two'][1:])", [None]),
+    ("subprocess.run([b'raw'])", [None]),
+    ("subprocess.run([])", [None]),
+    ("subprocess.run(role + ['git'])", [None]),
+    ("subprocess.run(role.keys())", [None]),
+    ("subprocess.run(role.split())", [None]),
+    ("subprocess.run(*role)", [None]),
+    ("subprocess.run(['shown'], executable=role)", [None]),
+    ("subprocess.run('git status', shell=True)", [None]),
+    ("subprocess.run(['git'], shell=False)", ["git"]),
+    ("subprocess.getoutput('git status')", [None]),
+    ("os.execvp(*role)", [None]),
+    ("os.execl('listed', 'listed')", ["listed"]),
+    ("os.spawnv(os.P_WAIT, 'spawned', ['spawned'])", ["spawned"]),
+    ("os.posix_spawn('posix', ['posix'], {}, file_actions=())", ["posix"]),
+    ("os.posix_spawnp(role, ['posix'], {})", [None]),
+    ("(lambda LATER: subprocess.run(LATER))(role)", [None]),
+    ("import LATER\nsubprocess.run(LATER)", [None]),
+)
 
 
 class SurfaceOwnerTests(FixtureCase):
@@ -505,226 +551,6 @@ class SurfaceOwnerTests(FixtureCase):
             finding = self._by_subject(check, subject)
             self.assertEqual(report_rows(finding, "locations"), locations)
 
-
-    def _shell_policy(self) -> str:
-        return _POLICY.replace('classes = ["python"]', 'classes = ["python", "shell"]')
-
-    def test_shell_launches_are_commands_except_language_utilities(self) -> None:
-        self.write_config(self._shell_policy())
-        shared = (
-            "#!/bin/bash\n"
-            "shared_helper() { :; }\n"
-            "claude \"$@\"\n"
-            "printf '%s\\n' shared\n"
-            "cat shared\n"
-            "shared_helper\n"
-        )
-        self.add_file("first.sh", shared)
-        self.add_file("second.sh", "#!/bin/bash\nclaude \"$@\"\n")
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "surface-owner", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(report, "surface-owner")
-        finding = self._by_subject(check, "command 'claude'")
-        self.assertEqual(report_rows(finding, "locations"), [
-            {"path": "first.sh", "start_line": 3, "end_line": 3},
-            {"path": "second.sh", "start_line": 2, "end_line": 2},
-        ])
-
-    def test_shell_wrappers_resolve_and_expansions_are_not_measured(self) -> None:
-        self.write_config(self._shell_policy())
-        self.add_file(
-            "wrapped.sh",
-            "#!/bin/bash\n"
-            "exec claude --flag\n"
-            "env -u X VAR=1 codex\n"
-            "env -- claude\n"
-            "command -v claude\n"
-            "command -p tool\n"
-            "exec\n",
-        )
-        self.add_file("expanded.sh", "#!/bin/bash\n\"$program\" --flag\nexec \"$other\"\n")
-        self.add_file(
-            "literal.py",
-            "import subprocess\n"
-            "for program in ('claude', 'codex', 'tool'):\n"
-            "    subprocess.run([program])\n",
-        )
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "surface-owner", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(report, "surface-owner")
-        self.assertFalse(check["satisfied"])
-        rows = [
-            row for row in report_rows(report, "ledger")
-            if row.get("check") == "surface-owner" and row.get("kind") == "dynamic-evaluation"
-        ]
-        self.assertEqual([row["subject"] for row in rows], ["expanded.sh:2", "expanded.sh:3"])
-        self.assertTrue(all(row["status"] == "not measured" for row in rows))
-        self.assertIn("expanded.sh:3", rows[1]["reason"])
-        self.assertIn("expanded.sh:2", result.stderr)
-        self.assertEqual(self._subjects(check), ["command 'claude'", "command 'codex'", "command 'tool'"])
-
-    def test_launch_table_resolves_to_every_program(self) -> None:
-        self.write_config(_POLICY)
-        self.add_file(
-            "launches.py",
-            "import os\n"
-            "TABLE = {'build': ['claude', '--flag'], 'review': ['codex', '-x']}\n"
-            "for command in TABLE.values():\n"
-            "    os.execvp(command[0], command)\n",
-        )
-        self.add_file("literal.py", 'import subprocess\nsubprocess.run(["claude", "--flag"])\n')
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "surface-owner")
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(report, "surface-owner")
-        self.assertEqual(self._subjects(check), ["command 'claude'"])
-        finding = self._by_subject(check, "command 'claude'")
-        self.assertEqual(report_rows(finding, "locations"), [
-            {"path": "launches.py", "start_line": 4, "end_line": 4},
-            {"path": "literal.py", "start_line": 2, "end_line": 2},
-        ])
-
-    def test_python_literal_launch_data_forms(self) -> None:
-        self.write_config(_POLICY)
-        self.add_file(
-            "forms.py",
-            "import os\n"
-            "import subprocess\n"
-            "PAIR = ('gamma', '--pair')\n"
-            "LAUNCHES = {'one': ['delta', '--dict'], 'two': ['epsilon']}\n"
-            "def launch():\n"
-            "    program = 'alpha'\n"
-            "    subprocess.run([program, '--local'])\n"
-            "    subprocess.run(PAIR)\n"
-            "    subprocess.run(LAUNCHES['one'])\n"
-            "    for name in LAUNCHES:\n"
-            "        subprocess.run(['beta', name])\n"
-            "    for program in ('zeta', 'eta'):\n"
-            "        subprocess.run([program, '--loop'])\n"
-            "    os.execv(LAUNCHES['two'][0], LAUNCHES['two'])\n"
-            "    os.spawnv(0, 'theta', ['theta'])\n"
-            "    os.posix_spawnp('iota', ['iota'], {})\n"
-            "    os.execl('kappa', 'kappa')\n"
-            "    [subprocess.run([item, '--comp']) for item in ('lambda',)]\n"
-            "    subprocess.run(('mu', '--empty')[0:1])\n"
-            "    subprocess.run({'key': 'nu'}['unknown'])\n"
-            "    subprocess.run(LAUNCHES['missing'])\n"
-            "    subprocess.run(LAUNCHES.keys())\n"
-            "    subprocess.run(LAUNCHES.items())\n",
-        )
-        rows = python_lang.measure_surfaces(self.repo, ["forms.py"])
-        commands = {row.literal for row in rows if row.role.value == "command" and not row.unresolved}
-        self.assertTrue({
-            "alpha", "beta", "delta", "epsilon", "eta", "gamma", "zeta",
-            "theta", "iota", "kappa", "lambda",
-        } <= commands, commands)
-        self.assertEqual(
-            [row.line for row in rows if row.role.value == "command" and row.unresolved],
-            [20, 21, 23],
-        )
-
-    def test_python_literal_launch_edge_forms(self) -> None:
-        self.write_config(_POLICY)
-        self.add_file(
-            "edges.py",
-            "import subprocess\n"
-            "import sys\n"
-            "TABLE = {'one': ['delta', '--dict'], 'two': ['epsilon']}\n"
-            "BAD = ['claude', sys.argv[1]]\n"
-            "class Holder:\n"
-            "    pass\n"
-            "holder = Holder()\n"
-            "annotated: str = 'annotated'\n"
-            "bare: int\n"
-            "holder.value = 'attribute'\n"
-            "subprocess.run([])\n"
-            "subprocess.run([b'bytes'])\n"
-            "subprocess.run(BAD)\n"
-            "subprocess.run([*['starred']])\n"
-            "subprocess.run({**TABLE, 'x': ['extra']}['x'])\n"
-            "subprocess.run(('one', 'two')[True])\n"
-            "subprocess.run(('one', 'two')[dynamic_index])\n"
-            "subprocess.run(('one', 'two')[9])\n"
-            "subprocess.run(('one', 'two')['bad'])\n"
-            "subprocess.run({'x': 'y'}[[1]])\n"
-            "subprocess.run({'x': 'y'}['missing'])\n"
-            "subprocess.run(TABLE[dynamic_key])\n"
-            "subprocess.run('abc'[dynamic_index])\n"
-            "subprocess.run((sys.argv + ['x'])[0])\n"
-            "subprocess.run([['nested']])\n"
-            "for letter in 'xy':\n"
-            "    subprocess.run([letter])\n"
-            "for thing in (1,):\n"
-            "    subprocess.run([thing])\n"
-            "for key, command in TABLE.items():\n"
-            "    subprocess.run(command)\n"
-            "for left, right in (('only',), ('a', 'b', 'c'), 'not-tuple'):\n"
-            "    subprocess.run([left])\n"
-            "[subprocess.run([item, '--comp']) for item in ('lambda',) if item]\n"
-            "{subprocess.run([item, '--set']) for item in ('setitem',)}\n"
-            "(subprocess.run([item, '--gen']) for item in ('genitem',))\n"
-            "{item: subprocess.run([item, '--dictcomp']) for item in ('dictitem',)}\n",
-        )
-        rows = [
-            row for row in python_lang.measure_surfaces(self.repo, ["edges.py"])
-            if row.role.value == "command"
-        ]
-        commands = {row.literal for row in rows if not row.unresolved}
-        self.assertTrue({
-            "delta", "epsilon", "one", "two", "starred", "x", "lambda",
-            "genitem", "setitem", "dictitem", "nested",
-        } <= commands, commands)
-        unresolved = [row.line for row in rows if row.unresolved]
-        self.assertGreaterEqual(len(unresolved), 10)
-
-    def test_elisp_launch_table_resolves_and_dynamic_program_is_not_measured(self) -> None:
-        self.write_config(_POLICY)
-        self.add_file(
-            "launch.el",
-            "(defvar TABLE '((\"build\" . (\"claude\" \"--flag\"))))\n"
-            "(defun launch (key)\n"
-            "  (let ((command (cdr (assoc key TABLE))))\n"
-            "    (call-process (car command) nil nil nil)))\n"
-            "(defun direct (program)\n"
-            "  (call-process program nil nil nil))\n",
-        )
-        self.add_file("literal.py", 'import subprocess\nsubprocess.run(["claude"])\n')
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "surface-owner")
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(report, "surface-owner")
-        self.assertFalse(check["satisfied"])
-        self.assertIn("command 'claude'", self._subjects(check))
-        rows = [
-            row for row in report_rows(report, "ledger")
-            if row.get("check") == "surface-owner" and row.get("kind") == "dynamic-evaluation"
-        ]
-        self.assertEqual([row["subject"] for row in rows], ["launch.el:6"])
-        self.assertTrue(all(row["status"] == "not measured" for row in rows))
-
-    def test_unresolvable_python_launch_is_not_measured(self) -> None:
-        self.write_config(_POLICY)
-        self.add_file(
-            "unresolved.py",
-            "import subprocess\nimport sys\nsubprocess.run([sys.argv[1]])\n",
-        )
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "surface-owner")
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(report, "surface-owner")
-        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
-        row = next(
-            row for row in report_rows(report, "ledger")
-            if row.get("check") == "surface-owner" and row.get("kind") == "dynamic-evaluation"
-        )
-        self.assertEqual(row["status"], "not measured")
-        self.assertEqual(row["subject"], "unresolved.py:3")
-        self.assertEqual(row["paths"], ["unresolved.py"])
-        self.assertIn("unresolved.py:3", row["reason"])
-        self.assertIn("unresolved.py:3", result.stderr)
-
     def test_fixed_executable_and_explicit_argv_zero_both_identify_a_command(self) -> None:
         self.write_config(_POLICY)
         self.add_file("launcher.py", (
@@ -746,6 +572,94 @@ class SurfaceOwnerTests(FixtureCase):
                 {"path": "launcher.py", "start_line": line, "end_line": line} for line in lines
             ])
 
+    def _launch_report(self, files: dict[str, str]) -> tuple[dict[str, object], list[object]]:
+        """Judge FILES under every class and return the check with its unmeasured launches."""
+        self.write_config(_SHELL_POLICY)
+        for path, source in files.items():
+            self.add_file(path, source)
+        self.git("add", "-A")
+        result, report = self.run_json("--only", "surface-owner", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        rows = [row for row in report_rows(report, "ledger") if row.get("kind") == "dynamic-evaluation"]
+        for row in rows:
+            self.assertEqual(row["status"], "not measured")
+            self.assertIn(report_text(row, "subject"), result.stderr)
+        return self.check_by_id(report, "surface-owner"), [row["subject"] for row in rows]
+
+    def test_shell_launches_have_one_owner(self) -> None:
+        check, unmeasured = self._launch_report({
+            "first.sh": '#!/bin/bash\nhelper() { :; }\nclaude "$@"\n',
+            "second.sh": '#!/bin/bash\nhelper\nexport A=1\nexec env -u X A=1 claude "$@"\n',
+        })
+        self.assertEqual(self._subjects(check), ["command 'claude'"])
+        self.assertEqual(
+            self._by_subject(check, "command 'claude'")["location"], "first.sh:3, second.sh:4",
+        )
+        self.assertEqual(unmeasured, [])
+
+    def test_only_the_shell_language_and_measured_functions_are_exempt_from_ownership(self) -> None:
+        source = (
+            "#!/bin/bash\nhelper\ntouch a\nreadlink a\ntimeout 5 a\n[ a ]\ncommand -v absent\nexec\n"
+            "mktemp\ngetent a\n"
+        )
+        check, unmeasured = self._launch_report({
+            "first.sh": source + "helper() { :; }\n", "second.sh": source,
+        })
+        self.assertEqual(self._subjects(check), ["command 'getent'", "command 'mktemp'"])
+        self.assertEqual(unmeasured, [])
+
+    def test_a_launch_table_shares_its_programs_with_a_literal_launch(self) -> None:
+        check, unmeasured = self._launch_report({
+            "launch.py": (
+                "import os\nWORKERS = {'build': ['claude', '-p'], 'review': ['codex', 'exec']}\n"
+                "def launch(role):\n    command = WORKERS[role]\n    os.execvp(command[0], command)\n"
+            ),
+            "launch.el": (
+                "(defconst workers '((build . (\"claude\" \"-p\")) (review . (\"agy\" \"-r\"))))\n"
+                "(defun launch (role)\n  (let ((command (cdr (assq role workers))))\n"
+                "    (apply #'call-process (car command) nil nil nil (cdr command))))\n"
+            ),
+            "other.py": 'import subprocess\nsubprocess.run(["claude", "--flag"])\n',
+        })
+        self.assertEqual(self._subjects(check), ["command 'claude'"])
+        self.assertEqual(
+            self._by_subject(check, "command 'claude'")["location"], "launch.el:4, launch.py:5, other.py:2",
+        )
+        self.assertEqual(unmeasured, [])
+
+    def test_a_launch_without_a_known_program_is_not_measured(self) -> None:
+        check, unmeasured = self._launch_report({
+            "a.py": "import subprocess\nimport sys\nsubprocess.run([sys.argv[1]])\n",
+            "b.py": "import os\nos.execvp(os.environ['TOOL'], ['tool'])\n",
+            "c.el": "(defun launch (program)\n  (call-process program))\n",
+            "d.sh": '#!/bin/bash\n"$1" --flag\nexec "$TOOL"\n',
+        })
+        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
+        self.assertIn("a.py:3", report_text(check, "reason"))
+        self.assertEqual(sorted(map(str, unmeasured)), ["a.py:3", "b.py:2", "c.el:2", "d.sh:2", "d.sh:3"])
+
+    def test_python_launches_resolve_to_the_data_they_may_hold(self) -> None:
+        header = (
+            "import os, subprocess\n"
+            "TABLE = {'build': ('claude', '-p'), 'review': ('codex', 'exec')}\n"
+            "def launch(role, extra):\n"
+        )
+        for source, expected in _PYTHON_LAUNCHES:
+            with self.subTest(source=source):
+                body = "".join(f"    {line}\n" for line in source.splitlines())
+                self.add_file("a.py", f"{header}{body}LATER = ['later']\n")
+                rows = python_lang.measure_surfaces(self.repo, ["a.py"])
+                self.assertEqual({row.literal for row in rows}, set(expected))
+                self.assertEqual(len(rows), len(expected))
+
+    def test_python_names_rebound_outside_a_function_are_followed(self) -> None:
+        self.add_file("a.py", (
+            "import subprocess\nTOOL = 'git'\nclass Holder:\n    TOOL = 'hidden'\n"
+            "    def launch(self):\n        subprocess.run([TOOL])\n"
+            "def change(name):\n    global TOOL\n    TOOL = name\n"
+        ))
+        rows = python_lang.measure_surfaces(self.repo, ["a.py"])
+        self.assertEqual({(row.line, row.literal) for row in rows}, {(6, "git"), (6, None)})
 
 
 if __name__ == "__main__":

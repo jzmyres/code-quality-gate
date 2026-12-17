@@ -34,6 +34,7 @@ from support_runner import (
     write_siblings,
 )
 
+from quality_gate import python_lang
 from quality_gate.runner import _Worker
 
 __all__ = ()
@@ -677,33 +678,9 @@ class ChildProcessTests(unittest.TestCase):
         self.assertIn("TimeoutExpired", captured.getvalue())
         self.assertIn(runner.DESCENDANT_ERROR, captured.getvalue())
 
-    def test_non_executable_and_empty_commands_are_refused_without_spawning(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            blocked = root / "blocked"
-            blocked.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            result = runner.run(
-                ["blocked"], cwd=root, env={"PATH": "."}, limits=runner.RunLimits(budget_seconds=1),
-            )
-            self.assertEqual(result.execution, "error")
-            self.assertIn("cannot run command", result.error or "")
-            runner._validate_command((), root, {})
-            relative = runner._interpreter_path("blocked", root)
-            self.assertEqual(relative, root / "blocked")
-            absolute = runner._interpreter_path("/bin/sh", root)
-            self.assertEqual(absolute, Path("/bin/sh"))
-            fake = mock.Mock()
-            fake.is_file.return_value = True
-            fake.stat.side_effect = OSError("gone")
-            self.assertFalse(runner._executable(fake))
-            script = root / "valid"
-            script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            script.chmod(0o755)
-            completed = runner.run(
-                ["./valid"], cwd=root, limits=runner.RunLimits(budget_seconds=1),
-            )
-            self.assertEqual(completed.execution, "completed", completed)
-            self.assertEqual(completed.returncode, 0)
+    def test_every_launch_names_its_program(self) -> None:
+        rows = python_lang.measure_surfaces(GATE / "quality_gate", ["runner.py"])
+        self.assertEqual({row.literal for row in rows if row.role == "command"}, {"/usr/bin/nice"})
 
     def test_a_command_that_cannot_start_is_an_error(self) -> None:
         result = runner.run(["/no/such/command"], limits=runner.RunLimits(budget_seconds=1))

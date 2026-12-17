@@ -91,15 +91,16 @@ class SurfaceRole(StrEnum):
 
 @dataclass(frozen=True)
 class Surface:
-    """Locate a literal use of an external surface in one source module."""
+    """Locate a use of an external surface in one source module.
+
+    LITERAL is None where a process launch does not spell out its program.
+    """
 
     path: str
     line: int
     role: SurfaceRole
-    literal: str
+    literal: str | None
     vector: tuple[str, ...] | None = None
-    executable: str | None = None
-    unresolved: bool = False
 
 
 class TableScope(StrEnum):

@@ -309,10 +309,10 @@ Dynamic evaluation of data is:
   before `-c` may be an option; write `bash -- "$script"` to mark a script path.
 * Emacs Lisp: a call of `eval`, `#'eval`, and `'eval` as a first argument, where `funcall` takes it.
   Quoted data is not a call.
-* Process launches: Python `subprocess` functions, `os.exec*`, `os.spawn*` and `os.posix_spawn*`;
-  Emacs Lisp `call-process`, `process-file`, `start-process` and `make-process`; and shell simple
-  command words. A program that literal data cannot resolve is `not measured`, including a shell
-  command word from an expansion.
+
+The `surface-owner` check records one more kind of row: a process launch whose program its source does
+not spell out. The row belongs to that check alone, because the other checks do not read programs.
+[Which launches it reads](checks/surface_owner.md)
 
 Class narrowing is the policy's own scope: the check's `classes` key, its language table or its
 module ownership. A policy that selects shell files for `names`, for example, is refused at load

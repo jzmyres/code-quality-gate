@@ -9,6 +9,10 @@ reaped, and output is captured up to a fixed byte limit.  Bytes beyond the
 limit are counted and discarded; a rolling tail of all output is kept for
 diagnostics.
 
+Policies and the tools lock name the commands to run.  One fixed program, '_LAUNCHER',
+starts and becomes each of them; unlike a shell, it leaves their environment
+unchanged.
+
 The run has one wall-clock limit: 'checks._run_policy_checks' arms it with
 SIGALRM and the handler raises 'RunTimeout'.  A context variable keeps the
 current check, its deadline and its step, so the timeout can name the check and
@@ -19,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import ctypes
+import errno
 import fcntl
 import json
 import multiprocessing
@@ -72,11 +77,11 @@ DESCENDANT_ERROR = (
 )
 _PR_SET_CHILD_SUBREAPER = 36
 _PIPE_READ = 65536
-_SHELL_EXECUTABLE = "/bin/sh"
-_SHEBANG_LIMIT = 4096
+_LAUNCHER = ("/usr/bin/nice", "-n", "0")
 _RUN_PREFIX = "qg-run-"
 _STALE_AFTER_SECONDS = 6 * 60 * 60
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_READABLE, _EXECUTABLE = os.R_OK, os.X_OK
 
 
 @dataclass(frozen=True)
@@ -1075,6 +1080,41 @@ def _stop_independent(process: subprocess.Popen[bytes]) -> str | None:
     return _kill_and_wait(process) if process.poll() is None else _reap(process)
 
 
+def _executable_file(program: str, candidates: list[str]) -> str:
+    """Return the first of PROGRAM's CANDIDATES that can run, or raise the error a launch would."""
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, _EXECUTABLE):
+            return path
+    code = errno.EACCES if any(map(os.path.lexists, candidates)) else errno.ENOENT
+    raise OSError(code, os.strerror(code), program)
+
+
+def _interpreter(path: str) -> str:
+    """Return the interpreter that the script at PATH names, or PATH for any other executable."""
+    if not os.access(path, _READABLE):
+        return path
+    with open(path, "rb") as stream:
+        line = stream.readline(_PIPE_READ)
+    words = line[2:].split() if line.startswith(b"#!") else []
+    return os.fsdecode(words[0]) if words else path
+
+
+def _require_executable(
+    command: Sequence[str], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
+) -> None:
+    """Refuse a COMMAND that cannot start, which '_LAUNCHER' reports only by its exit status.
+
+    'Popen' itself refuses a null byte in any argument.
+    """
+    directory, program = cwd or "", command[0]
+    if "\0" in program:
+        return
+    entries = [""] if "/" in program else os.get_exec_path(env)
+    path = _executable_file(program, [os.path.join(directory, entry, program) for entry in entries])
+    interpreter = _interpreter(path)
+    _executable_file(interpreter, [os.path.join(directory, interpreter)])
+
+
 class ProcessSupervisor:
     """Start children in one execution mode, then stop and reap exactly those."""
 
@@ -1091,11 +1131,10 @@ class ProcessSupervisor:
         The child itself starts with the caller's signal mask.
         """
         routing = ProcessOptions() if options is None else options
-        command = tuple(argv)
-        _validate_command(command, routing.cwd, routing.env)
+        _require_executable(argv, routing.cwd, routing.env)
         with _blocked_worker_signals() as caller_mask:
             child = subprocess.Popen(
-                [_SHELL_EXECUTABLE, "-c", 'exec "$@"', "sh", *command],
+                [*_LAUNCHER, *argv],
                 cwd=routing.cwd,
                 env=routing.env,
                 stdin=routing.stdin,
@@ -1405,75 +1444,6 @@ def _run_budget(
     return remaining_budget(budget_seconds), 0.0
 
 
-def _executable(path: Path) -> bool:
-    try:
-        return path.is_file() and bool(path.stat().st_mode & 0o111)
-    except OSError:
-        return False
-
-
-def _search_entry(entry: str, command: str, base: Path) -> Path:
-    directory = Path(entry)
-    if directory.is_absolute():
-        return directory / command
-    return base / directory / command
-
-
-def _search_command(command: str, base: Path, env: dict[str, str] | None) -> Path:
-    denied = False
-    for entry in os.get_exec_path(env):
-        candidate = _search_entry(entry, command, base)
-        if _executable(candidate):
-            return candidate
-        if candidate.exists():
-            denied = True
-    if denied:
-        raise PermissionError(13, os.strerror(13), command)
-    raise FileNotFoundError(2, os.strerror(2), command)
-
-
-def _command_candidate(command: str, cwd: os.PathLike[str] | str | None, env: dict[str, str] | None) -> Path:
-    base = Path.cwd() if cwd is None else Path(cwd)
-    path = Path(command)
-    if path.is_absolute():
-        return path
-    if "/" in command:
-        return base / path
-    return _search_command(command, base, env)
-
-
-def _shebang_interpreter(path: Path) -> str | None:
-    with path.open("rb") as stream:
-        line = stream.readline(_SHEBANG_LIMIT)
-    if not line.startswith(b"#!"):
-        return None
-    words = line[2:].decode("utf-8", errors="replace").strip().split()
-    return words[0] if words else None
-
-
-def _interpreter_path(interpreter: str, cwd: os.PathLike[str] | str | None) -> Path:
-    path = Path(interpreter)
-    if path.is_absolute():
-        return path
-    return (Path.cwd() if cwd is None else Path(cwd)) / path
-
-
-def _validate_command(
-    command: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
-) -> None:
-    if not command:
-        return
-    executable = command[0]
-    path = _command_candidate(executable, cwd, env)
-    if not _executable(path):
-        raise PermissionError(13, os.strerror(13), executable)
-    interpreter = _shebang_interpreter(path)
-    if interpreter is not None:
-        resolved = _interpreter_path(interpreter, cwd)
-        if not _executable(resolved):
-            raise FileNotFoundError(2, os.strerror(2), interpreter)
-
-
 def _popen(
     command: tuple[str, ...],
     cwd: os.PathLike[str] | str | None,
@@ -1482,10 +1452,10 @@ def _popen(
 ) -> subprocess.Popen[bytes]:
     active = _scratch.get()
     try:
-        _validate_command(command, cwd, env)
-        wrapped = command if active is None else _scratch_command(command, active)
+        _require_executable(command, cwd, env)
+        launched = command if active is None else _scratch_command(command, active)
         return subprocess.Popen(
-            [_SHELL_EXECUTABLE, "-c", 'exec "$@"', "sh", *wrapped],
+            [*_LAUNCHER, *launched],
             cwd=cwd,
             env=_child_environment(env),
             stdin=stdin,
@@ -1495,7 +1465,7 @@ def _popen(
             pass_fds=() if active is None else (active.fd,),
         )
     except FileNotFoundError as error:
-        if error.filename in (command[0], command[0].rpartition("/")[2]):
+        if error.filename == command[0]:
             _record_missing_command(command[0], cwd, env)
         raise
 
