@@ -1343,34 +1343,18 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
         raise _source_read_error(function.path, str(error)) from error
     if report is None:
         raise ValueError(f"{function.path}:{function.start_line}: cannot locate definition {function.name}")
-    return _elisp_mutation_spans(
-        function, source, list(array(report, "Emacs mutation spans")[:limit]),
-    )
+    return _elisp_mutants(array(report, "Emacs mutation spans"), source, limit)
 
 
-def _elisp_mutation_spans(
-    function: FunctionShape, source: bytes, rows: list[object],
-) -> Mutants:
-    """Build the mutation list and its reachability probe from the source spans."""
+def _elisp_mutants(rows: Sequence[object], source: bytes, limit: int) -> Mutants:
+    """Separate the edit that marks the function entry from the mutants that follow it."""
     line_starts = [3 if source.startswith(b"\xef\xbb\xbf") else 0]
     line_starts.extend(offset + 1 for offset, byte in enumerate(source) if byte == 10)
-    line_starts.append(len(source))
-    return Mutants(
-        [_elisp_mutant(source, line_starts, row) for row in rows],
-        reach=partial(_elisp_reach_mutation, function, line_starts),
-    )
+    entry, *changes = [_elisp_mutant(source, line_starts, row) for row in rows[:limit + 1]]
+    return Mutants(changes, reach=partial(_elisp_entry_probe, entry=entry, source=source))
 
 
-def _elisp_reach_mutation(
-    function: FunctionShape, line_starts: list[int], marker: Path,
-) -> Mutation:
-    """Replace the function definition with a marker write to detect a test call."""
-    start = line_starts[function.start_line - 1]
-    end = line_starts[function.end_line]
-    replacement = (
-        f"(defun {function.final_name} (&rest _qg-reach)\n"
-        f"  (with-temp-file {lisp_string(str(marker))}\n"
-        f"    (insert \"reached\"))\n"
-        f"  nil)\n"
-    )
-    return Mutation("reach", function.start_line, start, end, replacement, replacement.strip())
+def _elisp_entry_probe(marker: Path, *, entry: Mutation, source: bytes) -> Mutation:
+    """Record a call before the first evaluated form and leave the definition as it is."""
+    record = f"(write-region \"reached\" nil {lisp_string(str(marker))} nil 'silent)"
+    return source_mutation(source, entry.start, entry.end, entry.operator, f"{record} {entry.replacement}")

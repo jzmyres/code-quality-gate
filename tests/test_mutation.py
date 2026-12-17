@@ -658,21 +658,17 @@ reasons.function_mutants = "exercise one mutant per function"
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("must_match '^checked$' did not match", report_text(check, "reason"))
 
-    def test_elisp_function_outside_the_required_suite_is_reported(self) -> None:
-        result, check = self.check_native(
-            "src/value.el", "(defun forgotten (item)\n  (< item 1))", "tests/values.el",
-            'adapter = "tests"\n[checks.native-tests.lisp]\nsuite = "tests/values.el"',
-            "(require 'ert)\n(ert-deftest other-test () (should t))\n"
-            "(ert-run-tests-batch-and-exit t)\n",
+    def test_elisp_reports_only_the_definition_that_no_test_reaches(self) -> None:
+        result, check = self.check_elisp(
+            "(progn (defun forgotten () 'idle) (defun command () \"Run.\" (interactive) 'ran))\n"
+            "(defmacro first-of (items) (list 'quote (car items)))\n"
+            "(defun value () (list (call-interactively 'command) (first-of ((ignore) other))))\n",
+            "(should (equal (value) '(ran (ignore))))",
         )
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(report_value(check, "measurement", "mutants"), [])
         subjects = [report_text(row, "subject") for row in report_rows(check, "findings")]
-        self.assertRegex(
-            subjects[0] if subjects else "",
-            r"^mutation: src/value\.el:1 forgotten: no test reaches it",
-        )
-        self.assertEqual(len(subjects), 1)
+        self.assertEqual(len(subjects), 1, subjects)
+        self.assertRegex(subjects[0], r"^mutation: src/value\.el:1 forgotten: no test reaches it")
 
     def test_shell_function_outside_the_required_suite_is_reported(self) -> None:
         result, check = self.check_shell(

@@ -750,8 +750,8 @@ gate's instrumentation."
       (funcall reader (car form)))))
 
 (defun qg-elisp-tests--mutation-replacements (edits)
-  "Read the operator and replacement text from mutation EDITS."
-  (mapcar (lambda (edit) (list (aref edit 4) (aref edit 5))) edits))
+  "Read the operator and replacement text from the mutants in EDITS."
+  (mapcar (lambda (edit) (list (aref edit 4) (aref edit 5))) (cdr edits)))
 
 (ert-deftest qg-elisp-mutation-spells-operators-with-original-spans ()
   (let ((edits (qg-elisp-tests--mutation-edits
@@ -768,7 +768,16 @@ gate's instrumentation."
              '(("n+1" "-1") ("<=" "<=") ("<" "<") (">=" ">=") (">" ">")
                ("/=" "/=") ("=" "=") ("not eq" "(not (eq item value))") ("eq" "(eq item value)")
                ("or" "or") ("and" "and") ("drop not" "item") ("nil" "nil") ("t" "t"))))
-    (should (equal (car edits) [3 15 3 17 "n+1" "-1"]))))
+    (should (equal (cadr edits) [3 15 3 17 "n+1" "-1"]))))
+
+(ert-deftest qg-elisp-mutation-marks-the-first-evaluated-form ()
+  (pcase-dolist (`(,entry . ,source)
+                 '(([1 16 1 24 "reach" "\"result\""] . "(defun plain () \"result\")")
+                   ([1 17 1 18 "reach" ")"] . "(defun nothing ())")
+                   ([3 2 3 6 "reach" "'ran"]
+                    . "(defun command ()\n  \"Café.\" (declare (pure t)) (interactive)\n  'ran)")))
+    (should (equal (car (qg-elisp-tests--mutation-edits #'qg-elisp-mutation--definition source))
+                   entry))))
 
 (ert-deftest qg-elisp-mutation-walks-executable-forms-and-returned-values ()
   (let ((edits (qg-elisp-tests--mutation-edits

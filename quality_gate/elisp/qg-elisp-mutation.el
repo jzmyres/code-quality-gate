@@ -187,13 +187,28 @@
           (qg-elisp-mutation--list entry items returned))
       (qg-elisp-mutation--atom entry returned))))
 
+(defun qg-elisp-mutation--entry (definition body)
+  "Mark the entry point of a call into the BODY of DEFINITION.
+It is the first form after the documentation and the declarations.
+Without such a form, mark the closing parenthesis of DEFINITION."
+  (when (and (stringp (caar body)) (cdr body))
+    (pop body))
+  (while (memq (car-safe (caar body)) '(declare interactive))
+    (pop body))
+  (let* ((end (nth 2 definition))
+         (entry (or (car body) (list nil (1- end) end))))
+    (qg-elisp-mutation--edit entry "reach" (qg-elisp-mutation--text entry))))
+
 (defun qg-elisp-mutation--definition (head)
-  "Read a selected definition at HEAD and generate edits for its body."
+  "Read a selected definition at HEAD and generate edits for its body.
+The first edit marks where a call enters the body and changes nothing."
   (save-excursion
     (goto-char (symbol-with-pos-pos head))
     (backward-up-list)
-    (let ((body (nthcdr 3 (qg-elisp-mutation--children (qg-elisp-mutation--read)))))
-      (qg-elisp-mutation--body body t))))
+    (let* ((definition (qg-elisp-mutation--read))
+           (body (nthcdr 3 (qg-elisp-mutation--children definition))))
+      (cons (qg-elisp-mutation--entry definition body)
+            (qg-elisp-mutation--body body t)))))
 
 (provide 'qg-elisp-mutation)
 ;;; qg-elisp-mutation.el ends here
