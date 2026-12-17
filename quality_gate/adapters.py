@@ -62,8 +62,6 @@ from . import (
 from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
-from .adapter_core import BUILTIN_RULES as BUILTIN_RULES
-from .adapter_core import CatalogRule as CatalogRule
 from .adapter_core import adapter_for as adapter_for
 from .files import input_sha256, read_input, read_utf8, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
@@ -416,10 +414,9 @@ LANGUAGE_DRIVERS = MappingProxyType({
 })
 
 
-def _register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
-    return adapter_core.register_adapter(
-        descriptor, capabilities=languages.CAPABILITIES, language_drivers=LANGUAGE_DRIVERS,
-    )
+_register_adapter = partial(
+    adapter_core.register_adapter, capabilities=languages.CAPABILITIES, language_drivers=LANGUAGE_DRIVERS,
+)
 
 
 def language_drivers() -> Mapping[str, languages.Language]:

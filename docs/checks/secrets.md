@@ -24,7 +24,9 @@ disabled. A missing or modified installation makes the check unsupported.
 
 The check prints each unresolved finding to stderr with its repository-relative
 path, line, column and rule, never its value. Gate checks print paths, so a
-credential in a filename is visible.
+credential in a filename is visible. Each one is also a blocking finding in result JSON: `subject` is
+the printed path, `rule` is `secrets/secret`, `code` is the scanner's own rule ID, and `line` and
+`column` give the start position. The finding never holds the value.
 
 The scanner's JSON report shows a filename's undecodable UTF-8 bytes as U+FFFD.
 The check relies on one rule: a run of U+FFFD in the report stands for one or

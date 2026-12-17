@@ -17,7 +17,7 @@ from .python_crap import TYPING_MODULES
 from .runner import COMPLETED, EXECUTION_ERROR, RunLimits, RunResult, mark_step, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import installed_tool
-from .type_check import TypesSpec
+from .type_check import MYPY, TypesSpec
 
 
 _PACKAGES = ("mypy", "mypy_extensions", "pathspec", "typing_extensions")
@@ -107,12 +107,12 @@ class _TypeEscapes(ast.NodeVisitor):
         if name in _CAST_NAMES:
             self.rows.append(Diagnostic(
                 self.path, node.lineno, "cast", "Replace typing.cast with validation",
-                catalog_rule="mypy",
+                catalog_rule="cast",
             ))
         if name in _BUILTIN_NAMES.values() and _literal_attribute(node):
             self.rows.append(Diagnostic(
                 self.path, node.lineno, "dynamic-attribute", "Use a direct attribute reference",
-                catalog_rule="mypy",
+                catalog_rule="dynamic-attribute",
             ))
         self.generic_visit(node)
 
@@ -145,7 +145,7 @@ def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
     return Diagnostic(
         path, _blocker_line(row.get(LINE_FIELD)), _blocker_rule(row.get(DIAGNOSTIC_CODE_FIELD)), message,
-        catalog_rule="mypy",
+        catalog_rule=MYPY,
     )
 
 
@@ -153,7 +153,7 @@ def _blocker_diagnostic(blocker: re.Match[str], root: Path) -> Diagnostic:
     filename, position, _severity, message, code = blocker.groups()
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
     return Diagnostic(
-        path, _blocker_line(int(position or 0)), _blocker_rule(code), message, catalog_rule="mypy",
+        path, _blocker_line(int(position or 0)), _blocker_rule(code), message, catalog_rule=MYPY,
     )
 
 

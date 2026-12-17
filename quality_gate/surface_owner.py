@@ -7,8 +7,7 @@ from pathlib import Path
 
 from . import languages, policy, ratchet
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
 from .files import DynamicEvaluation, partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
 from .policy import GateError, ParsedSpec, RawTable
@@ -136,7 +135,7 @@ ADAPTER = AdapterDescriptor(
             "Using an open-ended ownership declaration to preserve a bypass.",
         ),
     ),
-    rules=(
-        CatalogRule('command', ('python', 'lisp', 'bash')), CatalogRule('state path', ('python', 'lisp', 'bash')), CatalogRule('data format', ('python', 'lisp', 'bash')), CatalogRule('duplicate launch', ('python', 'lisp', 'bash')),
+    rules=catalog_rules(
+        ("python", "lisp", "bash"), *languages.SurfaceRole, ratchet.DUPLICATE_LAUNCH,
     ),
 )

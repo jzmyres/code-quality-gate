@@ -9,12 +9,12 @@ from pathlib import Path
 from . import policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
+    catalog_rules,
 )
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
@@ -256,7 +256,9 @@ ADAPTER = AdapterDescriptor(
             "Keeping a test-only consumer to justify an unnecessary feature.",
         ),
     ),
-    rules=(
-        CatalogRule('constant_argument', ('python', 'lisp')), CatalogRule('unused_default', ('python', 'lisp')), CatalogRule('unchanged_defcustom', ('python', 'lisp')), CatalogRule('single_entry_dispatch', ('python', 'lisp')), CatalogRule('single_implementation', ('python', 'lisp')),
+    rules=catalog_rules(
+        ("python", "lisp"),
+        "constant_argument", "unused_default", "unchanged_defcustom",
+        "single_entry_dispatch", "single_implementation",
     ),
 )

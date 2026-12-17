@@ -12,7 +12,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict, Unpack
 from unittest import mock
@@ -34,7 +34,7 @@ from support import (
     stub_check_result,
     with_clones,
 )
-from support_adapters import STUB_PROFILE_RULE
+from support_adapters import STUB_ADAPTER
 from support_crap import crap_config
 
 from quality_gate import python_tests, runner
@@ -96,15 +96,8 @@ def _run_chain(context: AdapterContext) -> CheckResult:
     return result
 
 
-CHAIN_STUB = adapters.AdapterDescriptor(
-    "chain-stub", ("requires",), _parse_chain, _run_chain,
-    runs_suite=False,
-    judges_tests=True,
-    judges_non_code=True,
-    measures="tree",
-    profile_rule=STUB_PROFILE_RULE,
-    rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
+CHAIN_STUB = replace(
+    STUB_ADAPTER, name="chain-stub", keys=("requires",), parse=_parse_chain, run=_run_chain,
 )
 
 
@@ -140,16 +133,7 @@ def _parse_test_chain(raw: dict[str, object], root: Path, path: Path, full_key: 
     )
 
 
-TEST_CHAIN_STUB = adapters.AdapterDescriptor(
-    "test-chain-stub", ("requires",), _parse_test_chain, _run_chain,
-    runs_suite=False,
-    judges_tests=True,
-    judges_non_code=True,
-    measures="tree",
-    profile_rule=STUB_PROFILE_RULE,
-    rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
-)
+TEST_CHAIN_STUB = replace(CHAIN_STUB, name="test-chain-stub", parse=_parse_test_chain)
 
 
 def _test_chain_block(identifier: str, requires: str) -> str:
@@ -653,7 +637,11 @@ adapter = "comments"
         result, document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted")
-        self.assertTrue(result.stderr.splitlines()[-1].startswith("check: passed (3 checks; "))
+        self.assertRegex(
+            result.stderr.splitlines()[-1],
+            r"^check: passed \(3 checks\); 19 rules ran: inventory/.*, hygiene/.*, command/exit-status, .*; "
+            r"\d+ rules not run: .*mutation/SURVIVED",
+        )
 
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
         config = _policy_with([
@@ -665,7 +653,7 @@ adapter = "comments"
         for args in ((), ("--json",)):
             with self.subTest(args=args):
                 log = self.merged_check("--base", "HEAD", *args, status=1)
-                self.assertIn("check: skipped: command exited 9", log)
+                self.assertIn("check: skipped: command/exit-status: command exited 9", log)
                 self.assertEqual(log.splitlines()[-1], "check: failed (reject, skipped)")
 
     def test_unterminated_tool_output_still_leaves_one_parseable_record(self) -> None:
@@ -681,7 +669,7 @@ adapter = "comments"
         with mock.patch.object(gate_result, "run_document", wraps=gate_result.run_document) as sample:
             result, document = self.run_json()
         self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
-        self.assertTrue(result.stderr.splitlines()[-1].startswith("check: passed (3 checks; "))
+        self.assertRegex(result.stderr.splitlines()[-1], r"^check: passed \(3 checks\); \d+ rules ran: ")
         sample.assert_called_once_with(self.repo, document["policy_sha256"])
 
     def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self) -> None:

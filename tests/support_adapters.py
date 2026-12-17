@@ -39,6 +39,18 @@ def run_stub(context: adapters.AdapterContext) -> gate_result.CheckResult:
 
 
 STUB_PROFILE_RULE = adapter_core.ProfileRule(required=False, repository_wide=True)
+STUB_ADAPTER = dataclasses.replace(
+    adapters.ADAPTERS["command"], name="stub", keys=(), parse=parse_stub, run=run_stub,
+    profile_rule=STUB_PROFILE_RULE, runs_suite=False, budget=None, layer=None, no_tests_hint="",
+    full_measurement_reason=None, can_skip_empty_selection=None,
+)
+
+
+_BUILTIN_RULES = vars(adapter_core).get("BUILTIN_RULES")
+CATALOG = {
+    **(_BUILTIN_RULES if isinstance(_BUILTIN_RULES, dict) else {"inventory": (), "hygiene": ()}),
+    **{name: vars(descriptor).get("rules", ()) for name, descriptor in adapters.ADAPTERS.items()},
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,17 +90,7 @@ def _run_sleep(context: AdapterContext) -> CheckResult:
     )
 
 
-SLEEP_STUB = adapters.AdapterDescriptor(
-    "sleep-stub",
-    ("sleep_seconds", "budget_seconds", "threshold"),
-    _parse_sleep,
-    _run_sleep,
-    runs_suite=False,
-    judges_tests=True,
-    judges_non_code=True,
-    measures="tree",
-    budget=adapter_core.spec_budget,
-    profile_rule=STUB_PROFILE_RULE,
-    rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
+SLEEP_STUB = dataclasses.replace(
+    STUB_ADAPTER, name="sleep-stub", keys=("sleep_seconds", "budget_seconds", "threshold"),
+    parse=_parse_sleep, run=_run_sleep, budget=adapter_core.spec_budget,
 )

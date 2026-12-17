@@ -71,7 +71,7 @@ class Finding:
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
     threshold: float | None = field(default=None, kw_only=True)
-    rule: str | None = field(default=None, kw_only=True)
+    rule: str = field(kw_only=True)
 
 
 @dataclass
@@ -86,7 +86,7 @@ class FindingResult:
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
-    rule: str | None = field(default=None, kw_only=True)
+    rule: str = field(kw_only=True)
 
     def to_json(self) -> dict[str, object]:
         """Serialize the finding's evidence and omit fields that do not apply."""
@@ -169,8 +169,7 @@ def _format_failure(
         detail = _occurrence_detail(finding, threshold)
     else:
         detail = _metric_detail(finding, threshold, descriptor)
-    rule = f"{finding.rule}: " if finding.rule else ""
-    return f"{prefix}: {rule}{finding.kind}: {label}: {detail} at {finding.location}"
+    return f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
 
 
 def _require_finite(value: float, message: str) -> None:

@@ -16,12 +16,12 @@ from typing import Final, TypeGuard
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
+    catalog_rules,
 )
 from .elisp_batch import batch_command
 from .files import (
@@ -699,7 +699,5 @@ ADAPTER = AdapterDescriptor(
             "Using a broad declaration to hide undeclared access.",
         ),
     ),
-    rules=(
-        CatalogRule('read', ('python', 'lisp', 'bash')), CatalogRule('write', ('python', 'lisp', 'bash')), CatalogRule('computed', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "read", "write", "computed"),
 )

@@ -12,8 +12,8 @@ from typing import TypedDict
 from . import policy, shape
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
+    catalog_rules,
 )
 from .files import (
     DiffBase,
@@ -1367,9 +1367,7 @@ ADAPTER = AdapterDescriptor(
             "Treating a runner failure or timeout as evidence that the test caught a mutation.",
         ),
     ),
-    rules=(
-        CatalogRule('SURVIVED', ('python', 'lisp', 'bash')), CatalogRule('NO-TEST', ('python', 'lisp', 'bash')), CatalogRule('OVER-BUDGET', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "SURVIVED", "NO-TEST", "OVER-BUDGET"),
 )
 
 

@@ -17,8 +17,9 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import languages, policy, ratchet, static_findings
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
-from .adapter_core import CatalogRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, catalog_rules,
+)
 from .files import (
     PYTHON_SUFFIX,
     CheckSelection,
@@ -776,6 +777,9 @@ def _declared_interfaces(
 _ANCESTOR_INTERNAL: Final = "ancestor-internal"
 _SUBTREE_INTERNAL: Final = "subtree-internal"
 _FOLDER_CYCLE: Final = "folder-cycle"
+_CYCLE: Final = "cycle"
+_SUITE_IMPORT: Final = "suite-import"
+_PROGRAM_DEPENDENCY: Final = "program-dependency"
 
 
 def _bypassed_boundary(
@@ -1074,7 +1078,7 @@ def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratch
     kinds = {edge.kind for edge in cycle}
     kind = cycle[0].kind if len(kinds) == 1 else "dependency"
     return _graph_finding(
-        f"Cyclic {kind} ({route}), component [{', '.join(component)}]", cycle, _rule("cycle"),
+        f"Cyclic {kind} ({route}), component [{', '.join(component)}]", cycle, _rule(_CYCLE),
         component=component, cycle=[edge.to_json() for edge in cycle],
     )
 
@@ -1087,14 +1091,14 @@ def _graph_findings(
     findings.extend(
         _graph_finding(
             f"Suite {edge.kind} ({edge.source} -> {edge.target}) at line {edge.line}",
-            (edge,), _rule("suite-import"), edge=edge.to_json(),
+            (edge,), _rule(_SUITE_IMPORT), edge=edge.to_json(),
         )
         for edge in suite_edges
     )
     findings.extend(
         _graph_finding(
             f"Dependency on program ({edge.source} -> {edge.target}) at line {edge.line}",
-            (edge,), _rule("program-dependency"), edge=edge.to_json(),
+            (edge,), _rule(_PROGRAM_DEPENDENCY), edge=edge.to_json(),
         )
         for edge in program_edges
     )
@@ -1179,8 +1183,8 @@ def _graph_error(
 
 
 _GRAPH_RULES = (
-    _ANCESTOR_INTERNAL, "cycle", _FOLDER_CYCLE, _MODULE_CYCLE,
-    "program-dependency", _SUBTREE_INTERNAL, "suite-import",
+    _ANCESTOR_INTERNAL, _CYCLE, _FOLDER_CYCLE, _MODULE_CYCLE,
+    _PROGRAM_DEPENDENCY, _SUBTREE_INTERNAL, _SUITE_IMPORT,
 )
 
 
@@ -1486,7 +1490,7 @@ ADAPTER = AdapterDescriptor(
             "Declaring every implementation file public to preserve the edges.",
         ),
     ),
-    rules=(
-        CatalogRule('ancestor-internal', ('python', 'lisp', 'bash')), CatalogRule('cycle', ('python', 'lisp', 'bash')), CatalogRule('folder-cycle', ('python', 'lisp', 'bash')), CatalogRule('module-cycle', ('python', 'lisp', 'bash')), CatalogRule('program-dependency', ('python', 'lisp', 'bash')), CatalogRule('subtree-internal', ('python', 'lisp', 'bash')), CatalogRule('suite-import', ('python', 'lisp', 'bash')), CatalogRule('ambiguous-ownership', ('python', 'lisp', 'bash')), CatalogRule('capability-owner', ('python', 'lisp', 'bash')), CatalogRule('invalid-entry-point', ('python', 'lisp', 'bash')), CatalogRule('module-extraction', ('python', 'lisp', 'bash')), CatalogRule('module-interface', ('python', 'lisp', 'bash')), CatalogRule('uncovered-file', ('python', 'lisp', 'bash')), CatalogRule('unused-pattern', ('python', 'lisp', 'bash')),
+    rules=catalog_rules(
+        ("python", "lisp", "bash"), *_GRAPH_RULES, *ratchet.MODULE_CONTRACT_RULES,
     ),
 )

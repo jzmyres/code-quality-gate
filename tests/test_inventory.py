@@ -76,9 +76,9 @@ class InventoryTests(FixtureCase):
         self.assertIn("a.py", names)
         self.assertNotIn("a.py", classes)
         self.assertEqual(
-            reported,
+            list(map(str, reported)),
             [
-                "rule[0] (pattern '*.py'): unknown class 'mystery' "
+                "inventory/unknown-class: rule[0] (pattern '*.py'): unknown class 'mystery' "
                 "(known classes: config, doc, python)"
             ],
         )
@@ -104,9 +104,9 @@ class InventoryTests(FixtureCase):
         validator = self.inventory_validator(load_config(self.repo))
         validator._check_rules()
         self.assertEqual(
-            validator.violations,
+            list(map(str, validator.violations)),
             [
-                "rule[0] (pattern '*.py'): unknown class 'mystery' "
+                "inventory/unknown-class: rule[0] (pattern '*.py'): unknown class 'mystery' "
                 "(known classes: config, doc, python)"
             ],
         )
@@ -125,8 +125,8 @@ class InventoryTests(FixtureCase):
         self.assertEqual(validator.classes, {"a.py": "python"})
         self.assertEqual(validator.matched, [1, 0, 0, 0])
         self.assertEqual(
-            validator.violations,
-            ["mystery.zzz: unclassified (no rule matches)"],
+            list(map(str, validator.violations)),
+            ["inventory/unclassified-file: mystery.zzz: unclassified (no rule matches)"],
         )
 
     def test_validator_classify_skips_a_path_with_a_gitlink_stage(self) -> None:

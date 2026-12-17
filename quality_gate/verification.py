@@ -10,8 +10,7 @@ from typing import Protocol, runtime_checkable
 
 from . import module_graph, policy
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, catalog_rules
 from .files import partition_languages, ruff_exemptions, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import (
@@ -434,7 +433,8 @@ ADAPTER = AdapterDescriptor(
             "Claiming a guarantee backed only by a test that would also pass on the defect.",
         ),
     ),
-    rules=(
-        CatalogRule('noqa', ('python', 'lisp', 'bash')), CatalogRule('file-suppression', ('python', 'lisp', 'bash')), CatalogRule('no-cover', ('python', 'lisp', 'bash')), CatalogRule('config-ignore', ('python', 'lisp', 'bash')), CatalogRule('skipped', ('python', 'lisp', 'bash')), CatalogRule('not-run', ('python', 'lisp', 'bash')),
+    rules=catalog_rules(
+        ("python", "lisp", "bash"),
+        "noqa", "file-suppression", "no-cover", "config-ignore", "skipped", "not-run",
     ),
 )

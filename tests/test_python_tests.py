@@ -485,10 +485,7 @@ class PythonTestsTests(FixtureCase):
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 2, assertions_unmeasured=True)
         self.assertEqual(
-            [
-                line for line in result.stderr.splitlines()
-                if "assertion" in line and not line.startswith("check: passed")
-            ],
+            [line for line in result.stderr.splitlines() if "assertion" in line],
             [
                 "check: tests: python: not measured (no test assertions reader)",
                 "check: tests: ledger tests/python: measured "

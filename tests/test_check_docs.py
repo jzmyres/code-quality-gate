@@ -5,31 +5,29 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from support import GATE
+from support_adapters import CATALOG
 
 from quality_gate.adapters import ADAPTERS
 
 __all__ = ()
 
 _CHECK_DOCS = GATE / "docs" / "checks"
-_EXPECTED_DOCS = {f"{adapter}.md" for adapter in ADAPTERS}
+_EXPECTED_DOCS = {f"{adapter}.md" for adapter in CATALOG}
 
 
 class CheckDocsTests(unittest.TestCase):
     def _assert_check_docs(self, directory: Path, expected: set[str]) -> None:
         self.assertEqual({path.name for path in directory.glob("*")}, expected)
 
-    def _assert_rules_line(self, doc: Path, adapter: str, descriptor: object) -> None:
-        parts = []
-        for rule in descriptor.rules:
-            languages = ", ".join(rule.languages) or "repository-wide"
-            parts.append(f"`{adapter}/{rule.id}` ({languages})")
-        expected = "Rules: " + "; ".join(parts) + "."
-        lines = doc.read_text(encoding="utf-8").splitlines()
-        found = [line for line in lines if line.startswith("Rules:")]
-        if found != [expected]:
-            for rule in descriptor.rules:
-                self.assertIn(f"`{adapter}/{rule.id}`", found[0] if found else "", f"{doc.name}: {adapter}/{rule.id}")
-        self.assertEqual(found, [expected], doc.name)
+    def _assert_rules_line(self, doc: Path, adapter: str) -> None:
+        """Require the one line listing the adapter's rules and languages in catalog order."""
+        text = doc.read_text(encoding="utf-8") if doc.is_file() else ""
+        lines = [line for line in text.splitlines() if line.startswith("Rules:")]
+        rules = [(f"`{adapter}/{rule.id}`", ", ".join(rule.languages)) for rule in CATALOG[adapter]]
+        absent = [identifier for identifier, _ in rules if not any(identifier in line for line in lines)]
+        self.assertEqual(absent, [], f"{doc.name} omits a rule")
+        entries = [f"{identifier} ({languages or 'repository-wide'})" for identifier, languages in rules]
+        self.assertEqual(lines, [f"Rules: {'; '.join(entries)}."], doc.name)
 
     def test_every_adapter_has_its_check_doc(self) -> None:
         self._assert_check_docs(_CHECK_DOCS, _EXPECTED_DOCS)
@@ -59,20 +57,17 @@ class CheckDocsTests(unittest.TestCase):
                 self.assertEqual([line for line in lines if line.startswith("Standard profile:")], [expected])
 
     def test_each_check_doc_states_its_rules(self) -> None:
-        for adapter, descriptor in sorted(ADAPTERS.items()):
+        for adapter in sorted(CATALOG):
             with self.subTest(adapter=adapter):
-                self._assert_rules_line(_CHECK_DOCS / f"{adapter}.md", adapter, descriptor)
+                self._assert_rules_line(_CHECK_DOCS / f"{adapter}.md", adapter)
 
-    def test_a_missing_rule_from_a_check_doc_names_the_document_and_rule(self) -> None:
+    def test_a_rule_missing_from_a_check_doc_names_the_document_and_rule(self) -> None:
         with TemporaryDirectory() as temporary:
-            directory = Path(temporary) / "checks"
-            shutil.copytree(_CHECK_DOCS, directory)
-            doc = directory / "shape.md"
-            descriptor = ADAPTERS["shape"]
-            missing = f"`shape/{descriptor.rules[0].id}`"
-            doc.write_text(doc.read_text(encoding="utf-8").replace(missing, ""), encoding="utf-8")
-            with self.assertRaisesRegex(AssertionError, r"shape\.md.*shape/CPF"):
-                self._assert_rules_line(doc, "shape", descriptor)
+            doc = Path(temporary) / "shape.md"
+            text = (_CHECK_DOCS / doc.name).read_text(encoding="utf-8")
+            doc.write_text(text.replace("`shape/SCC` (python, lisp, bash); ", ""), encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, r"(?s)shape/SCC.*shape\.md omits a rule"):
+                self._assert_rules_line(doc, "shape")
 
     def test_no_check_doc_without_an_adapter(self) -> None:
         with TemporaryDirectory() as temporary:

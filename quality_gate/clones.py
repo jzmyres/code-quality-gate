@@ -13,12 +13,12 @@ from typing import NamedTuple
 from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     OCCURRENCE_FAILURE_WORDING,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
+    catalog_rules,
 )
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, read_regular, source_languages
 from .gate_result import (
@@ -940,7 +940,5 @@ ADAPTER = AdapterDescriptor(
             "Replacing two copies with two wrappers that still implement the same rule.",
         ),
     ),
-    rules=(
-        CatalogRule('clone', ()),
-    ),
+    rules=catalog_rules((), "clone"),
 )

@@ -82,7 +82,7 @@ in how each one invokes the gate.
 ### Standard profile and consumer migration
 
 Every consuming repository runs the gate's standard profile for the languages detected in its
-inventory. Each [check document](docs/checks) states its standard profile rule.
+inventory. Each [check document](docs/checks) states its standard profile rule and its catalog rules.
 Each rule is repository-wide or names a language evidence driver, and the runner records and
 prints `{prefix}: {language}: not measured (no {driver} reader)` once per selected language
 without that driver.
@@ -189,7 +189,9 @@ delegated analyser the rule is the analyser run for its language: Ruff and mypy 
 ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
 `command`, `mutation`, `module_depth` and `test_cost` run only when a consumer's policy enables them.
 Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and finding
-lines print it. Verification's
+lines print it. Registration refuses a rule that lists a language its adapter's drivers do not read or
+omits one they do. A test adapter reports how many tests ran and
+were skipped, and its outcome. A metric adapter returns findings. Verification's
 test prerequisite is every earlier check with `tests` evidence: `tests`,
 and `command` checks with `tests_pattern`; a policy lists every Python `crap` check before its
 `verification` check, and checks run in policy order.
@@ -569,12 +571,14 @@ The result schema is `3`. Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
 `checks`, `ledger`, `rules`. A `decision = "error"` document also has `error`, a
 `check --only` document has `selected`, and a finalized `check --preflight` document has
-`preflight`. The `rules` object has `ran` and `not_run` arrays listing the catalog rule ids of the
-rules that ran and the rules that did not run. A clean result proves every rule that ran found nothing,
-and it names the rules that did not run; the summary line lists both groups too.
+`preflight`. The `rules` object has `ran` and `not_run` arrays of catalog rule ids. A clean result
+proves every rule that ran found nothing, and it names the rules that did not run. The final
+`check: passed` line lists both groups too. A rule ran when a check of its adapter measured a file in
+a language the rule reads; a repository-wide rule ran when its check completed with a verdict.
 
 `checks` contains inventory, hygiene, and the configured
-checks, in that order. Each check document states its catalog rules on one `Rules:` line. Each check has `id`,
+checks, in that order. Each [check document](docs/checks) states its catalog rules on one `Rules:` line.
+Each check has `id`,
 `kind` (`inventory`, `hygiene` or `check`), `adapter`,
 `evidence` (the evidence names the adapter produces), `metric_version`, `execution`, `outcome`,
 `satisfied`, `caused_by`, `duration_seconds`, `budget_seconds`, `diagnostics`, `findings`,

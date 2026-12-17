@@ -1,6 +1,8 @@
 """Exercise fix guidance through the check command and its repository map."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 from collections.abc import Mapping
@@ -103,19 +105,24 @@ class GuidanceTests(FixtureCase):
         )
 
     def test_finding_lines_and_json_name_kind_and_subject(self) -> None:
-        from quality_gate.ratchet import Finding, FindingResult, _format_failure
+        from quality_gate.ratchet import RatchetCriteria, evaluate
+        from quality_gate.source_chars import _not_scanned_finding
 
-        finding = Finding(subject="pkg/mod.py", value=3.0, location="pkg/mod.py:7", kind="occurrence")
+        finding = _not_scanned_finding("pkg/mod.py")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            result = evaluate([finding], criteria=RatchetCriteria(
+                threshold=0, prefix="check", adapter="source_chars",
+            ))
         self.assertEqual(
-            _format_failure("check", finding, 0.0, None),
-            "check: occurrence: pkg/mod.py: value 3 exceeds threshold 0 at pkg/mod.py:7",
+            errors.getvalue(),
+            f"check: source_chars/not-scanned: not-scanned: {finding.subject}: "
+            f"value 1 exceeds threshold 0 at {finding.location}\n",
         )
-        row = FindingResult(
-            subject="pkg/mod.py", value=3.0, threshold=0.0, blocking=True,
-            location="pkg/mod.py:7", kind="occurrence",
-        ).to_json()
-        self.assertEqual(row["kind"], "occurrence")
-        self.assertEqual(row["subject"], "pkg/mod.py")
+        row = result.findings[0].to_json()
+        self.assertEqual(row["kind"], "not-scanned")
+        self.assertEqual(row["subject"], finding.subject)
+        self.assertEqual(row["rule"], "source_chars/not-scanned")
 
     def assert_report_guidance(self, document: dict[str, object]) -> dict[str, object]:
         """Check that guidance covers every adapter represented in the report."""

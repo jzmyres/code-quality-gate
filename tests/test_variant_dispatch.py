@@ -1304,7 +1304,7 @@ class FinishTests(unittest.TestCase):
     def measured(self) -> tuple[list[variant_dispatch._Candidate], int, DiffBase]:
         candidates = [
             variant_dispatch._Candidate(
-                ratchet.Finding(subject, 1, "a.py:1"), ()
+                ratchet.Finding(subject, 1, "a.py:1", rule="variant_dispatch/VSD"), ()
             )
             for subject in ("second", "first")
         ]

@@ -1,7 +1,7 @@
 # command
 
 Standard profile: optional; no threshold; judges test files; judges files the inventory does not decide are code.
-Rules: `command/command` (repository-wide).
+Rules: `command/exit-status` (repository-wide); `command/output-mismatch` (repository-wide); `command/no-test-executed` (repository-wide).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Policy
@@ -17,3 +17,6 @@ Each finding carries its catalog rule id in the `rule` field.
 * A command check may also declare `tests_pattern` and `skipped_pattern`.
   It then has `tests` evidence and counts executed tests the same way:
   `executed = ran - skipped`, and zero executed tests fail.
+* A command that completes and fails reports one finding with `subject` (`check`), `rule`, `message`
+  and `blocking`: `exit-status` for a nonzero exit, `output-mismatch` for output that does not match
+  `must_match`, and `no-test-executed` for zero executed tests.

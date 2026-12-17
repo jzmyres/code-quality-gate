@@ -9,8 +9,8 @@ from pathlib import Path
 from . import languages, policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, spec_budget,
+    catalog_rules,
 )
 from .gate_result import CheckResult
 from .test_results import SuiteDriver, suite_driver
@@ -98,9 +98,7 @@ ADAPTER = AdapterDescriptor(
             "Swallowing runner failures or supplying fabricated totals.",
         ),
     ),
-    rules=(
-        CatalogRule('failure', ('python', 'lisp', 'bash')), CatalogRule('no-assertion', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "failure", "unasserted"),
 )
 
 

@@ -10,13 +10,13 @@ from pathlib import Path, PurePosixPath
 from . import comments, policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
+    catalog_rules,
 )
 from .comments import CommentDriver, CommentSource
 from .files import partition_languages, source_languages
@@ -185,7 +185,5 @@ ADAPTER = AdapterDescriptor(
             "Using a spelling that hides private intent.",
         ),
     ),
-    rules=(
-        CatalogRule('banned', ('python', 'lisp')), CatalogRule('min_length', ('python', 'lisp')), CatalogRule('private_prefix', ('python', 'lisp')), CatalogRule('file_prefix', ('python', 'lisp')),
-    ),
+    rules=catalog_rules(("python", "lisp"), "banned", "min_length", "private_prefix", "file_prefix"),
 )

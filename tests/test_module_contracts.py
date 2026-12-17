@@ -162,7 +162,7 @@ def capability(*paths: str, name: str = "run-library", owner: str = "library") -
 def contract_rows(check: _Report) -> list[_Report]:
     return [
         row for row in report_rows(check, "findings")
-        if row.get("rule", "").removeprefix("module_graph/") in ratchet.MODULE_CONTRACT_RULES
+        if str(row.get("rule")).removeprefix("module_graph/") in ratchet.MODULE_CONTRACT_RULES
     ]
 
 
@@ -403,7 +403,8 @@ class ModuleContractTests(SharedRepoCase):
         self.add_file("app/main.py", "import library.private\n")
         result, document = self.run_json("--only", "module-graph")
         check = self.check_by_id(document, "module-graph")
-        self.assertIn("module_graph/module-interface", [row.get("rule") for row in report_rows(check, "findings")])
+        rules = [row.get("rule") for row in report_rows(check, "findings")]
+        self.assertIn("module_graph/module-interface", rules)
         self.assertEqual(result.returncode, 1, output(result))
 
     def test_module_graph_checks_dependency_through_reexport(self) -> None:
@@ -651,7 +652,8 @@ adapter = "module_contracts"
         interface_findings = module_graph._module_interface_findings(config.modules, owners, edges)
         self.assertEqual(interface_findings, [
             module_graph._InterfaceFinding(
-                rule="module_graph/module-interface", edge=edge.to_json(), source_module="app", target_module="library",
+                rule="module_graph/module-interface", edge=edge.to_json(),
+                source_module="app", target_module="library",
                 failed_conditions=["target-not-entry-point"], permitted_entry_points=ENTRY_POINTS,
             )
             for edge in (imported, path_load)
@@ -666,7 +668,8 @@ adapter = "module_contracts"
         kind = reference.kind
         message = "capability 'run-library' can only be invoked by its owner 'library'"
         self.assertEqual(finding, {
-            "rule": "module_graph/capability-owner", "file": source, "line": line, "capability": "run-library",
+            "rule": "module_graph/capability-owner", "file": source, "line": line,
+            "capability": "run-library",
             "owner": "library", "source_module": "app", "message": message,
             "edge": {"source": source, "target": target, "line": line, "kind": kind},
         })
@@ -1009,7 +1012,8 @@ adapter = "module_contracts"
             "entry_points = []", 'entry_points = ["orphan.py", "app/main.py"]', 1,
         ).replace('files = ["library/*.py"]', 'files = ["library/*.py", "app/main.py"]'))
         _, findings = self.assert_map_failure()
-        self.assertEqual([row["reason"] for row in findings if row["rule"] == "module_graph/invalid-entry-point"],
+        invalid = [row for row in findings if row["rule"] == "module_graph/invalid-entry-point"]
+        self.assertEqual([row["reason"] for row in invalid],
                          ["has no module owner", "has multiple module owners: app, library"])
 
     def test_capability_entry_points_require_present_code_and_the_declared_owner(self) -> None:
@@ -1288,17 +1292,18 @@ reason = "Lisp source"
             "app/main.py: expected readable, valid Python source, got invalid syntax (main.py, line 1)"
         )
         self.assertEqual(report_rows(check, "findings"), [
-            {"rule": "module_graph/module-extraction", "file": "app/use.el", "line": 2, "kind": "reader-error",
-             "stage": "reader", "message": reader_message},
-            {"rule": "module_graph/module-extraction", "file": "app/main.py", "line": 1, "kind": "reader-error",
-             "stage": "reader", "message": python_message},
+            {"rule": "module_graph/module-extraction", "file": "app/use.el", "line": 2,
+             "kind": "reader-error", "stage": "reader", "message": reader_message},
+            {"rule": "module_graph/module-extraction", "file": "app/main.py", "line": 1,
+             "kind": "reader-error", "stage": "reader", "message": python_message},
         ])
         self.assertIn(
             f"module-graph: module_graph/module-extraction: app/use.el:2: {reader_message}",
             result.stderr.splitlines(),
         )
         self.assertIn(
-            f"module-graph: module_graph/module-extraction: app/main.py:1: {python_message}", result.stderr.splitlines(),
+            f"module-graph: module_graph/module-extraction: app/main.py:1: {python_message}",
+            result.stderr.splitlines(),
         )
 
     def test_elisp_outside_record_is_nonblocking(self) -> None:

@@ -25,12 +25,15 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
 from .gate_result import (
+    BLOCKING_FIELD,
+    LINE_FIELD,
     PATH_FIELD,
+    SUBJECT_FIELD,
     CheckResult,
+    FindingDocument,
     check_result,
     measurement_payload,
 )
@@ -40,6 +43,7 @@ from .json_input import load_json as load_json
 from .policy import (
     Allowance,
     RATCHET_BUDGET_SECONDS,
+    RULE_FIELD,
     ConfigError,
     DuplicateKey,
     GateError,
@@ -66,7 +70,7 @@ from .runner import (
     run,
     temporary_directory,
 )
-from .static_findings import SourceMeasurement
+from .static_findings import DIAGNOSTIC_CODE_FIELD, SourceMeasurement
 from .tools import tool_binary
 
 _FINDINGS_EXIT = 3
@@ -1069,27 +1073,39 @@ class _PathNames:
 
 def _report_unresolved(
     findings: Sequence[_Finding], resolved: set[int], paths: Mapping[str, bool],
-) -> int:
+) -> list[FindingDocument]:
     names = _PathNames.of(paths)
+    rule = f"{ADAPTER.name}/secret"
+    rows: list[FindingDocument] = []
     for index, finding in enumerate(findings):
         if index in resolved:
             continue
         coordinate = finding.coordinate
+        label = names.label(coordinate.path)
         print(
-            f"{names.label(coordinate.path)}\nLine: {coordinate.start_line}"
+            f"Rule: {rule}\n{label}\nLine: {coordinate.start_line}"
             f"\nColumn: {coordinate.start_column}\nRuleID: {coordinate.rule}",
             file=sys.stderr,
         )
-    return len(findings) - len(resolved)
+        rows.append({
+            SUBJECT_FIELD: label, RULE_FIELD: rule, DIAGNOSTIC_CODE_FIELD: coordinate.rule,
+            LINE_FIELD: coordinate.start_line, "column": coordinate.start_column, BLOCKING_FIELD: True,
+        })
+    return rows
 
 
 @dataclass(frozen=True)
 class _VerifiedScan:
     """Report scanner execution and the number of matches with verified or unresolved evidence."""
     child: RunResult
-    unresolved: int
+    findings: list[FindingDocument]
     verified: int
     tracked_file_digests: int = 0
+
+    @property
+    def unresolved(self) -> int:
+        """Count the matches without verified evidence."""
+        return len(self.findings)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1140,7 +1156,7 @@ def _scan_verified(
 
     safe_child, findings = _verified_scan_findings(directory, paths, run_report)
     if safe_child.execution != COMPLETED:
-        return _VerifiedScan(safe_child, 0, 0)
+        return _VerifiedScan(safe_child, [], 0)
     records = _verified_records(directory, paths, pinned)
     resolved = _verified_provenance_rows(findings, records, run_report)
     files = _TrackedFiles(directory=directory, paths=paths, tracked=proofs.tracked)
@@ -1332,6 +1348,7 @@ def _verified_secrets_result(
         "pass" if child.execution == COMPLETED and scan.unresolved == 0 else "fail",
         execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
         budget_seconds=budget, measurement=measurement_payload(_scanner_measurement(scan)),
+        findings=scan.findings,
     )
 
 
@@ -1425,7 +1442,5 @@ ADAPTER = AdapterDescriptor(
             "Exempting an unverified value or an entire file.",
         ),
     ),
-    rules=(
-        CatalogRule('secret', ()),
-    ),
+    rules=catalog_rules((), "secret"),
 )

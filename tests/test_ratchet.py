@@ -26,7 +26,7 @@ class RatchetTests(unittest.TestCase):
         errors = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             result = ratchet.evaluate(
-                [ratchet.Finding(*item, "file:1") for item in findings],
+                [ratchet.Finding(*item, "file:1", rule="crap/score") for item in findings],
                 criteria=ratchet.RatchetCriteria(
                     threshold=threshold, prefix="check: metric", adapter=adapter,
                     descriptor=None if isinstance(adapter, str) else adapter,
@@ -75,7 +75,7 @@ class RatchetTests(unittest.TestCase):
 
 
     def evaluate_invalid_value(self, value: object) -> None:
-        finding = ratchet.Finding("subject", 1, "file:1")
+        finding = ratchet.Finding("subject", 1, "file:1", rule="crap/score")
         object.__setattr__(finding, "value", value)
         ratchet.evaluate(
             [finding],

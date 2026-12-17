@@ -1938,9 +1938,7 @@ _SHELL_TRACE_COMMANDS = frozenset({
     _SHELL_FOR_CLAUSE, _SHELL_LET_CLAUSE, _SHELL_TEST,
 })
 _SHELL_LOGIC_NODES = frozenset({_SHELL_BINARY_COMMAND, _SHELL_BINARY_TEST, _SHELL_BINARY_ARITHMETIC})
-_SHELL_REPORTING = Reporting(
-    crap.STATEMENTS, crap.EXECUTED, "no Bash traceable statements", rule=crap.SCORE_RULE,
-)
+_SHELL_REPORTING = Reporting(crap.STATEMENTS, crap.EXECUTED, "no Bash traceable statements")
 
 
 def _shell_coverage_decisions(node: JsonObject, kind: str, fields: _ShellFields) -> int:

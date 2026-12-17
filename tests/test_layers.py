@@ -156,7 +156,7 @@ class LayerOrderTests(FixtureCase):
         self.add_file("README.md", "Existing finding\n")
         result = self.run_qg("worklist", "detail")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("detail: check: command exited 1", result.stdout)
+        self.assertIn("detail: command/exit-status: check: command exited 1", result.stdout)
 
     def test_worklist_refuses_a_check_it_could_not_measure(self) -> None:
         missing = DETAIL_COMMAND.replace('run = ["python3"', 'run = ["missing-command"')

@@ -116,8 +116,10 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(
             result.stderr,
-            "inventory: a.py: code file outside declared module directories ('src', 'tools')\n"
-            "inventory: tools-extra/run.py: code file outside declared module directories ('src', 'tools')\n",
+            "inventory: inventory/misplaced-code: a.py: code file outside declared module directories "
+            "('src', 'tools')\n"
+            "inventory: inventory/misplaced-code: tools-extra/run.py: "
+            "code file outside declared module directories ('src', 'tools')\n",
         )
 
     def test_code_in_nested_module_passes_with_non_code_at_root(self) -> None:
@@ -141,7 +143,8 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(
             result.stderr,
-            "inventory: module_dirs: unused module directory 'lib' (contains no tracked file)\n",
+            "inventory: inventory/unused-module-directory: "
+            "module_dirs: unused module directory 'lib' (contains no tracked file)\n",
         )
 
     def test_omitting_module_dirs_preserves_inventory(self) -> None:
@@ -166,9 +169,10 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         validator._classify_files()
         validator._check_module_placement({"scripts/run"}, ("src",))
         self.assertEqual(
-            validator.violations,
+            list(map(str, validator.violations)),
             [
-                "scripts/run: unclassified (no rule matches)",
-                "scripts/run: code file outside declared module directories ('src')",
+                "inventory/unclassified-file: scripts/run: unclassified (no rule matches)",
+                "inventory/misplaced-code: scripts/run: "
+                "code file outside declared module directories ('src')",
             ],
         )

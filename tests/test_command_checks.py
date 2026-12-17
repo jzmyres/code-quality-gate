@@ -135,7 +135,7 @@ class CommandCheckTests(FixtureCase):
         result = self.run_qg("check")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
-        self.assertIn("check: lint: command exited 3", text)
+        self.assertIn("check: lint: command/exit-status: command exited 3", text)
         self.assertIn("check: failed (lint)", text)
 
     def test_command_timeout_reports_budget_execution(self) -> None:

@@ -178,7 +178,8 @@ type FindingDocument = dict[str, object]
 type ResultFinding = FindingResult | FindingDocument
 
 
-def _finding_json(finding: ResultFinding) -> FindingDocument:
+def finding_json(finding: ResultFinding) -> FindingDocument:
+    """Serialize a finding of either form."""
     return finding if isinstance(finding, dict) else finding.to_json()
 
 
@@ -407,7 +408,7 @@ class CheckResult:
             duration_seconds=round(self.duration_seconds, 6),
             budget_seconds=self.budget_seconds,
             diagnostics=self.diagnostics.to_json(),
-            findings=[_finding_json(item) for item in self.findings],
+            findings=[finding_json(item) for item in self.findings],
             reason=self.reason,
             location_coverage=self._location_coverage(),
         )
@@ -442,8 +443,8 @@ def _configured_layers(config: Config) -> dict[str, str]:
 def remaining_findings(result: CheckResult) -> list[FindingDocument]:
     """Count measured debt in a result without treating failed execution as a pass."""
     remaining = [
-        finding for finding in map(_finding_json, result.findings)
-        if _finding_kind(finding, result.outcome) == _BLOCKING
+        finding for finding in map(finding_json, result.findings)
+        if _finding_kind(finding, result.outcome) == BLOCKING_FIELD
     ]
     if not remaining and (result.execution, result.outcome) == (COMPLETED, FAIL):
         return [{SUBJECT_FIELD: "check", "message": result.reason}]
@@ -1449,7 +1450,7 @@ def _map_locations[Value](finding: Mapping[str, Value]) -> list[_LocationRange]:
     return _finding_locations(finding, edge) or []
 
 
-_BLOCKING = "blocking"
+BLOCKING_FIELD = "blocking"
 _MEASUREMENT = "measurement"
 
 
@@ -1498,10 +1499,10 @@ def _worklist_location_file(location: str) -> str:
 
 
 def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
-    if finding.get(_BLOCKING) is True:
-        return _BLOCKING
-    if _BLOCKING not in finding and outcome == FAIL:
-        return _BLOCKING
+    if finding.get(BLOCKING_FIELD) is True:
+        return BLOCKING_FIELD
+    if BLOCKING_FIELD not in finding and outcome == FAIL:
+        return BLOCKING_FIELD
     return _MEASUREMENT
 
 
@@ -1527,7 +1528,7 @@ def _map_findings(check: _MapCheck) -> list[_MapFinding]:
 def _rankable_finding[Value](finding: Mapping[str, Value], kind: str) -> bool:
     if not isinstance(finding.get(SUBJECT_FIELD), str) or type(finding.get("value")) not in (int, float):
         return False
-    if kind == _BLOCKING:
+    if kind == BLOCKING_FIELD:
         return runner.EXECUTION_ERROR not in finding
     return False
 
@@ -1543,7 +1544,7 @@ def _worklist_paths(checks: Iterable[CheckResult]) -> set[str]:
     paths = set()
     for check in checks:
         for raw in check.findings:
-            finding = _finding_json(raw)
+            finding = finding_json(raw)
             kind = _finding_kind(finding, check.outcome)
             if _rankable_finding(finding, kind):
                 path = _ranked_path(finding, _map_locations(finding))
@@ -2214,7 +2215,7 @@ def _plan_failed_check(identifier: str, check: _MapCheck | None, layer: JsonObje
 def _plan_debt(identifier: str, counts: dict[str, int], layer: JsonObject) -> int:
     """Read a check's debt from the layer ledger, or from its findings when the ledger has no count."""
     ledger = mapping(layer.get("findings", {}), "layers.findings")
-    return _map_integer(ledger, identifier) if identifier in ledger else counts[_BLOCKING]
+    return _map_integer(ledger, identifier) if identifier in ledger else counts[BLOCKING_FIELD]
 
 
 def _plan_status_reason(
@@ -2236,9 +2237,9 @@ def _plan_status_reason(
 def _plan_reasons(
     identifier: str, check: _MapCheck | None, counts: dict[str, int], layer: JsonObject,
 ) -> list[PlanReason]:
-    blocking = counts[_BLOCKING]
+    blocking = counts[BLOCKING_FIELD]
     debt = _plan_debt(identifier, counts, layer)
-    reasons = [PlanReason(kind=_BLOCKING, count=debt, reason="blocking findings")] if blocking else []
+    reasons = [PlanReason(kind=BLOCKING_FIELD, count=debt, reason="blocking findings")] if blocking else []
     failed = _plan_failed_check(identifier, check, layer)
     unmeasured = _map_list(layer.get("unmeasured", []), str, "layers.unmeasured")
     status = _plan_status_reason(

@@ -11,13 +11,13 @@ from typing import TypedDict
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
+    catalog_rules,
 )
 from .files import partition_languages, source_languages
 from .gate_result import (
@@ -184,7 +184,5 @@ ADAPTER = AdapterDescriptor(
             "Using a cast or alias to disguise an unvalidated shape.",
         ),
     ),
-    rules=(
-        CatalogRule('object-annotation', ('python',)), CatalogRule('untyped-source', ('python',)),
-    ),
+    rules=catalog_rules(("python",), "object-annotation", "untyped-source"),
 )

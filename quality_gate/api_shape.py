@@ -11,12 +11,12 @@ from pathlib import Path
 from . import policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
+    catalog_rules,
 )
 from .files import partition_languages, source_languages
 from .gate_result import (
@@ -160,7 +160,8 @@ ADAPTER = AdapterDescriptor(
             "Adding a docstring that repeats the definition's name.",
         ),
     ),
-    rules=(
-        CatalogRule('cross-file-private', ('python', 'lisp')), CatalogRule('foreign-exception', ('python', 'lisp')), CatalogRule('placeholder-docstring', ('python', 'lisp')), CatalogRule('unused-public', ('python', 'lisp')),
+    rules=catalog_rules(
+        ("python", "lisp"),
+        "cross-file-private", "foreign-exception", "placeholder-docstring", "unused-public",
     ),
 )

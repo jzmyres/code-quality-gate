@@ -19,6 +19,7 @@ from .gate_result import (
     NAME_FIELD,
     OUTCOME_FIELD,
     PASS,
+    SUBJECT_FIELD,
     TESTS_FIELD,
     CheckResult,
     EdebugDefinition,
@@ -31,6 +32,7 @@ from .gate_result import (
     TimedSpec,
     check_result,
     combined_reason,
+    finding_json,
     finish_test_result,
     merge_temporary_reason,
     tests_result,
@@ -41,7 +43,7 @@ from .gate_result import (
 from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
-from .policy import AdapterSpec, CheckDef, RawTable, SuiteSpec, UsageError, suite_language
+from .policy import RULE_FIELD, AdapterSpec, CheckDef, RawTable, SuiteSpec, UsageError, suite_language
 from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
@@ -353,7 +355,7 @@ def _assertion_findings(
         _test_finding(record, location, {
             "failure": "test executed no assertion", OUTCOME_FIELD: record.native_outcome,
             "assertions": 0,
-        }, "tests/no-assertion")
+        }, "tests/unasserted")
         for _, record in sorted(first.items())
     ]
 
@@ -459,6 +461,10 @@ def _print_output_tail(prefix: str, result: CheckResult) -> None:
         print(f"{prefix}: | {line}", file=sys.stderr, flush=True)
 
 
+def _finding_lines(result: CheckResult) -> list[str]:
+    return [f"{row[RULE_FIELD]}: {row[SUBJECT_FIELD]}" for row in map(finding_json, result.findings)]
+
+
 def _print_resources(prefix: str, result: CheckResult, summary: TestResourceReport) -> None:
     stream = sys.stdout if result.outcome == "pass" else sys.stderr
     outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
@@ -470,7 +476,7 @@ def _print_resources(prefix: str, result: CheckResult, summary: TestResourceRepo
     largest = _resource_line(
         "highest-memory tests", summary["highest_memory_tests"], "peak_rss_mib", " MiB RSS",
     )
-    for row in (slowest, largest):
+    for row in (*_finding_lines(result), slowest, largest):
         print(f"{prefix}: {row}", file=stream, flush=True)
     _print_output_tail(prefix, result)
 

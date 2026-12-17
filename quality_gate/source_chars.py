@@ -17,8 +17,9 @@ from typing import TypedDict, TypeVar
 
 from . import policy
 from .guidance import AdapterGuidance
-from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, ProfileRule
-from .adapter_core import CatalogRule
+from .adapter_core import (
+    OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules,
+)
 from .files import (
     DiffBase,
     diff_base,
@@ -327,7 +328,5 @@ ADAPTER = AdapterDescriptor(
             "Disabling source scanning to preserve ambiguous text.",
         ),
     ),
-    rules=(
-        CatalogRule('character', ()), CatalogRule('decode', ()), CatalogRule('not-scanned', ()),
-    ),
+    rules=catalog_rules((), "character", "decode", "not-scanned"),
 )

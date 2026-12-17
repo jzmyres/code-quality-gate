@@ -23,7 +23,7 @@ selected tree. The standard profile requires this check. A class outside the che
 `classes` narrowing, such as one for CI workflows that declare paths in their own container layout, is
 exempt: the check prints `PATH: not measured (class 'NAME' is not selected)` for each of its files.
 
-The diagnostic reads `FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable`.
+The diagnostic reads `path_scope/path-scope: FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable`.
 See the [policy and finding fields](#path-scope-1).
 
 ## Path scope
@@ -55,4 +55,4 @@ one-based `line`, and the offending `literal`.
 
 The check writes the diagnostic for each matching line to stderr.
 
-    FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable
+    path_scope/path-scope: FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable

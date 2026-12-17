@@ -11,8 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import (
     DiffBaseOverride,
     GitExecution,
@@ -905,7 +904,8 @@ ADAPTER = AdapterDescriptor(
             "Relying on unrelated setup failures, skips or changed fixtures for a red result.",
         ),
     ),
-    rules=(
-        CatalogRule('passed_on_base', ('python', 'lisp')), CatalogRule('hidden_behaviour_change', ('python', 'lisp')), CatalogRule('not_runnable_on_base', ('python', 'lisp')), CatalogRule('setup_changed', ('python', 'lisp')), CatalogRule('exempted', ('python', 'lisp')),
+    rules=catalog_rules(
+        ("python", "lisp"),
+        _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED,
     ),
 )

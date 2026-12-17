@@ -14,15 +14,16 @@ import shlex
 import stat
 import sys
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePath, PurePosixPath
-from typing import NotRequired, Protocol, TypedDict, runtime_checkable
+from typing import Final, NamedTuple, NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
     HYGIENE,
+    INVENTORY,
     STANDALONE_BUILTINS,
     Allowance,
     CheckDef,
@@ -58,6 +59,47 @@ PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
 SHEBANG_LIMIT = 4096
 _GIT_INSPECTION_BUDGET_SECONDS = 600
+
+_UNSUPPORTED_FILE: Final = "unsupported-file"
+UNREADABLE_FILE: Final = "unreadable-file"
+_EMPTY_PATTERN: Final = "empty-pattern"
+_EMPTY_REASON: Final = "empty-reason"
+_UNKNOWN_CLASS: Final = "unknown-class"
+_UNCLASSIFIED_FILE: Final = "unclassified-file"
+_AMBIGUOUS_FILE: Final = "ambiguous-file"
+_MISCLASSIFIED_CODE: Final = "misclassified-code"
+_MISPLACED_CODE: Final = "misplaced-code"
+_UNUSED_DIRECTORY: Final = "unused-module-directory"
+_UNUSED_RULE: Final = "unused-rule"
+_IGNORED_FILE: Final = "ignored-file"
+_OVERSIZED_FILE: Final = "oversized-file"
+_FORBIDDEN_PATH: Final = "forbidden-path"
+INVENTORY_RULES: Final = (
+    _UNSUPPORTED_FILE, UNREADABLE_FILE, _EMPTY_PATTERN, _EMPTY_REASON, _UNKNOWN_CLASS, _UNCLASSIFIED_FILE,
+    _AMBIGUOUS_FILE, _MISCLASSIFIED_CODE, _MISPLACED_CODE, _UNUSED_DIRECTORY, _UNUSED_RULE,
+)
+HYGIENE_RULES: Final = (
+    _IGNORED_FILE, UNREADABLE_FILE, _UNSUPPORTED_FILE, _OVERSIZED_FILE, _FORBIDDEN_PATH,
+)
+
+
+class Violation(NamedTuple):
+    """Report one broken inventory or hygiene rule under its catalog id."""
+    rule: str
+    subject: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.rule}: {self.message}"
+
+
+def inventory_violation(rule: str, subject: str, message: str) -> Violation:
+    """Name SUBJECT, a path or policy key, as breaking an inventory RULE."""
+    return Violation(f"{INVENTORY}/{rule}", subject, message)
+
+
+def _hygiene_violation(rule: str, path: str, message: str) -> Violation:
+    return Violation(f"{HYGIENE}/{rule}", path, message)
 _WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
 MAKE = "make"
 TOML = "toml"
@@ -155,11 +197,15 @@ class _GitFile:
 
 @dataclass(frozen=True)
 class _HygieneResult:
-    ok: bool = field(kw_only=True)
-    messages: list[str]
+    violations: list[Violation]
     summary: str
-    execution: str = "completed"
-    argv: list[str] | None = None
+    error: GateError | None = None
+
+    @property
+    def messages(self) -> list[str]:
+        """Give the printed line of each violation, or of the error that stopped the check."""
+        lines = [str(row) for row in self.violations] if self.error is None else [str(self.error)]
+        return [f"{HYGIENE}: {line}" for line in lines]
 
 
 class GitInspectionError(GateError):
@@ -1231,9 +1277,9 @@ def source_languages(
 
 def _reject_special_files(
     root: Path, entries: list[_GitFile]
-) -> tuple[list[_GitFile], list[str]]:
+) -> tuple[list[_GitFile], list[Violation]]:
     kept: list[_GitFile] = []
-    violations: list[str] = []
+    violations: list[Violation] = []
     for entry in entries:
         if entry.gitlink:
             kept.append(entry)
@@ -1241,13 +1287,15 @@ def _reject_special_files(
         try:
             kind = _entry_type(root / entry.path)
         except OSError as error:
-            violations.append(f"{entry.path}: cannot inspect: {error}")
+            violations.append(inventory_violation(
+                UNREADABLE_FILE, entry.path, f"{entry.path}: cannot inspect: {error}",
+            ))
             continue
         if kind is not None:
-            violations.append(
-                f"{entry.path}: unsupported file type {kind} "
-                "(expected a regular file or symlink)"
-            )
+            violations.append(inventory_violation(
+                _UNSUPPORTED_FILE, entry.path,
+                f"{entry.path}: unsupported file type {kind} (expected a regular file or symlink)",
+            ))
             continue
         kept.append(entry)
     return kept, violations
@@ -1258,22 +1306,25 @@ def _known_names(names: Iterable[str]) -> str:
 
 
 _FILE_HIT_MESSAGES = {
-    0: "{relative}: unclassified (no rule matches)",
+    0: (_UNCLASSIFIED_FILE, "{relative}: unclassified (no rule matches)"),
     1: None,
-    2: "{relative}: matches {count} rules ({patterns})",
+    2: (_AMBIGUOUS_FILE, "{relative}: matches {count} rules ({patterns})"),
 }
 
 _RULE_CHECKS = (
     (
+        _EMPTY_PATTERN,
         lambda rule, config: not rule.pattern,
         "rule[{index}]: empty pattern (expected a non-empty pattern)",
     ),
     (
+        _EMPTY_REASON,
         lambda rule, config: not rule.reason.strip(),
         "rule[{index}] (pattern {pattern}): empty reason "
         "(expected a non-empty reason)",
     ),
     (
+        _UNKNOWN_CLASS,
         lambda rule, config: rule.class_name not in config.classes,
         "rule[{index}] (pattern {pattern}): unknown class {class_name} "
         "(known classes: {known_classes})",
@@ -1294,13 +1345,13 @@ class _InventoryValidator:
     root: Path
     config: Config
     entries: list[_GitFile]
-    violations: list[str]
+    violations: list[Violation]
     matched: list[int]
     classes: dict[str, str]
     gitlinks: set[str]
     sources: dict[str, _SourceClassification] = field(default_factory=dict)
 
-    def validate(self) -> tuple[list[str], InventoryClasses, list[str]]:
+    def validate(self) -> tuple[list[str], InventoryClasses, list[Violation]]:
         files = [entry.path for entry in self.entries]
         self._check_rules()
         self._classify_files()
@@ -1319,18 +1370,16 @@ class _InventoryValidator:
 
     def _check_rules(self) -> None:
         known = _known_names(sorted(self.config.classes))
-        for rule, (invalid, message) in product(
+        for rule, (kind, invalid, message) in product(
             self.config.rules, _RULE_CHECKS
         ):
             if invalid(rule, self.config):
-                self.violations.append(
-                    message.format(
-                        index=rule.index,
-                        pattern=repr(rule.pattern),
-                        class_name=repr(rule.class_name),
-                        known_classes=known,
-                    )
-                )
+                self.violations.append(inventory_violation(kind, f"rule[{rule.index}]", message.format(
+                    index=rule.index,
+                    pattern=repr(rule.pattern),
+                    class_name=repr(rule.class_name),
+                    known_classes=known,
+                )))
 
     def _classify_files(self) -> None:
         for entry in self.entries:
@@ -1338,11 +1387,12 @@ class _InventoryValidator:
             for index in indices:
                 self.matched[index] += 1
             patterns = ", ".join(repr(self.config.rules[index].pattern) for index in indices)
-            message = _FILE_HIT_MESSAGES[min(len(indices), 2)]
-            if message is not None:
-                self.violations.append(message.format(
+            problem = _FILE_HIT_MESSAGES[min(len(indices), 2)]
+            if problem is not None:
+                kind, message = problem
+                self.violations.append(inventory_violation(kind, entry.path, message.format(
                     relative=entry.path, count=len(indices), patterns=patterns,
-                ))
+                )))
                 continue
             self._classify(entry, self.config.rules[indices[0]])
 
@@ -1356,16 +1406,18 @@ class _InventoryValidator:
             return
         source = self._record_source(relative)
         if source is not None and source.code and not class_def.code:
-            self.violations.append(
-                f"{relative}: code file classified as {rule.class_name!r} "
-                f"(rule {rule.pattern!r})"
-            )
+            self.violations.append(inventory_violation(
+                _MISCLASSIFIED_CODE, relative,
+                f"{relative}: code file classified as {rule.class_name!r} (rule {rule.pattern!r})",
+            ))
 
     def _record_source(self, relative: str) -> _SourceClassification | None:
         try:
             source = source_language(self.root / relative, relative)
         except OSError as error:
-            self.violations.append(f"{relative}: cannot read shebang: {error}")
+            self.violations.append(inventory_violation(
+                UNREADABLE_FILE, relative, f"{relative}: cannot read shebang: {error}",
+            ))
             return None
         self.sources[relative] = source
         return source
@@ -1377,9 +1429,10 @@ class _InventoryValidator:
                 self._record_source(relative)
             source = self.sources.get(relative)
             if source is not None and source.code:
-                self.violations.append(
-                    f"{relative}: code file outside declared module directories ({declared})"
-                )
+                self.violations.append(inventory_violation(
+                    _MISPLACED_CODE, relative,
+                    f"{relative}: code file outside declared module directories ({declared})",
+                ))
 
 
 def _outside_module_paths(paths: set[str], modules: tuple[str, ...]) -> list[str]:
@@ -1391,9 +1444,12 @@ def _tracked_paths(entries: list[_GitFile]) -> set[str]:
     return {entry.path for entry in entries if entry.mode is not None}
 
 
-def _unused_rule_violations(rules: tuple[Rule, ...], matched: list[int]) -> list[str]:
+def _unused_rule_violations(rules: tuple[Rule, ...], matched: list[int]) -> list[Violation]:
     return [
-        f"rule[{rule.index}] (pattern {rule.pattern!r}): matches no file"
+        inventory_violation(
+            _UNUSED_RULE, f"rule[{rule.index}]",
+            f"rule[{rule.index}] (pattern {rule.pattern!r}): matches no file",
+        )
         for rule, hits in zip(rules, matched, strict=True)
         if hits == 0
     ]
@@ -1401,10 +1457,13 @@ def _unused_rule_violations(rules: tuple[Rule, ...], matched: list[int]) -> list
 
 def _unused_module_violations(
     entries: list[_GitFile], gitlinks: set[str], modules: tuple[str, ...]
-) -> list[str]:
+) -> list[Violation]:
     tracked = _tracked_paths(entries) - gitlinks
     return [
-        f"module_dirs: unused module directory {module!r} (contains no tracked file)"
+        inventory_violation(
+            _UNUSED_DIRECTORY, module,
+            f"module_dirs: unused module directory {module!r} (contains no tracked file)",
+        )
         for module in modules
         if not any(path.startswith(f"{module}/") for path in tracked)
     ]
@@ -1412,7 +1471,7 @@ def _unused_module_violations(
 
 def validate_inventory(
     root: Path, config: Config
-) -> tuple[list[str], InventoryClasses, list[str]]:
+) -> tuple[list[str], InventoryClasses, list[Violation]]:
     """Enumerate and classify repository paths, returning policy violations and class counts."""
     entries, violations = _reject_special_files(
         root, enumerate_entries(root)
@@ -1460,9 +1519,6 @@ _INVENTORY_OUTCOMES = {
 }
 
 
-_INVENTORY_ERROR = next(kind for kind in _INVENTORY_OUTCOMES if execution_outcome(kind).error)
-
-
 def _inventory_lines(
     kind: str, values: dict[str, str | int | list[str] | GateError],
 ) -> tuple[int, str, tuple[str, ...]]:
@@ -1475,7 +1531,7 @@ def _inventory_lines(
 
 
 def _inventory_kind(
-    *, unknown: bool, violations: list[str], listing: bool
+    *, unknown: bool, violations: Sequence[Violation], listing: bool
 ) -> str:
     if unknown:
         return "unknown_class"
@@ -1497,7 +1553,7 @@ def _allowance_lines(root: Path, config: Config, list_class: str | None) -> tupl
 def _inventory_outcome(
     files: list[str],
     classes: dict[str, str],
-    violations: list[str],
+    violations: Sequence[Violation],
     config: Config,
     list_class: str | None,
 ) -> tuple[int, str, tuple[str, ...]]:
@@ -1565,20 +1621,25 @@ def _ignored_tracked_files(root: Path) -> list[str]:
     ]
 
 
-def _size_violation(root: Path, relative: str, max_bytes: int) -> str | None:
+def _size_violation(root: Path, relative: str, max_bytes: int) -> Violation | None:
     try:
         info = (root / relative).lstat()
     except OSError as error:
-        return f"hygiene: {relative}: cannot measure size: {error}"
+        return _hygiene_violation(UNREADABLE_FILE, relative, f"{relative}: cannot measure size: {error}")
     kind = type_name(info.st_mode)
     if kind is not None:
-        return f"hygiene: {relative}: unsupported file type {kind} (expected a regular file or symlink)"
+        return _hygiene_violation(
+            _UNSUPPORTED_FILE, relative,
+            f"{relative}: unsupported file type {kind} (expected a regular file or symlink)",
+        )
     if info.st_size > max_bytes:
-        return f"hygiene: {relative}: {info.st_size} bytes exceeds max_bytes {max_bytes}"
+        return _hygiene_violation(
+            _OVERSIZED_FILE, relative, f"{relative}: {info.st_size} bytes exceeds max_bytes {max_bytes}",
+        )
     return None
 
 
-def _size_violations(root: Path, entries: list[_GitFile], max_bytes: int) -> list[str]:
+def _size_violations(root: Path, entries: list[_GitFile], max_bytes: int) -> list[Violation]:
     violations = []
     for entry in entries:
         if not entry.gitlink:
@@ -1588,17 +1649,17 @@ def _size_violations(root: Path, entries: list[_GitFile], max_bytes: int) -> lis
     return violations
 
 
-def _publication_violations(ignored: list[str], config: Config) -> list[str]:
+def _publication_violations(ignored: list[str], config: Config) -> list[Violation]:
     patterns = tuple(tree.pattern for tree in config.publication_trees)
     return [
-        f"hygiene: tracked file matches ignore rules: {path}"
+        _hygiene_violation(_IGNORED_FILE, path, f"tracked file matches ignore rules: {path}")
         for path in ignored if not _matches_patterns(path, patterns)
     ]
 
 
-def _forbidden_path_violations(entries: list[_GitFile], patterns: tuple[str, ...]) -> list[str]:
+def _forbidden_path_violations(entries: list[_GitFile], patterns: tuple[str, ...]) -> list[Violation]:
     return [
-        f"hygiene: forbidden artifact path: {entry.path}"
+        _hygiene_violation(_FORBIDDEN_PATH, entry.path, f"forbidden artifact path: {entry.path}")
         for entry in entries if _matches_patterns(entry.path, patterns)
     ]
 
@@ -1609,32 +1670,21 @@ def hygiene_result(root: Path, config: Config) -> _HygieneResult:
         ignored = _ignored_tracked_files(root)
         entries = enumerate_entries(root)
     except GateError as error:
-        return _HygieneResult(
-            [f"hygiene: {error}"],
-            "",
-            ok=False,
-            execution=_INVENTORY_ERROR,
-            argv=error.argv if isinstance(error, GitInspectionError) else None,
-        )
+        return _HygieneResult([], "", error)
     unexpected = _publication_violations(ignored, config)
     if unexpected:
-        return _HygieneResult(unexpected, "", ok=False)
+        return _HygieneResult(unexpected, "")
     violations = _size_violations(root, entries, config.max_bytes)
     violations.extend(_forbidden_path_violations(entries, config.forbidden_paths))
-    if violations:
-        return _HygieneResult(violations, "", ok=False)
-    return _HygieneResult(
-        [],
-        f"hygiene: {len(entries)} files within {config.max_bytes} bytes",
-        ok=True,
-    )
+    return _HygieneResult(violations, f"hygiene: {len(entries)} files within {config.max_bytes} bytes")
 
 
 def command_hygiene(root: Path, config: Config) -> int:
     """Print filesystem policy violations and return the built-in check's process status."""
     result = hygiene_result(root, config)
-    for message in result.messages:
+    messages = result.messages
+    for message in messages:
         print(message, file=sys.stderr)
-    if result.ok:
+    if not messages:
         print(result.summary)
-    return 0 if result.ok else 1
+    return int(bool(messages))

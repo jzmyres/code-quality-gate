@@ -23,8 +23,9 @@ from typing import Final, Protocol
 
 from . import policy
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver
-from .adapter_core import CatalogRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, catalog_rules,
+)
 from .files import (
     GitInspectionError,
     DiffBase,
@@ -1516,7 +1517,5 @@ ADAPTER = AdapterDescriptor(
             "Moving lines into untested single-use helpers to qualify on complexity.",
         ),
     ),
-    rules=(
-        CatalogRule('CPF', ('python', 'lisp', 'bash')), CatalogRule('PTW-SU', ('python', 'lisp', 'bash')), CatalogRule('SCC', ('python', 'lisp', 'bash')), CatalogRule('LTC', ('python', 'lisp', 'bash')), CatalogRule('UNCALLED', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "LTC", "UNCALLED"),
 )

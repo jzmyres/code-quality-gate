@@ -59,7 +59,8 @@ To migrate from `test-cost/3`, rename `max_new_test_cost_medians` and its reason
 Each check writes `test-resources.json` in its temporary evidence directory. Check JSON includes
 the run peaks, live process counts at the peaks, worker RSS peaks, and the ten slowest and ten
 highest-memory tests. Both passing and failing console summaries show peak total PSS and its
-process count, followed by the top three tests in each ranking. A check that does not pass, and
+process count, then one `tests/<rule>: TEST` line per finding and the top three tests in each
+ranking. A check that does not pass, and
 whose result names no failing test with its condition, also prints its run's output tail to stderr
 after those lines: a header `check: output tail (last N of M bytes):`, where N is the tail's size and
 M the run's total output size, then each tail line as `check: | LINE`. An empty tail prints

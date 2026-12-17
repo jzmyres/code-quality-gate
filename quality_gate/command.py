@@ -10,13 +10,17 @@ from typing import Final, TypedDict, Unpack
 
 from . import output_patterns, policy
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection
-from .adapter_core import CatalogRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection, catalog_rules,
+)
 from .files import select_files
 from .gate_result import (
+    BLOCKING_FIELD,
     FAIL,
     NAME_FIELD,
+    SUBJECT_FIELD,
     CheckResult,
+    FindingDocument,
     TestEvidence,
     TimedCheck,
     check_result,
@@ -25,6 +29,7 @@ from .gate_result import (
 from .languages import MutationSuite
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
+    RULE_FIELD,
     CheckDef,
     IntegerBounds,
     ParsedSpec,
@@ -47,6 +52,10 @@ from .runner import (
     run,
 )
 from .tools import tool_binary
+
+_EXIT_RULE = "exit-status"
+_OUTPUT_RULE = "output-mismatch"
+_NO_TEST_RULE = "no-test-executed"
 
 
 @dataclass(frozen=True)
@@ -199,6 +208,7 @@ class _FailureFields(_TestCounts, total=False):
     execution: str
     diagnostics: Diagnostics
     combined: str
+    rule: str
 
 
 def _command_failure(
@@ -216,9 +226,14 @@ def _command_failure(
         measurement=fields.get("measurement"),
         combined=fields.get("combined"),
     )
+    findings: list[FindingDocument] = []
+    if "rule" in fields:
+        rule = f"{ADAPTER.name}/{fields['rule']}"
+        prefix = f"{prefix}: {rule}"
+        findings.append({SUBJECT_FIELD: "check", RULE_FIELD: rule, "message": reason, BLOCKING_FIELD: True})
     return tests_result(
         reason, source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix), evidence=evidence,
-        tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"),
+        tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"), findings=findings,
     )
 
 
@@ -318,6 +333,7 @@ def _termination_failure(
             start,
             prefix,
             f"command exited {result.returncode}",
+            rule=_EXIT_RULE,
             diagnostics=diagnostics,
             combined=combined,
         )
@@ -389,6 +405,7 @@ def _command_test_fields(
             status.prefix,
             f"no test executed: {ran} ran, {skipped} skipped; "
             "zero tests is not a pass",
+            rule=_NO_TEST_RULE,
             diagnostics=diagnostics,
             measurement={_TEST_COUNT: 0},
             combined=result.combined_text,
@@ -439,6 +456,7 @@ def _command_evidence(
             status.start,
             status.prefix,
             f"output did not match must_match {spec.must_match!r}",
+            rule=_OUTPUT_RULE,
             diagnostics=diagnostics,
             combined=combined,
             **fields,
@@ -517,7 +535,5 @@ ADAPTER = AdapterDescriptor(
             "Counting skipped tests as executed or fabricating test totals.",
         ),
     ),
-    rules=(
-        CatalogRule('command', ()),
-    ),
+    rules=catalog_rules((), _EXIT_RULE, _OUTPUT_RULE, _NO_TEST_RULE),
 )

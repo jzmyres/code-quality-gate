@@ -14,13 +14,13 @@ from typing import Final
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     language_measurement,
     occurrence_spec,
     source_selection,
+    catalog_rules,
 )
 from .files import MAKE as MAKE
 from .files import TOML as TOML
@@ -519,7 +519,5 @@ ADAPTER = AdapterDescriptor(
             "Preserving disabled code in comments.",
         ),
     ),
-    rules=(
-        CatalogRule('comment', ('python', 'lisp', 'bash', 'make', 'toml', 'yaml')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash", "make", "toml", "yaml"), "comment"),
 )

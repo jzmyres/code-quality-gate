@@ -9,8 +9,7 @@ from statistics import median
 from typing import NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import (
@@ -468,7 +467,5 @@ ADAPTER = AdapterDescriptor(
             "Skipping assertions or raising the budget to accommodate the same work.",
         ),
     ),
-    rules=(
-        CatalogRule('test-cost', ()),
-    ),
+    rules=catalog_rules((), "test-cost"),
 )

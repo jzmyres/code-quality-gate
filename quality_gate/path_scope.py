@@ -11,8 +11,7 @@ from pathlib import Path
 
 from . import policy, shape, static_findings
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
 from .files import DiffBaseOverride, read_regular
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
 from .policy import ConfigError, GateError, ParsedSpec, RawTable
@@ -120,7 +119,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
         return ratchet_error(check, start, context.prefix, error)
     for row in occurrences:
         print(
-            f"{context.prefix}: {row.locations[0]}: {row.identity!r}: expected {_EXPECTED}",
+            f"{context.prefix}: {row.rule}: {row.locations[0]}: {row.identity!r}: expected {_EXPECTED}",
             file=sys.stderr,
         )
     findings = [
@@ -128,7 +127,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
             subject=row.subject, value=row.value, threshold=0,
             blocking=True, location=row.location,
             measurement=row.measurement, locations=row.locations,
-            rule=f"{ADAPTER.name}/path-scope",
+            rule=row.rule,
         )
         for row in static_findings.aggregate("path-scope", occurrences)
     ]
@@ -160,7 +159,5 @@ ADAPTER = AdapterDescriptor(
             "Obscuring a hard-coded location with string construction.",
         ),
     ),
-    rules=(
-        CatalogRule('path-scope', ()),
-    ),
+    rules=catalog_rules((), "path-scope"),
 )

@@ -15,8 +15,7 @@ from typing import NotRequired, TypedDict
 from . import languages, module_graph, policy
 from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import InventoryClasses, MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
     FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, ratchet_error,
@@ -530,7 +529,5 @@ ADAPTER = AdapterDescriptor(
             "Treating unavailable source evidence as a measured interface of zero.",
         ),
     ),
-    rules=(
-        CatalogRule('split', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "split"),
 )

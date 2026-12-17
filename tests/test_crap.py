@@ -5,7 +5,7 @@ from support import BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, output, report
 from support_elisp_tests import MODULE
 
 from quality_gate import crap
-from quality_gate.ratchet import Finding, Location
+from quality_gate.ratchet import Location
 
 from quality_gate.adapter_core import Measurement, Reporting
 
@@ -138,12 +138,12 @@ class CrapTests(unittest.TestCase):
                 )
                 scored = crap.score([record])
                 self.assertEqual(scored.failures, [])
-                self.assertEqual(scored.findings, [
-                    Finding("example.py:f", value, "example.py:2-7",
-                            {"cc": 4, "statements": 2, "executed": hits, "excluded_lines": [5]},
-                            (Location("example.py", 2, 7),),
-                            threshold=0.0 if hits == 0 else None, rule="crap/score"),
-                ])
+                self.assertEqual([vars(finding) for finding in scored.findings], [{
+                    "subject": "example.py:f", "value": value, "location": "example.py:2-7",
+                    "measurement": {"cc": 4, "statements": 2, "executed": hits, "excluded_lines": [5]},
+                    "locations": (Location("example.py", 2, 7),), "kind": "metric",
+                    "threshold": 0.0 if hits == 0 else None, "rule": "crap/score",
+                }])
 
     def test_zero_points_never_produce_a_finding(self) -> None:
         records = [

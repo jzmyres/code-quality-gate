@@ -19,7 +19,7 @@ from .checks import (
 )
 from .files import require_complete_reads
 from .gate_result import SUBJECT_FIELD, CheckResult
-from .policy import CheckDef, Config, GateError, LAYER_ORDER, UsageError
+from .policy import RULE_FIELD, CheckDef, Config, GateError, LAYER_ORDER, UsageError
 from .runner import COMPLETED
 
 
@@ -70,7 +70,7 @@ def _require_measured(config: Config, selected: list[CheckDef], results: dict[st
 @dataclass(frozen=True)
 class _Finding:
     check: str
-    subject: str
+    label: str
     message: str
     report: gate_result.FindingDocument
 
@@ -104,8 +104,8 @@ def _worklist_findings(
     for check in selected:
         for finding in gate_result.remaining_findings(measured[check.id]):
             report = {"check": check.id, **finding}
-            rows.append(_Finding(str(report["check"]), str(report.get(SUBJECT_FIELD, "finding")),
-                                 str(report.get("message") or ""), report))
+            names = [str(report[key]) for key in (RULE_FIELD, SUBJECT_FIELD) if key in report]
+            rows.append(_Finding(check.id, ": ".join(names), str(report.get("message") or ""), report))
     return rows
 
 
@@ -119,7 +119,7 @@ def _print_report(
         print(f"active layer: {status['active_layer'] or 'none'}")
     print("worklist: findings")
     for finding in report.findings:
-        print(f"{finding.check}: {finding.subject}: {finding.message}")
+        print(f"{finding.check}: {finding.label}: {finding.message}")
 
 
 def _default_worklist(

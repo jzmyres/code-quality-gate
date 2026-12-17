@@ -14,6 +14,7 @@ import signal
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from collections.abc import (
     Buffer, Callable, Collection, Generator, Iterable, Iterator, Sequence,
 )
@@ -26,7 +27,7 @@ from typing import Final, Literal, TextIO
 
 from . import gate_result as gate_result
 from . import ledger, runner
-from .adapter_core import AdapterContext, BUILTIN_RULES
+from .adapter_core import AdapterContext, BUILTIN_RULES, CatalogRule
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
@@ -43,13 +44,16 @@ from .adapters import (
 )
 from .files import (
     BUILTIN_RESULT_KINDS,
+    UNREADABLE_FILE,
     CheckScope,
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
+    Violation,
     failed_reads,
     format_class_names,
     interpreter_language,
+    inventory_violation,
     read_regular,
     require_complete_reads,
     resolve_diff_base,
@@ -67,11 +71,11 @@ from .files import (
     resolve_scope as resolve_scope,
 )
 from .gate_result import (
-    FAIL,
+    BLOCKING_FIELD,
     KIND_FIELD,
     NOT_APPLICABLE,
-    PASS,
     PATH_FIELD,
+    SUBJECT_FIELD,
     check_result,
     check_unsatisfied,
     measurement_payload,
@@ -88,6 +92,7 @@ from .policy import (
     CheckDef,
     Config,
     INVENTORY,
+    RULE_FIELD,
     UsageError,
     policy_order,
 )
@@ -180,9 +185,10 @@ class _CheckDestination:
 
 @dataclass(frozen=True, kw_only=True)
 class _BuiltinCompletion:
-    ok: bool
+    """Hold what a built-in check found, or the error that stopped it."""
     duration_seconds: float
-    execution: str
+    violations: list[Violation]
+    error: GateError | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -455,12 +461,12 @@ def _builtin_result(
     identifier: str,
     *,
     messages: list[str],
-    argv: list[str] | None,
     completion: _BuiltinCompletion,
 ) -> CheckResult:
-    ok = completion.ok
+    ok = not messages
+    error = completion.error
     diagnostics = tail_diagnostics(
-        messages, argv=argv, exit_code=0 if ok else 1
+        messages, argv=error.argv if isinstance(error, GitInspectionError) else None, exit_code=int(not ok),
     )
     return CheckResult(
         id=identifier,
@@ -469,9 +475,13 @@ def _builtin_result(
         evidence=(),
         metric_version=f"{identifier}/1",
         outcome="pass" if ok else "fail",
-        execution=completion.execution,
+        execution=COMPLETED if error is None else EXECUTION_ERROR,
         duration_seconds=completion.duration_seconds,
         budget_seconds=None,
+        findings=[
+            {SUBJECT_FIELD: row.subject, RULE_FIELD: row.rule, "message": row.message, BLOCKING_FIELD: True}
+            for row in completion.violations
+        ],
         satisfied=ok,
         reason=None if ok else diagnostics.output_tail,
         diagnostics=diagnostics,
@@ -1109,7 +1119,7 @@ def _result_document(
 
 
 def _inventory_row(
-    root: Path, path: str, classes: InventoryClasses, violations: list[str],
+    root: Path, path: str, classes: InventoryClasses, violations: list[Violation],
 ) -> dict[str, str | int | bool | None]:
     row: dict[str, str | int | bool | None] = {
         PATH_FIELD: path, "class": classes.get(path), "lines": None, KIND_FIELD: "not_regular",
@@ -1121,7 +1131,7 @@ def _inventory_row(
     try:
         raw = read_regular(root, path)
     except GateError as error:
-        violations.append(str(error))
+        violations.append(inventory_violation(UNREADABLE_FILE, path, str(error)))
         return row
     if raw is not None:
         if b"\x00" in raw:
@@ -1133,7 +1143,7 @@ def _inventory_row(
 
 
 def _inventory_rows(
-    root: Path, files: list[str], classes: InventoryClasses, violations: list[str],
+    root: Path, files: list[str], classes: InventoryClasses, violations: list[Violation],
 ) -> list[dict[str, str | int | bool | None]]:
     return [_inventory_row(root, path, classes, violations) for path in files]
 
@@ -1142,28 +1152,29 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
     """Record the candidate inventory and report any classification or read failures."""
     print("check: inventory", flush=True)
     start = time.monotonic()
-    argv = None
-    execution = COMPLETED
+    failure: GateError | None = None
     files: list[str] = []
     classes: dict[str, str] = {}
+    violations: list[Violation] = []
+    reported: Sequence[Violation | GateError] = violations
     rows = []
     try:
         files, classified, violations = validate_inventory(root, config)
+        reported = violations
         classes = classified
         rows = _inventory_rows(root, files, classified, violations)
     except GateError as error:
-        violations = [str(error)]
-        argv = error.argv if isinstance(error, GitInspectionError) else None
-        execution = EXECUTION_ERROR
-    messages = [f"inventory: {violation}" for violation in violations]
+        failure = error
+        reported = [error]
+    messages = [f"inventory: {row}" for row in reported]
     for message in messages:
         print(message, file=sys.stderr)
     if not messages:
         print(f"inventory: {len(files)} files match {len(config.rules)} rules")
     result = _builtin_result(
-        INVENTORY, messages=messages, argv=argv,
+        INVENTORY, messages=messages,
         completion=_BuiltinCompletion(
-            ok=not messages, duration_seconds=time.monotonic() - start, execution=execution,
+            duration_seconds=time.monotonic() - start, violations=violations, error=failure,
         ),
     )
     result.measurement = measurement_payload({INVENTORY: rows})
@@ -1174,16 +1185,17 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
     print("check: hygiene", flush=True)
     hygiene_start = time.monotonic()
     hygiene = hygiene_result(root, config)
-    for message in hygiene.messages:
+    messages = hygiene.messages
+    for message in messages:
         print(message, file=sys.stderr)
-    if hygiene.ok:
+    if not messages:
         print(hygiene.summary)
     result = _builtin_result(
         HYGIENE,
-        messages=hygiene.messages,
-        argv=hygiene.argv,
+        messages=messages,
         completion=_BuiltinCompletion(
-            ok=hygiene.ok, duration_seconds=time.monotonic() - hygiene_start, execution=hygiene.execution
+            duration_seconds=time.monotonic() - hygiene_start,
+            violations=hygiene.violations, error=hygiene.error,
         ),
     )
     result.ledger = ledger.allowance_rows(HYGIENE, HYGIENE, config.owner_allowances(HYGIENE))
@@ -1205,22 +1217,39 @@ def _print_failing_layers(document: gate_result.RunDocument) -> None:
               file=sys.stderr)
 
 
+def _rule_ran(rule: CatalogRule, results: Sequence[CheckResult]) -> bool:
+    """Report whether a check of the rule's adapter measured the repository or a language the rule reads."""
+    if not rule.languages:
+        return any(result.completed_with_verdict() for result in results)
+    return any(
+        entry["status"] == ledger.MEASURED and entry["language"] in rule.languages
+        for result in results for entry in result.ledger
+    )
+
+
+def _require_catalog_rules(result: CheckResult, catalog: Sequence[CatalogRule]) -> None:
+    rules = [f"{result.adapter}/{rule.id}" for rule in catalog]
+    for finding in map(gate_result.finding_json, result.findings):
+        rule = finding.get(RULE_FIELD)
+        if rule not in rules:
+            raise GateError(
+                f"{result.id}: finding {finding.get(SUBJECT_FIELD)!r} names rule {rule!r}, "
+                f"expected one of {', '.join(rules)}",
+            )
+
+
 def rule_report(results: list[CheckResult]) -> gate_result.RuleReport:
-    """List every catalog rule that ran and every rule that did not."""
-    ran_adapters = {
-        result.adapter for result in results
-        if result.execution == COMPLETED and result.outcome in (PASS, FAIL)
-    }
-    groups = {
-        **{name: rules for name, rules in BUILTIN_RULES.items()},
-        **{name: descriptor.rules for name, descriptor in ADAPTERS.items()},
-    }
-    ran: list[str] = []
-    not_run: list[str] = []
-    for adapter, rules in groups.items():
-        target = ran if adapter in ran_adapters else not_run
-        target.extend(f"{adapter}/{rule.id}" for rule in rules)
-    return gate_result.RuleReport(ran=ran, not_run=not_run)
+    """List the catalog rules that ran and those that did not, refusing a finding outside the catalog."""
+    catalog = {**BUILTIN_RULES, **{name: descriptor.rules for name, descriptor in ADAPTERS.items()}}
+    own: dict[str, list[CheckResult]] = defaultdict(list)
+    for result in results:
+        _require_catalog_rules(result, catalog[result.adapter])
+        own[result.adapter].append(result)
+    report = gate_result.RuleReport(ran=[], not_run=[])
+    for adapter, rules in catalog.items():
+        for rule in rules:
+            report["ran" if _rule_ran(rule, own[adapter]) else "not_run"].append(f"{adapter}/{rule.id}")
+    return report
 
 
 def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
@@ -1232,8 +1261,8 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
     ran = ", ".join(report["ran"]) or "none"
     not_run = ", ".join(report["not_run"]) or "none"
     print(
-        f"{verdict} ({len(results) - omitted} checks; {len(report['ran'])} rules ran: {ran}; "
-        f"{len(report['not_run'])} rules not run: {not_run})",
+        f"{verdict} ({len(results) - omitted} checks); {len(report['ran'])} rules ran: {ran}; "
+        f"{len(report['not_run'])} rules not run: {not_run}",
         flush=True,
     )
 

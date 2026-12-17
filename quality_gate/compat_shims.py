@@ -7,13 +7,13 @@ from functools import partial
 
 from . import comments, policy, ratchet, static_findings
 from .adapter_core import (
-    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     language_measurement,
     occurrence_spec,
     source_selection,
+    catalog_rules,
 )
 from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
@@ -123,7 +123,5 @@ ADAPTER = AdapterDescriptor(
             "Using compatibility as the rationale for a default.",
         ),
     ),
-    rules=(
-        CatalogRule('compat-shim', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "compat-shim"),
 )

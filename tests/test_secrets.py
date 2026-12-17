@@ -1546,7 +1546,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         )
         self.assertEqual(vars(result), {
             "child": replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0),
-            "unresolved": 0, "verified": 0, "tracked_file_digests": 0,
+            "findings": [], "verified": 0, "tracked_file_digests": 0,
         })
         launch.assert_called_once()
 

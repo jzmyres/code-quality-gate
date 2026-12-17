@@ -24,8 +24,8 @@ from typing import Final
 from . import languages, module_graph, policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
+    catalog_rules,
 )
 from .files import (
     DiffBase,
@@ -193,6 +193,7 @@ def _vsd_finding(group: list[Owner]) -> Finding:
             Location(owner.path, owner.start_line, owner.end_line)
             for owner in ordered
         ),
+        rule=f"{ADAPTER.name}/VSD",
     )
 
 
@@ -216,6 +217,7 @@ def _trial_finding(trial: Trial) -> Finding:
             "argument": argument_text,
         },
         (Location(span.path, span.start_line, span.end_line),),
+        rule=f"{ADAPTER.name}/TRIAL",
     )
 
 
@@ -236,6 +238,7 @@ def _literal_candidate(use: LiteralUse, owner: Owner) -> _Candidate:
         },
         (location,),
         kind=_VOCABULARY_LITERAL,
+        rule=f"{ADAPTER.name}/{_VOCABULARY_LITERAL}",
     ), (owner,))
 
 
@@ -525,7 +528,5 @@ ADAPTER = AdapterDescriptor(
             "Using a silent default to hide a missing case.",
         ),
     ),
-    rules=(
-        CatalogRule('VSD', ('python', 'lisp', 'bash')), CatalogRule('TRIAL', ('python', 'lisp', 'bash')), CatalogRule('vocabulary-literal', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "VSD", "TRIAL", _VOCABULARY_LITERAL),
 )

@@ -35,7 +35,7 @@ from support import (
     stub_check_result,
     with_clones,
 )
-from support_adapters import SLEEP_STUB, STUB_PROFILE_RULE
+from support_adapters import SLEEP_STUB, STUB_ADAPTER
 from support_crap import crap_config
 
 from quality_gate import elisp_lint, python_lang, python_types
@@ -84,15 +84,8 @@ def _run_requires(context: AdapterContext) -> CheckResult:
     return stub_check_result(context.check, 60)
 
 
-REQUIRES_STUB = adapters.AdapterDescriptor(
-    "requires-stub", ("requires",), _parse_requires, _run_requires,
-    runs_suite=False,
-    judges_tests=True,
-    judges_non_code=True,
-    measures="tree",
-    profile_rule=STUB_PROFILE_RULE,
-    rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
+REQUIRES_STUB = dataclasses.replace(
+    STUB_ADAPTER, name="requires-stub", keys=("requires",), parse=_parse_requires, run=_run_requires,
 )
 
 
@@ -317,14 +310,14 @@ class CheckTests(FixtureCase):
         self.assertIn("check: hygiene", text)
         self.assertIn("hygiene: 4 files within 10485760 bytes", text)
         self.assertIn("check: smoke (command)", text)
-        self.assertIn("check: passed (3 checks; ", text)
+        self.assertIn("check: passed (3 checks)", text)
 
     def test_check_reports_inventory_failure_and_still_runs_hygiene(self) -> None:
         self.add_file("mystery.txt", "x\n")
         result = self.run_qg("check")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
-        self.assertIn("inventory: mystery.txt", text)
+        self.assertIn("inventory: inventory/unclassified-file: mystery.txt", text)
         self.assertIn("hygiene: 5 files within", text)
         self.assertIn("skipped because inventory failed", text)
         self.assertIn("check: consequences (smoke because inventory)", text)
@@ -351,7 +344,7 @@ class CheckTests(FixtureCase):
         self.assertEqual(result.returncode, 0, text)
         self.assertIn("check: clones (clones)", text)
         self.assertIn("check: clones: 0 clones", text)
-        self.assertIn("check: passed (4 checks; ", text)
+        self.assertIn("check: passed (4 checks)", text)
 
     def check_failure(self, *needles: str, env: dict[str, str] | None = None) -> None:
         result = self.run_qg("check", env=env)
@@ -428,7 +421,7 @@ class PartialRunTests(FixtureCase):
         self.assertNotIn("check: lint (command)", text)
         self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["selected"], ["smoke"])
-        self.assertIn("check: partial run passed (3 checks; ", text)
+        self.assertIn("check: partial run passed (3 checks)", text)
 
     def test_only_runs_selected_checks_in_policy_order(self) -> None:
         marker = self.repo / "smoke-ran"
@@ -613,13 +606,7 @@ class ConcurrentCheckTests(FixtureCase):
                 result.measurement = gate_result.measurement_payload({"tests": 1})
             return result
 
-        pooled = adapters.AdapterDescriptor(
-            "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree",
-            judges_tests=True, judges_non_code=True,
-            profile_rule=STUB_PROFILE_RULE,
-            rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
-        )
+        pooled = dataclasses.replace(STUB_ADAPTER, name="pooled-stub", parse=parse_stub, run=run_stub)
         self.enterContext(mock.patch.dict(adapters.ADAPTERS, {
             "pooled-stub": pooled,
             "suite-stub": dataclasses.replace(pooled, name="suite-stub", runs_suite=True),

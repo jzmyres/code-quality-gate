@@ -329,7 +329,8 @@ error and also keep their partial measurements, with each refused file in
 `reader_refusals` or in the printed module notices. `secrets` withholds digest proof for
 content it cannot parse and continues scanning it.
 
-Each [check document](checks/) states its standard profile rule and its catalog rules.
+Each [check document](checks/) states its adapter's standard profile rule and its catalog rules. The
+built-in checks have catalog rules only.
 
 The `secrets` check targets the private snapshot directory and scans
 root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targets when present.
@@ -648,10 +649,13 @@ Top-level keys:
   principle, fixes and refusals. Every other failure prints its cause and one `Command:`, which
   is the command the cause names or else the one that repeats the check once the cause is gone.
   Finding lines and finding JSON name the `kind`, `rule` and `subject`.
-* `rules` - the catalog rule ids that ran and the ones that did not. `ran` lists the rule ids
-  whose adapter ran in this result, and `not_run` names the rest, including the optional
+* `rules` - the catalog rule ids that ran and the ones that did not, in catalog order. `ran` lists
+  each rule that reads a language some check of its adapter has a `measured` [ledger](#standard-profile)
+  row for, and each repository-wide rule whose check completed with a `pass` or `fail` outcome.
+  `not_run` names the rest, including those of the optional
   adapters `command`, `mutation`, `module_depth` and `test_cost` when the policy does not enable
-  them. Every catalog rule id is `<adapter>/<rule>`; each adapter descriptor names its rules with
+  them. The `check: passed` line gives the same two lists. A finding whose `rule` is outside its
+  adapter's catalog makes the decision `error`. Every catalog rule id is `<adapter>/<rule>`; each adapter descriptor names its rules with
   the exact languages its evidence drivers read, and the built-in `inventory` and `hygiene`
   checks are catalog entries in the same form. A delegated analyser is one rule for its
   language: Ruff for Python, mypy for Python, ShellCheck for Bash, and the Emacs byte compiler
@@ -783,7 +787,10 @@ Check keys:
   reports it parses in full (Ruff JSON, mypy JSON and Emacs byte-compile output).
   For other check subprocess output, it captures up to 1 MiB and counts and
   discards any later bytes.
-* `findings` records each check's findings.
+* `findings` records each check's findings, each with its `rule`.
+  An `inventory`, `hygiene` or `command` finding has `subject`, `rule`, `message` and `blocking`.
+  A `secrets` finding has `subject`, `rule`, the scanner's own rule ID in `code`, `line`, `column`
+  and `blocking`, never the value.
   Findings from `tests` include `measurement.failure` (the failure
   text or null) and `measurement.outcome` (the native outcome) from the first failing record
   for the subject in run order.
@@ -1249,7 +1256,8 @@ acceptance.
 
 Selected checks and their prerequisites run in the repository, in policy order. The default
 selection reports findings in the first layer with findings. With explicit check IDs,
-the report covers those checks.
+the report covers those checks. The text form prints one `CHECK: RULE: SUBJECT: MESSAGE` line per
+finding.
 
 | Field | Meaning |
 | --- | --- |

@@ -22,7 +22,7 @@ from support import (
     report_object,
     report_rows,
 )
-from support_adapters import SLEEP_STUB, STUB_PROFILE_RULE
+from support_adapters import SLEEP_STUB, STUB_ADAPTER
 from support_crap import crap_config
 from support_verification import (
     verification_config,
@@ -136,9 +136,12 @@ def _run_ceiling(context: AdapterContext) -> CheckResult:
     """Measure identical subjects, of which only the accepted one has its own ceiling."""
     spec = context.check.spec
     assert isinstance(spec, _CeilingSpec)
+    if spec.subjects == ("opaque",):
+        return check_result(context.check, None, "fail")
     findings = [
         Finding(f"pkg/beta.py:{name}", 5, "pkg/beta.py:1",
-                locations=(Location("pkg/beta.py", 1, 1),), threshold=10 if name == "accepted" else None)
+                locations=(Location("pkg/beta.py", 1, 1),), threshold=10 if name == "accepted" else None,
+                rule="ceiling-stub/exit-status")
         for name in spec.subjects
     ]
     return gate_result.finish_ratchet(
@@ -147,12 +150,9 @@ def _run_ceiling(context: AdapterContext) -> CheckResult:
     )
 
 
-CEILING_ADAPTER = adapters.AdapterDescriptor(
-    "ceiling-stub", ("subjects",), _parse_ceiling, _run_ceiling,
-    runs_suite=False, judges_tests=True, judges_non_code=True, measures="tree",
-    profile_rule=STUB_PROFILE_RULE, layer=policy.DETAIL_LAYER,
-    rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
+CEILING_ADAPTER = dataclasses.replace(
+    STUB_ADAPTER, name="ceiling-stub", keys=("subjects",), parse=_parse_ceiling, run=_run_ceiling,
+    layer=policy.DETAIL_LAYER,
 )
 
 
@@ -319,10 +319,7 @@ class DebtAgreementTests(FixtureCase):
             self.assertEqual([row["subject"] for row in report_rows(layer, "worklist")], ordinary)
 
     def test_the_map_counts_an_opaque_failure_as_the_ledger_does(self) -> None:
-        failing = BASE_CONFIG.replace("print(1)", "print(1); raise SystemExit(1)").replace(
-            'adapter = "command"', 'adapter = "command"\nlayer = "detail"',
-        )
-        listed, plans = self.reports(failing)
+        listed, plans = self.reports(ceiling_config("opaque").replace("checks.ceiling", "checks.smoke"))
         self.assertEqual(self.detail_layer(listed)["findings"], {"smoke": 1})
         self.assertEqual(len(report_array(listed, "findings")), 1)
         for plan in plans:
@@ -334,7 +331,8 @@ class DebtAgreementTests(FixtureCase):
     def test_acceptance_starts_above_the_threshold_and_ends_at_the_ceiling(self) -> None:
         values = {"within threshold": 2, "above threshold": 3, "at ceiling": 10, "breached": 11}
         measured = evaluate(
-            [Finding(name, value, "a.py:1", threshold=10) for name, value in values.items()],
+            [Finding(name, value, "a.py:1", threshold=10, rule="crap/score")
+             for name, value in values.items()],
             criteria=RatchetCriteria(
                 threshold=2, prefix="check: ceiling", adapter="ceiling-stub", report=False,
             ),
@@ -479,12 +477,9 @@ class WorklistArgumentTests(FixtureCase):
 
 class WorklistProducerTests(FixtureCase):
     def test_worklist_runs_transitive_producers_first(self) -> None:
-        bridge = adapters.AdapterDescriptor(
-            "bridge", ("requires",), _bridge_parse, _bridge_run,
-            runs_suite=False, judges_tests=True, judges_non_code=True, measures="tree",
-            requires_adapter="tests", profile_rule=STUB_PROFILE_RULE,
-            rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
+        bridge = dataclasses.replace(
+            STUB_ADAPTER, name="bridge", keys=("requires",), parse=_bridge_parse, run=_bridge_run,
+            requires_adapter="tests",
         )
         config = verification_config(requires="bridge").replace(
             '[checks.verification]\nadapter = "verification"',

@@ -39,12 +39,12 @@ class Occurrence:
     identity: FindingIdentity
     locations: tuple[Location, ...]
     detail: ReportFields
-    rule: str | None = None
+    rule: str
 
     @classmethod
     def from_line(
         cls, path: str, line: int, identity: FindingIdentity, detail: ReportFields,
-        *, rule: str | None = None,
+        *, rule: str,
     ) -> Occurrence:
         """Create a point occurrence whose start and end refer to the same source line."""
         return cls(path, identity, (Location(path, line, line),), detail, rule)

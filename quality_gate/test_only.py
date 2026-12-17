@@ -7,8 +7,7 @@ from pathlib import Path
 
 from . import policy, shape
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule
-from .adapter_core import CatalogRule
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import MeasurementUnavailableError
 from .gate_result import NAME_FIELD, CheckResult, RatchetRecord, configuration_error, finish_ratchet
 from .languages import FunctionShape, ShapeIndexes
@@ -71,7 +70,5 @@ ADAPTER = AdapterDescriptor(
             "Adding a production call solely to silence the finding.",
         ),
     ),
-    rules=(
-        CatalogRule('test-only', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "test-only"),
 )

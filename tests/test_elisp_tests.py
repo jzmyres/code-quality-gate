@@ -10,7 +10,7 @@ import subprocess
 import time
 import unittest
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Unpack
@@ -34,7 +34,7 @@ from support import (
     report_value,
     unreadable_cgroup,
 )
-from support_adapters import STUB_PROFILE_RULE
+from support_adapters import STUB_ADAPTER
 from support_elisp_tests import MODULE, SUITE, config
 from support_runner import interruptible
 
@@ -382,16 +382,9 @@ class ElispTests(FixtureCase):
 adapter = "evidence_consumer"
 requires = "legacy-tests"
 ''')
-        descriptor = adapters.AdapterDescriptor(
-            "evidence_consumer", ("requires",), _evidence_consumer_parse,
-            _evidence_consumer_run, requires_adapter="tests",
-            runs_suite=False,
-            judges_tests=True,
-            judges_non_code=True,
-            measures="tree",
-            profile_rule=STUB_PROFILE_RULE,
-            rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
+        descriptor = replace(
+            STUB_ADAPTER, name="evidence_consumer", keys=("requires",), parse=_evidence_consumer_parse,
+            run=_evidence_consumer_run, requires_adapter="tests",
         )
         with mock.patch.dict(adapters.ADAPTERS, {"evidence_consumer": descriptor}):
             result = self.run_qg("check", "--json")

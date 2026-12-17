@@ -97,9 +97,7 @@ class _CrapMeasurement:
     partial_report: crap.CoverageReport | None = None
 
 
-_REPORTING = Reporting(
-    crap.STATEMENTS, crap.EXECUTED, "no coverage statements in the measured span", rule=crap.SCORE_RULE,
-)
+_REPORTING = Reporting(crap.STATEMENTS, crap.EXECUTED, "no coverage statements in the measured span")
 
 
 def _bool_operands(node: ast.BoolOp) -> int:

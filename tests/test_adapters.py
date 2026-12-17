@@ -30,7 +30,7 @@ from support import (
     report_value,
     stub_check_result,
 )
-from support_adapters import STUB_PROFILE_RULE, StubSpec, parse_stub, run_stub
+from support_adapters import STUB_ADAPTER, STUB_PROFILE_RULE, StubSpec, run_stub
 from support_python_tests import tests_config
 
 from quality_gate import (
@@ -49,7 +49,6 @@ from quality_gate import (
     python_tests,
     ratchet,
     secrets,
-    static_findings,
     swallowed_errors,
 )
 from quality_gate.adapter_core import AdapterContext, occurrence_spec
@@ -62,21 +61,9 @@ __all__ = ()
 sys.path.insert(0, str(GATE))
 
 
-STUB = adapters.AdapterDescriptor(
-    "stub",
-    ("count",),
-    parse_stub,
-    run_stub,
-    runs_suite=False,
-    judges_tests=True,
-    judges_non_code=True,
-    measures="tree",
-    display=lambda value: f"{value:.2f}",
-    budget=lambda spec: 3,
+STUB = dataclasses.replace(
+    STUB_ADAPTER, keys=("count",), display=lambda value: f"{value:.2f}", budget=lambda spec: 3,
     layer="detail",
-    profile_rule=STUB_PROFILE_RULE,
-    rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
 )
 
 
@@ -555,7 +542,9 @@ requires = "python-suite"
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')
                           .replace(STUB_COUNT, ""))
         config = load_config(self.repo)
-        driver = mock.Mock(return_value=[lint.Diagnostic("a.py", 3, "fixture", "a diagnostic", catalog_rule="ruff")])
+        driver = mock.Mock(return_value=[
+            lint.Diagnostic("a.py", 3, "fixture", "a diagnostic", catalog_rule="ruff"),
+        ])
         registry = dict(adapters.language_drivers())
         registry["python"] = dataclasses.replace(registry["python"], lint=driver)
         with mock.patch.object(checks, "language_drivers", return_value=registry):
@@ -677,10 +666,11 @@ class AdapterRegistrationTests(unittest.TestCase):
         row = swallowed_errors.Finding("a.py", 3, "python", "bare except: pass", "handler")
         occurrence = swallowed_errors._swallowed_occurrence(row)
         moved = swallowed_errors._swallowed_occurrence(dataclasses.replace(row, line=8))
-        self.assertEqual(occurrence, static_findings.Occurrence(
-            "a.py", ("python", "bare except: pass", "handler"), (ratchet.Location("a.py", 3, 3),),
-            dict(row.report()), rule="swallowed_errors/swallowed-error",
-        ))
+        self.assertEqual(vars(occurrence), {
+            "path": "a.py", "identity": ("python", "bare except: pass", "handler"),
+            "locations": (ratchet.Location("a.py", 3, 3),), "detail": dict(row.report()),
+            "rule": "swallowed_errors/swallowed-error",
+        })
         self.assertEqual(occurrence.identity, moved.identity)
 
     def test_descriptor_has_no_language_version_fields(self) -> None:
@@ -753,6 +743,45 @@ class AdapterRegistrationTests(unittest.TestCase):
                 object.__setattr__(invalid, field, value)
                 self.assert_rejected(invalid, field)
 
+    def with_rule_languages(self, adapter: str, languages: tuple[str, ...]) -> adapters.AdapterDescriptor:
+        """Copy a shipped descriptor whose first rule claims LANGUAGES."""
+        descriptor = dataclasses.replace(adapters.ADAPTERS[adapter], name="rule-fixture")
+        rules = vars(descriptor).get("rules", ())
+        vars(descriptor)["rules"] = (*(dataclasses.replace(rule, languages=languages) for rule in rules[:1]),
+                                     *rules[1:])
+        return descriptor
+
+    def test_registration_refuses_rule_languages_its_drivers_do_not_read(self) -> None:
+        for adapter, claimed, language in (
+            ("shape", ("python", "lisp", "bash", "toml"), "toml"), ("lint", ("python", "toml"), "toml"),
+            ("clones", ("python",), "python"),
+        ):
+            with self.subTest(adapter=adapter), mock.patch.dict(adapters.ADAPTERS):
+                self.assert_rejected(
+                    self.with_rule_languages(adapter, claimed),
+                    f"lists {language!r}, which its drivers do not read",
+                )
+
+    def test_registration_refuses_a_rule_omitting_a_language_its_drivers_read(self) -> None:
+        for adapter, claimed, language in (
+            ("shape", ("python", "lisp"), "bash"), ("lint", (), "python"), ("comments", ("python",), "bash"),
+        ):
+            with self.subTest(adapter=adapter), mock.patch.dict(adapters.ADAPTERS):
+                self.assert_rejected(
+                    self.with_rule_languages(adapter, claimed),
+                    f"omits {language!r}, which its drivers read",
+                )
+
+    def test_registration_refuses_missing_or_repeated_rules(self) -> None:
+        shipped = vars(adapters.ADAPTERS["command"]).get("rules", ())
+        for rules in (None, (), ("command",), (*shipped, *shipped)):
+            descriptor = dataclasses.replace(STUB, name="rules-fixture")
+            vars(descriptor)["rules"] = rules
+            with self.subTest(rules=rules), mock.patch.dict(adapters.ADAPTERS):
+                self.assert_rejected(
+                    descriptor, "rules must be a non-empty tuple of CatalogRule with unique ids",
+                )
+
     def test_registration_leaves_the_budget_provider_unevaluated(self) -> None:
         def budget(spec: StubSpec) -> int:
             return spec.count
@@ -784,16 +813,7 @@ class CheckDependencyTests(unittest.TestCase):
         ]
 
     def descriptor(self, *, requires_tests: bool) -> adapters.AdapterDescriptor:
-        return adapters.AdapterDescriptor(
-            "stub", (), parse_stub, run_stub, requires_tests=requires_tests,
-            runs_suite=False,
-            judges_tests=True,
-            judges_non_code=True,
-            measures="tree",
-            profile_rule=STUB_PROFILE_RULE,
-            rules=(adapters.CatalogRule("stub", ()),),
-    guidance=adapters.ADAPTERS["command"].guidance,
-        )
+        return dataclasses.replace(STUB_ADAPTER, requires_tests=requires_tests)
 
     def test_test_dependencies_use_the_configured_check(self) -> None:
         self.assertEqual(

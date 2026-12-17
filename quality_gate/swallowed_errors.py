@@ -7,13 +7,13 @@ from functools import partial
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
-    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     language_measurement,
     occurrence_spec,
     source_selection,
+    catalog_rules,
 )
 from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
@@ -124,7 +124,5 @@ ADAPTER = AdapterDescriptor(
             "Continuing silently after a required operation fails.",
         ),
     ),
-    rules=(
-        CatalogRule('swallowed-error', ('python', 'lisp', 'bash')),
-    ),
+    rules=catalog_rules(("python", "lisp", "bash"), "swallowed-error"),
 )

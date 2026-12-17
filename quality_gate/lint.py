@@ -11,7 +11,6 @@ from typing import NamedTuple
 from . import policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     optional_driver,
     AdapterContext,
     AdapterDescriptor,
@@ -19,6 +18,7 @@ from .adapter_core import (
     adapter_selection,
     language_measurement,
     spec_budget,
+    CatalogRule,
 )
 from .files import partition_languages, read_regular, source_languages
 from .gate_result import (
@@ -273,6 +273,9 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        CatalogRule('ruff', ('python',)), CatalogRule('shellcheck', ('bash',)), CatalogRule('byte-compile', ('lisp',)), CatalogRule('checkdoc', ('lisp',)),
+        CatalogRule("ruff", ("python",), delegated=True),
+        CatalogRule("shellcheck", ("bash",), delegated=True),
+        CatalogRule("byte-compile", ("lisp",), delegated=True),
+        CatalogRule("checkdoc", ("lisp",), delegated=True),
     ),
 )

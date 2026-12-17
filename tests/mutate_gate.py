@@ -1018,7 +1018,7 @@ def _run_native_mutations(root: Path) -> bool:
     config = adapters.load_config(root)
     paths, classes, violations = files.validate_inventory(root, config)
     if violations:
-        raise MutationError("\n".join(violations))
+        raise MutationError("\n".join(map(str, violations)))
     native = adapters.adapter_for("mutation")
     assert native is not None and native.parse is not None and native.run is not None
     empty_tree = files.git(

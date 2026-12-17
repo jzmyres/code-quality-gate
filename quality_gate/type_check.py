@@ -9,17 +9,21 @@ from pathlib import Path
 from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    CatalogRule,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
     spec_budget,
+    CatalogRule,
+    catalog_rules,
 )
 from .gate_result import CheckResult, TimedCheck
 from .lint import DiagnosticDriver, collect, measure_diagnostics
 from .policy import GateError, ParsedSpec, RawTable
+
+
+MYPY = "mypy"
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,7 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        CatalogRule('mypy', ('python',)),
+        CatalogRule(MYPY, ("python",), delegated=True),
+        *catalog_rules(("python",), "cast", "dynamic-attribute"),
     ),
 )

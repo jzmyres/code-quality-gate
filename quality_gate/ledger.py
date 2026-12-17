@@ -19,6 +19,7 @@ from .policy import TOOLS_FETCH, Allowance, GateError
 from .runner import COMPLETED
 from .tools import PINNED_TOOL_LANGUAGES
 
+MEASURED = "measured"
 _NOT_MEASURED = "not measured"
 _EXCLUDED = "excluded"
 _DYNAMIC_EVALUATIONS = "dynamic_evaluations"
@@ -130,7 +131,7 @@ def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Ga
     if result.outcome == NOT_APPLICABLE:
         return "excluded", result.cause()
     reason = f"read by checks.{check_id}"
-    return "measured", f"{reason}, except {gaps.partial[language]}" if language in gaps.partial else reason
+    return MEASURED, f"{reason}, except {gaps.partial[language]}" if language in gaps.partial else reason
 
 
 def _entry(

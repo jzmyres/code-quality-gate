@@ -157,7 +157,7 @@ class HygieneTests(FixtureCase):
             self.repo, [files._GitFile("missing.txt", None)], 10485760
         )
         self.assertEqual(len(violations), 1)
-        self.assertIn("missing.txt: cannot measure size", violations[0])
+        self.assertIn("hygiene/unreadable-file: missing.txt: cannot measure size", str(violations[0]))
 
     def test_symlink_size_is_not_followed(self) -> None:
         self.write_config(
