@@ -1709,10 +1709,6 @@ _UNBUILT_GAPS: Final = MappingProxyType({
     ("module_graph/module-extraction", "bash", _FLAG):
         ": a shell reader failure is a check error, not a completed finding",
 })
-_REPORTED_VERDICTS: Final = MappingProxyType({
-    False: (gate_result.PASS,),
-    True: (gate_result.PASS, gate_result.FAIL),
-})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1796,14 +1792,14 @@ def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
     return matches[0], matches
 
 
-def _run_this_gate(root: Path, only: list[str] | None, *, tools: RunTools) -> str:
-    document = io.StringIO()
-    with contextlib.redirect_stdout(document), contextlib.redirect_stderr(io.StringIO()), complete_reads():
-        command_check(
-            root, load_config(root, PolicyRecord()), tools,
-            options=CheckOptions(json_output=True, only_ids=only),
+def _run_this_gate(root: Path, only: list[str] | None) -> str:
+    """Return the result document without the run identity and guidance, which prove no rule."""
+    with contextlib.redirect_stderr(io.StringIO()), complete_reads():
+        _code, document = _run_check_engine(
+            root, load_config(root, PolicyRecord()), results=[],
+            selection=_check_selection(root, CheckOptions(json_output=True, only_ids=only)),
         )
-    return document.getvalue()
+    return json.dumps(document, allow_nan=False)
 
 
 def _run_gate_at(root: Path, only: list[str] | None, *, gate: Path) -> str:
@@ -1842,8 +1838,8 @@ def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
             f"{identifier}: finding blocking",
         )
     }
-    verdicts = _REPORTED_VERDICTS[bool(rules)]
-    if row.get("execution") != COMPLETED or row.get("outcome") not in verdicts:
+    measured = (COMPLETED, gate_result.FAIL if rules else gate_result.PASS)
+    if (row.get("execution"), row.get("outcome")) != measured:
         raise ValueError(
             f"check {identifier!r}: expected a measured verdict, "
             f"got execution {row.get('execution')!r} and outcome {row.get('outcome')!r}"
@@ -1906,10 +1902,8 @@ def command_catalog(directory: str | None, gate: str | None, *, complete: bool) 
     fixtures = _read_fixtures(directory)
     catalog = _catalog_languages()
     failures = _catalog_gaps(catalog, fixtures.values()) if complete else []
-    with pinned_tools(default_lock_path()) as tools:
-        run = partial(_run_this_gate, tools=tools)
-        if gate is not None:
-            run = partial(_run_gate_at, gate=Path(gate).resolve())
+    run = _run_this_gate if gate is None else partial(_run_gate_at, gate=Path(gate).resolve())
+    with pinned_tools(default_lock_path()):
         for name, fixture in fixtures.items():
             outcome, problem = _judge_fixture(fixture, catalog, run)
             print(f"{fixture.rule} {fixture.language} {fixture.expect} {outcome}")
