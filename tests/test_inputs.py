@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import IO
 from unittest import mock
 
-from support import BASE_CONFIG, SECRETS_CHECK, FixtureCase, output, report_rows, report_text
+from support import BASE_CONFIG, GATE, SECRETS_CHECK, FixtureCase, output, report_rows, report_text
 from support_lint import LINT_CONFIG
 
 from quality_gate import checks, policy, runner
@@ -30,8 +30,10 @@ __all__ = ()
 
 LINT_POLICY = BASE_CONFIG + LINT_CONFIG
 RUFF_POLICY = LINT_POLICY + 'ruff_config = "ruff.toml"\n'
-UNDOCUMENTED_IS_REFUSED = '[lint]\nselect = ["D100"]\n'
-UNUSED_IMPORT_IS_REFUSED = '[lint]\nselect = ["F401"]\n'
+UNDOCUMENTED_IS_REFUSED = (GATE / "ruff.toml").read_text(encoding="utf-8").replace(
+    "line-length = 110", "line-length = 10",
+)
+UNUSED_IMPORT_IS_REFUSED = (GATE / "ruff.toml").read_text(encoding="utf-8")
 
 
 def smoke_running(script: str, config: str = BASE_CONFIG, *arguments: str) -> str:
@@ -107,7 +109,7 @@ JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.tom
     "code = true", "code = true\ntest = true", 1,
 ) + """
 [names]
-banned = ["data"]
+banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
 
 [modules.fixture]
@@ -122,7 +124,7 @@ JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
     "review/baseline.toml": "floor = 1\n",
-    "a.py": "print('a')\n",
+    "a.py": '"""Print the fixture value."""\nprint(\'a\')\n',
 }
 
 
@@ -250,6 +252,7 @@ class IdentityTests(FixtureCase):
         lock = self.fixture_gate() / "tools.lock.toml"
         pin = gate_tools.load_tools(lock)["ruff"]
         self.write_config(LINT_POLICY)
+        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
         self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
         resolved: list[gate_tools.Tool] = []
 
@@ -314,10 +317,13 @@ class WriteFreeRunTests(FixtureCase):
     def test_check_and_inventory_leave_the_candidate_tree_untouched(self) -> None:
         edited = ("runner.py", "generated/candidate.txt")
         self.write_config(LINT_POLICY)
+        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
         self.add_file(".gitignore", "__pycache__/\ngenerated/\n")
         ruff_config = self.add_file("ruff.toml", "line-length = 100\n")
         self.add_file("nested/absent.toml", "value = 1\n")
-        runner = self.add_file("runner.py", "#!/usr/bin/env python3\nprint(1)\n")
+        runner = self.add_file(
+            "runner.py", '#!/usr/bin/env python3\n"""Print the fixture value."""\nprint(1)\n',
+        )
         runner.chmod(0o755)
         self.commit_all()
         self.write_config(LINT_POLICY.replace('run = ["python3", "-c", "print(1)"]', 'run = ["./runner.py"]'))

@@ -9,8 +9,9 @@ from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_
 
 from . import ratchet
 from .files import (
-    HYGIENE_RULES, INVENTORY_RULES, DiffBaseOverride, InventoryClasses, MeasurementUnavailableError,
-    inventoried_source_languages, partition_languages, select_files, source_languages,
+    CLASSIFICATION_KIND, HYGIENE_RULES, INVENTORY_RULES, UNKNOWN_CHECK_KIND, DiffBaseOverride,
+    InventoryClasses, MeasurementUnavailableError, inventoried_source_languages, partition_languages,
+    select_files, source_languages,
 )
 from .gate_result import CheckResult
 from .graph_evidence import GraphCache
@@ -19,6 +20,8 @@ from .policy import (
     COMMON_CHECK_KEYS,
     HYGIENE,
     INVENTORY,
+    PROFILE,
+    PROFILE_RULES,
     RATCHET_BUDGET_SECONDS,
     REQUIRED_STRING,
     AdapterSpec,
@@ -40,6 +43,11 @@ from .policy import (
 from .runner import mark_step
 
 
+FINDING_RULE = "finding"
+REFUSAL_RULE = "refusal"
+ALLOWANCE_RULE = "allowance"
+
+
 @dataclass(frozen=True)
 class CatalogRule:
     """Name one kind of finding and the languages it reads.
@@ -50,16 +58,23 @@ class CatalogRule:
     id: str
     languages: tuple[str, ...]
     delegated: bool = field(default=False, kw_only=True)
+    kind: str = field(default=FINDING_RULE, kw_only=True)
 
 
-def catalog_rules(languages: tuple[str, ...], *identifiers: str) -> tuple[CatalogRule, ...]:
+def catalog_rules(
+    languages: tuple[str, ...], *identifiers: str, kind: str = FINDING_RULE,
+) -> tuple[CatalogRule, ...]:
     """Name the kinds of finding an adapter's own readers report for LANGUAGES."""
-    return tuple(CatalogRule(identifier, languages) for identifier in identifiers)
+    return tuple(CatalogRule(identifier, languages, kind=kind) for identifier in identifiers)
 
 
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
-    INVENTORY: catalog_rules((), *INVENTORY_RULES),
+    INVENTORY: (
+        *catalog_rules((), *INVENTORY_RULES),
+        *catalog_rules((), CLASSIFICATION_KIND, UNKNOWN_CHECK_KIND, kind=ALLOWANCE_RULE),
+    ),
     HYGIENE: catalog_rules((), *HYGIENE_RULES),
+    PROFILE: catalog_rules((), *PROFILE_RULES, kind=REFUSAL_RULE),
 }
 
 

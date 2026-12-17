@@ -21,8 +21,13 @@ the config file. An explicitly selected file must exist, and `pyproject.toml` mu
 `[tool.ruff]`. The config file must be regular and self-contained: lint refuses `extend` and
 `extend-per-file-ignores` (write `per-file-ignores` instead), whose ignores the gate could not
 override. Ruff runs twice and lint joins the diagnostics: once with the consumer's rules, and once
-with the gate's floor (`E`, `F`, `W`), which no ignore, exclusion or fix setting in the config
-can hide. Other settings, such as `line-length`, apply to both runs. Verification counts each
+with the gate's floor, which no ignore, exclusion or fix setting in the config can hide. The gate's
+floor selects `E`, `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`,
+enforces `lint.pylint.max-args` at most 5 and `line-length` at most 110, and applies the consumer's
+tighter limits. A Ruff configuration that sets `select` must include every floor rule, and it must
+set those two limits no looser than the standard; it may add rules (including with `extend-select`)
+and tighten either limit. Narrowing a selected rule or loosening a limit is refused by the standard
+profile while the policy loads, naming the rule or limit. Verification counts each
 ignore entry of the config as a finding (see `verification`). Each entry the config exempts is an
 excluded allowance row in the ledger, with its policy key and stable id. For Emacs Lisp it runs
 the batch byte compiler and Checkdoc with the configured `load_path`, and directory-local
@@ -47,26 +52,34 @@ The `elisp_compile` and `elisp_checkdoc` adapters were removed. A policy that us
 fails to load with the standard unknown-adapter error. Choose a check ID for the `lint` adapter,
 narrow it with `classes` where needed, and move the Emacs `load_path` to that check's table.
 
-The gate's Ruff configuration requires parameter and return annotations (`ANN`, including
-`ANN401`), rejects Boolean positional parameters and arguments (`FBT`), limits function
-definitions to five arguments (`PLR0913`), and requires contract docstrings on public modules,
-classes, methods and functions (`D100`–`D103`). Boolean flags in overloads and dataclass
-constructors are keyword-only.
+The gate's Ruff floor requires parameter and return annotations (`ANN`, including `ANN401`),
+rejects Boolean positional parameters and arguments (`FBT`), limits function definitions to five
+arguments (`PLR0913`), requires contract docstrings on public modules, classes, methods and
+functions (`D100`–`D103`), and selects `E`, `F`, `W`, `B`, `N`, `RUF100` and `PLR0124`. Its
+`line-length` maximum is 110. Boolean flags in overloads and dataclass constructors are keyword-only.
+A consumer's Ruff configuration may add rules and tighten either limit; a narrowed selection or a
+limit above the standard is refused by the standard profile.
 
 ## Policy
 
-* The shipped Ruff configuration enables `FBT`, `PLR0913` with a five-argument limit and
-  `D100`–`D103`. Overloads and dataclass constructors follow the regular keyword-only Boolean rule.
+* The shipped Ruff configuration selects the gate's full floor with `line-length` 110 and
+  `max-args` 5. Overloads and dataclass constructors follow the regular keyword-only Boolean rule.
+  A consumer may add rules and tighten limits; narrowing the selection or loosening either limit is
+  refused by the standard profile, naming the rule or limit.
 * `lint` is a `detail` check with threshold 0 and metric version `lint/1`.
   It selects the code and test-flagged files its adapter judges
   and uses the language registry. Python runs pinned Ruff with an explicit
-  config path and JSON output, and adds the gate floor (`E`, `F`, `W`) to the rules the
-  consumer selects. `ruff_config` optionally selects a root-level
+  config path and JSON output, and adds the gate floor (`E`, `F`, `W`, `B`, `N`, `ANN`, `RUF100`,
+  `PLR0124`, `FBT`, `PLR0913`, `D100`–`D103`; `max-args` at most 5, `line-length` at most 110) to
+  the rules the consumer selects. `ruff_config` optionally selects a root-level
   `ruff.toml`, `.ruff.toml`, or `pyproject.toml`. When Python inputs are
   selected, the selected filename must name
   a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. The
   config must be self-contained and cannot use `extend` or `extend-per-file-ignores`. Omitting
-  `ruff_config` uses `ruff.toml`, or Ruff's built-in settings when that file is absent. Emacs
+  `ruff_config` uses `ruff.toml`, or Ruff's built-in settings when that file is absent. A present
+  config that sets `select` must include every floor rule with `max-args` at most 5 and `line-length`
+  at most 110; added rules (including with `extend-select`) and tighter limits are allowed and
+  narrower selections or looser limits are refused. Emacs
   Lisp runs batch byte compilation and Checkdoc without directory-local variables.
   The optional `load_path` lists repository-relative directories in lookup
   order. The optional `budget_seconds` is a positive integer. The defaults

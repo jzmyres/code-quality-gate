@@ -9,6 +9,14 @@ from quality_gate.adapters import load_config
 from quality_gate.policy import Config, ConfigError
 
 __all__ = ()
+ALLOWED_CLASSIFICATIONS = (
+    "allowance 47b870833d9e41435fba8d08037de0b3f5d9e57c67551f610365cd4688baa544 "
+    "classification rule *.toml:config\n"
+    "allowance 8e58c1a51c6141bea9f6421f71a24531ec6624755e1a725d45e7c438b8f2a475 "
+    "classification rule *.md:doc\n"
+    "allowance e6f6ef279e6112fe1ddfecdf48d0576422f3319bf4877fbf5ac8c3f1034589da "
+    "classification rule .gitignore:config\n"
+)
 
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
@@ -119,7 +127,8 @@ class ModuleDirectoryInventoryTests(FixtureCase):
             "inventory: inventory/misplaced-code: a.py: code file outside declared module directories "
             "('src', 'tools')\n"
             "inventory: inventory/misplaced-code: tools-extra/run.py: "
-            "code file outside declared module directories ('src', 'tools')\n",
+            "code file outside declared module directories ('src', 'tools')\n"
+            + ALLOWED_CLASSIFICATIONS,
         )
 
     def test_code_in_nested_module_passes_with_non_code_at_root(self) -> None:
@@ -144,7 +153,8 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.assertEqual(
             result.stderr,
             "inventory: inventory/unused-module-directory: "
-            "module_dirs: unused module directory 'lib' (contains no tracked file)\n",
+            "module_dirs: unused module directory 'lib' (contains no tracked file)\n"
+            + ALLOWED_CLASSIFICATIONS,
         )
 
     def test_omitting_module_dirs_preserves_inventory(self) -> None:
@@ -155,7 +165,7 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.write_config()
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "inventory: 4 files match 4 rules\n")
+        self.assertEqual(result.stdout, "inventory: 4 files match 4 rules\n" + ALLOWED_CLASSIFICATIONS)
         self.assertEqual(result.stderr, "")
 
     def test_unclassified_shebang_code_outside_module_also_fails_placement(self) -> None:

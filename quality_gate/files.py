@@ -22,8 +22,10 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Final, NamedTuple, NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
+    ADAPTER_FIELD,
     HYGIENE,
     INVENTORY,
+    RULE_FIELD,
     STANDALONE_BUILTINS,
     Allowance,
     CheckDef,
@@ -81,6 +83,8 @@ INVENTORY_RULES: Final = (
 HYGIENE_RULES: Final = (
     _IGNORED_FILE, UNREADABLE_FILE, _UNSUPPORTED_FILE, _OVERSIZED_FILE, _FORBIDDEN_PATH,
 )
+CLASSIFICATION_KIND: Final = "classification"
+UNKNOWN_CHECK_KIND: Final = "unknown-check"
 
 
 class Violation(NamedTuple):
@@ -1078,9 +1082,25 @@ def _ruff_check_allowances(root: Path, check: CheckDef) -> tuple[Allowance, ...]
     )
 
 
+def _inventory_allowances(config: Config) -> tuple[Allowance, ...]:
+    rows = [
+        Allowance(
+            CLASSIFICATION_KIND, RULE_FIELD, f"{rule.pattern}:{rule.class_name}", INVENTORY,
+        )
+        for rule in config.rules
+        if (definition := config.classes.get(rule.class_name)) is not None
+        and (definition.test or not definition.code)
+    ]
+    rows.extend(
+        Allowance(UNKNOWN_CHECK_KIND, f"checks.{name}.{ADAPTER_FIELD}", f"{name}:{adapter}", INVENTORY)
+        for name, adapter in config.unknown_checks
+    )
+    return tuple(rows)
+
+
 def _all_allowances(root: Path, config: Config) -> tuple[Allowance, ...]:
     """List every policy and Ruff configuration allowance entry."""
-    rows = [*config.owner_allowances(HYGIENE)]
+    rows = [*config.owner_allowances(HYGIENE), *_inventory_allowances(config)]
     for check in config.checks.values():
         rows.extend(check_allowances(root, config, check))
     return ordered_allowances(rows)
@@ -1582,27 +1602,34 @@ def _inventory_outcome(
     )
 
 
+def _listing_outcome(root: Path, config: Config) -> tuple[int, str, tuple[str, ...]]:
+    try:
+        return 0, "stdout", _allowance_lines(root, config, None)
+    except GateError as error:
+        return _inventory_lines("error", {"value": error})
+
+
+def _inventory_result(
+    root: Path, config: Config, list_class: str | None,
+) -> tuple[int, str, tuple[str, ...]]:
+    if list_class is not None and list_class not in config.classes:
+        return _inventory_outcome([], {}, [], config, list_class)
+    try:
+        files, classes, violations = validate_inventory(root, config)
+        allowances = _allowance_lines(root, config, list_class)
+    except GateError as error:
+        return _inventory_lines("error", {"value": error})
+    status, stream, lines = _inventory_outcome(files, classes, violations, config, list_class)
+    return status, stream, (*lines, *allowances)
+
+
 def command_inventory(
-    root: Path, config: Config, list_class: str | None = None
+    root: Path, config: Config, list_class: str | None = None, *, listing: bool = False
 ) -> int:
     """Print inventory results or the selected class's paths and return the CLI status."""
-    if list_class is not None and list_class not in config.classes:
-        status, stream, lines = _inventory_outcome(
-            [], {}, [], config, list_class
-        )
-    else:
-        try:
-            files, classes, violations = validate_inventory(root, config)
-            allowances = _allowance_lines(root, config, list_class)
-        except GateError as error:
-            status, stream, lines = _inventory_lines(
-                "error", {"value": error}
-            )
-        else:
-            status, stream, lines = _inventory_outcome(
-                files, classes, violations, config, list_class
-            )
-            lines = (*lines, *allowances)
+    status, stream, lines = (
+        _listing_outcome(root, config) if listing else _inventory_result(root, config, list_class)
+    )
     for line in lines:
         print(line, file=getattr(sys, stream))
     return status

@@ -297,6 +297,12 @@ name is `ignore`, `ignores`, `exclude`, `exempt`, `allow`, `allowed` or `suppres
 each listed item is one entry, and so is an enabled flag. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
 entry order, working directory and checkout. `inventory` prints the same entries as
 `allowance <id> <kind> <key> <subject>` lines in sorted id order; adding one entry adds one id.
+Inventory also prints one `classification` entry for every `[[rule]]` whose target class has
+`code = false` or `test = true`, with key `rule` and subject `<pattern>:<class>`. Its `--listing`
+mode prints only allowance lines and exits 0 for land-time comparison; it adds one `unknown-check`
+entry, key `checks.<id>.adapter` and subject `<id>:<adapter>`, for each configured check whose
+adapter this gate does not know, while still listing every other entry and never deciding a gate
+result. Plain `inventory` and `check` refuse an unknown adapter at load.
 The ledger refuses no allowance. The gate never excludes a language because it has no reader and
 has no allowance for dynamic evaluation.
 
@@ -345,6 +351,14 @@ that covers none of a detected language's files causes a load error naming the a
 applicable, the language and file count. A
 threshold looser than the standard causes a load error naming the check's key, its value and
 the standard.
+The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
+`F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and must set
+`line-length` to at most 110 and `lint.pylint.max-args` at most 5. A consumer may add rules
+(including with `extend-select`) and tighten either limit; a missing selected rule or a limit above
+the standard is refused while the policy loads, naming the rule or limit. The standard profile also owns the naming minimums:
+`[names].banned` must include `x`, `tmp`, `temp`, `data`, `obj`, `res`, `val`, `ret`, `foo`, `bar`,
+`baz`, `l` and `s`, and `min_length` must be at least 2. A consumer may add banned names and raise
+the length; a missing banned name or a shorter length is refused while the policy loads.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
 When upgrading the gate pin, every consumer must declare a `secrets` check and install
@@ -734,7 +748,9 @@ which fails the fixture.
 
 `catalog --complete` names every missing fixture and, when the gate records why the fixture cannot be
 built, that reason. A rule with an impossible fixture is therefore not proven and is never skipped
-silently.
+silently. The catalog also records the `profile/ruff-floor` and `profile/names-floor` refusals and the
+`inventory/classification` and `inventory/unknown-check` allowance kinds: their fixtures are judged
+by loading the policy and listing allowances respectively instead of by a check finding.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.

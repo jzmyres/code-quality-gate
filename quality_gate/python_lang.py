@@ -71,7 +71,15 @@ from .languages import (
     Wrapper,
     is_vocabulary_literal,
 )
-from .lint import Diagnostic, LintSpec, LintToolError, validate_ruff_config
+from .lint import (
+    RUFF_FLOOR_LINE_LENGTH,
+    RUFF_FLOOR_MAX_ARGS,
+    RUFF_FLOOR_RULES,
+    Diagnostic,
+    LintSpec,
+    LintToolError,
+    validate_ruff_config,
+)
 from .module_graph import (
     Edge,
     ElispGraphRows,
@@ -232,7 +240,12 @@ def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
 
 
 _RUFF_FLOOR = (
-    "--select=E,F,W", "--config=lint.per-file-ignores={}", "--no-force-exclude", "--no-preview",
+    f"--select={','.join(RUFF_FLOOR_RULES)}",
+    "--config=lint.per-file-ignores={}",
+    f"--config=lint.pylint.max-args={RUFF_FLOOR_MAX_ARGS}",
+    f"--line-length={RUFF_FLOOR_LINE_LENGTH}",
+    "--no-force-exclude",
+    "--no-preview",
 )
 
 

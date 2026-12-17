@@ -252,6 +252,7 @@ reason = "Reviewed reports are published explicitly"
 adapter = "lint"
 ruff_config = "ruff.toml"
 """)
+        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
         self.add_file(
             "ruff.toml",
             '[lint]\nignore = ["F401"]\nper-file-ignores = { "a.py" = ["F821"] }\n',
@@ -318,6 +319,9 @@ adapter = "lint"
                 "ruff.toml:lint.extend-per-file-ignores:d.py:D100",
                 "ruff.toml:lint.pep8-naming.extend-ignore-names:visit_Name",
                 "ruff.toml:lint.flake8-annotations.allow-star-arg-any:true",
+                "*.md:doc",
+                "*.toml:config",
+                ".gitignore:config",
             },
         )
 
@@ -489,7 +493,8 @@ ruff_config = "pyproject.toml"
             if line.startswith("allowance ")
         }
         declared = {f"{name}.{key}" for name, adapter in ADAPTERS.items() for key in adapter.keys}
-        self.assertEqual(declared - EXEMPTS_NOTHING, listed)
+        self.assertEqual(declared - EXEMPTS_NOTHING, listed - {"rule"})
+        self.assertIn("rule", listed)
 
     def test_inventory_lists_stable_allowance_ids(self) -> None:
         policy_text = BASE_CONFIG + """
@@ -504,8 +509,13 @@ allow = [{name = "HOME", owner = "POSIX"}]
         self.assertEqual(second.returncode, 0, output(second))
         self.assertEqual(first.stdout, second.stdout)
         lines = [line for line in first.stdout.splitlines() if line.startswith("allowance ")]
-        self.assertEqual(len(lines), 1)
-        fields = lines[0].split()
+        self.assertEqual(
+            {line.split()[2] for line in lines},
+            {"env-allow", "classification"},
+        )
+        env_lines = [line for line in lines if line.split()[2] == "env-allow"]
+        self.assertEqual(len(env_lines), 1)
+        fields = env_lines[0].split()
         self.assertRegex(fields[1], r"^[0-9a-f]{64}$")
         self.assertEqual(
             fields[2:], ["env-allow", "checks.environment.allow", "name=HOME"],
@@ -520,7 +530,7 @@ allow = [{name = "HOME", owner = "POSIX"}]
         expanded_lines = [
             line for line in expanded.stdout.splitlines() if line.startswith("allowance ")
         ]
-        self.assertEqual(len(expanded_lines), 2)
+        self.assertEqual(len(expanded_lines), 5)
         previous_ids = {line.split()[1] for line in lines}
         current_ids = {line.split()[1] for line in expanded_lines}
         self.assertEqual(len(current_ids - previous_ids), 1)
@@ -551,7 +561,11 @@ adapter = "lint"
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
         lines = [line for line in result.stdout.splitlines() if line.startswith("allowance ")]
-        self.assertEqual(len(lines), 1)
-        self.assertIn("ruff-exemption", lines[0])
-        self.assertIn("checks.lint.ruff_config", lines[0])
-        self.assertIn("ruff.toml:lint.per-file-ignores:a.py:F821", lines[0])
+        ruff_lines = [line for line in lines if line.split()[2] == "ruff-exemption"]
+        self.assertEqual(len(ruff_lines), 1)
+        self.assertIn("checks.lint.ruff_config", ruff_lines[0])
+        self.assertIn("ruff.toml:lint.per-file-ignores:a.py:F821", ruff_lines[0])
+        self.assertEqual(
+            {line.split()[4] for line in lines if line.split()[2] == "classification"},
+            {"*.md:doc", "*.toml:config", ".gitignore:config"},
+        )

@@ -182,6 +182,69 @@ class InventoryTests(FixtureCase):
             (f"inventory: 0 files match {len(config.rules)} rules",),
         )
 
+    def test_classification_rules_are_listed_as_allowances(self) -> None:
+        baseline = self.run_qg("inventory", "--listing")
+        self.assertEqual(baseline.returncode, 0, output(baseline))
+        baseline_ids = {line.split()[1] for line in baseline.stdout.splitlines()}
+        self.add_file("tests/test_a.py", "print('a')\n")
+        self.write_config(
+            BASE_CONFIG.replace(
+                "[classes.doc]",
+                '[classes.test]\ncode = true\ntest = true\ndescription = "Tests"\n\n[classes.doc]',
+            )
+            + '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "Tests"\n'
+        )
+        listed = self.run_qg("inventory", "--listing")
+        self.assertEqual(listed.returncode, 0, output(listed))
+        lines = listed.stdout.splitlines()
+        new_lines = [line for line in lines if line.split()[1] not in baseline_ids]
+        self.assertEqual(len(new_lines), 1, output(listed))
+        fields = new_lines[0].split()
+        self.assertEqual(fields[2:], ["classification", "rule", "tests/*.py:test"])
+        self.assertEqual(
+            {
+                line.split()[4]
+                for line in lines
+                if line.split()[2] == "classification"
+            },
+            {"*.md:doc", "*.toml:config", ".gitignore:config", "tests/*.py:test"},
+        )
+
+    def test_unknown_adapter_is_listed_only_with_listing_mode(self) -> None:
+        baseline = self.run_qg("inventory", "--listing")
+        self.assertEqual(baseline.returncode, 0, output(baseline))
+        policy = BASE_CONFIG + '\n[checks.mystery]\nadapter = "mystery_adapter"\n'
+        self.write_config(policy)
+        plain = self.run_qg("inventory")
+        self.assertEqual(plain.returncode, 2, output(plain))
+        self.assertIn("checks.mystery.adapter", plain.stderr)
+        checked = self.run_qg("check")
+        self.assertEqual(checked.returncode, 2, output(checked))
+        self.assertIn("checks.mystery.adapter", checked.stderr)
+        listed = self.run_qg("inventory", "--listing")
+        self.assertEqual(listed.returncode, 0, output(listed))
+        lines = listed.stdout.splitlines()
+        unknown = [line for line in lines if line.split()[2] == "unknown-check"]
+        self.assertEqual(len(unknown), 1, output(listed))
+        fields = unknown[0].split()
+        self.assertEqual(fields[3:], ["checks.mystery.adapter", "mystery:mystery_adapter"])
+        self.assertEqual(
+            list(lines),
+            sorted([*baseline.stdout.splitlines(), unknown[0]], key=lambda line: line.split()[1]),
+        )
+        self.write_config(BASE_CONFIG + '\n[checks.""]\nadapter = "mystery_adapter"\n')
+        empty = self.run_qg("inventory", "--listing")
+        self.assertEqual(empty.returncode, 2, output(empty))
+        self.assertIn("checks.: expected a non-empty check id", empty.stderr)
+
+    def test_listing_reports_an_unreadable_ruff_config(self) -> None:
+        self.write_config(BASE_CONFIG + '\n[checks.lint]\nadapter = "lint"\n')
+        self.add_file("ruff.toml", "[lint\n")
+        result = self.run_qg("inventory", "--listing")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.stdout, "")
+        self.assertIn("ruff.toml: expected valid TOML", result.stderr)
+
     def test_list_unknown_class_exits_2(self) -> None:
         result = self.run_qg("inventory", "--list", "mystery")
         text = output(result)

@@ -59,6 +59,12 @@ class LintSpec:
 
 
 _DEFAULT_RUFF_CONFIG = "ruff.toml"
+RUFF_FLOOR_RULES = (
+    "E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", "FBT", "PLR0913",
+    "D100", "D101", "D102", "D103",
+)
+RUFF_FLOOR_MAX_ARGS = 5
+RUFF_FLOOR_LINE_LENGTH = 110
 _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", "pyproject.toml")
 _EXTEND_PER_FILE = "extend-per-file-ignores"
 

@@ -95,6 +95,15 @@ the rule, the language (`unknown language` when none is detected) and one file w
 coverage error names the adapter and, when applicable,
 the language and file count, and the first unselected file with its class. A threshold error
 names the check, configured threshold and standard.
+The gate owns the Ruff floor: a Ruff configuration that sets `select` must include `E`, `F`, `W`,
+`B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, with `line-length` at most
+110 and `lint.pylint.max-args` at most 5. A consumer may add rules (including with `extend-select`)
+and tighten either limit; a narrowed selection or loosened limit is refused while the policy loads
+and names the rule or limit.
+The gate also owns the naming minimums: `[names].banned` must include `x`, `tmp`, `temp`, `data`,
+`obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l` and `s`, and `min_length` must be at least 2.
+A consumer may add banned names and raise the length; a missing banned name or a shorter length is
+refused while the policy loads.
 Bash requires the available shell checks. `lint`, `tests` and `verification` are required for Python,
 Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files selects them in
 `lint` and `verification`, installs ShellCheck, and deletes its own ShellCheck `command` check.
@@ -283,16 +292,25 @@ The CLI reports the worker count and the check pool once on stderr at startup:
     python3 -I qg.py inventory
     python3 -I qg.py --repo /path/to/repo inventory
     python3 -I qg.py inventory --list python
+    python3 -I qg.py inventory --listing
 
 The first form prints a summary such as `inventory: 42 files match 7 rules`, followed by one line
-`allowance <id> <kind> <key> <subject>` for every policy allowance entry and every entry the Ruff
-configuration exempts. A Ruff configuration that cannot be read is an error. Each stable `id` is the SHA-256 of the kind, the policy key and the subject, in sorted
+`allowance <id> <kind> <key> <subject>` for every policy allowance entry, every entry the Ruff
+configuration exempts, and every inventory classification rule whose class is not code or is a test
+class. Classification entries have kind `classification`, key `rule`, and subject
+`<pattern>:<class>`. A Ruff configuration that cannot be read is an error. Each stable `id` is the
+SHA-256 of the kind, the policy key and the subject, in sorted
 order, so two checkouts or working directories list the same ids for the same tree and one added
 entry adds one id. `--list CLASS` prints the
 files of one class, one per line, and prints nothing for a known but empty class. It exits 2 for an
 unknown class, so a Makefile can use it as the single source of file lists:
 
     python_files=$(python3 -I qg.py inventory --list python)
+
+`--listing` prints only the allowance lines and exits 0 for land-time comparison, without deciding a
+gate result. It lists every check whose adapter this gate does not know as one entry of kind
+`unknown-check`, key `checks.<id>.adapter`, and subject `<id>:<adapter>`, followed by every other
+allowance entry. Plain `inventory` and `check` still refuse an unknown adapter at load.
 
 Inventory fails (exit 1) and prints every violation when a file matches no rule, a file matches more
 than one rule, a rule matches no file, a rule has an empty reason, a rule names a class that does not
@@ -689,8 +707,10 @@ candidate's document cannot be read is not measured.
 This repository has fixtures for every rule and language of `shape`, `speculative_generality`,
 `api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
 `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`, `module_depth`,
-`surface_owner`, `env_surface` and `secrets`, and for the rules of `tests`, `test_cost`, `fails_first`,
-`mutation` and `verification` that a fixture tree can prove. For a rule with a standard bound, the
+`surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`, `fails_first`,
+`mutation` and `verification` that a fixture tree can prove, for the `profile/ruff-floor` and
+`profile/names-floor` refusals, and for the `inventory/classification` and `inventory/unknown-check`
+allowance kinds. For a rule with a standard bound, the
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
 allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
 language when a fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink,

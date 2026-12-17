@@ -76,7 +76,7 @@ sources = []
 
 PROFILE_POLICY = BASE_CONFIG + r'''
 [names]
-banned = ["data"]
+banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
 
 [classes.shell]
@@ -540,6 +540,55 @@ reason = "Configuration"
                 error = rf"checks\.{table}\.{setting}.*{value}.*standard.*{standard}"
                 with self.assertRaisesRegex(ConfigError, error):
                     load_config(self.repo)
+
+    def test_ruff_floor_refuses_narrowed_rules_and_limits(self) -> None:
+        selection = (
+            '["E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", '
+            '"FBT", "PLR0913", "D100", "D101", "D102", "D103"]'
+        )
+        self.add_file("ruff.toml", f"[lint]\nselect = {selection}\n")
+        load_config(self.repo)
+        self.add_file("ruff.toml", f"[lint]\nselect = {selection.replace('"ANN", ', '')}\n")
+        with self.assertRaisesRegex(ConfigError, r"ruff\.toml.*ANN"):
+            load_config(self.repo)
+        self.add_file(
+            "ruff.toml",
+            f"[lint]\nselect = {selection}\n[lint.pylint]\nmax-args = 50\n",
+        )
+        with self.assertRaisesRegex(ConfigError, r"max-args.*50.*standard is at most 5"):
+            load_config(self.repo)
+        self.add_file(
+            "ruff.toml",
+            f"line-length = 111\n[lint]\nselect = {selection}\n",
+        )
+        with self.assertRaisesRegex(ConfigError, r"line-length.*111.*standard is at most 110"):
+            load_config(self.repo)
+        widened = selection.replace("]", ', "I001"]')
+        self.add_file(
+            "ruff.toml",
+            f"line-length = 100\n[lint]\nselect = {widened}\n[lint.pylint]\nmax-args = 4\n",
+        )
+        load_config(self.repo)
+        self.add_file("ruff.toml", 'line-length = 100\n[lint]\nextend-select = ["I001"]\n')
+        load_config(self.repo)
+
+    def test_names_floor_refuses_missing_names_and_short_bindings(self) -> None:
+        load_config(self.repo)
+        self.write_config(PROFILE_POLICY.replace('"tmp", ', ""))
+        with self.assertRaisesRegex(ConfigError, r"names\.banned.*tmp.*standard"):
+            load_config(self.repo)
+        self.write_config(PROFILE_POLICY.replace("min_length = 2", "min_length = 1"))
+        with self.assertRaisesRegex(ConfigError, r"names\.min_length: 1, standard is 2"):
+            load_config(self.repo)
+        self.write_config(
+            PROFILE_POLICY.replace('"s"]', '"s", "extra"]').replace(
+                "min_length = 2", "min_length = 3",
+            )
+        )
+        config = load_config(self.repo)
+        assert config.names is not None
+        self.assertIn("extra", config.names.banned)
+        self.assertEqual(config.names.min_length, 3)
 
     def add_mixed_files(self) -> None:
         self.add_file("test_a.py", "print('a')\n")

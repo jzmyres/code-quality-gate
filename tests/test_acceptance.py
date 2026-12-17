@@ -130,7 +130,7 @@ COMMON_POLICY = """\
 schema = 2
 
 [names]
-banned = ["data"]
+banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
 
 [classes.support]

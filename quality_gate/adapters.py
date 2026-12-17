@@ -548,7 +548,9 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     return names, rule.empty_selection_reason(context.inventory_files, context.classes, drivers)
 
 
-def load_config(root: Path, record: policy.PolicyRecord | None = None) -> Config:
+def load_config(
+    root: Path, record: policy.PolicyRecord | None = None, *, allow_unknown: bool = False,
+) -> Config:
     """Read the repository policy once and enforce the standard profile against the candidate inventory.
 
     RECORD keeps the digest of the bytes read, so it survives a later refusal.
@@ -556,7 +558,9 @@ def load_config(root: Path, record: policy.PolicyRecord | None = None) -> Config
     record = record or policy.PolicyRecord()
     raw_policy = read_input(root, policy.POLICY_NAME)
     record.sha256 = input_sha256(raw_policy)
-    config = policy.load_config(root, raw_policy, adapters=ADAPTERS)
+    config = policy.load_config(
+        root, raw_policy, adapters=ADAPTERS, allow_unknown=allow_unknown,
+    )
     return profile.validate(root, config, LANGUAGE_DRIVERS)
 
 

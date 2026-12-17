@@ -19,7 +19,7 @@ from quality_gate.gate_result import CheckResult
 
 __all__ = ()
 
-_OTHER_ADAPTERS = ("inventory", "hygiene", "module_graph", "mutation", "fails_first")
+_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "mutation", "fails_first")
 _SOURCE_ADAPTERS = (
     "api_shape", "clones", "command", "comments", "compat_shims", "env_surface", "lint", "names",
     "path_scope", "secrets", "source_chars", "speculative_generality", "surface_owner", "swallowed_errors",
@@ -508,7 +508,9 @@ class RuleCatalogTests(FixtureCase):
         """Require the named adapters to report each of their rules and nothing else."""
         for adapter in adapters:
             with self.subTest(adapter=adapter):
-                expected = {f"{adapter}/{rule.id}" for rule in CATALOG[adapter]}
+                expected = {
+                    f"{adapter}/{rule.id}" for rule in CATALOG[adapter] if rule.kind == "finding"
+                }
                 self.assertTrue(expected, "the adapter names no rules")
                 self.assertEqual(reported.get(adapter), expected)
 
@@ -626,6 +628,20 @@ class RuleCatalogTests(FixtureCase):
         reported["fails_first"] |= replayed["fails_first"]
         self.assert_every_rule(("fails_first",), reported)
 
+    def test_rule_ran_reads_only_measured_language_rows(self) -> None:
+        from quality_gate import checks
+
+        result = mock.Mock(
+            ledger=[{"status": "measured", "language": "python"}],
+            completed_with_verdict=mock.Mock(return_value=True),
+        )
+        finding = mock.Mock(kind="finding", languages=("python",))
+        self.assertTrue(checks._rule_ran(finding, [result]))
+        missing = mock.Mock(kind="finding", languages=("lisp",))
+        self.assertFalse(checks._rule_ran(missing, [result]))
+        refusal = mock.Mock(kind="refusal", languages=("python",))
+        self.assertFalse(checks._rule_ran(refusal, [result]))
+
     def test_a_finding_outside_the_catalog_is_refused(self) -> None:
         def report_unknown(context: AdapterContext) -> CheckResult:
             result = stub_check_result(context.check, 600)
@@ -640,6 +656,7 @@ class RuleCatalogTests(FixtureCase):
         self.assertIn("stub: finding 'a.py' names rule 'stub/unknown'", result.stderr)
 
     def test_a_clean_run_lists_the_rules_that_did_not_run(self) -> None:
+        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
         self.write_config(_UNCHECKED_CONFIG + '\n[checks.lint]\nadapter = "lint"\n')
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(document["decision"], "accepted", output(result))

@@ -214,6 +214,19 @@ class CatalogFixtureTests(_CatalogCase):
     def test_lint_rules(self) -> None:
         self.prove("lint", "python")
 
+    def test_profile_and_allowance_rules(self) -> None:
+        proven = self.prove_files(
+            "profile-*-any-*.toml",
+            "inventory-classification-any-*.toml",
+            "inventory-unknown-check-any-*.toml",
+        )
+        for rule in (
+            "profile/ruff-floor", "profile/names-floor",
+            "inventory/classification", "inventory/unknown-check",
+        ):
+            for expect in ("flag", "pass"):
+                self.assertIn(f"{rule} any {expect} {expect}", proven)
+
     def test_test_only_rules(self) -> None:
         self.prove("test_only", *_LANGUAGES)
 

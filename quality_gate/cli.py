@@ -68,8 +68,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     inventory = commands.add_parser(INVENTORY, help="classify every file")
-    inventory.add_argument(
+    inventory_output = inventory.add_mutually_exclusive_group()
+    inventory_output.add_argument(
         "--list", dest="list_class", metavar="CLASS", help="print one class's files"
+    )
+    inventory_output.add_argument(
+        "--listing", action="store_true", help="print every allowance line"
     )
     commands.add_parser(HYGIENE, help="check ignored and oversized files")
     tools = commands.add_parser(_TOOLS_COMMAND, help="manage pinned external tools")
@@ -155,6 +159,7 @@ class _Options:
     tools_dir: str | None = None
     command: str = ""
     list_class: str | None = None
+    listing: bool = False
     tools_command: str = ""
     lock: str | None = None
     check: bool = False
@@ -250,7 +255,7 @@ def _run_inventory(
     identity = RunIdentity.start(root, config, tools, judging_files(config))
     listing = io.StringIO()
     with contextlib.redirect_stdout(listing):
-        code = command_inventory(root, config, args.list_class)
+        code = command_inventory(root, config, args.list_class, listing=args.listing)
     if changes := identity.changes():
         raise UsageError(f"inventory: error: {changes}")
     print(listing.getvalue(), end="")
@@ -306,7 +311,8 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
 
 
 def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
-    config = load_config(root, invocation.policy)
+    allow_unknown = args.command == INVENTORY and args.listing
+    config = load_config(root, invocation.policy, allow_unknown=allow_unknown)
     with pinned_tools(default_lock_path()) as tools:
         identified = _IDENTIFIED_COMMANDS.get(args.command)
         if identified is not None:

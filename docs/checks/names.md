@@ -12,7 +12,11 @@ additional Ruff exceptions preserve the callback spellings required by
 
 The `names` adapter uses Python's AST and the Emacs Lisp batch reader to
 measure source bindings. Put the exact, case-sensitive spellings in the shared
-`[names].banned` list and set `[names].min_length` to a positive integer.
+`[names].banned` list and set `[names].min_length`. The standard profile requires
+`banned` to include `x`, `tmp`, `temp`, `data`, `obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`,
+`l` and `s`, and `min_length` to be at least 2; a consumer may add banned names and raise the
+length. A missing banned name or a shorter length is refused by the standard profile while the
+policy loads, naming the missing name or limit.
 Comprehension and loop index bindings and the discard name `_` are exempt.
 Leading and trailing underscores do not count toward length or hide a banned name.
 
@@ -42,8 +46,11 @@ min_length = 2
 adapter = "names"
 ```
 
-`banned` is a case-sensitive array of strings. `min_length` is a positive
-integer. The adapter measures the source spellings of Python and Emacs Lisp
+`banned` is a case-sensitive array of strings. `min_length` is an integer of at
+least 2 under the standard profile. The profile requires the standard banned list
+`x`, `tmp`, `temp`, `data`, `obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l`, `s`; a consumer
+may add names and raise the length, while narrowing either is refused at policy load and names the
+missing name or limit. The adapter measures the source spellings of Python and Emacs Lisp
 bindings. It exempts comprehension and loop targets at their binding sites
 and the discard name `_`. It compares banned names both as spelled and
 after trimming surrounding underscores, and counts length after trimming.

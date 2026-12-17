@@ -34,6 +34,7 @@ reason = "Shell fixture"
 class LintTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
+        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
         self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
         self.add_file("lint-sample.el", LISP_SOURCE)
         self.add_file("sample.sh", "#!/bin/bash\nexit 0\n")
@@ -54,12 +55,41 @@ class LintTests(FixtureCase):
                 for row in report_rows(check, "measurement", "diagnostics")
             ],
             [
-                ("a.py", 1, "F401"), ("lint-sample.el", 9, "checkdoc"),
+                ("a.py", 1, "D100"), ("a.py", 1, "F401"), ("lint-sample.el", 9, "checkdoc"),
                 ("lint-sample.el", 10, "byte-compile"), ("sample.sh", 2, "SC2086"),
             ],
         )
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
         self.assertNotIn("missing_readers", report_object(check["measurement"]))
+
+    def test_gate_floor_enforces_selection_and_limits_without_profile(self) -> None:
+        from support import report_rows
+
+        (self.repo / "lint-sample.el").unlink()
+        (self.repo / "sample.sh").unlink()
+        self.write_config(BASE_CONFIG + LINT_CONFIG)
+        self.add_file(
+            "ruff.toml",
+            "line-length = 120\n[lint]\nselect = [\"F401\"]\n[lint.pylint]\nmax-args = 50\n",
+        )
+        self.add_file(
+            "a.py",
+            "import os\n"
+            "def f(a, b, c, d, e, f, flag: bool = False):\n"
+            "    return flag\n"
+            + "VALUE = '" + "x" * 115 + "'\n",
+        )
+        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        rules = {
+            row["rule"] for row in report_rows(
+                self.check_by_id(document, "lint"), "measurement", "diagnostics",
+            )
+        }
+        self.assertLessEqual(
+            {"E501", "ANN001", "ANN201", "FBT001", "FBT002", "PLR0913", "D100", "D103"},
+            rules,
+        )
 
     def test_shipped_ruff_requires_function_annotations(self) -> None:
         from support import report_rows
@@ -254,7 +284,7 @@ class RuffConfigTests(FixtureCase):
         check = self.check_by_id(document, "lint")
         self.assertEqual(
             (result.returncode, [row["rule"] for row in report_rows(check, "measurement", "diagnostics")]),
-            (1, ["F401", "F821"]),
+            (1, ["D100", "F401", "F821"]),
             output(result),
         )
 
@@ -288,7 +318,12 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
         self.add_file("b.py", "missing_name()\ndef greet(person):\n    return person\n")
         self.assertEqual(
             self.lint_diagnostics(),
-            [("a.py", 1, "F401"), ("a.py", 2, "ANN001"), ("a.py", 4, "E501"), ("b.py", 1, "F821")],
+            [
+                ("a.py", 1, "D100"), ("a.py", 1, "F401"), ("a.py", 2, "ANN001"),
+                ("a.py", 2, "ANN201"), ("a.py", 2, "D103"), ("b.py", 1, "D100"),
+                ("b.py", 1, "F821"), ("b.py", 2, "ANN001"), ("b.py", 2, "ANN201"),
+                ("b.py", 2, "D103"),
+            ],
         )
 
     def test_no_config_setting_hides_a_floor_rule(self) -> None:
@@ -306,21 +341,24 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
             with self.subTest(setting=name):
                 self.add_file("pyproject.toml", f'[tool.ruff]\nlint.select = ["F821"]\n{settings}')
                 self.add_file("a.py", source)
-                self.assertEqual(self.lint_diagnostics(), [("a.py", 1, "F401")])
+                self.assertEqual(
+                    self.lint_diagnostics(), [("a.py", 1, "D100"), ("a.py", 1, "F401")],
+                )
                 self.assertEqual((self.repo / "a.py").read_text(encoding="utf-8"), source)
 
     def test_gate_floor_adds_to_the_rules_ruff_selects_by_default(self) -> None:
         self.add_file("pyproject.toml", "[tool.ruff]\nline-length = 88\n")
         self.add_file("a.py", "import os\n" f"VALUE = '{'x' * 100}'\n")
         self.assertEqual(
-            self.lint_diagnostics(), [("a.py", 1, "F401"), ("a.py", 1, "I001"), ("a.py", 2, "E501")],
+            self.lint_diagnostics(), [("a.py", 1, "D100"), ("a.py", 1, "F401"), ("a.py", 1, "I001")],
         )
 
     def test_a_diagnostic_of_both_the_config_and_the_floor_is_reported_once_per_occurrence(self) -> None:
         self.add_file("pyproject.toml", '[tool.ruff.lint]\nselect = ["E741"]\n')
         self.add_file("a.py", "import os\nl, l = 1, 2\n")
         self.assertEqual(
-            self.lint_diagnostics(), [("a.py", 1, "F401"), ("a.py", 2, "E741"), ("a.py", 2, "E741")],
+            self.lint_diagnostics(),
+            [("a.py", 1, "D100"), ("a.py", 1, "F401"), ("a.py", 2, "E741"), ("a.py", 2, "E741")],
         )
 
     def test_gate_floor_applies_without_a_config(self) -> None:
@@ -328,7 +366,7 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
             BASE_CONFIG + LINT_CONFIG
         )
         self.add_file("a.py", f"VALUE = '{'x' * 100}'\n")
-        self.assertEqual(self.lint_diagnostics(), [("a.py", 1, "E501")])
+        self.assertEqual(self.lint_diagnostics(), [("a.py", 1, "D100")])
 
     def test_only_a_regular_self_contained_ruff_config_is_valid(self) -> None:
         def refusal(name: str) -> str:

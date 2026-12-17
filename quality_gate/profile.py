@@ -5,14 +5,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import languages
+from . import languages, lint, names
 from .adapter_core import (
     ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, adapter_for, check_read_paths,
     detected_languages,
 )
-from .files import InventoryClasses, partition_languages, selection_classes, validate_inventory
+from .files import (
+    InventoryClasses, partition_languages, read_input, selection_classes, validate_inventory,
+)
 from .module_graph import validate_contract_selection
-from .policy import CheckDef, Config, ConfigError, evidence_languages, test_class_names
+from .policy import (
+    CheckDef, Config, ConfigError, RawTable, evidence_languages, ruff_settings, test_class_names,
+)
 
 
 def _threshold_error(
@@ -184,7 +188,112 @@ def _require_language_coverage(
                 )
 
 
-def _validate_required_checks(config: Config) -> None:
+def _ruff_tables(settings: RawTable) -> tuple[RawTable, ...]:
+    lint_table = settings.get("lint")
+    return (settings, lint_table) if isinstance(lint_table, dict) else (settings,)
+
+
+def _ruff_strings[Value](value: Value) -> tuple[str, ...]:
+    return (
+        tuple(item.strip() for item in value if isinstance(item, str) and item.strip())
+        if isinstance(value, list) else ()
+    )
+
+
+def _ruff_selection(settings: RawTable) -> tuple[str, ...] | None:
+    tables = _ruff_tables(settings)
+    if not any("select" in table for table in tables):
+        return None
+    return tuple(
+        code
+        for table in tables
+        for key in ("select", "extend-select")
+        for code in _ruff_strings(table.get(key))
+    )
+
+
+def _ruff_covers(codes: tuple[str, ...], required: str) -> bool:
+    target = required.upper()
+    return any(code.upper() == "ALL" or target.startswith(code.upper()) for code in codes)
+
+
+def _ruff_number[Value](value: Value) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _ruff_limit_settings(settings: RawTable) -> tuple[tuple[str, int | float], ...]:
+    values: list[tuple[str, int | float]] = []
+    for table in _ruff_tables(settings):
+        pylint_table = table.get("pylint")
+        if isinstance(pylint_table, dict):
+            number = _ruff_number(pylint_table.get("max-args"))
+            if number is not None:
+                values.append(("max-args", number))
+    length = _ruff_number(settings.get("line-length"))
+    if length is not None:
+        values.append(("line-length", length))
+    return tuple(values)
+
+
+def _validate_ruff_selection(
+    config: Config, check: CheckDef, name: str, selection: tuple[str, ...],
+) -> None:
+    missing = [rule for rule in lint.RUFF_FLOOR_RULES if not _ruff_covers(selection, rule)]
+    if missing:
+        raise ConfigError(
+            f"{config.path}: checks.{check.id}.ruff_config: {name}: select omits "
+            f"{', '.join(missing)}, standard requires {', '.join(lint.RUFF_FLOOR_RULES)}"
+        )
+
+
+def _validate_ruff_limits(
+    config: Config, check: CheckDef, name: str, settings: RawTable,
+) -> None:
+    for key, value in _ruff_limit_settings(settings):
+        standard = (
+            lint.RUFF_FLOOR_MAX_ARGS if key == "max-args" else lint.RUFF_FLOOR_LINE_LENGTH
+        )
+        if value > standard:
+            raise ConfigError(
+                f"{config.path}: checks.{check.id}.ruff_config: {name}: "
+                f"{key} {value}, standard is at most {standard}"
+            )
+
+
+def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) -> None:
+    spec = check.spec
+    if root is None or not isinstance(spec, lint.LintSpec):
+        return
+    content = read_input(root, spec.ruff_path)
+    if content is None:
+        return
+    settings = ruff_settings(content, spec.ruff_path)
+    selection = _ruff_selection(settings)
+    if selection is not None:
+        _validate_ruff_selection(config, check, spec.ruff_path, selection)
+    _validate_ruff_limits(config, check, spec.ruff_path, settings)
+
+
+def _validate_names_standard(config: Config) -> None:
+    policy = config.names
+    if policy is None:
+        return
+    missing = [name for name in names.STANDARD_BANNED_NAMES if name not in policy.banned]
+    if missing:
+        raise ConfigError(
+            f"{config.path}: names.banned: missing {', '.join(missing)}, "
+            f"standard requires {', '.join(names.STANDARD_BANNED_NAMES)}"
+        )
+    if policy.min_length < names.STANDARD_MIN_NAME_LENGTH:
+        raise ConfigError(
+            f"{config.path}: names.min_length: {policy.min_length}, "
+            f"standard is {names.STANDARD_MIN_NAME_LENGTH}"
+        )
+
+
+def _validate_required_checks(config: Config, root: Path | None) -> None:
     for check in config.checks.values():
         descriptor = adapter_for(check.adapter)
         if descriptor is None or not descriptor.profile_rule.required:
@@ -193,11 +302,13 @@ def _validate_required_checks(config: Config) -> None:
         if rule.threshold is not None:
             _validate_thresholds(config, check, rule)
             _validate_measurement_cutoffs(config, check, rule)
+        _validate_ruff_standard(config, check, root)
 
 
 def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.Language]) -> Config:
     """Require profile coverage for the candidate's detected languages and reject loosened checks."""
-    _validate_required_checks(config)
+    _validate_required_checks(config, root)
+    _validate_names_standard(config)
     if root is not None and (root / ".git").exists():
         files, inventory, _ = validate_inventory(root, config)
         assert isinstance(inventory, InventoryClasses)

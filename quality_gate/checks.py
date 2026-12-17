@@ -27,7 +27,9 @@ from typing import Final, Literal, TextIO
 
 from . import gate_result as gate_result
 from . import ledger, runner
-from .adapter_core import AdapterContext, BUILTIN_RULES, CatalogRule
+from .adapter_core import (
+    ALLOWANCE_RULE, AdapterContext, BUILTIN_RULES, CatalogRule, FINDING_RULE, REFUSAL_RULE,
+)
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
@@ -45,12 +47,14 @@ from .adapters import (
 )
 from .files import (
     BUILTIN_RESULT_KINDS,
+    UNKNOWN_CHECK_KIND,
     UNREADABLE_FILE,
     CheckScope,
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
     Violation,
+    command_inventory,
     complete_reads,
     failed_reads,
     format_class_names,
@@ -99,6 +103,7 @@ from .policy import (
     Config,
     INVENTORY,
     POLICY_NAME,
+    PROFILE_RULES,
     RATCHET_BUDGET_SECONDS,
     RULE_FIELD,
     PolicyRecord,
@@ -1241,14 +1246,20 @@ def _print_failing_layers(document: gate_result.RunDocument) -> None:
               file=sys.stderr)
 
 
-def _rule_ran(rule: CatalogRule, results: Sequence[CheckResult]) -> bool:
-    """Report whether a check of the rule's adapter measured the repository or a language the rule reads."""
-    if not rule.languages:
-        return any(result.completed_with_verdict() for result in results)
+def _languages_measured(languages: tuple[str, ...], results: Sequence[CheckResult]) -> bool:
     return any(
-        entry["status"] == ledger.MEASURED and entry["language"] in rule.languages
+        entry["status"] == ledger.MEASURED and entry["language"] in languages
         for result in results for entry in result.ledger
     )
+
+
+def _rule_ran(rule: CatalogRule, results: Sequence[CheckResult]) -> bool:
+    """Report whether a check of the rule's adapter measured the repository or a language the rule reads."""
+    if rule.kind != FINDING_RULE:
+        return False
+    if rule.languages:
+        return _languages_measured(rule.languages, results)
+    return any(result.completed_with_verdict() for result in results)
 
 
 def _require_catalog_rules(result: CheckResult, catalog: Sequence[CatalogRule]) -> None:
@@ -1787,13 +1798,44 @@ def _read_fixture(path: Path) -> _CatalogFixture:
     )
 
 
-def _catalog_languages() -> dict[str, tuple[str, ...]]:
-    """Name every catalog rule with the languages it reads."""
+def _catalog_entries() -> dict[str, CatalogRule]:
     adapters = {**BUILTIN_RULES, **{name: descriptor.rules for name, descriptor in ADAPTERS.items()}}
     return {
-        f"{adapter}/{rule.id}": rule.languages or _ANY_LANGUAGE
+        f"{adapter}/{rule.id}": rule
         for adapter, rules in adapters.items() for rule in rules
     }
+
+
+def _catalog_languages() -> dict[str, tuple[str, ...]]:
+    """Name every catalog rule with the languages it reads."""
+    return {
+        identifier: rule.languages or _ANY_LANGUAGE
+        for identifier, rule in _catalog_entries().items()
+    }
+
+
+def _probe_refusal(root: Path, rule: str) -> set[str]:
+    marker = "ruff_config" if rule.rsplit("/", 1)[1] == PROFILE_RULES[0] else "names."
+    try:
+        load_config(root, PolicyRecord())
+    except GateError as error:
+        if marker not in str(error):
+            raise
+        return {rule}
+    return set()
+
+
+def _probe_allowance(root: Path, rule: str) -> set[str]:
+    kind = rule.rsplit("/", 1)[1]
+    config = load_config(root, PolicyRecord(), allow_unknown=kind == UNKNOWN_CHECK_KIND)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        command_inventory(root, config, listing=True)
+    kinds = {
+        line.split()[2] for line in output.getvalue().splitlines()
+        if line.startswith("allowance ")
+    }
+    return {rule} if kind in kinds else set()
 
 
 def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
@@ -1892,9 +1934,14 @@ def _measure_fixture(
         raise ValueError("expected a rule of this catalog")
     if fixture.language not in languages:
         raise ValueError(f"expected language {' or '.join(languages)}, got {fixture.language!r}")
+    rule = _catalog_entries()[fixture.rule]
     with temporary_directory(prefix="qg-catalog-") as directory:
         root = Path(directory)
         base = _build_fixture(root, fixture)
+        if rule.kind == REFUSAL_RULE:
+            return _probe_refusal(root, fixture.rule)
+        if rule.kind == ALLOWANCE_RULE:
+            return _probe_allowance(root, fixture.rule)
         identifier, only = _fixture_check(root, fixture.rule.partition("/")[0])
         return _reported_rules(_result_row(gate(root, only, base), identifier), identifier)
 

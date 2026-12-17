@@ -12,6 +12,8 @@ from typing import Callable, ClassVar, Final, Generic, Literal, Protocol, TypeVa
 
 INVENTORY = "inventory"
 HYGIENE = "hygiene"
+PROFILE = "profile"
+PROFILE_RULES = ("ruff-floor", "names-floor")
 STANDALONE_BUILTINS = (INVENTORY, HYGIENE)
 RATCHET_BUDGET_SECONDS = 600
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -204,6 +206,7 @@ class Config:
     history: HistorySpec | None = None
     names: NamesPolicy | None = None
     error_root: str | None = None
+    unknown_checks: tuple[tuple[str, str], ...] = ()
 
     def policy_allowances(self) -> tuple[Allowance, ...]:
         """List every allowance declared by the policy file."""
@@ -1310,10 +1313,17 @@ def _configured_checks(
 ) -> RawTable:
     raw_checks = optional_table(document, CHECKS_KEY, path, CHECKS_KEY) or {}
     for name in raw_checks:
+        if not name.strip():
+            raise config_error(path, "checks.", "a non-empty check id", "an empty key")
         _reject_builtin_check(name, path)
     if MODULES_KEY in document:
         _require_module_contract_check(path, raw_checks, adapters)
     return raw_checks
+
+
+def _unknown_adapter(raw: object, adapters: Mapping[str, PolicyAdapter]) -> str | None:
+    adapter = raw.get(ADAPTER_FIELD) if isinstance(raw, dict) else None
+    return adapter if isinstance(adapter, str) and adapter and adapter not in adapters else None
 
 
 def _parse_checks(
@@ -1322,18 +1332,23 @@ def _parse_checks(
     path: Path,
     *,
     adapters: Mapping[str, PolicyAdapter],
-) -> dict[str, CheckDef]:
-    definitions = {
-        name: _check_definition(name, raw, adapters=adapters, path=path)
-        for name, raw in raw_checks.items()
-    }
+    allow_unknown: bool = False,
+) -> tuple[dict[str, CheckDef], tuple[tuple[str, str], ...]]:
+    definitions: dict[str, tuple[CheckDef, RawTable]] = {}
+    unknown: list[tuple[str, str]] = []
+    for name, raw in raw_checks.items():
+        adapter = _unknown_adapter(raw, adapters) if allow_unknown else None
+        if adapter is not None:
+            unknown.append((name, adapter))
+            continue
+        definitions[name] = _check_definition(name, raw, adapters=adapters, path=path)
     checks: dict[str, CheckDef] = {}
     for name, (check, table) in definitions.items():
         checks[name] = _complete_check(
             check, _adapter_spec(check, table, root=root, path=path), checks, path,
         )
     _validate_declaration_order(checks, path)
-    return checks
+    return checks, tuple(unknown)
 
 
 def _narrow_checks(
@@ -1599,6 +1614,7 @@ def _config_from_document(
     decoded: _DecodedPolicy,
     *,
     adapters: Mapping[str, PolicyAdapter],
+    allow_unknown: bool = False,
 ) -> Config:
     """Resolve a decoded policy's sections into the validated configuration."""
     document = decoded.document
@@ -1616,10 +1632,10 @@ def _config_from_document(
     modules_declared = MODULES_KEY in document
     modules = parse_modules(document, path) if modules_declared else {}
     raw_checks = _configured_checks(document, path, adapters=adapters)
-    checks = _narrow_checks(
-        _parse_checks(raw_checks, root, path, adapters=adapters),
-        raw_checks, path, classes,
+    parsed_checks, unknown_checks = _parse_checks(
+        raw_checks, root, path, adapters=adapters, allow_unknown=allow_unknown,
     )
+    checks = _narrow_checks(parsed_checks, raw_checks, path, classes)
     _refuse_inventory_selection(path, checks)
     module_dirs = _parse_module_dirs(document, path)
     required_tables = {
@@ -1649,6 +1665,7 @@ def _config_from_document(
         modules_declared=modules_declared,
         capabilities=capabilities,
         python_import_roots=_parse_python_import_roots(document, path),
+        unknown_checks=unknown_checks,
     )
 
 
@@ -1703,10 +1720,12 @@ class PolicyRecord:
 
 
 def load_config(
-    root: Path, raw: bytes | None, *, adapters: Mapping[str, PolicyAdapter],
+    root: Path, raw: bytes | None, *, adapters: Mapping[str, PolicyAdapter], allow_unknown: bool = False,
 ) -> Config:
     """Validate the policy bytes read from the repository against the supplied adapter registry."""
     path = root / POLICY_NAME
     if raw is None:
         raise ConfigError(f"{path}: expected a configuration file, got missing")
-    return _config_from_document(root, path, decode_policy(raw, str(path)), adapters=adapters)
+    return _config_from_document(
+        root, path, decode_policy(raw, str(path)), adapters=adapters, allow_unknown=allow_unknown,
+    )

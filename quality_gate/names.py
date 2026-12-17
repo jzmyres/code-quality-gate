@@ -24,6 +24,9 @@ from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement
 from .policy import GateError, NamesPolicy, ParsedSpec, RawTable
 from .runner import remaining_budget
 
+STANDARD_BANNED_NAMES = tuple("x tmp temp data obj res val ret foo bar baz l s".split())
+STANDARD_MIN_NAME_LENGTH = 2
+
 
 @dataclass(frozen=True)
 class Binding:
