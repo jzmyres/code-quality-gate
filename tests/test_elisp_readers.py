@@ -15,7 +15,7 @@ from quality_gate.api_shape import ApiSources
 from quality_gate.comments import ReadError
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
-from quality_gate.languages import LISP, NativeFunction, ShapeSources
+from quality_gate.languages import LISP, NativeFunction, ShapeSources, SurfaceRole
 from quality_gate.lint import LintSpec
 from quality_gate.runner import RunLimits, read_child, run
 
@@ -415,6 +415,29 @@ class BindingReaderTests(FixtureCase):
         self.assertNotIn("source-quoted-definition", [row[2] for row in document["api"]])
         self.assertIn(["<=", 20], [row[:2] for row in document["mutation"]])
         self.assertNotIn(23, [row[1] for row in document["mutation"]])
+
+    def test_elisp_surface_rows_mark_unresolved_and_reject_invalid_rows(self) -> None:
+        def rows(row: object) -> list[object]:
+            return list(elisp_lang._surface_rows({"a.el": ([row], None)}, "a.el"))
+
+        unresolved, = rows([2, "unresolved command", "", None])
+        self.assertEqual(
+            (unresolved.role, unresolved.literal, unresolved.unresolved),
+            (SurfaceRole.COMMAND, "", True),
+        )
+        regular, = rows([2, "command", "claude", ["claude"]])
+        self.assertEqual((regular.literal, regular.vector), ("claude", ("claude",)))
+        for invalid in (
+            [True, "command", "x", None],
+            [0, "command", "x", None],
+            [2, "unresolved command", "", []],
+            ["bad"],
+            [2, "command", ["bad"], None],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                rows(invalid)
+        with self.assertRaises(ValueError):
+            rows([2, "invalid role", "x", None])
 
     def test_form_readers_report_the_same_malformed_source_and_line(self) -> None:
         """Attribute one malformed source to the same line alongside a valid file."""

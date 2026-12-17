@@ -11,8 +11,8 @@ from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
 from .files import (
-    DynamicEvaluation, InventoryClasses, check_allowances, inventoried_source_languages,
-    partition_languages, selection_classes,
+    PROCESS_LAUNCH, DynamicEvaluation, InventoryClasses, check_allowances,
+    inventoried_source_languages, partition_languages, selection_classes,
 )
 from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
 from .policy import TOOLS_FETCH, Allowance, GateError
@@ -233,7 +233,12 @@ def _dynamic_language_entries(
         sites = reader(context.root, paths)
     except (GateError, OSError, ValueError) as error:
         return [_entry(context, language, (_NOT_MEASURED, f"dynamic evaluation not read ({error})"), paths)]
-    return [_dynamic_entry(context, language, site) for site in sites]
+    test_paths = context.test_paths
+    return [
+        _dynamic_entry(context, language, site)
+        for site in sites
+        if not (site.construct == PROCESS_LAUNCH and site.path in test_paths)
+    ]
 
 
 def _dynamic_entries(context: AdapterContext, read: _Paths) -> list[LedgerEntry]:

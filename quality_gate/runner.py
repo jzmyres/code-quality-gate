@@ -72,6 +72,8 @@ DESCENDANT_ERROR = (
 )
 _PR_SET_CHILD_SUBREAPER = 36
 _PIPE_READ = 65536
+_SHELL_EXECUTABLE = "/bin/sh"
+_SHEBANG_LIMIT = 4096
 _RUN_PREFIX = "qg-run-"
 _STALE_AFTER_SECONDS = 6 * 60 * 60
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -1089,9 +1091,11 @@ class ProcessSupervisor:
         The child itself starts with the caller's signal mask.
         """
         routing = ProcessOptions() if options is None else options
+        command = tuple(argv)
+        _validate_command(command, routing.cwd, routing.env)
         with _blocked_worker_signals() as caller_mask:
             child = subprocess.Popen(
-                argv,
+                [_SHELL_EXECUTABLE, "-c", 'exec "$@"', "sh", *command],
                 cwd=routing.cwd,
                 env=routing.env,
                 stdin=routing.stdin,
@@ -1401,6 +1405,75 @@ def _run_budget(
     return remaining_budget(budget_seconds), 0.0
 
 
+def _executable(path: Path) -> bool:
+    try:
+        return path.is_file() and bool(path.stat().st_mode & 0o111)
+    except OSError:
+        return False
+
+
+def _search_entry(entry: str, command: str, base: Path) -> Path:
+    directory = Path(entry)
+    if directory.is_absolute():
+        return directory / command
+    return base / directory / command
+
+
+def _search_command(command: str, base: Path, env: dict[str, str] | None) -> Path:
+    denied = False
+    for entry in os.get_exec_path(env):
+        candidate = _search_entry(entry, command, base)
+        if _executable(candidate):
+            return candidate
+        if candidate.exists():
+            denied = True
+    if denied:
+        raise PermissionError(13, os.strerror(13), command)
+    raise FileNotFoundError(2, os.strerror(2), command)
+
+
+def _command_candidate(command: str, cwd: os.PathLike[str] | str | None, env: dict[str, str] | None) -> Path:
+    base = Path.cwd() if cwd is None else Path(cwd)
+    path = Path(command)
+    if path.is_absolute():
+        return path
+    if "/" in command:
+        return base / path
+    return _search_command(command, base, env)
+
+
+def _shebang_interpreter(path: Path) -> str | None:
+    with path.open("rb") as stream:
+        line = stream.readline(_SHEBANG_LIMIT)
+    if not line.startswith(b"#!"):
+        return None
+    words = line[2:].decode("utf-8", errors="replace").strip().split()
+    return words[0] if words else None
+
+
+def _interpreter_path(interpreter: str, cwd: os.PathLike[str] | str | None) -> Path:
+    path = Path(interpreter)
+    if path.is_absolute():
+        return path
+    return (Path.cwd() if cwd is None else Path(cwd)) / path
+
+
+def _validate_command(
+    command: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
+) -> None:
+    if not command:
+        return
+    executable = command[0]
+    path = _command_candidate(executable, cwd, env)
+    if not _executable(path):
+        raise PermissionError(13, os.strerror(13), executable)
+    interpreter = _shebang_interpreter(path)
+    if interpreter is not None:
+        resolved = _interpreter_path(interpreter, cwd)
+        if not _executable(resolved):
+            raise FileNotFoundError(2, os.strerror(2), interpreter)
+
+
 def _popen(
     command: tuple[str, ...],
     cwd: os.PathLike[str] | str | None,
@@ -1409,8 +1482,10 @@ def _popen(
 ) -> subprocess.Popen[bytes]:
     active = _scratch.get()
     try:
+        _validate_command(command, cwd, env)
+        wrapped = command if active is None else _scratch_command(command, active)
         return subprocess.Popen(
-            command if active is None else _scratch_command(command, active),
+            [_SHELL_EXECUTABLE, "-c", 'exec "$@"', "sh", *wrapped],
             cwd=cwd,
             env=_child_environment(env),
             stdin=stdin,
@@ -1420,7 +1495,7 @@ def _popen(
             pass_fds=() if active is None else (active.fd,),
         )
     except FileNotFoundError as error:
-        if error.filename == command[0]:
+        if error.filename in (command[0], command[0].rpartition("/")[2]):
             _record_missing_command(command[0], cwd, env)
         raise
 

@@ -462,7 +462,7 @@ adapter = "module_depth"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-classes = ["python", "entry", "elisp"]
+classes = ["python", "entry", "elisp", "hooks"]
 
 [checks.api-shape]
 adapter = "api_shape"

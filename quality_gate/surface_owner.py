@@ -82,7 +82,9 @@ def _read_surfaces(
     classified = source_languages(context.root, selected, context.classes)
     rows: list[languages.Surface] = []
     for language, paths in partition_languages(classified).items():
-        rows.extend(driver_for(language)(context.root, paths))
+        rows.extend(
+            row for row in driver_for(language)(context.root, paths) if not row.unresolved
+        )
     return rows
 
 

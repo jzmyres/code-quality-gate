@@ -354,6 +354,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         mutation_runner=languages.MutationRunner(required_suite=_required_mutation_suite),
         lint=shell_lint.measure,
         suppressions=partial(shell_lang.measure_suppressions, parse_shell=GRAPH_SHELL_PARSER),
+        surfaces=partial(shell_lang.measure_surfaces, parse_shell=GRAPH_SHELL_PARSER),
         dynamic_evaluations=partial(shell_lang.measure_dynamic_evaluations, parse_shell=GRAPH_SHELL_PARSER),
     ),
     languages.PYTHON: languages.Language(

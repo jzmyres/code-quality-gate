@@ -334,6 +334,23 @@ adapter = "lint"
         self.assertIn("a.py:2", report_text(entry, "reason"))
         self.assertIn("a.py:2", result.stderr)
 
+    def test_unresolvable_process_launch_is_not_measured(self) -> None:
+        self.add_file(
+            "a.py",
+            "import subprocess\nimport sys\nsubprocess.run([sys.argv[1]])\n",
+        )
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "smoke")
+        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
+        self.assertIn("a.py:3", report_text(check, "reason"))
+        entry = next(iter(self.dynamic_rows(document)))
+        self.assertEqual(report_text(entry, "status"), "not measured")
+        self.assertEqual(report_array(entry, "paths"), ["a.py"])
+        self.assertIn("a.py:3", report_text(entry, "reason"))
+        self.assertIn("process launch", report_text(entry, "reason"))
+        self.assertIn("a.py:3", result.stderr)
+
     def test_python_exec_forms_are_not_measured(self) -> None:
         self.add_file(
             "a.py",
@@ -412,7 +429,7 @@ reason = "Shell source"
         )
         self.assertEqual(
             entries,
-            [(f"script.sh:{line}", "bash") for line in (12, 16, 17, 18, 19, 2, 20, 4, 5, 6)],
+            [(f"script.sh:{line}", "bash") for line in (11, 12, 16, 17, 18, 19, 2, 20, 4, 5, 6)],
         )
         self.assertIn("script.sh:2", result.stderr)
 

@@ -53,7 +53,7 @@ from .languages import (
     source_mutation,
     namespace_reaches,
 )
-from .files import DynamicEvaluation
+from .files import PROCESS_LAUNCH, DynamicEvaluation
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS, RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
@@ -322,15 +322,37 @@ def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[s
                     raise ValueError(f"{path}: invalid Emacs definition row")
 
 
+def _surface_arguments(vector: object, invalid_row: str) -> tuple[str, ...] | None:
+    if vector is None:
+        return None
+    return tuple(_elisp_text_list(vector, invalid_row))
+
+
+def _validated_surface(
+    path: str, line: int, role: str, literal: str, vector: object, invalid_row: str,
+) -> Surface:
+    if type(line) is not int:
+        raise ValueError(invalid_row)
+    if line <= 0:
+        raise ValueError(invalid_row)
+    if role == "unresolved command":
+        if vector is not None:
+            raise ValueError(invalid_row)
+        return Surface(path, line, SurfaceRole.COMMAND, "", unresolved=True)
+    return Surface(path, line, SurfaceRole(role), literal, _surface_arguments(vector, invalid_row))
+
+
+def _surface_row(path: str, row: object, invalid_row: str) -> Surface:
+    match row:
+        case [int() as line, str() as role, str() as literal, vector]:
+            return _validated_surface(path, line, role, literal, vector, invalid_row)
+    raise ValueError(invalid_row)
+
+
 def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
     invalid_row = f"{path}: invalid Emacs surface row"
     for row in _form_rows(reports, path):
-        match row:
-            case [int() as line, str() as role, str() as literal, vector] if type(line) is int and line > 0:
-                arguments = None if vector is None else tuple(_elisp_text_list(vector, invalid_row))
-                yield Surface(path, line, SurfaceRole(role), literal, arguments)
-            case _:
-                raise ValueError(invalid_row)
+        yield _surface_row(path, row, invalid_row)
 
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
@@ -398,15 +420,38 @@ def _form_lines(root: Path, files: list[str], form: str) -> dict[str, list[int]]
 
 
 _ELISP_EVAL_HINT = re.compile(rb"(?<![\w-])eval(?![\w-])")
+_ELISP_LAUNCH_HINT = re.compile(
+    rb"(?<![\w-])(?:call-process|process-file|start-process|make-process)(?![\w-])"
+)
+
+
+def _elisp_launch_evaluations(
+    root: Path, files: list[str],
+) -> list[DynamicEvaluation]:
+    candidates = [
+        path for path in sorted(files)
+        if _ELISP_LAUNCH_HINT.search((root / path).read_bytes())
+    ]
+    if not candidates:
+        return []
+    return [
+        DynamicEvaluation(row.path, row.line, PROCESS_LAUNCH)
+        for row in measure_surfaces(root, candidates) if row.unresolved
+    ]
 
 
 def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
-    """Find the Emacs Lisp forms that evaluate data with eval."""
+    """Find the Emacs Lisp forms that evaluate data with eval or launch dynamic programs."""
     candidates = [path for path in sorted(files) if _ELISP_EVAL_HINT.search((root / path).read_bytes())]
-    if not candidates:
-        return []
-    lines = _form_lines(root, candidates, "(qg-elisp-swallowed--evaluations-main)")
-    return [DynamicEvaluation(path, line, "eval") for path in candidates for line in sorted(lines[path])]
+    rows = []
+    if candidates:
+        lines = _form_lines(root, candidates, "(qg-elisp-swallowed--evaluations-main)")
+        rows.extend(
+            DynamicEvaluation(path, line, "eval")
+            for path in candidates for line in sorted(lines[path])
+        )
+    rows.extend(_elisp_launch_evaluations(root, files))
+    return sorted(rows)
 
 
 def _comment_suppressions(report: _CommentReport) -> Suppressions:

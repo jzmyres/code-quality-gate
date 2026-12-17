@@ -99,6 +99,7 @@ class Surface:
     literal: str
     vector: tuple[str, ...] | None = None
     executable: str | None = None
+    unresolved: bool = False
 
 
 class TableScope(StrEnum):

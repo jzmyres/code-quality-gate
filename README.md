@@ -578,8 +578,10 @@ The top-level `ledger` array records what each check measured, not measured or e
 per-check language rows, every policy allowance entry appears as an `excluded` row with its `id`,
 `kind`, `key`, `subject` and `paths`; inventory prints the same ids. Dynamic evaluation of data is a
 `not measured` row naming its file and line: Python `eval` and `exec`, Bash `eval` and a non-literal
-`bash -c` or `sh -c` argument, and Emacs Lisp `eval`. A file or Ruff configuration the gate cannot read
-for these rows is `not measured` too. A check with a `not measured` row never passes.
+`bash -c` or `sh -c` argument, and Emacs Lisp `eval`. A process launch whose program cannot be
+resolved is also a `not measured` row naming its file and line; it fails under the same rule. A file
+or Ruff configuration the gate cannot read for these rows is `not measured` too. A check with a
+`not measured` row never passes.
 The ledger makes allowances visible and countable and refuses none of them.
 
 With `[modules]`, `module-graph` reports ownership, extraction and interface findings in `findings`.
@@ -640,6 +642,25 @@ A value at its threshold passes.
 Test failure findings use value `1` and threshold `0` and are blocking.
 Their display location is `unittest` for Python or the configured suite path for ERT.
 Source spans are unavailable, so `locations` is null. Failure details stay in the check's log.
+
+### External surface ownership
+
+`surface_owner` groups external surfaces by role and spelling across production Python, Emacs Lisp
+and shell files. The Command role owns process launch programs: Python `subprocess` functions and
+`os.exec*`, `os.spawn*` and `os.posix_spawn*`; Emacs Lisp `call-process`, `process-file`,
+`start-process` and `make-process`; and every shell simple command except shell builtins, functions
+defined in measured files, and POSIX utilities. The POSIX utility list is gate data sourced from the
+[Open Group Base Specifications Issue 8 Utilities index](https://pubs.opengroup.org/onlinepubs/9799919799/idx/utilities.html).
+A launch program supplied by a module-level or local binding of a literal string, tuple, list or
+dict of literals, indexed or iterated, resolves to every program that data may supply. A process
+launch whose program still cannot be resolved is `not measured`: its file and line appear in a
+ledger row that withholds the check's pass, as for dynamic evaluation. See the
+[surface_owner check](docs/checks/surface_owner.md) for the roles, state paths, data formats and
+finding format.
+
+The check proves each program has one owning module. It does not judge which role may call that
+module; for example, "Opus never builds from scratch" stays a guarantee tested in the repository's
+own suite under the one-entry-point rule.
 
 ### Fixed debt burn-down order
 

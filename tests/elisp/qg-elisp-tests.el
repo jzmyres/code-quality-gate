@@ -852,6 +852,105 @@ gate's instrumentation."
       (delete-file source)
       (delete-file manifest))))
 
+(ert-deftest qg-elisp-surface-owner-resolves-literal-data-and-marks-unresolved-launches ()
+  "Resolve bound launch tables and report programs that cannot be resolved."
+  (require 'qg-elisp-surface-owner)
+  (let ((source (make-temp-file "qg-surfaces-data-"))
+        (manifest (make-temp-file "qg-surfaces-data-manifest-")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "(defvar launch-table '((\"build\" . (\"claude\" \"--flag\")) (\"review\" . (\"codex\" \"-x\"))) \"Launch table.\")\n"
+                    "(defconst single-program \"delta\")\n"
+                    "(setq other-program \"epsilon\" extra-program \"eta\")\n"
+                    "(setq-default default-program \"zeta\")\n"
+                    "(defvar uninitialized)\n"
+                    "(let* ((commands '( (\"claude\" \"--x\") (\"codex\" \"-y\")))\n"
+                    "       (alist '( (\"one\" . (\"alpha\" \"--a\")) (\"two\" . (\"beta\" \"--b\"))))\n"
+                    "       (plist '(:one \"gamma\" :two \"delta\"))\n"
+                    "       (vector [\"epsilon\" \"zeta\"])\n"
+                    "       (single single-program)\n"
+                    "       (number 1)\n"
+                    "       (keyword :key)\n"
+                    "       (truth t)\n"
+                    "       (nothing nil)\n"
+                    "       (empty (list))\n"
+                    "       (ignored (mapcar #'identity commands)))\n"
+                    "  (dolist (command commands)\n"
+                    "    (call-process (car command) nil nil nil))\n"
+                    "  (call-process single nil nil nil)\n"
+                    "  (dolist (entry (mapcar #'cdr launch-table))\n"
+                    "    (call-process (car entry) nil nil nil))\n"
+                    "  (call-process (alist-get \"one\" alist) nil nil nil)\n"
+                    "  (call-process (alist-get dynamic-key alist) nil nil nil)\n"
+                    "  (call-process (plist-get plist :one) nil nil nil)\n"
+                    "  (call-process (aref vector 0) nil nil nil)\n"
+                    "  (call-process (nth 1 vector) nil nil nil)\n"
+                    "  (call-process (elt vector 1) nil nil nil)\n"
+                    "  (call-process (aref vector dynamic-index) nil nil nil)\n"
+                    "  (call-process (nth 0 commands) nil nil nil)\n"
+                    "  (call-process (aref \"xq\" 0) nil nil nil)\n"
+                    "  (call-process (aref vector 9) nil nil nil)\n"
+                    "  (call-process (car (list \"eta\" \"--e\")) nil nil nil)\n"
+                    "  (call-process (car (cons \"theta\" '(\"--t\"))) nil nil nil)\n"
+                    "  (call-process (car (vector \"iota\" \"--i\")) nil nil nil)\n"
+                    "  (call-process (cdr (assq 'build '((build . \"kappa\")))) nil nil nil)\n"
+                    "  (call-process (cdr (assq 'x '(not-pair (x . \"y\")))) nil nil nil)\n"
+                    "  (let ((entry (assoc \"one\" alist)))\n"
+                    "    (call-process (cdr entry) nil nil nil))\n"
+                    "  (let ((x (plist-get plist :missing)))\n"
+                    "    (call-process (if x x \"no\") nil nil nil))\n"
+                    "  (mapc (lambda (command) (call-process (car command) nil nil nil)) commands)\n"
+                    "  (seq-doseq (command commands)\n"
+                    "    (make-process :name \"w\" :command command))\n"
+                    "  (mapc #'ignore commands)\n"
+                    "  (make-process :name \"w\" :command (vector \"lambda\" \"--l\"))\n"
+                    "  (make-process :name \"w\" :command (list \"mu\" \"--m\"))\n"
+                    "  (call-process (car (mapcar 'car launch-table)) nil nil nil)\n"
+                    "  (call-process (car (mapcar car '( (\"nu\" \"--n\")))) nil nil nil)\n"
+                    "  (call-process (car empty) nil nil nil))\n"
+                    "(let ((commands '( (\"xi\" \"--x\"))))\n"
+                    "  (mapcar (lambda (command) (call-process (car command) nil nil nil)) commands))\n"
+                    "(defun direct (program)\n"
+                    "  (call-process program nil nil nil))\n"
+                    "(cl-defun direct-too (program)\n"
+                    "  (make-process :name \"w\" :command (list program \"--x\")))\n"
+                    "(defun dynamic-index (vector index)\n"
+                    "  (call-process (aref vector index) nil nil nil))\n"
+                    "(let ((unknown '(\"omicron\" \"--o\")))\n"
+                    "  (call-process (plist-get '(:a \"pi\") :missing) nil nil nil))\n"
+                    "(let ((table '(:one \"pi\")))\n"
+                    "  (call-process (plist-get table :none) nil nil nil)\n"
+                    "  (call-process (plist-get table dynamic-key) nil nil nil))\n"
+                    "(call-process (aref \"xq\" dynamic-index) nil nil nil)\n"
+                    "(let ((head (car (list \"sigma\"))))\n"
+                    "  (call-process head nil nil nil))\n"
+                    "(let ((result (unknown-call \"x\")))\n"
+                    "  (call-process \"tau\" nil nil nil))\n"
+                    "(let ((nothing (lambda () (call-process \"upsilon\" nil nil nil)))) nil)\n"))
+          (with-temp-file manifest
+            (insert (json-encode (vector source))))
+          (let* ((command-line-args-left (list manifest))
+                 (report (json-parse-string (with-output-to-string (qg-elisp-surface-owner--main))
+                                            :null-object nil))
+                 (rows (append (aref (aref report 0) 1) nil))
+                 (literals (sort (delete-dups
+                                  (mapcar (lambda (row) (aref row 2))
+                                          (seq-filter (lambda (row) (string= (aref row 1) "command"))
+                                                      rows)))
+                                 #'string<)))
+            (should (seq-every-p (lambda (program) (member program literals))
+                                 '("alpha" "beta" "claude" "codex" "delta" "epsilon" "eta"
+                                   "gamma" "iota" "kappa" "lambda" "mu" "nu" "pi" "sigma"
+                                   "tau" "theta" "upsilon" "x" "xi" "y" "zeta")))
+            (should (equal (sort (mapcar (lambda (row) (aref row 0))
+                                         (seq-filter (lambda (row) (string= (aref row 1) "unresolved command"))
+                                                     rows))
+                                 #'<)
+                           '(31 40 49 53 55 57 59 61 63)))))
+      (delete-file source)
+      (delete-file manifest))))
+
 (ert-deftest qg-elisp-list-reports-source-error-line ()
   "Report malformed and missing sources with their line through the batch reader."
   (let ((source (make-temp-file "qg-reader-source-"))
