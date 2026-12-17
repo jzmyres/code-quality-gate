@@ -83,13 +83,12 @@ class UsageError(GateError):
 
 
 class ConfigError(UsageError):
-    """quality-gate.toml is missing or invalid."""
+    """quality-gate.toml is missing or invalid.
 
+    A refusal of a narrowed gate-owned standard names the profile rule it breaks in RULE.
+    """
 
-class StandardRefusal(ConfigError):
-    """Refuse a configuration that narrows a gate-owned standard, naming the profile rule it breaks."""
-
-    def __init__(self, rule: str, message: str) -> None:
+    def __init__(self, message: str, *, rule: str = "") -> None:
         super().__init__(message)
         self.rule = rule
 

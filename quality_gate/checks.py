@@ -101,6 +101,7 @@ from .policy import (
     HYGIENE,
     CheckDef,
     Config,
+    ConfigError,
     INVENTORY,
     POLICY_NAME,
     PROFILE,
@@ -108,7 +109,6 @@ from .policy import (
     RULE_FIELD,
     PolicyRecord,
     RawTable,
-    StandardRefusal,
     UsageError,
     check_keys,
     config_error,
@@ -1818,7 +1818,9 @@ def _catalog_languages() -> dict[str, tuple[str, ...]]:
 def _probe_refusal(root: Path) -> set[str]:
     try:
         load_config(root, PolicyRecord())
-    except StandardRefusal as error:
+    except ConfigError as error:
+        if not error.rule:
+            raise
         return {f"{PROFILE}/{error.rule}"}
     return set()
 

@@ -15,7 +15,7 @@ from .files import (
 )
 from .module_graph import validate_contract_selection
 from .policy import (
-    NAMES_FLOOR_RULE, RUFF_FLOOR_RULE, CheckDef, Config, ConfigError, RawTable, StandardRefusal,
+    NAMES_FLOOR_RULE, RUFF_FLOOR_RULE, CheckDef, Config, ConfigError, RawTable,
     evidence_languages, ruff_settings, test_class_names,
 )
 
@@ -223,10 +223,10 @@ def _validate_ruff_selection(
 ) -> None:
     missing = [rule for rule in lint.RUFF_FLOOR_RULES if not _ruff_covers(selection, rule)]
     if missing:
-        raise StandardRefusal(
-            RUFF_FLOOR_RULE,
+        raise ConfigError(
             f"{config.path}: checks.{check.id}.ruff_config: {name}: select omits "
             f"{', '.join(missing)}, standard requires {', '.join(lint.RUFF_FLOOR_RULES)}",
+            rule=RUFF_FLOOR_RULE,
         )
 
 
@@ -236,10 +236,10 @@ def _validate_ruff_limits(
     for key, value in lint.ruff_limits(settings).items():
         standard = lint.RUFF_FLOOR_LIMITS[key]
         if value > standard:
-            raise StandardRefusal(
-                RUFF_FLOOR_RULE,
+            raise ConfigError(
                 f"{config.path}: checks.{check.id}.ruff_config: {name}: "
                 f"{key} {value}, standard is at most {standard}",
+                rule=RUFF_FLOOR_RULE,
             )
 
 
@@ -263,16 +263,16 @@ def _validate_names_standard(config: Config) -> None:
         return
     missing = [name for name in names.STANDARD_BANNED_NAMES if name not in policy.banned]
     if missing:
-        raise StandardRefusal(
-            NAMES_FLOOR_RULE,
+        raise ConfigError(
             f"{config.path}: names.banned: missing {', '.join(missing)}, "
             f"standard requires {', '.join(names.STANDARD_BANNED_NAMES)}",
+            rule=NAMES_FLOOR_RULE,
         )
     if policy.min_length < names.STANDARD_MIN_NAME_LENGTH:
-        raise StandardRefusal(
-            NAMES_FLOOR_RULE,
+        raise ConfigError(
             f"{config.path}: names.min_length: {policy.min_length}, "
             f"standard is {names.STANDARD_MIN_NAME_LENGTH}",
+            rule=NAMES_FLOOR_RULE,
         )
 
 

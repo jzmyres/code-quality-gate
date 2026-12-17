@@ -83,17 +83,20 @@ def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
     return name
 
 
+def _ruff_limit(table: object, key: str) -> int | None:
+    for part in key.split("."):
+        table = table.get(part) if isinstance(table, dict) else None
+    return table if type(table) is int else None
+
+
 def ruff_limits(settings: RawTable) -> dict[str, int]:
     """Read each floor limit a Ruff configuration sets, its lint table's value over its top level's."""
-    limits: dict[str, int] = {}
-    for table in (settings, settings.get("lint")):
-        for key in RUFF_FLOOR_LIMITS:
-            section, _, option = key.rpartition(".")
-            scope = table.get(section) if section and isinstance(table, dict) else table
-            value = scope.get(option) if isinstance(scope, dict) else None
-            if type(value) is int:
-                limits[key] = value
-    return limits
+    return {
+        key: value
+        for table in (settings, settings.get("lint"))
+        for key in RUFF_FLOOR_LIMITS
+        if (value := _ruff_limit(table, key)) is not None
+    }
 
 
 def ruff_floor_limits(settings: RawTable) -> tuple[str, ...]:

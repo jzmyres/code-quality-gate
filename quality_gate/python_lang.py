@@ -247,7 +247,7 @@ _RUFF_FLOOR = (
 
 
 def _ruff_config(root: Path, spec: LintSpec) -> tuple[tuple[str, ...], RawTable]:
-    """Select the check's Ruff configuration and settings, or Ruff's built-in ones when the default file is absent."""
+    """Select the check's Ruff configuration and settings, or Ruff's built-ins without the default file."""
     if spec.ruff_config is None and not os.path.lexists(root / spec.ruff_path):
         return ("--isolated",), {}
     return ("--config", spec.ruff_path), validate_ruff_config(root, spec.ruff_path)

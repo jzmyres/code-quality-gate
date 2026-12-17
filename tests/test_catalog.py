@@ -236,7 +236,11 @@ class CatalogFixtureTests(_CatalogCase):
         )
         result = self.catalog()
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn(f"{fixture}: profile/names-floor: not measured: ", result.stderr)
+        self.assertRegex(
+            result.stderr,
+            rf"{re.escape(fixture)}: profile/names-floor: not measured: \S+quality-gate\.toml: "
+            r"names\.min_length: expected an integer, got str 'two'",
+        )
 
     def test_test_only_rules(self) -> None:
         self.prove("test_only", *_LANGUAGES)
