@@ -892,11 +892,12 @@ complexity. See the [repository map field reference](docs/SCHEMA.md#repository-m
 
 ### Fix guidance
 
-The gate carries its fix order, general principles, and adapter-specific guidance with the
-adapter descriptors in the registry, and the built-in `inventory` and `hygiene` checks. The JSON
-run document and repository-map snapshot include guidance for every reported adapter. Rejected
-checks print the general guidance and the recommended and refused fixes for each failing check.
-Every registered adapter descriptor carries its own guidance.
+Each adapter descriptor in the registry carries its own principle, fixes and refusals, and the
+built-in `inventory` and `hygiene` checks carry theirs in the same form. The gate refuses to
+register an adapter whose guidance is incomplete or advises gaming a check, such as
+raising a threshold or fragmenting code. The JSON run document and repository-map snapshot include
+guidance for every reported adapter. Rejected checks print the general fix order and principles,
+and the recommended and refused fixes for each failing check.
 
 ### Exit codes
 

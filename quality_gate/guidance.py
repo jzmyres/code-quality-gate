@@ -10,7 +10,6 @@ from .json_input import JsonObject, array, field, mapping
 from .policy import (
     HYGIENE,
     INVENTORY,
-    STANDALONE_BUILTINS,
     ConfigError,
     RawTable,
     check_keys,
@@ -134,15 +133,6 @@ _BUILTIN_GUIDANCE: dict[str, AdapterGuidance] = {
 }
 
 
-def refuse_gaming(guidance: AdapterGuidance, label: str) -> None:
-    """Reject guidance that advises passing a finding without fixing it."""
-    for text in (guidance["principle"], *guidance["fixes"]):
-        if _GAMING.search(text):
-            raise ValueError(
-                f"{label}: guidance: expected a remedy that fixes the finding, got {text!r}",
-            )
-
-
 def _required_table(
     parent: RawTable, key: str, path: Path, label: str,
 ) -> RawTable:
@@ -164,39 +154,72 @@ def _required_list(
     return values
 
 
+def _read_general(table: RawTable, path: Path) -> _GeneralGuidance:
+    check_keys(table, _GENERAL_KEYS, path, _GENERAL)
+    order, principles, refused = (
+        _required_list(table, key, path, f"{_GENERAL}.{key}") for key in _GENERAL_KEYS
+    )
+    return _GeneralGuidance(order=order, principles=principles, refused=refused)
+
+
+def _read_adapter(table: RawTable, path: Path, label: str) -> AdapterGuidance:
+    check_keys(table, _ADAPTER_KEYS, path, label)
+    principle_key, *list_keys = _ADAPTER_KEYS
+    principle = string(table, principle_key, path, f"{label}.{principle_key}")
+    fixes, refused = (_required_list(table, key, path, f"{label}.{key}") for key in list_keys)
+    return AdapterGuidance(principle=principle, fixes=fixes, refused=refused)
+
+
 def _read_guidance(
     document: RawTable, path: Path, adapters: Iterable[str],
 ) -> Guidance:
     check_keys(document, (_GENERAL, _ADAPTERS), path, "")
-    general_table = _required_table(document, _GENERAL, path, _GENERAL)
-    check_keys(general_table, _GENERAL_KEYS, path, _GENERAL)
-    order, principles, refused = (
-        _required_list(general_table, key, path, f"{_GENERAL}.{key}") for key in _GENERAL_KEYS
-    )
-    general = _GeneralGuidance(order=order, principles=principles, refused=refused)
+    general = _read_general(_required_table(document, _GENERAL, path, _GENERAL), path)
     tables = _required_table(document, _ADAPTERS, path, _ADAPTERS)
     adapter_names = tuple(dict.fromkeys(adapters))
     check_keys(tables, adapter_names, path, _ADAPTERS)
     entries: dict[str, AdapterGuidance] = {}
     for name in adapter_names:
         label = f"{_ADAPTERS}.{name}"
-        table = _required_table(tables, name, path, label)
-        check_keys(table, _ADAPTER_KEYS, path, label)
-        principle_key, *list_keys = _ADAPTER_KEYS
-        principle = string(table, principle_key, path, f"{label}.{principle_key}")
-        fixes, refused = (_required_list(table, key, path, f"{label}.{key}") for key in list_keys)
-        entries[name] = AdapterGuidance(principle=principle, fixes=fixes, refused=refused)
+        entries[name] = _read_adapter(_required_table(tables, name, path, label), path, label)
     return Guidance(general=general, adapters=entries)
 
 
+def _refuse_gaming(texts: Iterable[str], path: Path, label: str) -> None:
+    """Refuse advice to pass a check without fixing its finding; only a refused list names those remedies."""
+    for text in texts:
+        if _GAMING.search(text):
+            raise config_error(path, label, "a remedy that fixes the finding", repr(text))
+
+
+def _declared_table(guidance: AdapterGuidance | _GeneralGuidance) -> RawTable:
+    """Present guidance declared in code as the table its JSON document holds."""
+    return {key: list(value) if isinstance(value, tuple) else value for key, value in guidance.items()}
+
+
+def validate_advice(guidance: AdapterGuidance, owner: str) -> None:
+    """Require OWNER's complete guidance, with no advice to pass a check without fixing its finding."""
+    path = Path(owner)
+    advice = _read_adapter(_declared_table(guidance), path, _FIELD)
+    _refuse_gaming((advice["principle"], *advice["fixes"]), path, _FIELD)
+
+
+def _validate_general(guidance: _GeneralGuidance) -> None:
+    """Hold the general guidance to the rules an adapter's guidance meets at registration."""
+    path = Path("gate guidance")
+    general = _read_general(_declared_table(guidance), path)
+    _refuse_gaming((*general["order"], *general["principles"]), path, _GENERAL)
+
+
+_validate_general(_GENERAL_GUIDANCE)
+for _name, _advice in _BUILTIN_GUIDANCE.items():
+    validate_advice(_advice, f"built-in check {_name!r}")
+
+
 def load_guidance(adapters: Mapping[str, _GuidanceSource]) -> Guidance:
-    """Read each named adapter's guidance from the registry, with built-in check guidance."""
-    sources: dict[str, AdapterGuidance] = {
-        **{name: descriptor.guidance for name, descriptor in adapters.items()},
-        **_BUILTIN_GUIDANCE,
-    }
-    names = dict.fromkeys((*adapters, *STANDALONE_BUILTINS))
-    return Guidance(general=_GENERAL_GUIDANCE, adapters={name: sources[name] for name in names})
+    """Read each registered adapter's guidance, followed by the built-in checks' guidance."""
+    entries = {name: descriptor.guidance for name, descriptor in adapters.items()}
+    return Guidance(general=_GENERAL_GUIDANCE, adapters=entries | _BUILTIN_GUIDANCE)
 
 
 def run_guidance(catalog: Guidance, adapters: Iterable[str]) -> Guidance:

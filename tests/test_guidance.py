@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Mapping
 from unittest import mock
 
 from quality_gate import adapters, checks, gate_result
@@ -165,35 +166,67 @@ class GuidanceTests(FixtureCase):
             json.dumps(document), checks.DECISION_MESSAGES, adapters=ADAPTERS,
         )
 
-    def test_registration_refuses_gaming_advice_naming_the_adapter(self) -> None:
-        """Refuse a descriptor whose principle or fixes game a check instead of fixing it."""
+    def assert_registration_refuses(self, defect: Mapping[str, object], expected: str) -> None:
+        """Register a descriptor whose guidance carries DEFECT and require a refusal naming it."""
         from dataclasses import replace
 
-        for remedy in ("Raise the threshold.", "Fragment the code."):
-            for placement in ("principle", "fixes"):
-                with self.subTest(remedy=remedy, placement=placement):
-                    descriptor = replace(ADAPTERS["command"], name="gaming-fixture")
-                    vars(descriptor)["guidance"] = {
-                        "principle": remedy if placement == "principle" else "Fix the cause.",
-                        "fixes": (remedy,) if placement == "fixes" else ("Fix the cause.",),
-                        "refused": ("Do not game the check.",),
-                    }
-                    with mock.patch.dict(adapters.ADAPTERS):
-                        with self.assertRaisesRegex(
-                            ValueError,
-                            r"gaming-fixture.*expected a remedy that fixes the finding",
-                        ):
-                            adapters._register_adapter(descriptor)
-                        self.assertNotIn(descriptor.name, adapters.ADAPTERS)
+        descriptor = replace(ADAPTERS["command"], name="guidance-fixture")
+        vars(descriptor)["guidance"] = {
+            "principle": "Fix the cause.", "fixes": ("Fix the cause.",),
+            "refused": ("Raise the threshold.",), **defect,
+        }
+        with mock.patch.dict(ADAPTERS):
+            with self.assertRaisesRegex(ValueError, f"guidance-fixture.*{expected}"):
+                adapters._register_adapter(descriptor)
+            self.assertNotIn(descriptor.name, ADAPTERS)
 
-        from quality_gate.guidance import AdapterGuidance, refuse_gaming
-
-        advice = AdapterGuidance(
-            principle="Fix the cause.",
-            fixes=("Raise the threshold.",),
-            refused=("Do not game the check.",),
-        )
-        with self.assertRaisesRegex(
-            ValueError, r"direct-fixture.*expected a remedy that fixes the finding",
+    def test_registration_refuses_gaming_advice_naming_the_adapter(self) -> None:
+        """Refuse a descriptor whose principle or fixes pass a check without fixing its finding."""
+        for remedy in (
+            "Add a baseline entry.", "Raise the threshold.", "Suppress the finding.",
+            "Exclude the file.", "Reclassify the input.", "Fragment the code.", "Skip the case.",
+            "Write a test only to satisfy the rule.",
         ):
-            refuse_gaming(advice, "adapter 'direct-fixture'")
+            for defect in ({"principle": remedy}, {"fixes": ("Fix the cause.", remedy)}):
+                with self.subTest(defect=defect):
+                    self.assert_registration_refuses(
+                        defect, f"expected a remedy that fixes the finding, got '{remedy}'",
+                    )
+
+    def test_registration_refuses_incomplete_guidance_naming_the_adapter(self) -> None:
+        """Refuse a descriptor with an empty, mistyped or unknown guidance field."""
+        for defect, expected in (
+            ({"principle": ""}, "guidance.principle"),
+            ({"fixes": ()}, "guidance.fixes"),
+            ({"fixes": (" ",)}, r"guidance.fixes\[0\]"),
+            ({"refused": (1,)}, "guidance.refused"),
+            ({"unexpected": True}, "guidance.unexpected"),
+        ):
+            with self.subTest(expected=expected):
+                self.assert_registration_refuses(defect, expected)
+
+    def test_the_gate_refuses_gaming_advice_in_its_general_and_built_in_guidance(self) -> None:
+        """Run a copy of the gate whose own general or built-in guidance advises fragmenting code."""
+        gate = self.fixture_gate()
+        command = [*self.python_prefix(), str(gate / "qg.py"),
+                   *self.gate_arguments(("check",), repo=None, include_repo=True)]
+        for text in (
+            "Simpler wins, all else equal: removing code with equal results is a keep.",
+            "Delete files the repository does not need.",
+            "Delete accidental, obsolete or generated files that can be reproduced.",
+        ):
+            with self.subTest(text=text):
+                [owner] = [
+                    path for path in (gate / "quality_gate").glob("guidance.*")
+                    if text in path.read_text(encoding="utf-8")
+                ]
+                original = owner.read_text(encoding="utf-8")
+                owner.write_text(original.replace(text, "Fragment the code."), encoding="utf-8")
+                result = subprocess.run(
+                    command, cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=30,
+                )
+                owner.write_text(original, encoding="utf-8")
+                self.assertNotEqual(result.returncode, 0, output(result))
+                self.assertIn(
+                    "expected a remedy that fixes the finding, got 'Fragment the code.'", result.stderr,
+                )

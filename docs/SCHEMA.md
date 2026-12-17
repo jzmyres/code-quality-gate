@@ -641,7 +641,7 @@ Top-level keys:
   [missing readers](#standard-profile).
 * `guidance` - required except when `decision` is `error`, when it may be absent.
   `general` contains the gate's `order`, `principles`, and `refused` arrays of strings.
-  `adapters` maps every adapter in `checks` to its principle, ordered `fixes`, and
+  `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
   `refused` array, regardless of the check’s outcome. The printed guidance and the
   final `check: failed` line list failures by severity: errors, then checks that were not
   measured, then findings; a consequence follows every root. A finding prints its adapter's
