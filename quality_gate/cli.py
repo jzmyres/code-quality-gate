@@ -41,6 +41,7 @@ from .worklist import command_worklist
 _CHECK_COMMAND = "check"
 _SURVEY_COMMAND = "survey"
 _OUTLINE_COMMAND = "outline"
+_TOOLS_COMMAND = "tools"
 _CATALOG_COMMAND = "catalog"
 
 
@@ -71,7 +72,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--list", dest="list_class", metavar="CLASS", help="print one class's files"
     )
     commands.add_parser(HYGIENE, help="check ignored and oversized files")
-    tools = commands.add_parser("tools", help="manage pinned external tools")
+    tools = commands.add_parser(_TOOLS_COMMAND, help="manage pinned external tools")
     tool_commands = tools.add_subparsers(
         dest="tools_command", required=True, parser_class=_Parser
     )
@@ -273,6 +274,13 @@ def _run_tools(args: _Options) -> int:
     return command_tools_path(lock, args.name)
 
 
+def _run_without_repository(args: _Options) -> int:
+    if args.command == _TOOLS_COMMAND:
+        return _run_tools(args)
+    with scratch_run():
+        return checks.command_catalog(args.fixtures, args.gate, complete=args.complete)
+
+
 def _reject_preflight_options(args: _Options) -> None:
     if not args.preflight:
         return
@@ -329,13 +337,8 @@ def _main(raw: list[str], args: _Options) -> int:
     invocation = _Invocation()
     try:
         with tool_cache_override(args.tools_dir):
-            if args.command == "tools":
-                return _run_tools(args)
-            if args.command == _CATALOG_COMMAND:
-                with scratch_run():
-                    return checks.command_catalog(
-                        args.fixtures, complete=args.complete, gate=args.gate,
-                    )
+            if args.command in (_TOOLS_COMMAND, _CATALOG_COMMAND):
+                return _run_without_repository(args)
             with complete_reads():
                 if args.command == _SURVEY_COMMAND:
                     assert args.map_path is not None

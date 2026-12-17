@@ -709,34 +709,28 @@ Top-level keys:
   invocation measures current inputs, including when the scope path union is empty.
 * `error` - present only on a `decision = "error"` document.
 
-### Catalog proof fixtures
+### Catalog fixtures
 
-Catalog fixtures are TOML data under `tests/fixtures/catalog/` by default. Each fixture declares
-the catalog rule id `rule`, the language `language`, the expected verdict `expect` (`flag` or
-`pass`), a `[files]` table of repository-relative paths to contents for a minimal consumer tree
-including `quality-gate.toml`, and optional `[[commits]]` entries with `message` and
-`[commits.files]` for a rule that judges history or a diff base. Every file path must be an exact
-repository-relative path.
+`qg.py catalog` reads every `*.toml` file of `tests/fixtures/catalog/`, or of its `--fixtures` directory.
+Unknown keys are refused. A fixture has these keys:
 
-The command `python3 -I qg.py catalog [--fixtures DIR] [--complete] [--gate DIR]` builds each
-fixture's tree in a temporary Git repository, applies its commits, locates the single configured
-check whose adapter is the rule's adapter, and runs `check --json --only CHECK` there. It prints
-one line per fixture with the rule id, language, expected verdict and outcome (`flag`, `pass` or
-`not measured`). It exits non-zero naming the case when a `flag` fixture reports no finding of its
-rule, a `pass` fixture reports any finding or is not measured, or a fixture names a rule the
-catalog lacks. `--complete` additionally requires a fixture for every catalog rule and every
-language a rule reads; it is not the default until all fixture groups exist.
+* `rule` - the catalog rule id, `<adapter>/<rule>`.
+* `language` - a language the rule reads, or `any` for a rule that reads no particular language.
+* `expect` - `flag` when the gate must report a finding of the rule, `pass` when the rule's check must
+  report no finding.
+* `files` - a table of exact repository-relative paths and their contents, `quality-gate.toml` included.
+  They form the first commit. The policy configures exactly one check of the rule's adapter; `inventory`
+  and `hygiene` need none.
+* `commits` - optional array of tables with `message` and `files`. Each one writes its files over the
+  tree and commits the result.
 
-With `--gate DIR`, the command runs `DIR/qg.py check --json --only CHECK` for each fixture tree
-and judges that JSON here instead of running this gate's check. The stable contract it reads is
-the result document's `schema = 3`, each check row's `execution` and `outcome`, and every finding's
-`rule`, as described under [Result: `check --json`](#result-check---json). A check is measured
-only when its `execution` is `completed` and its `outcome` is `pass` or `fail`; unreadable JSON or
-any other outcome is `not measured` and fails the fixture. The candidate gate's own `catalog`
-command is never run.
+`catalog --gate DIR` judges the document that `DIR/qg.py check --json` writes. It reads only `schema`, which
+must be `3`, and from the row of the rule's check `id`, `execution`, `outcome` and each finding's `rule`. These
+fields are a stable contract. A fixture is measured when `execution` is `completed` and `outcome` is
+`pass`, or `fail` with findings. Every other document is `not measured`, which fails the fixture.
 
-A passing catalog run proves each listed rule flags its fixtures and holds its bound. It does
-not prove the rule flags every instance of its defect kind.
+A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
+the rule flags every instance of its defect kind.
 
 ### Change cost
 
@@ -914,8 +908,7 @@ A row naming a worker that saved no `.coverage.WORKER_ID` dataset in the data di
 the check with a reason naming the worker and the directory.
 
 Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and
-finding lines print that rule id. The finding's `rule` field and each check row's `execution`
-and `outcome` fields are the stable contract that `catalog --gate` judges on a candidate gate. A numeric finding has `subject`, `rule`, `value`, `threshold`,
+finding lines print that rule id. A numeric finding has `subject`, `rule`, `value`, `threshold`,
 `blocking`, `location` and `locations`. `threshold` is the subject's own ceiling when it has one.
 An accepted finding also has `accepted: true`.
 `locations` is an array of objects with `path`, `start_line` and `end_line`, or null when source

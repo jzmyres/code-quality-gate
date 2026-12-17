@@ -659,51 +659,37 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 
 ### catalog
 
-    python3 -I qg.py catalog
-    python3 -I qg.py catalog --fixtures DIR
-    python3 -I qg.py catalog --complete
-    python3 -I qg.py catalog --gate DIR
+    python3 -I qg.py catalog [--fixtures DIR] [--complete] [--gate DIR]
 
-`catalog` proves catalog rules by running the gate over fixture trees stored as TOML files under
-`tests/fixtures/catalog/` by default, or under `--fixtures DIR`. One fixture names:
+`catalog` proves catalog rules against fixtures, the TOML files of `tests/fixtures/catalog/` or of the
+directory that `--fixtures` names. A fixture names its `rule`, its `language`, whether the gate must
+`flag` or `pass` it, and the `files` of a minimal consumer tree with its policy. A rule that judges
+history or a diff base also lists `commits`. [The schema](docs/SCHEMA.md#catalog-fixtures) defines each
+field.
 
-* `rule` - the catalog rule id, `<adapter>/<rule>`;
-* `language` - the language the rule reads;
-* `expect` - `flag` when the gate must report a finding of that rule, or `pass` when it must
-  report no findings and complete with a passing outcome;
-* `[files]` - string paths mapped to file contents for a minimal consumer tree, including its
-  `quality-gate.toml`;
-* `[[commits]]` with `message` and `[commits.files]` - optional commits after the base commit,
-  for a rule that judges history or a diff base.
+The command commits each tree to a temporary repository, runs this gate's `check` limited to the rule's
+check, and prints the rule id, language, expected verdict and outcome. It exits 1 and names each case on
+stderr when
 
-For each fixture, `catalog` builds a temporary Git tree, makes the fixture files the base commit,
-applies each listed commit, finds the one configured check whose adapter is the rule's adapter,
-and runs this gate's `check --json --only CHECK` on the tree. Each fixture prints one line with
-its rule id, language, expected verdict and outcome (`flag`, `pass` or `not measured`).
+* a `flag` fixture gives no finding of its rule;
+* a `pass` fixture gives any finding;
+* a fixture is not measured;
+* a fixture names a rule this catalog lacks, or a language the rule does not read;
+* `--complete` is given and a rule lacks a `flag` or a `pass` fixture for a language it reads.
 
-The command exits non-zero, naming the case, when a `flag` fixture gives no finding of its rule,
-when a `pass` fixture gives any finding or is not measured, or when a fixture names a rule the
-catalog lacks. With `--complete` it also fails when a catalog rule, or a language a rule reads,
-has no fixture. `--complete` is a staged flag and is not the default until every fixture group is
-present.
+A malformed fixture, or a directory without fixtures, is a usage error.
 
-With `--gate DIR`, `catalog` runs the gate checked out at `DIR` (`DIR/qg.py check --json` limited
-to the rule's check) for each fixture tree and judges that JSON itself: whether a finding of the
-fixture's rule was reported and whether the check's outcome is a measured verdict. A candidate
-whose result JSON cannot be read for a fixture is `not measured` for it, which fails. This lets a
-trusted base gate judge a candidate gate without running the candidate's own `catalog` code.
-The finding's `rule` field and the check outcome in result JSON are a stable contract, as stated
-in [the result schema](docs/SCHEMA.md#catalog-proof-fixtures). A copy of this gate whose `shape`
-adapter is deleted fails the shape `flag` fixtures and names the rule.
+`--gate DIR` runs `DIR/qg.py check --json` on each tree instead and judges that document here, so a trusted
+gate can judge a candidate without running the candidate's own `catalog`. A fixture for which the
+candidate's document cannot be read is not measured.
 
-The code-shape adapters `shape`, `speculative_generality`, `api_shape`, `variant_dispatch`,
-`untyped_interior`, `compat_shims`, `swallowed_errors`, `comments` and `names` have fixtures
-for each rule, language, `flag` and `pass`. A bounded rule, such as CRAP complexity, single-caller
-chain depth, clone size or another standard bound, has its `flag` fixture just beyond the standard
-bound and its `pass` fixture at or below it, so raising the bound fails the fixture.
+This repository has fixtures for every rule and language of `shape`, `speculative_generality`,
+`api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments` and
+`names`. For a rule with a standard bound, the `flag` fixture is the nearest case that the bound flags
+and the `pass` fixture the nearest that it allows, so a raised bound fails the `flag` fixture.
 
-The proof boundary is explicit: a passing catalog run proves each listed rule flags its fixtures
-and holds its bound. It does not prove the rule flags every instance of its defect kind.
+A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
+the rule flags every instance of its defect kind.
 
 ### External surface ownership
 
