@@ -63,10 +63,10 @@ RUFF_FLOOR_RULES = (
     "E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", "FBT", "PLR0913",
     "D100", "D101", "D102", "D103",
 )
-_LINE_LENGTH = "line-length"
-_MAX_LINE_LENGTH = "pycodestyle.max-line-length"
-_MAX_ARGS = "pylint.max-args"
-RUFF_FLOOR_LIMITS = {_LINE_LENGTH: 110, _MAX_LINE_LENGTH: 110, _MAX_ARGS: 5}
+RUFF_LINE_LENGTH = "line-length"
+RUFF_MAX_LINE_LENGTH = "pycodestyle.max-line-length"
+RUFF_MAX_ARGS = "pylint.max-args"
+RUFF_FLOOR_LIMITS = {RUFF_LINE_LENGTH: 110, RUFF_MAX_LINE_LENGTH: 110, RUFF_MAX_ARGS: 5}
 _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", "pyproject.toml")
 _EXTEND_PER_FILE = "extend-per-file-ignores"
 
@@ -83,33 +83,21 @@ def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
     return name
 
 
-def _ruff_limit(table: object, key: str) -> int | None:
-    for part in key.split("."):
-        table = table.get(part) if isinstance(table, dict) else None
-    return table if type(table) is int else None
+def _ruff_limit(table: RawTable, key: str) -> int | None:
+    section, _, option = key.rpartition(".")
+    scope = table.get(section) if section else table
+    value = scope.get(option) if isinstance(scope, dict) else None
+    return value if type(value) is int else None
 
 
 def ruff_limits(settings: RawTable) -> dict[str, int]:
     """Read each floor limit a Ruff configuration sets, its lint table's value over its top level's."""
+    tables = [table for table in (settings, settings.get("lint")) if isinstance(table, dict)]
     return {
         key: value
-        for table in (settings, settings.get("lint"))
-        for key in RUFF_FLOOR_LIMITS
+        for table in tables for key in RUFF_FLOOR_LIMITS
         if (value := _ruff_limit(table, key)) is not None
     }
-
-
-def ruff_floor_limits(settings: RawTable) -> tuple[str, ...]:
-    """Give the floor run the consumer's line and argument limits, capped at the standard."""
-    limits = ruff_limits(settings)
-    line_standard, arguments_standard = RUFF_FLOOR_LIMITS[_LINE_LENGTH], RUFF_FLOOR_LIMITS[_MAX_ARGS]
-    line = min(limits.get(_MAX_LINE_LENGTH, limits.get(_LINE_LENGTH, line_standard)), line_standard)
-    arguments = min(limits.get(_MAX_ARGS, arguments_standard), arguments_standard)
-    return (
-        f"--line-length={line}",
-        f"--config=lint.{_MAX_LINE_LENGTH}={line}",
-        f"--config=lint.{_MAX_ARGS}={arguments}",
-    )
 
 
 def validate_ruff_config(root: Path, name: str) -> RawTable:

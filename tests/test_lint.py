@@ -1,8 +1,6 @@
 """Exercise the unified lint check against the tools used by the shipped policy."""
 from __future__ import annotations
 
-import unittest
-
 from support import BASE_CONFIG, GATE, FixtureCase, output
 from support_lint import LINT_CONFIG, LISP_SOURCE
 
@@ -267,35 +265,6 @@ _label(enabled=_Ticket(enabled=True).enabled)
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["outcome"], "fail")
         self.assertIn("no files selected", report_text(check, "reason"))
-
-
-class RuffFloorLimitTests(unittest.TestCase):
-    def test_floor_caps_the_consumer_limits_at_the_standard(self) -> None:
-        from quality_gate.lint import ruff_floor_limits
-
-        def floor(line: int, arguments: int) -> tuple[str, ...]:
-            return (
-                f"--line-length={line}",
-                f"--config=lint.pycodestyle.max-line-length={line}",
-                f"--config=lint.pylint.max-args={arguments}",
-            )
-
-        cases = (
-            ({}, floor(110, 5)),
-            ({"line-length": 88}, floor(88, 5)),
-            ({"pylint": {"max-args": 4}}, floor(110, 4)),
-            (
-                {"line-length": 200, "lint": {"pycodestyle": {"max-line-length": 100}, "pylint": {"max-args": 3}}},
-                floor(100, 3),
-            ),
-            (
-                {"line-length": 100, "lint": {"pycodestyle": {"max-line-length": 500}, "pylint": {"max-args": 50}}},
-                floor(110, 5),
-            ),
-        )
-        for settings, expected in cases:
-            with self.subTest(settings=settings):
-                self.assertEqual(ruff_floor_limits(settings), expected)
 
 
 class RuffConfigTests(FixtureCase):

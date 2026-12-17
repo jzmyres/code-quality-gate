@@ -72,11 +72,15 @@ from .languages import (
     is_vocabulary_literal,
 )
 from .lint import (
+    RUFF_FLOOR_LIMITS,
     RUFF_FLOOR_RULES,
+    RUFF_LINE_LENGTH,
+    RUFF_MAX_ARGS,
+    RUFF_MAX_LINE_LENGTH,
     Diagnostic,
     LintSpec,
     LintToolError,
-    ruff_floor_limits,
+    ruff_limits,
     validate_ruff_config,
 )
 from .module_graph import (
@@ -246,6 +250,19 @@ _RUFF_FLOOR = (
 )
 
 
+def _ruff_floor_limits(settings: RawTable) -> tuple[str, ...]:
+    """Cap the consumer's E501 line limit and max-args at the standard; E501 reads max-line-length first."""
+    limits = ruff_limits(settings)
+    line_standard, arguments_standard = RUFF_FLOOR_LIMITS[RUFF_LINE_LENGTH], RUFF_FLOOR_LIMITS[RUFF_MAX_ARGS]
+    line = min(limits.get(RUFF_MAX_LINE_LENGTH, limits.get(RUFF_LINE_LENGTH, line_standard)), line_standard)
+    arguments = min(limits.get(RUFF_MAX_ARGS, arguments_standard), arguments_standard)
+    return (
+        f"--line-length={line}",
+        f"--config=lint.{RUFF_MAX_LINE_LENGTH}={line}",
+        f"--config=lint.{RUFF_MAX_ARGS}={arguments}",
+    )
+
+
 def _ruff_config(root: Path, spec: LintSpec) -> tuple[tuple[str, ...], RawTable]:
     """Select the check's Ruff configuration and settings, or Ruff's built-ins without the default file."""
     if spec.ruff_config is None and not os.path.lexists(root / spec.ruff_path):
@@ -282,7 +299,7 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
         command = (ruff, "check", "--no-cache", "--no-fix", "--no-fix-only", *config)
         configured, floor = (
             Counter(_ruff_report(_run_ruff(root, files, command + rules, spec.budget_seconds), paths))
-            for rules in ((), (*_RUFF_FLOOR, *ruff_floor_limits(settings)))
+            for rules in ((), (*_RUFF_FLOOR, *_ruff_floor_limits(settings)))
         )
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error
