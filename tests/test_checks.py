@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import signal
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -356,6 +357,34 @@ class CheckHelperContractTests(unittest.TestCase):
             [INVENTORY, HYGIENE],
         )
 
+    def test_run_builtins_reports_a_hygiene_failure(self) -> None:
+        from quality_gate import checks
+        from quality_gate.policy import HYGIENE, INVENTORY, GateError
+        from quality_gate.runner import EXECUTION_ERROR
+
+        error = GateError("cannot list files")
+        hygiene = mock.Mock(messages=["hygiene: cannot list files"], violations=[], error=error)
+        config = mock.Mock()
+        config.owner_allowances.return_value = []
+        results: list[CheckResult] = []
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                checks, "inventory_check", return_value=(mock.Mock(id=INVENTORY), [], {}, 1),
+            ),
+            mock.patch.object(checks, "hygiene_result", return_value=hygiene),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            returned = checks._run_builtins(Path("/repo"), config, results, mock.Mock())
+        self.assertEqual(returned, ([], {}, 1))
+        failed = results[1]
+        self.assertEqual(
+            (failed.id, failed.outcome, failed.execution, failed.satisfied, failed.reason),
+            (HYGIENE, "fail", EXECUTION_ERROR, False, "hygiene: cannot list files"),
+        )
+        self.assertIn("hygiene: cannot list files\n", stderr.getvalue())
+
     def test_replay_attribution_names_only_a_gate_error_cause_chain(self) -> None:
         from quality_gate import checks, policy
 
@@ -461,7 +490,7 @@ class CheckHelperContractTests(unittest.TestCase):
         self.assertIs(parent["ruff"], resolution)
         self.assertEqual(results, [result])
 
-    def test_run_policy_checks_defaults_results_and_cleans_run_directory(self) -> None:
+    def test_run_policy_checks_removes_its_run_directory_and_run_limit(self) -> None:
         from quality_gate import checks
 
         config = mock.Mock()
@@ -469,7 +498,18 @@ class CheckHelperContractTests(unittest.TestCase):
         workspace = checks.CheckInventory(
             root=Path("/repo"), config=config, files=[], classes={}, inventory_code=0,
         )
-        dispatch = mock.Mock(closures={})
-        with mock.patch.object(checks, "_prepare_dispatch", return_value=dispatch):
+        directories: list[Path] = []
+
+        def prepare(directory: Path, **_: object) -> mock.Mock:
+            self.assertTrue(directory.is_dir())
+            self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 0.0)
+            directories.append(directory)
+            return mock.Mock(closures={})
+
+        handler = signal.getsignal(signal.SIGALRM)
+        with mock.patch.object(checks, "_prepare_dispatch", side_effect=prepare):
             results = checks.run_policy_checks(workspace=workspace)
         self.assertEqual(results, [])
+        self.assertEqual([directory.exists() for directory in directories], [False])
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        self.assertEqual(signal.getsignal(signal.SIGALRM), handler)

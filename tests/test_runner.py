@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import fcntl
 import importlib
 import io
 import json
@@ -1288,7 +1289,7 @@ class SupervisedProcessTests(FixtureCase):
 
 
 class RunnerHelperContractTests(unittest.TestCase):
-    def test_publication_directory_stages_on_active_scratch_or_destination(self) -> None:
+    def test_publication_directory_stages_on_the_destination_filesystem(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         active = directory / "active"
         active.mkdir()
@@ -1300,12 +1301,14 @@ class RunnerHelperContractTests(unittest.TestCase):
                 self.assertEqual(Path(staged).parent, active)
         finally:
             runner._scratch.reset(token)
-        token = runner._scratch.set(None)
-        try:
-            with runner.publication_directory(prefix="qg-publication-", dir=destination) as staged:
-                self.assertEqual(Path(staged).parent, destination)
-        finally:
-            runner._scratch.reset(token)
+        other_filesystem = runner._Scratch(Path("/proc"), -1)
+        for scratch in (None, other_filesystem):
+            token = runner._scratch.set(scratch)
+            try:
+                with runner.publication_directory(prefix="qg-publication-", dir=destination) as staged:
+                    self.assertEqual(Path(staged).parent, destination)
+            finally:
+                runner._scratch.reset(token)
 
     def test_owned_scratch_locks_and_removes_its_run_directory(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1313,6 +1316,12 @@ class RunnerHelperContractTests(unittest.TestCase):
             self.assertEqual(scratch.directory.parent, directory)
             self.assertTrue(scratch.directory.is_dir())
             path = scratch.directory
+            contender = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(contender)
         self.assertFalse(path.exists())
 
     def test_owned_scratch_reports_creation_and_cleanup_failures(self) -> None:

@@ -1505,7 +1505,7 @@ def _run_check_engine(
             result.caused_by = causes[result.id]
         unevaluated = finalize_selection.unevaluated
         decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
-        exit_code = _decision_exit_code(decision)
+        code = _decision_exit_code(decision)
         if scope.name == "targeted":
             _bounded_results(results, scope, config)
         document = _result_document(
@@ -1517,7 +1517,6 @@ def _run_check_engine(
         if configuration_error is not None:
             document["error"] = configuration_error
         gate_result.add_scope(document, scope)
-        code = exit_code
         layers = gate_result.layer_report(gate_result.layer_ledger(config, results))
         document["active_layer"] = layers["active_layer"]
         document["layers"] = layers["layers"]

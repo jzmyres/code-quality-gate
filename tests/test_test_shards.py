@@ -1299,17 +1299,18 @@ class ShardHelperContractTests(unittest.TestCase):
         self.assertIsNone(shards.discovery_start("unittest", ["tests.test_b"]))
         self.assertIsNone(shards.discovery_start("shards", ["-s"]))
 
-
-    def test_run_claimed_blocks_runs_each_block_once_in_claim_order(self) -> None:
+    def test_run_claimed_blocks_runs_only_unclaimed_blocks_and_records_their_owner(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         counter = directory / "counter"
-        counter.touch()
-        plan = {"ids": ["case.a", "case.b", "case.c"], "blocks": [[0], [1], [2]]}
+        counter.write_bytes(shards._CLAIM.pack(3))
+        blocks = [[0], [1], [2]]
+        plan = {"ids": ["case.a", "case.b", "case.c"], "blocks": blocks}
         journal = io.StringIO()
         with mock.patch.object(shards, "_run_cases", return_value=None) as run_cases:
             shards._run_claimed_blocks([], plan, counter, 7, journal)
-        self.assertEqual([call.args[2] for call in run_cases.call_args_list], [[0], [1], [2]])
-        self.assertEqual(counter.stat().st_size, 3 * 4)
+        self.assertEqual([call.args[2] for call in run_cases.call_args_list], [[1], [2]])
+        self.assertEqual(shards._claimed_blocks(counter, 7, blocks), [[1], [2]])
+        self.assertEqual(shards._claimed_blocks(counter, 3, blocks), [[0]])
 
     def test_parallel_blocks_returns_none_for_serial_or_single_block(self) -> None:
         tests: list[unittest.TestCase] = []
