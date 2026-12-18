@@ -4262,7 +4262,8 @@ class ModuleGraphOccurrenceTests(_GraphFixture):
         )
 
     def test_cycle_path_walks_parent_edges_back_to_the_root_in_order(self) -> None:
-        ab, bc, ca = (module_graph.Edge(*pair, line) for line, pair in enumerate(("ab", "bc", "ca"), 1))
+        ab, bc = module_graph.Edge("a", "b", 1), module_graph.Edge("b", "c", 2)
+        ca = module_graph.Edge("c", "a", 3)
         self.assertEqual(module_graph._cycle_path(ca, {"a": None, "b": ab, "c": bc}), (ab, bc, ca))
         self.assertEqual(module_graph._cycle_path(ab, {"a": None}), (ab,))
 
