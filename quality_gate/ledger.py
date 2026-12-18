@@ -272,6 +272,10 @@ def record(
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
+    entries = (
+        *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
+        *_site_entries(context, read, result.unmeasured_sites),
+    )
     check = context.check
     try:
         allowances = check_allowances(context.root, context.config, check)
@@ -281,11 +285,7 @@ def record(
         )
     else:
         allowance_entries = allowance_rows(check.id, check.adapter, allowances)
-    result.ledger = (
-        *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
-        *_site_entries(context, read, result.unmeasured_sites),
-        *allowance_entries,
-    )
+    result.ledger = (*entries, *allowance_entries)
     causes = unmeasured(context.prefix, result.ledger)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

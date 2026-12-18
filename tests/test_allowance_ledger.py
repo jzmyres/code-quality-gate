@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
+from unittest import mock
 
+from quality_gate import gate_result, ledger
+from quality_gate.adapters import ADAPTERS, load_config
+from quality_gate.policy import GateError
 from support import (
     BASE_CONFIG,
     FixtureCase,
+    _FixtureSources,
+    fixture_context,
     output,
     report_array,
     report_rows,
@@ -482,9 +489,34 @@ ruff_config = "pyproject.toml"
         self.assertNotEqual(listed.returncode, 0, output(listed))
         self.assertIn("pyproject.toml: expected a [tool.ruff] table", output(listed))
 
-    def test_every_adapter_key_is_listed_or_known_to_exempt_nothing(self) -> None:
-        from quality_gate.adapters import ADAPTERS
+    def test_allowances_are_read_after_the_sources_and_listed_last(self) -> None:
+        self.add_file("a.py", "VALUE = 1\n")
+        config = load_config(self.repo)
+        check = config.checks["smoke"]
+        context = fixture_context(
+            root=self.repo, config=config, check=check,
+            sources=_FixtureSources(files=["a.py"], classes={"a.py": "python"}),
+        )
+        result = gate_result.check_result(check, None, "pass")
+        reads: list[str] = []
 
+        def read_sources(_root: Path, paths: list[str]) -> list[object]:
+            reads.extend(paths)
+            return []
+
+        def refuse_allowances(*_arguments: object) -> None:
+            reads.append("allowances")
+            raise GateError("unreadable")
+
+        with (
+            mock.patch.object(ledger, "declared_reader", return_value=read_sources),
+            mock.patch.object(ledger, "check_allowances", side_effect=refuse_allowances),
+        ):
+            ledger.record(context, ADAPTERS[check.adapter], result, {})
+        self.assertEqual(reads, ["a.py", "allowances"])
+        self.assertEqual(result.ledger[-1]["reason"], "allowances not read (unreadable)")
+
+    def test_every_adapter_key_is_listed_or_known_to_exempt_nothing(self) -> None:
         self.write_config(EVERY_ADAPTER_ALLOWANCE)
         self.add_file("ruff.toml", '[lint]\nignore = ["E501"]\n')
         result = self.run_qg("inventory")

@@ -201,7 +201,7 @@ class MapRowTests(TestCase):
                 "layer": "detail", "checks": ["inventory"], "clean": False, "status": "fail", "debt": 1,
             }],
             "check_states": {"inventory": {"state": "fail", "reason": "failed"}},
-            "check_findings": {"inventory": []},
+            "check_findings": {},
             "checks": [{
                 "id": "inventory", "adapter": "inventory", "execution": "completed",
                 "outcome": "fail", "satisfied": False, "reason": "failed",
@@ -214,8 +214,16 @@ class MapRowTests(TestCase):
                 "layers": [{"name": "detail", "status": "done", "checks": None}],
             },
         }
-        rows = build_map_rows(snapshot)
-        self.assertEqual(report_object(rows[3])["node"], {"section": 4})
+        sections = {
+            report_strings(row, "columns")[0]: [
+                report_strings(inner, "columns") for inner in _walk_rows(report_rows(row, "children"))
+                if "columns" in inner
+            ]
+            for row in map(report_object, build_map_rows(snapshot))
+        }
+        self.assertIn(["Located findings", "not measured"], sections["4 Checks"])
+        self.assertIn(["Unlocated findings", "not measured"], sections["4 Checks"])
+        self.assertIn(["Checks", "not measured"], sections["5 Records"])
 
     def test_limits_count_the_same_omissions_as_the_module_board(self) -> None:
         for check in ("inventory", "hygiene"):

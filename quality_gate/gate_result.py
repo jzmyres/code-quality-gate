@@ -2447,5 +2447,3 @@ def write_repository_map(path: str, snapshot: _Record) -> None:
         raise UsageError(f"map: cannot write {path}: {error}") from error
     except ValueError as error:
         raise _RepositoryMapError(f"map: cannot write {path}: {error}") from error
-
-
