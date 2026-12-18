@@ -40,7 +40,6 @@ import uuid
 from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
-from types import ModuleType
 from typing import Protocol
 
 sys.dont_write_bytecode = True
@@ -56,34 +55,20 @@ def _fail(message: str) -> int:
     return 2
 
 
-def _usage() -> int:
-    return _fail(
-        "expected DATA_DIR SOURCE_ROOT COVERAGE_DIR VERSION PAYLOAD_SHA256 "
-        "CONFIG_FILE REGISTRY_DIR and a Python command, for example: "
-        "covrun.py DIR ROOT COVERAGE VERSION PAYLOAD CONFIG REGISTRY "
-        "-m unittest discover -s tests"
-    )
-
-
-def _payload_verifier() -> ModuleType:
+def _verify_coverage(
+    coverage_dir: Path, version: str, payload_sha256: str
+) -> None:
     path = Path(__file__).with_name("payload.py")
     spec = importlib.util.spec_from_file_location("_qg_payload_digest", path)
     if spec is None or spec.loader is None:
         raise ValueError(f"cannot load the payload verifier at {path}")
-    module = importlib.util.module_from_spec(spec)
+    verifier = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
+        spec.loader.exec_module(verifier)
     except OSError as error:
         raise ValueError(
             f"cannot load the payload verifier at {path}: {error}"
         ) from error
-    return module
-
-
-def _verify_coverage(
-    coverage_dir: Path, version: str, payload_sha256: str
-) -> None:
-    verifier = _payload_verifier()
     digest: Callable[[Path], str] = verifier.payload_digest
     try:
         actual = digest(coverage_dir)
@@ -100,23 +85,6 @@ def _verify_coverage(
         )
 
 
-def _remove_overrides() -> None:
-    for name in list(os.environ):
-        if name.startswith("COVERAGE_") and name != "COVERAGE_CORE":
-            del os.environ[name]
-
-
-def _core(config_file: Path) -> str:
-    parser = configparser.ConfigParser(interpolation=None)
-    try:
-        parser.read_string(config_file.read_text(encoding="utf-8"))
-        return _CORES[parser.getboolean("run", "branch")]
-    except (OSError, UnicodeDecodeError, configparser.Error, ValueError) as error:
-        raise ValueError(
-            f"coverage configuration {config_file}: expected a [run] branch boolean, got {error}"
-        ) from error
-
-
 def _program(command: list[str]) -> str:
     end = 2 if command[0] == "-m" else 1
     head = command[:end]
@@ -127,15 +95,38 @@ def _program(command: list[str]) -> str:
     return " ".join(head)
 
 
-def _register(registry: Path, dataset: str, program: str) -> None:
-    registry.mkdir(parents=True, exist_ok=True)
-    invocation = uuid.uuid4().hex
-    temporary = registry / f"{invocation}.tmp"
-    temporary.write_text(
-        json.dumps({"dataset": dataset, "program": program}),
-        encoding="utf-8",
-    )
-    temporary.replace(registry / f"{invocation}.json")
+def _prepared(
+    argv: list[str],
+) -> tuple[Path, Path, Path, Path, Path, list[str], str]:
+    data_dir = Path(argv[1])
+    source_root = Path(argv[2])
+    coverage_dir = Path(argv[3])
+    version = argv[4]
+    payload_sha256 = argv[5]
+    config_file = Path(argv[6])
+    registry = Path(argv[7])
+    command = argv[8:]
+    _program(command)
+    if not coverage_dir.is_dir():
+        raise ValueError(
+            f"coverage is not installed at {coverage_dir}; "
+            "run 'python3 -I qg.py tools fetch'"
+        )
+    _verify_coverage(coverage_dir, version, payload_sha256)
+    if not config_file.is_file():
+        raise ValueError(
+            f"coverage configuration is missing at {config_file}; "
+            "the Python runner of the tests check creates it"
+        )
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(config_file.read_text(encoding="utf-8"))
+        core = _CORES[parser.getboolean("run", "branch")]
+    except (OSError, UnicodeDecodeError, configparser.Error, ValueError) as error:
+        raise ValueError(
+            f"coverage configuration {config_file}: expected a [run] branch boolean, got {error}"
+        ) from error
+    return data_dir, source_root, coverage_dir, config_file, registry, command, core
 
 
 class _Cover(Protocol):
@@ -185,15 +176,6 @@ class _DatasetPaths:
     registry: Path
 
 
-def _run_program(command: list[str]) -> None:
-    if command[0] == "-m":
-        sys.argv = command[1:]
-        runpy.run_module(command[1], run_name="__main__", alter_sys=True)
-    else:
-        sys.argv = list(command)
-        runpy.run_path(os.path.abspath(command[0]), run_name="__main__")
-
-
 def _run_dataset(
     coverage_dir: Path,
     command: list[str],
@@ -201,7 +183,15 @@ def _run_dataset(
     paths: _DatasetPaths,
 ) -> int:
     dataset = f".coverage.{uuid.uuid4().hex}"
-    _register(paths.registry, dataset, _program(command))
+    registry = paths.registry
+    registry.mkdir(parents=True, exist_ok=True)
+    invocation = uuid.uuid4().hex
+    temporary = registry / f"{invocation}.tmp"
+    temporary.write_text(
+        json.dumps({"dataset": dataset, "program": _program(command)}),
+        encoding="utf-8",
+    )
+    temporary.replace(registry / f"{invocation}.json")
     if command[0] != "-m" and not Path(command[0]).is_file():
         print(f"covrun: program {command[0]} not found", file=sys.stderr)
         return 1
@@ -218,37 +208,16 @@ def _run_dataset(
     )
     cover.start()
     try:
-        _run_program(command)
+        if command[0] == "-m":
+            sys.argv = command[1:]
+            runpy.run_module(command[1], run_name="__main__", alter_sys=True)
+        else:
+            sys.argv = list(command)
+            runpy.run_path(os.path.abspath(command[0]), run_name="__main__")
     finally:
         cover.stop()
         cover.save()
     return 0
-
-
-def _prepared(
-    argv: list[str],
-) -> tuple[Path, Path, Path, Path, Path, list[str], str]:
-    data_dir = Path(argv[1])
-    source_root = Path(argv[2])
-    coverage_dir = Path(argv[3])
-    version = argv[4]
-    payload_sha256 = argv[5]
-    config_file = Path(argv[6])
-    registry = Path(argv[7])
-    command = argv[8:]
-    _program(command)
-    if not coverage_dir.is_dir():
-        raise ValueError(
-            f"coverage is not installed at {coverage_dir}; "
-            "run 'python3 -I qg.py tools fetch'"
-        )
-    _verify_coverage(coverage_dir, version, payload_sha256)
-    if not config_file.is_file():
-        raise ValueError(
-            f"coverage configuration is missing at {config_file}; "
-            "the Python runner of the tests check creates it"
-        )
-    return data_dir, source_root, coverage_dir, config_file, registry, command, _core(config_file)
 
 
 def _run(argv: list[str]) -> int | None:
@@ -258,8 +227,15 @@ def _run(argv: list[str]) -> int | None:
     consumer's configuration cannot change the mode or add omit rules.
     """
     if len(argv) < 9:
-        return _usage()
-    _remove_overrides()
+        return _fail(
+            "expected DATA_DIR SOURCE_ROOT COVERAGE_DIR VERSION PAYLOAD_SHA256 "
+            "CONFIG_FILE REGISTRY_DIR and a Python command, for example: "
+            "covrun.py DIR ROOT COVERAGE VERSION PAYLOAD CONFIG REGISTRY "
+            "-m unittest discover -s tests"
+        )
+    for name in list(os.environ):
+        if name.startswith("COVERAGE_") and name != "COVERAGE_CORE":
+            del os.environ[name]
     try:
         (
             data_dir,

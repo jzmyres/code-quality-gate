@@ -3105,6 +3105,43 @@ class Child(Base, unknown_base()):
         findings = [report_text(row["subject"]) for row in report_rows(check, "findings")]
         self.assertFalse(any("pkg/app.py:Base.work " in row for row in findings))
 
+    def test_super_class_requires_a_builtin_unbound_instance_method(self) -> None:
+        tree = ast.parse("class Child:\n    def run(self):\n        pass\n")
+        cls = tree.body[0]
+        assert isinstance(cls, ast.ClassDef)
+        method = cls.body[0]
+        assert isinstance(method, ast.FunctionDef)
+        outer = python_lang._GeneralityScope("app.py")
+        class_scope = python_lang._GeneralityScope("app.py", outer, cls)
+        method_scope = python_lang._GeneralityScope("app.py", class_scope, method)
+        self.assertIs(python_lang._shape_super_class(method_scope), cls)
+        self.assertIsNone(python_lang._shape_super_class(outer))
+        static_tree = ast.parse("class Child:\n    @staticmethod\n    def run(self):\n        pass\n")
+        static_cls = static_tree.body[0]
+        assert isinstance(static_cls, ast.ClassDef)
+        static_method = static_cls.body[0]
+        assert isinstance(static_method, ast.FunctionDef)
+        static_scope = python_lang._GeneralityScope(
+            "app.py", python_lang._GeneralityScope("app.py", outer, static_cls), static_method,
+        )
+        self.assertIsNone(python_lang._shape_super_class(static_scope))
+        no_argument_tree = ast.parse("class Child:\n    def run():\n        pass\n")
+        no_argument_cls = no_argument_tree.body[0]
+        assert isinstance(no_argument_cls, ast.ClassDef)
+        no_argument_method = no_argument_cls.body[0]
+        assert isinstance(no_argument_method, ast.FunctionDef)
+        no_argument_scope = python_lang._GeneralityScope(
+            "app.py",
+            python_lang._GeneralityScope("app.py", outer, no_argument_cls),
+            no_argument_method,
+        )
+        self.assertIsNone(python_lang._shape_super_class(no_argument_scope))
+        outer.bindings["super"].append(None)
+        self.assertIsNone(python_lang._shape_super_class(method_scope))
+        del outer.bindings["super"]
+        outer.bindings["*"].append(None)
+        self.assertIsNone(python_lang._shape_super_class(method_scope))
+
     def test_exact_super_test_evidence_is_scoped_to_the_reached_definition(self) -> None:
         indexes = self.measured({
             "app.py": "class Base:\n    def work(self): pass\n"

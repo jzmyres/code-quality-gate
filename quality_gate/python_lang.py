@@ -173,23 +173,19 @@ def _rebound_evaluators(nodes: list[ast.AST]) -> frozenset[str]:
     }
 
 
-def _referenced_names(node: ast.AST, modules: set[str]) -> Sequence[str]:
-    """Name what NODE calls, reads from the builtins module or imports from it."""
-    match node:
-        case ast.Call(func=ast.Name(id=name)):
-            return [name]
-        case ast.Attribute(attr=name, value=ast.Name(id=module)) if module in modules:
-            return [name]
-        case ast.ImportFrom(module=builtins.__name__, names=aliases):
-            return [alias.name for alias in aliases]
-    return []
-
-
 def _evaluators(node: ast.AST, modules: set[str], reads: frozenset[str]) -> frozenset[str]:
     """Name the builtin evaluators NODE refers to; READS are those whose bare name is the builtin."""
     if isinstance(node, ast.Name):
         return reads & {node.id}
-    return PYTHON_EVALUATORS.intersection(_referenced_names(node, modules))
+    names: list[str] = []
+    match node:
+        case ast.Call(func=ast.Name(id=name)):
+            names = [name]
+        case ast.Attribute(attr=name, value=ast.Name(id=module)) if module in modules:
+            names = [name]
+        case ast.ImportFrom(module=builtins.__name__, names=aliases):
+            names = [alias.name for alias in aliases]
+    return PYTHON_EVALUATORS.intersection(names)
 
 
 def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
@@ -250,19 +246,6 @@ _RUFF_FLOOR = (
 )
 
 
-def _ruff_floor_limits(settings: RawTable) -> tuple[str, ...]:
-    """Cap the consumer's E501 line limit and max-args at the standard; E501 reads max-line-length first."""
-    limits = ruff_limits(settings)
-    line_standard, arguments_standard = RUFF_FLOOR_LIMITS[RUFF_LINE_LENGTH], RUFF_FLOOR_LIMITS[RUFF_MAX_ARGS]
-    line = min(limits.get(RUFF_MAX_LINE_LENGTH, limits.get(RUFF_LINE_LENGTH, line_standard)), line_standard)
-    arguments = min(limits.get(RUFF_MAX_ARGS, arguments_standard), arguments_standard)
-    return (
-        f"--line-length={line}",
-        f"--config=lint.{RUFF_MAX_LINE_LENGTH}={line}",
-        f"--config=lint.{RUFF_MAX_ARGS}={arguments}",
-    )
-
-
 def _ruff_config(root: Path, spec: LintSpec) -> tuple[tuple[str, ...], RawTable]:
     """Select the check's Ruff configuration and settings, or Ruff's built-ins without the default file."""
     if spec.ruff_config is None and not os.path.lexists(root / spec.ruff_path):
@@ -296,10 +279,23 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
     try:
         ruff = str(tool_binary("ruff"))
         config, settings = _ruff_config(root, spec)
+        limits = ruff_limits(settings)
+        line_standard = RUFF_FLOOR_LIMITS[RUFF_LINE_LENGTH]
+        arguments_standard = RUFF_FLOOR_LIMITS[RUFF_MAX_ARGS]
+        line = min(
+            limits.get(RUFF_MAX_LINE_LENGTH, limits.get(RUFF_LINE_LENGTH, line_standard)),
+            line_standard,
+        )
+        arguments = min(limits.get(RUFF_MAX_ARGS, arguments_standard), arguments_standard)
+        floor_limits = (
+            f"--line-length={line}",
+            f"--config=lint.{RUFF_MAX_LINE_LENGTH}={line}",
+            f"--config=lint.{RUFF_MAX_ARGS}={arguments}",
+        )
         command = (ruff, "check", "--no-cache", "--no-fix", "--no-fix-only", *config)
         configured, floor = (
             Counter(_ruff_report(_run_ruff(root, files, command + rules, spec.budget_seconds), paths))
-            for rules in ((), (*_RUFF_FLOOR, *_ruff_floor_limits(settings)))
+            for rules in ((), (*_RUFF_FLOOR, *floor_limits))
         )
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error
@@ -411,21 +407,19 @@ class _UntypedCalls(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _object_annotations(tree: ast.Module, path: str) -> Iterator[untyped_interior.Finding]:
-    for name, annotation in _annotations(tree):
-        expression = _annotation_expression(annotation)
-        if any(isinstance(node, ast.Name) and node.id == "object" for node in ast.walk(expression)):
-            yield untyped_interior.Finding(
-                path=path, line=annotation.lineno, code="object-annotation",
-                expression=ast.unparse(expression), identity=name,
-            )
-
-
 def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
     tree = read_python(path, source).tree
     calls = _UntypedCalls(path, sources)
     calls.scan(tree.body, {})
-    return [*_object_annotations(tree, path), *calls.findings]
+    annotations: list[untyped_interior.Finding] = []
+    for name, annotation in _annotations(tree):
+        expression = _annotation_expression(annotation)
+        if any(isinstance(node, ast.Name) and node.id == "object" for node in ast.walk(expression)):
+            annotations.append(untyped_interior.Finding(
+                path=path, line=annotation.lineno, code="object-annotation",
+                expression=ast.unparse(expression), identity=name,
+            ))
+    return [*annotations, *calls.findings]
 
 
 def measure_untyped_interior(
@@ -919,19 +913,6 @@ def _in_annotation(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
     return False
 
 
-def _measured_loader_shadows(modules: list[str]) -> dict[str, str]:
-    module_files = {head + suffix: head for head in _LOADER_HEADS for suffix in all_suffixes()}
-    shadows: dict[str, str] = {}
-    for module in modules:
-        path = Path(module)
-        heads = _LOADER_HEADS.intersection(path.parts[:-1])
-        if path.name in module_files:
-            heads.add(module_files[path.name])
-        for head in heads:
-            shadows.setdefault(head, module)
-    return shadows
-
-
 def _loader_shadow(
     discovery: _PythonDiscovery, source: str, head: str, measured: dict[str, str],
 ) -> str | None:
@@ -1045,20 +1026,6 @@ def _path_load_targets(
     return (target,) if target is not None else ()
 
 
-def _path_load_unresolved(
-    source: str, line: int, target: str, reason: str, possible: tuple[str, ...],
-) -> UnresolvedDiagnostic:
-    return unresolved(
-        source,
-        line,
-        reason,
-        f"unresolved path load {target}: {reason}",
-        reference=UnresolvedReference(
-            kind=module_graph.PATH_LOAD, operand=target, possible_targets=possible,
-        ),
-    )
-
-
 def _path_loads(
     discovery: _PythonDiscovery,
     source: str,
@@ -1083,8 +1050,14 @@ def _path_loads(
                 continue
             reason = f"path {established!r} does not resolve to a measured module"
         assert reason is not None and reference.node.end_lineno is not None
-        imports.outside.append(_path_load_unresolved(
-            source, reference.node.end_lineno, target, reason, possible,
+        imports.outside.append(unresolved(
+            source,
+            reference.node.end_lineno,
+            reason,
+            f"unresolved path load {target}: {reason}",
+            reference=UnresolvedReference(
+                kind=module_graph.PATH_LOAD, operand=target, possible_targets=possible,
+            ),
         ))
 
 
@@ -1126,14 +1099,6 @@ def _namespace_calls(nodes: list[ast.AST]) -> list[tuple[ast.Call, tuple[str, ..
     return [(node, callee_parts(node.func)[-1:]) for node in nodes if isinstance(node, ast.Call)]
 
 
-def _mutates_loader_reference(node: ast.AST) -> bool:
-    match node:
-        case ast.Attribute(attr=name, ctx=ast.Store() | ast.Del()):
-            return name == _IMPORT_MODULE
-        case _:
-            return False
-
-
 def _import_heads_from_nodes(nodes: list[ast.AST]) -> Counter[str]:
     return _imported_heads([node for node in nodes if isinstance(node, _IMPORTS)])
 
@@ -1161,8 +1126,10 @@ def _exec_changes_namespace(
 
 
 def _computed_namespace(nodes: list[ast.AST], table: symtable.SymbolTable) -> bool:
-    if any(_mutates_loader_reference(node) for node in nodes):
-        return True
+    for node in nodes:
+        match node:
+            case ast.Attribute(attr=name, ctx=ast.Store() | ast.Del()) if name == _IMPORT_MODULE:
+                return True
     calls = _namespace_calls(nodes)
     return any(parts in _NAMESPACE_CALLS for _, parts in calls) or _exec_changes_namespace(
         calls, nodes, table,
@@ -1296,20 +1263,18 @@ _ImportScope = (
 )
 
 
-def _owns_lexical_expression(scope: _ImportScope, node: ast.AST) -> bool:
-    match scope:
-        case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body):
-            return node in body
-        case ast.Lambda(body=body):
-            return node is body
-        case _:
-            return True
-
-
 def _import_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> _ImportScope:
     while (parent := parents.get(node)) is not None:
-        if isinstance(parent, _ImportScope) and _owns_lexical_expression(parent, node):
-            return parent
+        if isinstance(parent, _ImportScope):
+            match parent:
+                case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body):
+                    owned = node in body
+                case ast.Lambda(body=body):
+                    owned = node is body
+                case _:
+                    owned = True
+            if owned:
+                return parent
         node = parent
     assert isinstance(node, ast.Module)
     return node
@@ -1413,17 +1378,6 @@ class _PythonReexports:
             yield Edge(source, target, node.lineno, via=via)
 
 
-def _lexical_lines(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> set[int]:
-    scope: _ImportScope = _import_scope(call, parents)
-    lines = {0}
-    while not isinstance(scope, ast.Module):
-        lines.add(scope.lineno)
-        scope = _import_scope(scope, parents)
-        while isinstance(scope, ast.ClassDef):
-            scope = _import_scope(scope, parents)
-    return lines
-
-
 def _assigned_loader_lines(
     table: symtable.SymbolTable, heads: set[str],
 ) -> dict[str, set[int]]:
@@ -1450,7 +1404,13 @@ class _ModuleLoaderEvidence:
         head = parts[0]
         if declaration is None:
             return None
-        lines = _lexical_lines(call, self.parents)
+        scope: _ImportScope = _import_scope(call, self.parents)
+        lines = {0}
+        while not isinstance(scope, ast.Module):
+            lines.add(scope.lineno)
+            scope = _import_scope(scope, self.parents)
+            while isinstance(scope, ast.ClassDef):
+                scope = _import_scope(scope, self.parents)
         if (self.assignment_lines.get(head, set()) & lines
                 or _scope_line(declaration, self.parents) not in lines):
             return None
@@ -1725,13 +1685,22 @@ def measure_edges(
 ) -> Iterator[Edge]:
     """Resolve Python module references and retain diagnostics when a target remains unknown."""
     imports = PythonImports.from_repository(graph.root, graph.evidence.python_import_roots)
+    module_files = {head + suffix: head for head in _LOADER_HEADS for suffix in all_suffixes()}
+    shadow_modules: dict[str, str] = {}
+    for module in graph.modules:
+        path = Path(module)
+        heads = _LOADER_HEADS.intersection(path.parts[:-1])
+        if path.name in module_files:
+            heads.add(module_files[path.name])
+        for head in heads:
+            shadow_modules.setdefault(head, module)
     return _python_edges(
         imports,
         graph.evidence.reader_refusals,
         inputs=_PythonGraphInputs(
             python_modules=sources,
             literal_paths=graph.paths,
-            shadow_modules=_measured_loader_shadows(graph.modules),
+            shadow_modules=shadow_modules,
             outside=graph.evidence.unresolved,
             bindings=graph.evidence.bindings,
         ),
@@ -1807,11 +1776,6 @@ def _shim_import_bindings(
             yield compat_shims.Finding(path, statement.lineno, name, item.name), binding
 
 
-def _shim_deleted_names(statement: ast.Delete) -> Iterator[str]:
-    for target in statement.targets:
-        yield from assignment_names(target)
-
-
 def _shim_python_bindings(
     path: str, tree: ast.Module,
 ) -> tuple[dict[str, _ShimBinding], list[tuple[compat_shims.Finding, _ShimBinding]]]:
@@ -1822,8 +1786,9 @@ def _shim_python_bindings(
         if isinstance(statement, ast.ImportFrom):
             candidates.extend(_shim_import_bindings(path, statement, exported, names))
         elif isinstance(statement, ast.Delete):
-            for name in _shim_deleted_names(statement):
-                names.pop(name, None)
+            for target in statement.targets:
+                for name in assignment_names(target):
+                    names.pop(name, None)
         else:
             candidates.extend(_record_shim_bindings(path, statement, names))
     return names, candidates
@@ -2392,7 +2357,10 @@ class _GeneralityPython(ast.NodeVisitor):
 
     def _protocol(self, cls: ast.ClassDef) -> bool:
         return any(
-            _generality_protocol(self._base_class(self.classes[cls], base)) for base in cls.bases
+            isinstance(binding := self._base_class(self.classes[cls], base), _GeneralityImport)
+            and binding.module in TYPING_MODULES
+            and binding.name == TYPING_PROTOCOL
+            for base in cls.bases
         )
 
     def _typed_implementations(self) -> Iterator[tuple[_GeneralityTarget, ast.ClassDef]]:
@@ -2446,14 +2414,6 @@ class _GeneralityPython(ast.NodeVisitor):
         self._collect_implementations(policy, result)
         for info in self.calls.values():
             info.collect(policy, result)
-
-
-def _generality_protocol(binding: _GeneralityTarget) -> bool:
-    return (
-        isinstance(binding, _GeneralityImport)
-        and binding.module in TYPING_MODULES
-        and binding.name == TYPING_PROTOCOL
-    )
 
 
 def _generality_unpacked(call: ast.Call) -> bool:
@@ -2853,12 +2813,12 @@ _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 type _AstField = ast.AST | Sequence[_AstField] | str | int | float | complex | bytes | None
 
 
-def _is_statement_list(value: _AstField) -> TypeGuard[list[ast.stmt]]:
-    return isinstance(value, list) and bool(value) and all(isinstance(item, ast.stmt) for item in value)
-
-
 def _statement_list(value: _AstField) -> list[ast.stmt] | None:
-    return value if _is_statement_list(value) else None
+    match value:
+        case list() as statements if statements and all(isinstance(item, ast.stmt) for item in statements):
+            return statements
+        case _:
+            return None
 
 
 def _child_blocks(value: _AstField) -> Iterator[list[ast.stmt]]:
@@ -3113,19 +3073,17 @@ def _exception_constructor(target: str) -> bool:
     return isinstance(value, type) and issubclass(value, BaseException)
 
 
-def _raised_imported_type(target: str) -> bool:
-    """Recognize a qualified class name used directly to construct a raised exception."""
-    namespace, _, name = target.rpartition(".")
-    return bool(namespace and name[:1].isupper())
-
-
 def _diagnostic_call(
     func: ast.expr, target: str, imports: dict[str, str], fixed: Mapping[str, frozenset[str]],
     *, raised: bool,
 ) -> bool:
     return (
         target in fixed["message"] or _exception_constructor(target)
-        or (raised and _raised_imported_type(target)) or _logging_call(func, target, imports, fixed)
+        or (
+            raised
+            and bool((parts := target.rpartition("."))[0])
+            and parts[2][:1].isupper()
+        ) or _logging_call(func, target, imports, fixed)
     )
 
 
@@ -3219,21 +3177,6 @@ def _variant_child_visits(
         yield child, owned, local if child in body else imports, child is raised_call
 
 
-def _python_literal_uses(
-    path: str, tree: ast.Module, tables: list[_DeclaredTable], fixed: Mapping[str, frozenset[str]],
-) -> Iterator[LiteralUse]:
-    declarations: dict[ast.AST | None, frozenset[str]] = {
-        statement.value: literals for _name, statement, literals in tables
-    }
-    pending: list[_VariantVisit] = [(tree, frozenset(), {}, False)]
-    while pending:
-        node, owned, imports, raised = pending.pop()
-        owned = declarations.get(node, owned)
-        operands = _literal_operands(node, imports, fixed, raised=raised)
-        yield from _external_operands(path, node, owned, operands)
-        pending.extend(_variant_child_visits(node, owned, imports, fixed))
-
-
 def _python_table_readers(path: str, tree: ast.Module) -> Iterator[TableReader]:
     for name, function in _module_functions(tree).items():
         reads = frozenset(
@@ -3261,7 +3204,16 @@ def measure_variant_shapes(
         tables = _declared_tables(tree)
         owners.extend(_python_owners(path, tree, tables))
         trials.extend(_python_trials(path, tree, _format_literals(tables)))
-        uses.extend(_python_literal_uses(path, tree, tables, fixed))
+        declarations: dict[ast.AST | None, frozenset[str]] = {
+            statement.value: literals for _name, statement, literals in tables
+        }
+        pending: list[_VariantVisit] = [(tree, frozenset(), {}, False)]
+        while pending:
+            node, owned, imports, raised = pending.pop()
+            owned = declarations.get(node, owned)
+            operands = _literal_operands(node, imports, fixed, raised=raised)
+            uses.extend(_external_operands(path, node, owned, operands))
+            pending.extend(_variant_child_visits(node, owned, imports, fixed))
         readers.extend(_python_table_readers(path, tree))
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
 
@@ -3371,14 +3323,10 @@ def _literal_vector(operand: ast.expr | None) -> tuple[str, ...] | None:
     return tuple(vector)
 
 
-def _subprocess_program(call: ast.Call) -> ast.expr | None:
-    args = _surface_operand(call, 0, "args")
-    return _argv_program(args) or args
-
-
 def _variant_command_operand(call: ast.Call, target: str) -> ast.expr | None:
     if target in SUBPROCESS_LAUNCHES:
-        return _subprocess_program(call)
+        args = _surface_operand(call, 0, "args")
+        return _argv_program(args) or args
     launch = _launch(call, target)
     return None if launch is None else launch.executable
 
@@ -3654,7 +3602,16 @@ class _PythonShapeSites:
         """Visit each expression and record calls and loaded names in their scopes."""
         for child, owner, body_owners in _shape_children(node, caller, enclosing, self.identities):
             if isinstance(child, ast.Call) and (target := _dotted(child.func)) is not None:
-                self.calls.append(_shape_site(self.links.get(child), target, self.path, child.lineno, owner))
+                name = target.rpartition(".")[2]
+                link = self.links.get(child)
+                if link is None:
+                    self.calls.append(CallSite(name, target, self.path, child.lineno, owner))
+                else:
+                    self.calls.append(CallSite(
+                        name, target, self.path, child.lineno, owner,
+                        definition=link.definition, exact=not link.unresolved,
+                        unresolved=link.unresolved, dispatch_name=link.name,
+                    ))
             if (value := _shape_value_location(child, node)) is not None:
                 name, line = value
                 self.references.append(CallSite(name, name, self.path, line, owner, body_owners,
@@ -3676,29 +3633,20 @@ class _PythonShapeSites:
                 )
 
 
-def _shape_site(
-    link: _ShapeLink | None, target: str, path: str, line: int, owner: str | None,
-) -> CallSite:
-    name = target.rpartition(".")[2]
-    if link is None:
-        return CallSite(name, target, path, line, owner)
-    return CallSite(
-        name, target, path, line, owner, definition=link.definition,
-        exact=not link.unresolved, unresolved=link.unresolved, dispatch_name=link.name,
-    )
-
-
-def _shape_spelling(node: ast.AST) -> str | None:
-    match node:
-        case ast.Name(id=name) | ast.Attribute(attr=name):
-            return name
-    return None
-
-
 def _references(node: ast.AST, links: Mapping[ast.AST, str | None] | None = None) -> set[str]:
     """The names or exact definitions a test function mentions."""
     overrides = links or {}
-    return set(filter(None, (overrides.get(child, _shape_spelling(child)) for child in ast.walk(node))))
+    names: set[str] = set()
+    spelling: str | None = None
+    for child in ast.walk(node):
+        match child:
+            case ast.Name(id=name) | ast.Attribute(attr=name):
+                spelling = overrides.get(child, name)
+            case _:
+                spelling = overrides.get(child)
+        if spelling:
+            names.add(spelling)
+    return names
 
 
 def _test_functions(
@@ -4071,16 +4019,6 @@ def _plain_class_statement(cls: ast.ClassDef) -> bool:
     return not (cls.decorator_list or cls.keywords or cls.type_params)
 
 
-def _shape_bases_ready(bases: tuple[_ShapeClass | None, ...], proxies: dict[ast.ClassDef, type]) -> bool:
-    return all(base is object or base in proxies for base in bases)
-
-
-def _shape_proxy_bases(
-    bases: tuple[_ShapeClass | None, ...], proxies: dict[ast.ClassDef, type],
-) -> tuple[type, ...]:
-    return tuple(proxies[base] if isinstance(base, ast.ClassDef) else object for base in bases)
-
-
 def _shape_class_proxy(
     cls: ast.ClassDef, bases: tuple[_ShapeClass | None, ...],
     proxies: dict[ast.ClassDef, type], bindings: _GeneralityPython,
@@ -4089,7 +4027,8 @@ def _shape_class_proxy(
     if any(_shape_binds(bindings, base, "__init_subclass__") for base in bases):
         return None
     try:
-        return type(cls.name, _shape_proxy_bases(bases, proxies), {})
+        proxy_bases = tuple(proxies[base] if isinstance(base, ast.ClassDef) else object for base in bases)
+        return type(cls.name, proxy_bases, {})
     except TypeError:
         return None
 
@@ -4098,7 +4037,10 @@ def _shape_ready_classes(
     pending: set[ast.ClassDef], bases: dict[ast.ClassDef, tuple[_ShapeClass | None, ...]],
     proxies: dict[ast.ClassDef, type],
 ) -> set[ast.ClassDef]:
-    return {cls for cls in pending if _shape_bases_ready(bases[cls], proxies)}
+    return {
+        cls for cls in pending
+        if all(base is object or base in proxies for base in bases[cls])
+    }
 
 
 def _shape_plain_classes(
@@ -4118,13 +4060,6 @@ def _shape_plain_classes(
 def _shape_orders(proxies: dict[ast.ClassDef, type]) -> dict[ast.ClassDef, tuple[_ShapeClass, ...]]:
     nodes = {proxy: cls for cls, proxy in proxies.items()}
     return {cls: tuple(nodes.get(base, object) for base in proxy.__mro__) for cls, proxy in proxies.items()}
-
-
-def _shape_body_method(cls: ast.ClassDef, items: Sequence[_GeneralityBinding]) -> _Function | None:
-    match items:
-        case [ast.FunctionDef() | ast.AsyncFunctionDef() as method] if method in cls.body:
-            return method
-    return None
 
 
 def _shape_mangle(cls: ast.ClassDef, name: str) -> str:
@@ -4155,10 +4090,10 @@ def _shape_first(
         items = _shape_method_bindings(cls, scope, name)
         if not items:
             continue
-        method = _shape_body_method(cls, items)
-        if method is None:
-            return _ShapeLink(name, unresolved=True)
-        return _ShapeLink(method.name, _shape_identity(scope, method))
+        match items:
+            case [ast.FunctionDef() | ast.AsyncFunctionDef() as method] if method in cls.body:
+                return _ShapeLink(method.name, _shape_identity(scope, method))
+        return _ShapeLink(name, unresolved=True)
     return _ShapeLink(name)
 
 
@@ -4174,22 +4109,19 @@ def _shape_descendants(
         pending.update(children.get(child, set()) - seen)
 
 
-def _shape_builtin_super(scope: _GeneralityScope) -> bool:
-    owner, _ = scope.lookup("super")
-    return "super" not in owner.bindings and "*" not in owner.bindings
-
-
-def _shape_super_receiver(method: _Function) -> bool:
-    return not _GeneralityPython._static(method) and bool(method.args.posonlyargs or method.args.args)
-
-
 def _shape_super_class(scope: _GeneralityScope) -> ast.ClassDef | None:
     """Find the class of a method that uses the built-in zero-argument super."""
+    owner, _ = scope.lookup("super")
     match scope:
         case _GeneralityScope(
             owner=ast.FunctionDef() | ast.AsyncFunctionDef() as method,
             parent=_GeneralityScope(owner=ast.ClassDef() as cls),
-        ) if _shape_builtin_super(scope) and _shape_super_receiver(method):
+        ) if (
+            "super" not in owner.bindings
+            and "*" not in owner.bindings
+            and not _GeneralityPython._static(method)
+            and bool(method.args.posonlyargs or method.args.args)
+        ):
             return cls
     return None
 
@@ -4300,20 +4232,15 @@ def _shape_bindings(
         )
 
 
-def _shape_redirected_writes(bindings: _GeneralityPython) -> None:
-    """Make names assigned through global and nonlocal declarations ambiguous."""
-    for scope in bindings.scopes.values():
-        for name in scope.bindings.keys() & (scope.globals | scope.nonlocals):
-            owner, _ = scope.lookup(name)
-            owner.bindings[name].append(None)
-
-
 def _shape_lexical_bindings(sources: ShapeSources, trees: dict[str, ast.Module]) -> _GeneralityPython:
     bindings = _GeneralityPython(sources)
     for path, tree in trees.items():
         with _indexing_shape(path):
             bindings.register_module(path, tree)
-    _shape_redirected_writes(bindings)
+    for scope in bindings.scopes.values():
+        for name in scope.bindings.keys() & (scope.globals | scope.nonlocals):
+            owner, _ = scope.lookup(name)
+            owner.bindings[name].append(None)
     return bindings
 
 
@@ -4629,43 +4556,34 @@ def _function_index(
     )
 
 
-def _replace_target(root: ast.AST, index: int, change: _Change) -> None:
-    """Apply CHANGE to the node at INDEX in ROOT's walk order."""
-    target = list(ast.walk(root))[index]
-    parents = _parents(root)
-    parent, name = parents[id(target)]
-    if change.delete:
-        _delete_statement(_body(parent, name), target)
-        return
-    assert change.replacement_node is not None
-    replacement = copy.deepcopy(change.replacement_node)
-    ast.copy_location(replacement, target)
-    value = getattr(parent, name)
-    if isinstance(parent, ast.JoinedStr) and _empty_string_edit(change):
-        assert isinstance(target, ast.expr)
-        parent.values.remove(target)
-        return
-    if isinstance(value, list):
-        value[value.index(target)] = replacement
-    else:
-        setattr(parent, name, replacement)
-
-
-def _delete_statement(body: list[ast.AST], target: ast.AST) -> None:
-    position = body.index(target)
-    if len(body) == 1:
-        body[position] = ast.copy_location(ast.Pass(), target)
-    else:
-        del body[position]
-
-
 def _ast_mutated(
     module: ast.Module, function_index: int, change: _Change,
 ) -> ast.Module:
     """A copy of MODULE with CHANGE applied to its target function."""
     mutated = copy.deepcopy(module)
     function = list(ast.walk(mutated))[function_index]
-    _replace_target(function, change.index, change)
+    target = list(ast.walk(function))[change.index]
+    parents = _parents(function)
+    parent, name = parents[id(target)]
+    if change.delete:
+        body = _body(parent, name)
+        position = body.index(target)
+        if len(body) == 1:
+            body[position] = ast.copy_location(ast.Pass(), target)
+        else:
+            del body[position]
+    else:
+        assert change.replacement_node is not None
+        replacement = copy.deepcopy(change.replacement_node)
+        ast.copy_location(replacement, target)
+        value = getattr(parent, name)
+        if isinstance(parent, ast.JoinedStr) and _empty_string_edit(change):
+            assert isinstance(target, ast.expr)
+            parent.values.remove(target)
+        elif isinstance(value, list):
+            value[value.index(target)] = replacement
+        else:
+            setattr(parent, name, replacement)
     return mutated
 
 
@@ -4845,17 +4763,6 @@ def _deletion_mutation(
     return mutation
 
 
-def _mutation_compiles(source: bytes, path: str, expected: str) -> bool:
-    """Verify a mutation against the expected AST and Python's compiler."""
-    try:
-        if ast.dump(read_python(path, source).tree) != expected:
-            return False
-        compile(source, path, _MODULE_COMPILE_MODE)
-    except (SyntaxError, SourceReadError):
-        return False
-    return True
-
-
 def _checked_mutation(
     mutation: Mutation, expected: str, origin: _MutationLocation,
     function: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -4863,7 +4770,14 @@ def _checked_mutation(
     original = origin.source.encode("utf-8")
     for candidate in (mutation, replace(mutation, replacement=f"({mutation.replacement})")):
         changed = candidate.apply(original)
-        if _mutation_compiles(changed, origin.path, expected):
+        compiled = False
+        try:
+            if ast.dump(read_python(origin.path, changed).tree) == expected:
+                compile(changed, origin.path, _MODULE_COMPILE_MODE)
+                compiled = True
+        except (SyntaxError, SourceReadError):
+            compiled = False
+        if compiled:
             if candidate.operator == "delete":
                 return _deletion_mutation(candidate, changed, origin, function)
             return candidate
@@ -5202,13 +5116,6 @@ def _discover_directory(run: tuple[str, ...]) -> str:
     return ""
 
 
-def _discover_pattern(run: tuple[str, ...]) -> str:
-    for index, argument in enumerate(run[:-1]):
-        if argument == "-p":
-            return run[index + 1]
-    return _DEFAULT_TEST_PATTERN
-
-
 @runtime_checkable
 class _SuiteCommand(Protocol):
     @property
@@ -5220,8 +5127,13 @@ def _test_discovery(context: AdapterContext) -> list[tuple[str, str]]:
     discovery = []
     for check in _python_checks(context):
         spec = check.spec
-        run = spec.run if isinstance(spec, _SuiteCommand) else ()
-        discovery.append((_discover_directory(run), _discover_pattern(run)))
+        run: tuple[str, ...] = spec.run if isinstance(spec, _SuiteCommand) else ()
+        pattern = _DEFAULT_TEST_PATTERN
+        for index, argument in enumerate(run[:-1]):
+            if argument == "-p":
+                pattern = run[index + 1]
+                break
+        discovery.append((_discover_directory(run), pattern))
     return discovery
 
 
@@ -5616,43 +5528,39 @@ def _pytest_outcome(
     return "killed" if evidence.assertions else "survived"
 
 
-def _pytest_cohort(attempt: MutationAttempt) -> CohortResult:
-    result = _run_pytest(
-        attempt.tests,
-        attempt.function.path,
-        stage=attempt.stage,
-        session=_PytestSession(
-            source_root=attempt.source_root,
-            copy_root=attempt.copy_root,
-            seconds=attempt.seconds,
-            tools_dir=attempt.tools_dir,
-            total_budget_cut=attempt.budget_cut,
-            import_roots=attempt.import_roots,
-            environment=attempt.environment,
-            subject_identity=attempt.function.identity,
-            remaining=attempt.remaining,
-        ),
-    )
-    if not result.completed:
-        return result
-    evidence = result.evidence
-    assert isinstance(evidence, _PytestEvidence)
-    if attempt.stage == "original tests":
-        if evidence.assertions:
-            raise GateError(
-                f"mutation: pytest original tests for {attempt.function.identity} failed: "
-                + ", ".join(evidence.assertions[:3])
-            )
-        return result
-    assert attempt.baseline is not None
-    outcome = _pytest_outcome(attempt.function, baseline=attempt.baseline, evidence=evidence)
-    return CohortResult(completed=True, failed=outcome == "killed", evidence=evidence)
-
-
 def _run_mutation_cohort(attempt: MutationAttempt) -> CohortResult:
     """Run one Python cohort in a mutation copy through its discovery mode."""
     if attempt.mode == "pytest":
-        return _pytest_cohort(attempt)
+        result = _run_pytest(
+            attempt.tests,
+            attempt.function.path,
+            stage=attempt.stage,
+            session=_PytestSession(
+                source_root=attempt.source_root,
+                copy_root=attempt.copy_root,
+                seconds=attempt.seconds,
+                tools_dir=attempt.tools_dir,
+                total_budget_cut=attempt.budget_cut,
+                import_roots=attempt.import_roots,
+                environment=attempt.environment,
+                subject_identity=attempt.function.identity,
+                remaining=attempt.remaining,
+            ),
+        )
+        if not result.completed:
+            return result
+        evidence = result.evidence
+        assert isinstance(evidence, _PytestEvidence)
+        if attempt.stage == "original tests":
+            if evidence.assertions:
+                raise GateError(
+                    f"mutation: pytest original tests for {attempt.function.identity} failed: "
+                    + ", ".join(evidence.assertions[:3])
+                )
+            return result
+        assert attempt.baseline is not None
+        outcome = _pytest_outcome(attempt.function, baseline=attempt.baseline, evidence=evidence)
+        return CohortResult(completed=True, failed=outcome == "killed", evidence=evidence)
     return _run_unittest(attempt)
 
 

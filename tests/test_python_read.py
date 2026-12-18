@@ -213,6 +213,27 @@ def caller():
         self.assertEqual(surface_run.returncode, 0, output(surface_run))
         self.assertEqual(json.loads(surface_run.stdout), [["a.py", 6, "command", "program"]])
 
+    def test_definition_names_reads_module_and_class_scopes(self) -> None:
+        from quality_gate import python_syntax
+        from quality_gate.graph_evidence import SourceReadError
+
+        self.add_file(
+            "sample.py",
+            "value = 1\n"
+            "def run():\n"
+            "    local = 2\n"
+            "class Box:\n"
+            "    field = 3\n"
+            "    def method(self):\n"
+            "        inner = 4\n",
+        )
+        self.assertEqual(
+            list(python_syntax.definition_names(self.repo, "sample.py")),
+            [("value", ""), ("run", ""), ("Box", ""), ("field", "Box"), ("method", "Box")],
+        )
+        with self.assertRaisesRegex(SourceReadError, r"^missing\.py: "):
+            list(python_syntax.definition_names(self.repo, "missing.py"))
+
     def test_types_refuses_the_file_its_escape_pass_cannot_read(self) -> None:
         self.write_config(
             BASE_CONFIG

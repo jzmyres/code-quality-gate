@@ -272,24 +272,6 @@ def _assignment_targets(statement: ast.AST) -> list[ast.Name]:
     return []
 
 
-def _record_boolean_table(
-    statement: ast.Assign | ast.AnnAssign,
-    tables: dict[str, int],
-    valid: set[int],
-    invalid: set[str],
-) -> None:
-    keys = (
-        _table_selection_count(statement.value)
-        if statement.value is not None else None
-    )
-    for target in _assignment_targets(statement):
-        if keys is None:
-            invalid.add(target.id)
-        else:
-            valid.add(id(target))
-            tables[target.id] = max(tables.get(target.id, 0), keys)
-
-
 _SCOPES = (
     ast.FunctionDef,
     ast.AsyncFunctionDef,
@@ -320,7 +302,16 @@ def _collect_boolean_tables(
 ) -> None:
     for child in walk(node):
         if isinstance(child, (ast.Assign, ast.AnnAssign)):
-            _record_boolean_table(child, tables, valid, invalid)
+            keys = (
+                _table_selection_count(child.value)
+                if child.value is not None else None
+            )
+            for target in _assignment_targets(child):
+                if keys is None:
+                    invalid.add(target.id)
+                else:
+                    valid.add(id(target))
+                    tables[target.id] = max(tables.get(target.id, 0), keys)
 
 
 def _record_rebindings(
@@ -507,18 +498,6 @@ def _imported_modules(statement: ast.Import) -> set[str]:
     }
 
 
-def _typing_overload(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """The names bound to overload and the module aliases of typing."""
-    names: set[str] = set()
-    modules: set[str] = set()
-    for statement in tree.body:
-        if isinstance(statement, ast.ImportFrom):
-            names.update(_imported_from(statement, "overload"))
-        elif isinstance(statement, ast.Import):
-            modules.update(_imported_modules(statement))
-    return names, modules
-
-
 def _overload_decorator(
     decorator: ast.AST, names: set[str], modules: set[str]
 ) -> bool:
@@ -601,10 +580,6 @@ def _protocol_binding(node: ast.AST, names: dict[str, str]) -> str | None:
     return None
 
 
-def _is_protocol_class(node: ast.ClassDef, names: dict[str, str]) -> bool:
-    return any(_protocol_binding(base, names) == "direct" for base in node.bases)
-
-
 def _protocol_aliases(node: ast.stmt, names: dict[str, str]) -> dict[str, str]:
     match node:
         case ast.Assign(targets=targets, value=value):
@@ -617,13 +592,6 @@ def _protocol_aliases(node: ast.stmt, names: dict[str, str]) -> dict[str, str]:
     if binding is None:
         return {}
     return dict.fromkeys((target.id for target in targets if isinstance(target, ast.Name)), binding)
-
-
-def _update_protocol_bindings(node: ast.stmt, names: dict[str, str]) -> None:
-    added = _protocol_imports(node) | _protocol_aliases(node, names)
-    for name in _binding_names(node):
-        names.pop(name, None)
-    names.update(added)
 
 
 def _function_protocol_bindings(
@@ -642,7 +610,10 @@ def _nested_protocol_classes(
         if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
             yield from _protocol_classes(child, names, enclosing)
         if isinstance(child, ast.stmt):
-            _update_protocol_bindings(child, names)
+            added = _protocol_imports(child) | _protocol_aliases(child, names)
+            for name in _binding_names(child):
+                names.pop(name, None)
+            names.update(added)
 
 
 def _protocol_classes(
@@ -650,7 +621,7 @@ def _protocol_classes(
 ) -> Iterator[ast.ClassDef]:
     outside = names if enclosing is None else enclosing
     if isinstance(node, ast.ClassDef):
-        if _is_protocol_class(node, names):
+        if any(_protocol_binding(base, names) == "direct" for base in node.bases):
             yield node
         yield from _nested_protocol_classes(node, outside.copy(), outside)
     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -835,17 +806,6 @@ def _node_lines(nodes: list[ast.AST]) -> list[int]:
     return sorted(lines)
 
 
-def _last_end_line(nodes: list[ast.AST], default: int) -> int:
-    ends: list[int] = []
-    for node in nodes:
-        node_end = vars(node).get("end_lineno")
-        if isinstance(node_end, int):
-            ends.append(node_end)
-    if not ends:
-        return default
-    return max(ends)
-
-
 def _module_subject(
     tree: ast.Module, relative: str, module_tables: dict[str, int]
 ) -> _MeasuredFunction | None:
@@ -853,7 +813,12 @@ def _module_subject(
     lines = _node_lines(nodes)
     if not lines:
         return None
-    end = _last_end_line(nodes, lines[-1])
+    ends: list[int] = []
+    for node in nodes:
+        node_end = vars(node).get("end_lineno")
+        if isinstance(node_end, int):
+            ends.append(node_end)
+    end = max(ends) if ends else lines[-1]
     return _MeasuredFunction(
         identity=f"{relative}:<module>",
         path=relative,
@@ -917,7 +882,13 @@ def _collect_all_functions(
     relative: str, source: str | ast.Module
 ) -> list[_MeasuredFunction]:
     tree = read_python(relative, source).tree if isinstance(source, str) else source
-    overload_names, typing_modules = _typing_overload(tree)
+    overload_names: set[str] = set()
+    typing_modules: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom):
+            overload_names.update(_imported_from(statement, "overload"))
+        elif isinstance(statement, ast.Import):
+            typing_modules.update(_imported_modules(statement))
     module_tables = _boolean_tables(tree.body, scoped=True)
     found: list[_MeasuredFunction] = []
     _collect_functions(
@@ -937,22 +908,6 @@ def _collect_all_functions(
     if module is not None:
         found.append(module)
     return sorted(found, key=lambda item: (item.start_line, item.identity))
-
-
-def _duplicate_failures(functions: list[_MeasuredFunction]) -> list[str]:
-    first_seen: dict[str, _MeasuredFunction] = {}
-    failures: list[str] = []
-    for function in functions:
-        first = first_seen.get(function.identity)
-        if first is None:
-            first_seen[function.identity] = function
-            continue
-        failures.append(
-            f"duplicate function identity {function.identity!r} at "
-            f"{function.path}:{first.start_line} and "
-            f"{function.path}:{function.start_line}"
-        )
-    return failures
 
 
 def _lines_in(values: list[int], allowed: set[int]) -> list[int]:
@@ -1089,7 +1044,17 @@ def _parse_selected(
         tree, source, _ = read_python(relative, root / relative)
         functions = _collect_all_functions(relative, tree)
         parsed[relative] = (source, functions)
-        failures.extend(_duplicate_failures(functions))
+        first_seen: dict[str, _MeasuredFunction] = {}
+        for function in functions:
+            first = first_seen.get(function.identity)
+            if first is None:
+                first_seen[function.identity] = function
+                continue
+            failures.append(
+                f"duplicate function identity {function.identity!r} at "
+                f"{function.path}:{first.start_line} and "
+                f"{function.path}:{function.start_line}"
+            )
     return parsed, failures
 
 
@@ -1132,10 +1097,13 @@ def _load_usable_evidence(cover: _Coverage, evidence: Path, *, branch: bool) -> 
         )
 
 
-def _analyse_coverage(
+def _measure_records(
     root: Path, selected: list[str], evidence: Path, settings: str,
-    parsed: dict[str, tuple[str, list[_MeasuredFunction]]],
-) -> list[Measurement]:
+) -> tuple[list[Measurement], list[str]]:
+    """Match Python branches and statements with hits from the gate-owned coverage settings."""
+    parsed, failures = _parse_selected(root, selected)
+    if failures:
+        return [], failures
     coverage = import_coverage()
     cover: _Coverage = coverage.Coverage(
         config_file=coverage_config_data(settings, evidence)
@@ -1151,17 +1119,7 @@ def _analyse_coverage(
         raise GateError(
             f"cannot analyse coverage data at {evidence}: {error}"
         ) from error
-    return records
-
-
-def _measure_records(
-    root: Path, selected: list[str], evidence: Path, settings: str,
-) -> tuple[list[Measurement], list[str]]:
-    """Match Python branches and statements with hits from the gate-owned coverage settings."""
-    parsed, failures = _parse_selected(root, selected)
-    if failures:
-        return [], failures
-    return _analyse_coverage(root, selected, evidence, settings, parsed), []
+    return records, []
 
 
 def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, ...]]:
@@ -1196,12 +1154,8 @@ def _measure_crap(
     return _CrapMeasurement(scores.findings, [], _excluded_lines_by_file(records))
 
 
-def _file_present(path: Path | None) -> bool:
-    return path is not None and path.is_file()
-
-
 def _crap_missing_evidence(required: CheckResult) -> str | None:
-    if not _file_present(required.evidence_path):
+    if required.evidence_path is None or not required.evidence_path.is_file():
         return "combined coverage data"
     evidence = required.adapter_data
     if not isinstance(evidence, CoverageEvidence) or not evidence.configuration.is_file():

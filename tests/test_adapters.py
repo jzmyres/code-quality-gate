@@ -926,6 +926,31 @@ class PythonTestsAdapterTests(FixtureCase):
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.tests\.run\[0\].*embedded NUL"):
             python_tests.parse_spec({"run": ["\0"]}, self.config_path, "checks.tests")
 
+    def test_spec_rejects_empty_run_missing_pattern_and_unknown_coverage(self) -> None:
+        with self.assertRaises(policy.ConfigError) as raised:
+            python_tests.parse_spec({"run": []}, self.config_path, "checks.tests")
+        message = str(raised.exception)
+        self.assertIn("checks.tests.run", message)
+        self.assertIn("a non-empty argument list", message)
+        with self.assertRaises(policy.ConfigError) as raised:
+            python_tests.parse_spec({"run": ["prog.py"]}, self.config_path, "checks.tests")
+        message = str(raised.exception)
+        self.assertIn("checks.tests.tests_pattern", message)
+        self.assertIn("missing", message)
+        with self.assertRaises(policy.ConfigError) as raised:
+            python_tests.parse_spec(
+                {
+                    "run": ["prog.py"],
+                    "tests_pattern": r"^Ran (\d+) tests?",
+                    "coverage": "trace",
+                },
+                self.config_path,
+                "checks.tests",
+            )
+        message = str(raised.exception)
+        self.assertIn("checks.tests.coverage", message)
+        self.assertIn("'line' or 'branch'", message)
+
     def test_unavailable_evidence_directory_fails_the_check(self) -> None:
         self.write_config(tests_config())
         config = load_config(self.repo)

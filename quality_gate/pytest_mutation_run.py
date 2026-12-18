@@ -208,14 +208,6 @@ def _import_path(copy: Path, original: Path, roots: list[str]) -> list[str]:
     return list(dict.fromkeys([*local, str(copy), *remaining]))
 
 
-def _load_pytest() -> ModuleType:
-    if not TYPE_CHECKING:
-        import pytest
-
-        return pytest
-    raise AssertionError("pytest runs in the mutation child")
-
-
 @dataclass(frozen=True)
 class _Invocation:
     original: Path
@@ -241,16 +233,23 @@ def _parse_invocation(argv: list[str]) -> _Invocation:
 
 
 def _main(argv: list[str]) -> int:
-    pytest = _load_pytest()
+    loaded: ModuleType | None = None
+    if not TYPE_CHECKING:
+        import pytest
+        loaded = pytest
+    else:
+        raise AssertionError("pytest runs in the mutation child")
+    assert loaded is not None
+    pytest_module = loaded
     invocation = _parse_invocation(argv)
     sys.path[:] = invocation.import_path
     files, functions = _selected_tests(invocation.copy, invocation.tests)
     evidence = _Evidence(
-        files, pytest.Module, pytest.fail.Exception, expected_functions=functions,
-        test_function=pytest.Function if functions else object,
+        files, pytest_module.Module, pytest_module.fail.Exception, expected_functions=functions,
+        test_function=pytest_module.Function if functions else object,
     )
-    pytest.hookimpl(hookwrapper=True, tryfirst=True)(_Evidence.pytest_runtest_makereport)
-    status = pytest.main(
+    pytest_module.hookimpl(hookwrapper=True, tryfirst=True)(_Evidence.pytest_runtest_makereport)
+    status = pytest_module.main(
         [f"--rootdir={invocation.copy}", "--", *(f"./{test}" for test in invocation.tests)],
         plugins=[evidence],
     )

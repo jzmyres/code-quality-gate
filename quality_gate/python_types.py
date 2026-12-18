@@ -109,20 +109,14 @@ class _TypeEscapes(ast.NodeVisitor):
                 self.path, node.lineno, "cast", "Replace typing.cast with validation",
                 catalog_rule="cast",
             ))
-        if name in _BUILTIN_NAMES.values() and _literal_attribute(node):
-            self.rows.append(Diagnostic(
-                self.path, node.lineno, "dynamic-attribute", "Use a direct attribute reference",
-                catalog_rule="dynamic-attribute",
-            ))
+        if name in _BUILTIN_NAMES.values():
+            match node.args:
+                case [_, ast.Constant(value=str()), *_]:
+                    self.rows.append(Diagnostic(
+                        self.path, node.lineno, "dynamic-attribute", "Use a direct attribute reference",
+                        catalog_rule="dynamic-attribute",
+                    ))
         self.generic_visit(node)
-
-
-def _literal_attribute(node: ast.Call) -> bool:
-    match node.args:
-        case [_, ast.Constant(value=str()), *_]:
-            return True
-        case _:
-            return False
 
 
 def _blocker_line(position: JsonValue) -> int:

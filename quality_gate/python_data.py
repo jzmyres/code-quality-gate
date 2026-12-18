@@ -91,20 +91,17 @@ def _selected(container: _Value, keys: _Values) -> _Values:
     return _COMPUTED
 
 
-def _joined(left: _Value, right: _Value) -> _Value:
-    if not isinstance(left, _Items):
-        return _Computed()
-    if isinstance(right, _Items) and not left.rest:
-        return _Items(left.elements + right.elements, right.rest)
-    return _Items(left.elements, left.rest | _members(right))
-
-
 def _concatenated(lefts: _Values, rights: _Values) -> _Values:
-    return frozenset(_joined(left, right) for left in lefts for right in rights)
-
-
-def _spread(value: _Value) -> tuple[tuple[_Values, _Values], ...]:
-    return value.entries if isinstance(value, _Table) else ((_COMPUTED, _COMPUTED),)
+    joined: set[_Value] = set()
+    for left in lefts:
+        for right in rights:
+            if not isinstance(left, _Items):
+                joined.add(_Computed())
+            elif isinstance(right, _Items) and not left.rest:
+                joined.add(_Items(left.elements + right.elements, right.rest))
+            else:
+                joined.add(_Items(left.elements, left.rest | _members(right)))
+    return frozenset(joined)
 
 
 def binding_name(node: ast.AST) -> str | None:
@@ -152,10 +149,6 @@ def _unpacked(target: ast.AST, value: ast.expr) -> Iterator[tuple[ast.AST, ast.e
             yield from _unpacked(part, ast.Subscript(value, ast.Constant(index)))
 
 
-def _any_member(iterable: ast.expr) -> ast.expr:
-    return ast.Subscript(ast.List([ast.Starred(iterable)]), ast.Name(""))
-
-
 def _assignments(node: ast.AST) -> Iterator[tuple[ast.AST, ast.expr]]:
     """Pair each target NODE assigns with the expression it receives."""
     match node:
@@ -165,7 +158,8 @@ def _assignments(node: ast.AST) -> Iterator[tuple[ast.AST, ast.expr]]:
         case ast.AnnAssign(value=ast.expr() as value) | ast.NamedExpr(value=value):
             yield node.target, value
         case ast.For() | ast.AsyncFor() | ast.comprehension():
-            yield from _unpacked(node.target, _any_member(node.iter))
+            iterator = ast.Subscript(ast.List([ast.Starred(node.iter)]), ast.Name(""))
+            yield from _unpacked(node.target, iterator)
         case ast.AugAssign(target=ast.Name(id=name) as target, op=operation, value=value):
             yield target, ast.BinOp(ast.Name(name), operation, value)
 
@@ -303,7 +297,7 @@ class DataScope:
         for key, value in zip(node.keys, node.values, strict=True):
             if key is None:
                 for table in self._values(value):
-                    yield from _spread(table)
+                    yield from (table.entries if isinstance(table, _Table) else ((_COMPUTED, _COMPUTED),))
             else:
                 yield self._values(key), self._values(value)
 

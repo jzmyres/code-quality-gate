@@ -75,16 +75,6 @@ class _PythonTestsSpec(SuiteSpec):
         return self.run
 
 
-def _coverage_mode(raw: RawTable, path: Path, full_key: str) -> CoverageMode:
-    mode = raw.get("coverage", CoverageMode.LINE)
-    if mode not in CoverageMode:
-        raise config_error(
-            path, f"{full_key}.coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
-        )
-    assert isinstance(mode, str)
-    return CoverageMode(mode)
-
-
 def parse_spec(
     raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
@@ -111,6 +101,12 @@ def parse_spec(
         f"{full_key}.budget_seconds",
         bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
     )
+    mode = raw.get("coverage", CoverageMode.LINE)
+    if mode not in CoverageMode:
+        raise config_error(
+            path, f"{full_key}.coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
+        )
+    assert isinstance(mode, str)
     return _PythonTestsSpec(
         tuple(run),
         pattern_text,
@@ -118,7 +114,7 @@ def parse_spec(
         skipped_pattern_text,
         skipped_pattern,
         budget,
-        _coverage_mode(raw, path, full_key),
+        CoverageMode(mode),
     )
 
 
@@ -126,8 +122,9 @@ def _python_prefix() -> list[str]:
     return [sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
 
 
-def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
-    """Build the coverage command before creating its support files."""
+def _coverage_prefix(root: Path, data_dir: Path, mode: CoverageMode) -> list[str]:
+    """Write the coverage configuration for MODE and return the coverage command prefix."""
+    write_coverage_config(data_dir, root, mode)
     tool, installation = installed_tool(coverage_tool_name())
     runner = Path(__file__).with_name("covrun.py")
     return [
@@ -141,12 +138,6 @@ def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
         str(coverage_config_path(data_dir)),
         str(registry_dir(data_dir)),
     ]
-
-
-def _coverage_prefix(root: Path, data_dir: Path, mode: CoverageMode) -> list[str]:
-    """Write the coverage configuration for MODE and return the coverage command prefix."""
-    write_coverage_config(data_dir, root, mode)
-    return _coverage_prefix_values(root, data_dir)
 
 
 def _expand_workers(arguments: tuple[str, ...]) -> tuple[str, ...]:
@@ -233,16 +224,13 @@ def _instrumented_command(
         mode = "--_qg-pytest-run"
     else:
         return argv, None
-    python = _instrumented_python(argv, executable)
-    return (*python, script, mode, str(report), *arguments, *selection), report
-
-
-def _instrumented_python(argv: tuple[str, ...], executable: str) -> tuple[str, ...]:
     if argv[0] == "{python}":
-        return argv[:1]
-    if argv[0] == executable:
-        return argv[:argv.index("-m")]
-    return (executable,)
+        python = argv[:1]
+    elif argv[0] == executable:
+        python = argv[:argv.index("-m")]
+    else:
+        python = (executable,)
+    return (*python, script, mode, str(report), *arguments, *selection), report
 
 
 class _UnittestReport(TypedDict):
@@ -285,19 +273,6 @@ def _validate_result_document(document: JsonObject, *, only: str | None = None) 
     return True
 
 
-def _unittest_outcome(native: str) -> test_results.Outcome:
-    if native == EXECUTION_ERROR:
-        return test_results.Outcome.ERRORED
-    if native in test_shards.FAILED_OUTCOMES:
-        return test_results.Outcome.FAILED
-    fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
-    if fixture == EXECUTION_ERROR:
-        return test_results.Outcome.NOT_RUN
-    if fixture == test_results.Outcome.SKIPPED.value:
-        return test_results.Outcome.SKIPPED
-    return test_results.Outcome.PASSED
-
-
 @dataclass(frozen=True, kw_only=True)
 class _TestOccurrence:
     position: int | None = None
@@ -338,7 +313,18 @@ def _unittest_record(
     *,
     boundary_details: _TestOccurrence = _DEFAULT_TEST_OCCURRENCE,
 ) -> test_results.TestRecord:
-    outcome = _unittest_outcome(native)
+    if native == EXECUTION_ERROR:
+        outcome = test_results.Outcome.ERRORED
+    elif native in test_shards.FAILED_OUTCOMES:
+        outcome = test_results.Outcome.FAILED
+    else:
+        fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
+        if fixture == EXECUTION_ERROR:
+            outcome = test_results.Outcome.NOT_RUN
+        elif fixture == test_results.Outcome.SKIPPED.value:
+            outcome = test_results.Outcome.SKIPPED
+        else:
+            outcome = test_results.Outcome.PASSED
     return test_results.TestRecord(
         name,
         outcome,
@@ -393,12 +379,6 @@ def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.
                ))
 
 
-def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord]:
-    records = [_unittest_terminal_record(native) for native in document["records"]]
-    records.extend(_unittest_record(name, native, None, text) for name, native, text in document["fixtures"])
-    return records
-
-
 def _result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
     """Validate a shard runner's JSON report before using its case evidence."""
     if path is None:
@@ -408,7 +388,12 @@ def _result_report(path: Path | None, *, only: str | None = None) -> test_result
     except ValueError as error:
         return None, str(error)
     try:
-        return _unittest_records(report), None
+        records = [_unittest_terminal_record(native) for native in report["records"]]
+        records.extend(
+            _unittest_record(name, native, None, text)
+            for name, native, text in report["fixtures"]
+        )
+        return records, None
     except ValueError as error:
         return None, f"{path}: invalid test result report: {error}"
 
@@ -424,14 +409,6 @@ def _pytest_source(row: JsonObject, label: str, name: str) -> tuple[str, int]:
     return path, line
 
 
-def _pytest_assertions(row: JsonObject, label: str, name: str) -> int | None:
-    """Read the pytest worker's executed assertion count or explicit unavailability."""
-    assertions = row["assertions"]
-    if assertions is None or test_shards.valid_assertion_count(assertions):
-        return assertions
-    raise ValueError(f"{label} ({name!r}).assertions: expected a nonnegative integer, got {assertions!r}")
-
-
 def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
@@ -439,7 +416,9 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
     optional_field(row["xdist_worker"], str, label)
-    assertions = _pytest_assertions(row, label, name)
+    assertions = row["assertions"]
+    if assertions is not None and not test_shards.valid_assertion_count(assertions):
+        raise ValueError(f"{label} ({name!r}).assertions: expected a nonnegative integer, got {assertions!r}")
     if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
         return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
     source = _pytest_source(row, label, name)
@@ -751,17 +730,6 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     return SelectedRun(result=run_python_tests(context, selection=("--files", *chosen)), files=chosen)
 
 
-def _needs_coverage(context: AdapterContext) -> bool:
-    if languages.PYTHON in policy.scored_languages(context.config, context.check):
-        return True
-    selected, _names = select_files(
-        context.config, context.check, context.inventory_files, context.classes,
-        context.language_drivers,
-    )
-    kinds = inventoried_source_languages(context.root, selected, context.classes)
-    return languages.PYTHON in kinds.values()
-
-
 def _run_suite(
     context: AdapterContext, sampler: resources.Sampler, *, selection: tuple[str, ...] = (),
 ) -> CheckResult:
@@ -787,7 +755,14 @@ def _run_suite(
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
-    coverage = _needs_coverage(context)
+    coverage = languages.PYTHON in policy.scored_languages(context.config, check)
+    if not coverage:
+        selected, _names = select_files(
+            context.config, check, context.inventory_files, context.classes,
+            context.language_drivers,
+        )
+        kinds = inventoried_source_languages(root, selected, context.classes)
+        coverage = languages.PYTHON in kinds.values()
     trace_shell = languages.BASH in policy.scored_languages(context.config, check)
     setup = _tests_setup(
                 root,
@@ -911,11 +886,6 @@ def _pytest_executable(root: Path, launcher: str) -> str:
     return str(executable) if executable.is_file() else sys.executable
 
 
-def _known_sharder(root: Path, script: str) -> bool:
-    return (script == "quality_gate/test_shards.py"
-            or (root / script).resolve() == Path(test_shards.__file__).resolve())
-
-
 def _unsupported_probe(argv: tuple[str, ...]) -> MeasurementUnavailableError:
     return MeasurementUnavailableError(f"expected unittest, test_shards.py, pytest or doctest: {argv!r}")
 
@@ -935,7 +905,10 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
     arguments = argv[python_argument_start(argv, 1):]
     if arguments[:2] in _MODULE_PROBE_PREFIXES:
         return executable, arguments[1], arguments[2:]
-    if arguments and _known_sharder(root, arguments[0]):
+    if arguments and (
+        arguments[0] == "quality_gate/test_shards.py"
+        or (root / arguments[0]).resolve() == Path(test_shards.__file__).resolve()
+    ):
         return executable, "shards", arguments[1:]
     raise _unsupported_probe(argv)
 

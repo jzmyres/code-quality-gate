@@ -595,6 +595,43 @@ allowed_dependencies = []
                             for row in report_rows(graph, "unresolved") if row.get("extraction_finding")]
                 self.assertEqual(refusals, [(source, count, diagnostic)])
 
+    def test_dynamic_import_base_reads_a_call_and_refuses_a_refusal(self) -> None:
+        from quality_gate import module_graph, python_lang
+
+        imports = module_graph.PythonImports(self.repo, (".",))
+        source = Path("pkg/caller.py")
+        call = ast.parse("import_module('pkg.target', package='pkg')", mode="eval").body
+        assert isinstance(call, ast.Call)
+        self.assertEqual(
+            python_lang.dynamic_import_base(imports, source, python_lang.DynamicImport(call)),
+            ("pkg.target", imports.directories(source)),
+        )
+        refused = python_lang.DynamicImport(call, "callable binding is unresolved")
+        with self.assertRaisesRegex(ValueError, "^callable binding is unresolved$"):
+            python_lang.dynamic_import_base(imports, source, refused)
+        invalid = ast.parse("import_module(name)", mode="eval").body
+        assert isinstance(invalid, ast.Call)
+        with self.assertRaisesRegex(ValueError, "^module name must be a string literal$"):
+            python_lang.dynamic_import_base(imports, source, python_lang.DynamicImport(invalid))
+
+    def test_import_scope_selects_lambda_function_and_module_owners(self) -> None:
+        tree = ast.parse(
+            "def outer():\n"
+            "    value = lambda item: item\n"
+            "    return value\n"
+            "\n"
+            "@decorator\n"
+            "def decorated():\n"
+            "    pass\n"
+        )
+        parents = python_lang._syntax_parents(ast.walk(tree))
+        lambda_node = next(node for node in ast.walk(tree) if isinstance(node, ast.Lambda))
+        self.assertIs(python_lang._import_scope(lambda_node.body, parents), lambda_node)
+        decorated = tree.body[1]
+        assert isinstance(decorated, ast.FunctionDef)
+        self.assertIs(python_lang._import_scope(decorated.decorator_list[0], parents), tree)
+        self.assertIs(python_lang._import_scope(tree, parents), tree)
+
     def test_graph_binding_proof_respects_a_lexical_assignment(self) -> None:
         tree = ast.parse("import importlib as reader\n"
                          "def isolated():\n"

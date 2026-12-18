@@ -136,23 +136,19 @@ def _open_coverage_config(path: Path) -> int:
         raise
 
 
-def _read_coverage_config(path: Path) -> str:
-    descriptor = _open_coverage_config(path)
-    try:
-        mode = os.fstat(descriptor).st_mode
-        if not stat.S_ISREG(mode):
-            raise GateError(f"expected a regular file, got {_coverage_file_kind(mode)}")
-        with os.fdopen(descriptor, "r", encoding="utf-8", closefd=False) as stream:
-            return stream.read()
-    finally:
-        os.close(descriptor)
-
-
 def coverage_config_problem(data_dir: Path, settings: str) -> str | None:
     """Identify missing or altered coverage settings before their data is consumed."""
     path = coverage_config_path(data_dir)
     try:
-        actual = _read_coverage_config(path)
+        descriptor = _open_coverage_config(path)
+        try:
+            mode = os.fstat(descriptor).st_mode
+            if not stat.S_ISREG(mode):
+                raise GateError(f"expected a regular file, got {_coverage_file_kind(mode)}")
+            with os.fdopen(descriptor, "r", encoding="utf-8", closefd=False) as stream:
+                actual = stream.read()
+        finally:
+            os.close(descriptor)
     except GateError as error:
         return f"coverage configuration {path}: {error}"
     except (OSError, UnicodeDecodeError) as error:
@@ -243,23 +239,6 @@ def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
     return datasets
 
 
-def _check_datasets(datasets: list[tuple[str, str, Path]]) -> None:
-    coverage = import_coverage()
-    for invocation, program, path in datasets:
-        if not path.is_file():
-            raise UnsupportedError(
-                f"coverage invocation {invocation} ({program}) dataset "
-                f"{path} is missing"
-            )
-        try:
-            coverage.CoverageData(str(path)).read()
-        except coverage.CoverageException as error:
-            raise UnsupportedError(
-                f"coverage invocation {invocation} ({program}) dataset "
-                f"{path} is corrupt: {error}"
-            ) from error
-
-
 def _check_combinable_datasets(data_dir: Path, combined_file: Path) -> None:
     coverage = import_coverage()
     for path in sorted(data_dir.glob(f"{combined_file.name}.*")):
@@ -292,7 +271,20 @@ def combine_coverage(
 ) -> None:
     """Combine every registered dataset under DATA_DIR into COMBINED_FILE."""
     coverage = import_coverage()
-    _check_datasets(_registered_datasets(data_dir))
+    datasets = _registered_datasets(data_dir)
+    for invocation, program, path in datasets:
+        if not path.is_file():
+            raise UnsupportedError(
+                f"coverage invocation {invocation} ({program}) dataset "
+                f"{path} is missing"
+            )
+        try:
+            coverage.CoverageData(str(path)).read()
+        except coverage.CoverageException as error:
+            raise UnsupportedError(
+                f"coverage invocation {invocation} ({program}) dataset "
+                f"{path} is corrupt: {error}"
+            ) from error
     _check_combinable_datasets(data_dir, combined_file)
     combined_file.parent.mkdir(parents=True, exist_ok=True)
     cover = coverage.Coverage(

@@ -32,15 +32,6 @@ def _parts(node: ast.AST) -> tuple[str, ...]:
             return ()
 
 
-def _import_bindings(node: ast.Import) -> Iterator[_Binding]:
-    for alias in node.names:
-        parts = tuple(alias.name.split("."))
-        if alias.asname:
-            yield alias.asname, parts, node.lineno
-        else:
-            yield parts[0], parts[:1], node.lineno
-
-
 def _from_base(node: ast.ImportFrom, package: str) -> tuple[str, ...] | None:
     name = "." * node.level + (node.module or "")
     try:
@@ -60,7 +51,12 @@ def _from_bindings(node: ast.ImportFrom, package: str) -> Iterator[_Binding]:
 def _imports(tree: ast.Module, package: str) -> Iterator[_Binding]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            yield from _import_bindings(node)
+            for alias in node.names:
+                parts = tuple(alias.name.split("."))
+                if alias.asname:
+                    yield alias.asname, parts, node.lineno
+                else:
+                    yield parts[0], parts[:1], node.lineno
         elif isinstance(node, ast.ImportFrom):
             yield from _from_bindings(node, package)
 
@@ -151,15 +147,6 @@ def _base_target(module: _Module, parts: tuple[str, ...], providers: dict[str, s
     return None
 
 
-def _ancestry(
-    module: _Module, node: ast.ClassDef, providers: dict[str, str],
-) -> Iterator[_Target]:
-    for base in node.bases:
-        parts = _parts(base.value if isinstance(base, ast.Subscript) else base)
-        if target := _base_target(module, parts, providers):
-            yield target
-
-
 def _classes(module: _Module) -> Iterator[tuple[tuple[str, ...], ast.ClassDef]]:
     pending: list[tuple[tuple[str, ...], list[ast.stmt]]] = [((), module.tree.body)]
     while pending:
@@ -215,7 +202,12 @@ def _class_inventory(
         for name, node in _classes(module):
             key = module.path, name
             records[key] = node
-            ancestry[key] = tuple(_ancestry(module, node, providers))
+            ancestors: list[_Target] = []
+            for base in node.bases:
+                parts = _parts(base.value if isinstance(base, ast.Subscript) else base)
+                if target := _base_target(module, parts, providers):
+                    ancestors.append(target)
+            ancestry[key] = tuple(ancestors)
     return records, ancestry
 
 

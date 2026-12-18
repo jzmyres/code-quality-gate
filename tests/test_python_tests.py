@@ -941,6 +941,67 @@ class CovrunTests(unittest.TestCase):
         self.assertIs(available, coverage_class)
         self.assertIsNone(available_reason)
 
+    def test_coverage_verification_rejects_unloaded_or_invalid_payload(self) -> None:
+        with mock.patch.object(covrun.importlib.util, "spec_from_file_location", return_value=None):
+            with self.assertRaisesRegex(ValueError, "cannot load the payload verifier"):
+                covrun._verify_coverage(
+                    self.coverage_dir, self.coverage.version, self.coverage.payload_sha256
+                )
+        missing_loader = SimpleNamespace(loader=None)
+        with mock.patch.object(
+            covrun.importlib.util, "spec_from_file_location", return_value=missing_loader
+        ):
+            with self.assertRaisesRegex(ValueError, "cannot load the payload verifier"):
+                covrun._verify_coverage(
+                    self.coverage_dir, self.coverage.version, self.coverage.payload_sha256
+                )
+        spec = mock.Mock()
+        spec.loader.exec_module.side_effect = OSError("loader failed")
+        with (
+            mock.patch.object(covrun.importlib.util, "spec_from_file_location", return_value=spec),
+            mock.patch.object(covrun.importlib.util, "module_from_spec", return_value=mock.Mock()),
+        ):
+            with self.assertRaisesRegex(ValueError, "cannot load the payload verifier"):
+                covrun._verify_coverage(
+                    self.coverage_dir, self.coverage.version, self.coverage.payload_sha256
+                )
+        missing = self.base / "missing-coverage"
+        with self.assertRaises(ValueError) as raised:
+            covrun._verify_coverage(missing, self.coverage.version, self.coverage.payload_sha256)
+        message = str(raised.exception)
+        self.assertIn(f"coverage {self.coverage.version}: payload tree at {missing} is invalid", message)
+        self.assertIn(f"expected {self.coverage.payload_sha256}, got invalid", message)
+
+    def test_run_reports_missing_and_invalid_coverage_configuration(self) -> None:
+        invalid = self.base / "invalid.ini"
+        invalid.write_text("[other]\nvalue = 1\n", encoding="utf-8")
+        cases = (
+            (self.base / "missing.ini", "coverage configuration is missing"),
+            (invalid, f"coverage configuration {invalid}: expected a [run] branch boolean"),
+        )
+        for config, expected in cases:
+            with self.subTest(config=config.name):
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    code = covrun._run([
+                        "covrun.py", str(self.data_dir), str(self.source_root),
+                        str(self.coverage_dir), self.coverage.version, self.coverage.payload_sha256,
+                        str(config), str(self.registry), "prog.py",
+                    ])
+                self.assertEqual(code, 2)
+                self.assertIn(expected, stderr.getvalue())
+
+    def test_run_removes_coverage_overrides_before_preparing(self) -> None:
+        with mock.patch.dict(os.environ, {"COVERAGE_CORE": "keep", "COVERAGE_EXTRA": "drop"}):
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = covrun._run([
+                    "covrun.py", str(self.data_dir), str(self.source_root),
+                    str(self.coverage_dir), self.coverage.version, self.coverage.payload_sha256,
+                    str(self.config_file), str(self.registry), "--invalid",
+                ])
+            self.assertEqual(code, 2)
+            self.assertEqual(os.environ["COVERAGE_CORE"], "keep")
+            self.assertNotIn("COVERAGE_EXTRA", os.environ)
+
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="qg-covrun-")
         self.addCleanup(self._temporary.cleanup)
@@ -1548,6 +1609,68 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
 
     def result_report_path(self) -> Path:
         return Path(self.enterContext(tempfile.TemporaryDirectory())) / "failed.json"
+
+    def test_instrumented_command_handles_pytest_unittest_doctest_and_other_launchers(self) -> None:
+        data_dir = Path("/data")
+        pytest_command, pytest_report = python_tests._instrumented_command(
+            Path("/repo"), ("{python}", "-m", "pytest", "tests"), data_dir
+        )
+        self.assertEqual(pytest_command[:1], ("{python}",))
+        self.assertEqual(pytest_command[1], str(Path(suite_probe.__file__).resolve()))
+        self.assertEqual(pytest_command[2], "--_qg-pytest-run")
+        self.assertEqual(pytest_command[4:], ("tests",))
+        self.assertEqual(pytest_report, data_dir / "pytest-results.json")
+        unittest_command, unittest_report = python_tests._instrumented_command(
+            Path("/repo"), ("python3", "-m", "unittest", "tests"), data_dir
+        )
+        self.assertEqual(unittest_command[:1], ("python3",))
+        self.assertEqual(unittest_command[1], str(Path(python_tests.test_shards.__file__).resolve()))
+        self.assertEqual(unittest_command[2], "--_qg-unittest-run")
+        self.assertEqual(unittest_report, data_dir / "unittest-results.json")
+        doctest_command = ("{python}", "-m", "doctest", "sample.py")
+        self.assertEqual(
+            python_tests._instrumented_command(Path("/repo"), doctest_command, data_dir),
+            (doctest_command, None),
+        )
+        with mock.patch.object(
+            python_tests, "_probe_command", return_value=("/usr/bin/python3", "pytest", ())
+        ):
+            other_command, other_report = python_tests._instrumented_command(
+                Path("/repo"), ("launcher", "tests"), data_dir
+            )
+        self.assertEqual(other_command[:2], (
+            "/usr/bin/python3", str(Path(suite_probe.__file__).resolve()),
+        ))
+        self.assertEqual(other_report, data_dir / "pytest-results.json")
+
+    def test_pytest_record_handles_not_run_and_rejects_invalid_duration(self) -> None:
+        from quality_gate.json_input import JsonObject
+
+        row: JsonObject = {
+            "id": "tests/test_sample.py::test_good",
+            "outcome": "not run",
+            "condition": None,
+            "path": "tests/test_sample.py",
+            "line": 1,
+            "cpu_seconds": None,
+            "duration_seconds": None,
+            "xdist_worker": None,
+            "started_at": None,
+            "ended_at": None,
+            "worker_pid": None,
+            "assertions": None,
+        }
+        record = python_tests._pytest_record(row, 3)
+        self.assertEqual(
+            (record.name, record.outcome, record.duration, record.cpu_seconds, record.position),
+            ("tests/test_sample.py::test_good", test_results.Outcome.NOT_RUN, None, None, 3),
+        )
+        invalid: JsonObject = {
+            **row, "outcome": "passed", "cpu_seconds": -1.0, "duration_seconds": 0.1,
+            "started_at": 10.0, "ended_at": 10.5, "worker_pid": 1234, "assertions": 0,
+        }
+        with self.assertRaisesRegex(ValueError, "expected finite nonnegative CPU and wall seconds"):
+            python_tests._pytest_record(invalid, 0)
 
     def test_pytest_record_without_a_valid_source_is_an_invalid_report(self) -> None:
         row = {
