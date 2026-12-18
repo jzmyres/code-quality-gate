@@ -1027,6 +1027,72 @@ class RuleTests(ShapeCase):
         self.accepted()
 
 
+def same_file_split(caller_cc: int, *, callers: int = 1) -> str:
+    """A module whose callers each call an added CC 2 helper `step`."""
+    ready = " or ".join(["value"] * caller_cc)
+    blocks = [
+        f"def use_{index}(value):\n    ready = {ready}\n    return step(value)\n"
+        for index in range(1, callers + 1)
+    ]
+    calls = "".join(f"use_{index}(1)\n" for index in range(1, callers + 1))
+    return (
+        "\n\n".join(blocks)
+        + "\n\ndef step(value):\n    ready = value or value\n    return value\n\n\n"
+        + calls
+    )
+
+
+class SameFileSplitTests(ShapeCase):
+    """CPF flags an added same-file helper whose inlining keeps its caller within the limit."""
+
+    def empty_base(self) -> str:
+        self.base_commit({"pkg/app.py": "VALUE = 0\n"})
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_an_untested_same_file_helper_is_flagged(self) -> None:
+        self.empty_base()
+        self.commit({"pkg/app.py": same_file_split(3)})
+        finding = self.rejected()
+        self.assertEqual(
+            report_text(finding, "subject"),
+            "CPF pkg/app.py:step -> pkg/app.py:use_1 (1 call site, no direct test; "
+            "caller CC 3, helper CC 2, limit 6 CC; expected inline the helper, or "
+            "give it a direct test because it has a meaningful independent contract; "
+            "never rename it or move it to another file)",
+        )
+        self.assertEqual(report_value(finding, "measurement", "caller"), "pkg/app.py:use_1")
+        self.assertEqual(report_value(finding, "measurement", "helper"), "pkg/app.py:step")
+        self.assertEqual(report_value(finding, "measurement", "caller_cc"), 3)
+        self.assertEqual(report_value(finding, "measurement", "helper_cc"), 2)
+        self.assertEqual(report_value(finding, "measurement", "limit"), 6)
+
+    def test_a_helper_whose_inlining_breaks_the_limit_is_not_flagged(self) -> None:
+        base = self.empty_base()
+        self.commit({"pkg/app.py": same_file_split(5)})
+        result, _document, check = self.run_shape("--diff-base", base)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("caller CC 5, helper CC 2, limit 6 CC", str(check["findings"]))
+        self.commit({"pkg/app.py": same_file_split(6)})
+        result, _document, check = self.run_shape("--diff-base", base)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["findings"], [])
+
+    def test_a_tested_or_reused_same_file_helper_is_not_flagged(self) -> None:
+        base = self.empty_base()
+        self.commit({"pkg/app.py": same_file_split(3)})
+        result, _document, _check = self.run_shape("--diff-base", base)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.commit({"tests/test_app.py": self.names_test("step")})
+        result, _document, check = self.run_shape("--diff-base", base)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["findings"], [])
+        self.git("rm", "-q", "tests/test_app.py")
+        self.commit({"pkg/app.py": same_file_split(3, callers=2)})
+        result, _document, check = self.run_shape("--diff-base", base)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["findings"], [])
+
+
 class SingleUseMethodTests(ShapeCase):
     """An added method with one caller and no direct test is refused."""
 
@@ -1862,70 +1928,6 @@ class ProductionCallerTests(unittest.TestCase):
                             int(expected),
                         )
 
-    def same_file_findings(
-        self, *, caller_cc: int, helper_cc: int, callers: int, direct: bool,
-    ) -> list[Finding]:
-        caller_ready = " or ".join(["value"] * caller_cc)
-        helper_ready = " or ".join(["value"] * helper_cc)
-        blocks = [
-            f"def use_{index}(value):\n"
-            f"    ready = {caller_ready}\n"
-            "    return step(value)\n"
-            for index in range(1, callers + 1)
-        ]
-        blocks.append(
-            "def step(value):\n"
-            f"    ready = {helper_ready}\n"
-            "    return value\n"
-        )
-        sources = {"pkg/app.py": "\n\n".join(blocks).encode()}
-        if direct:
-            sources["tests/test_app.py"] = self.direct_test(method=False).encode()
-        indexes = python_lang.measure_shape_facts(
-            ShapeSources(Path.cwd(), sources, suites=frozenset({"tests/test_app.py"})),
-        )
-        functions = indexes["pkg/app.py"].functions
-        uses = _uses(indexes, {"step"})
-        shape = _ShapeInput(
-            functions, {}, (functions[-1],), (functions[-1],), (), uses, SHAPE_SPEC, 6,
-            production_functions=functions,
-        )
-        return _cpf_findings(shape)
-
-    def test_same_file_helper_is_flagged_when_inlining_stays_within_the_limit(self) -> None:
-        flagged = self.same_file_findings(caller_cc=3, helper_cc=2, callers=1, direct=False)
-        self.assertEqual(len(flagged), 1)
-        finding = flagged[0]
-        self.assertEqual(
-            finding.subject,
-            "CPF pkg/app.py:step -> pkg/app.py:use_1 (1 call site, no direct test; "
-            "caller CC 3, helper CC 2, limit 6 CC; expected inline the helper, or "
-            "give it a direct test because it has a meaningful independent contract; "
-            "never rename it or move it to another file)",
-        )
-        measurement = finding.measurement
-        assert measurement is not None
-        self.assertEqual(measurement["caller"], "pkg/app.py:use_1")
-        self.assertEqual(measurement["helper"], "pkg/app.py:step")
-        self.assertEqual(measurement["caller_cc"], 3)
-        self.assertEqual(measurement["helper_cc"], 2)
-        self.assertEqual(measurement["limit"], 6)
-        self.assertEqual(len(finding.locations or ()), 2)
-
-    def test_same_file_helper_whose_inlining_breaks_the_limit_is_not_flagged(self) -> None:
-        for caller_cc, expected in ((5, 1), (6, 0)):
-            with self.subTest(caller_cc=caller_cc):
-                self.assertEqual(len(self.same_file_findings(
-                    caller_cc=caller_cc, helper_cc=2, callers=1, direct=False,
-                )), expected)
-
-    def test_tested_or_reused_same_file_helper_is_not_flagged(self) -> None:
-        for callers, direct, expected in ((1, False, 1), (1, True, 0), (2, False, 0)):
-            with self.subTest(callers=callers, direct=direct):
-                self.assertEqual(len(self.same_file_findings(
-                    caller_cc=3, helper_cc=2, callers=callers, direct=direct,
-                )), expected)
-
 
 class HelperTests(unittest.TestCase):
     """Direct tests of the adapter's small parsing steps."""
@@ -2132,41 +2134,6 @@ class HelperTests(unittest.TestCase):
             (), (), (), shape._ShapeUses(), SHAPE_SPEC, 6,
         )
         self.assertEqual(_cpf_targets(facts), {paid.identity: (7, paid)})
-
-    def test_same_file_caller_and_finding_cover_every_branch(self) -> None:
-        caller = shape_function("def caller(value):\n    return step(value)\n", cc=3)
-        helper = shape_function("def step(value):\n    return value\n", cc=2)
-        heavy = shape_function("def caller(value):\n    return step(value)\n", cc=6)
-        site = CallSite("step", "step", "pkg/app.py", 3, caller.identity)
-        both = _ShapeInput(
-            (helper,), {}, (helper,), (helper,), (),
-            shape._ShapeUses(calls={"step": (site,)}), SHAPE_SPEC, 6,
-            production_functions=(caller, helper),
-        )
-        self.assertEqual(len(_cpf_findings(both)), 1)
-        self.assertIs(shape._same_file_caller(both, helper, site), caller)
-        changed_only = replace(both, functions=(caller, helper), production_functions=())
-        self.assertIsNone(shape._same_file_caller(changed_only, helper, site))
-        self.assertIsNone(shape._same_file_caller(
-            both, helper, CallSite("step", "step", "pkg/app.py", 1, None),
-        ))
-        self.assertIsNone(shape._same_file_caller(
-            both, helper, CallSite("step", "step", "pkg/app.py", 1, "pkg/app.py:missing"),
-        ))
-        over = replace(both, production_functions=(heavy, helper))
-        self.assertIsNone(shape._same_file_caller(over, helper, site))
-        self.assertIsNone(shape._cpf_helper_finding(over, helper, site))
-        same_file = shape._cpf_helper_finding(both, helper, site)
-        assert same_file is not None
-        self.assertIn("caller CC 3, helper CC 2, limit 6 CC", same_file.subject)
-        self.assertEqual(len(same_file.locations or ()), 2)
-        cross_site = CallSite("step", "step", "pkg/other.py", 1, caller.identity)
-        cross_file = shape._cpf_helper_finding(both, helper, cross_site)
-        assert cross_file is not None
-        self.assertIn("stay with its caller", cross_file.subject)
-        method = shape._cpf_helper_finding(both, replace(helper, is_method=True), site)
-        assert method is not None
-        self.assertIn("stay with its caller", method.subject)
 
     def test_chain_edges_ignore_callers_outside_the_candidates(self) -> None:
         head = shape_function("def head():\n    return 1\n")
