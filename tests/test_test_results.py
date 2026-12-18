@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from support import GATE, fixture_context
 
 from quality_gate import adapters, elisp_tests, resources, runner, test_results
-from quality_gate.gate_result import CheckResult, ReaderGap, check_result
+from quality_gate.gate_result import CheckResult, CoverageEvidence, ReaderGap, check_result
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
 from quality_gate.run_state import Failure, FailureKind
@@ -227,33 +227,56 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertTrue(lines[2].startswith("check: tests: highest-memory tests: "), stdout)
         self.assertEqual(stderr, "")
 
-    def test_finish_python_reports_passing_and_failing_suites(self) -> None:
+    def test_finish_python_joins_child_records_and_coverage_evidence(self) -> None:
         check = adapters.load_config(GATE).checks["tests"]
         context = SimpleNamespace(check=check, prefix="check: tests")
-        record = TestRecord(
-            "test_case", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True,
-            assertions=1, source=("tests/test_sample.py", 1),
-        )
-        tools = test_results.PythonReportTools(
-            translator=lambda _report: ([record], None),
-            read_summary=lambda: (1, 0, None, None),
-            collect_coverage=None,
-        )
-        files = test_results.PythonReportFiles(report=None, temporary_reason=None, driver="unittest")
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            passed = test_results.finish_python(
-                context, time.monotonic(), RunResult(argv=(), execution="completed", returncode=0),
-                report_tools=tools, report_files=files,
+        coverage = CoverageEvidence(Path("coverage.data"), Path("coverage.ini"), "settings")
+
+        def finish(
+            outcome: Outcome, returncode: int, *, assertions: int = 1, temporary_reason: str | None = None,
+        ) -> CheckResult:
+            record = TestRecord(
+                "test_case", outcome, 0.1, None, outcome.value, 0, expected=outcome is Outcome.PASSED,
+                assertions=assertions, source=("tests/test_sample.py", 1),
             )
-        self.assertEqual(passed.outcome, "pass")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return test_results.finish_python(
+                    context, time.monotonic(),
+                    RunResult(argv=(), execution="completed", returncode=returncode),
+                    report_tools=test_results.PythonReportTools(
+                        translator=lambda _report: ([record], None),
+                        read_summary=lambda: (1, 0, None, None),
+                        collect_coverage=lambda: coverage,
+                    ),
+                    report_files=test_results.PythonReportFiles(
+                        report=Path("report.json"), temporary_reason=temporary_reason,
+                    ),
+                )
+
+        passed = finish(Outcome.PASSED, 0)
+        self.assertEqual((passed.outcome, passed.tests_ran, passed.findings), ("pass", 1, []))
         self.assertEqual(passed.test_sources, frozenset({"tests/test_sample.py"}))
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            failed = test_results.finish_python(
-                context, time.monotonic(), RunResult(argv=(), execution="completed", returncode=1),
-                report_tools=tools, report_files=files,
-            )
-        self.assertEqual(failed.outcome, "fail")
-        self.assertIn("command exited 1", failed.reason or "")
+        self.assertIs(passed.adapter_data, coverage)
+        self.assertEqual(passed.evidence_path, coverage.path)
+        failed = finish(Outcome.FAILED, 1)
+        self.assertEqual((failed.outcome, failed.reason), ("fail", "command exited 1"))
+        (finding,) = failed.findings
+        assert isinstance(finding, FindingResult)
+        self.assertEqual(finding.subject, "test_case")
+        self.assertIsNone(failed.adapter_data)
+        contradictory = finish(Outcome.FAILED, 0)
+        self.assertEqual(contradictory.outcome, "fail")
+        self.assertIn(
+            "command exited 0 with failing unittest evidence: test_case", contradictory.reason or "",
+        )
+        self.assertIsNone(contradictory.adapter_data)
+        unasserted = finish(Outcome.PASSED, 0, assertions=0)
+        self.assertEqual(
+            (unasserted.outcome, unasserted.reason), ("fail", "test executed no assertion: test_case"),
+        )
+        littered = finish(Outcome.PASSED, 0, temporary_reason="left files")
+        self.assertEqual((littered.outcome, littered.reason), ("fail", "left files"))
+        self.assertIsNone(littered.adapter_data)
 
     def test_suite_failures_parses_rows_and_refuses_malformed_evidence(self) -> None:
         document: dict[str, JsonValue] = {"failures": {"case": [

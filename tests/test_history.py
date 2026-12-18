@@ -332,28 +332,40 @@ class HistoryHelperTests(unittest.TestCase):
     def test_moved_span_matches_only_a_unique_removed_copy(self) -> None:
         from quality_gate import history
 
-        added = history._Hunk(10, (), 1, (b"moved",))
-        removed = history._Hunk(1, (b"moved",), 20, ())
-        self.assertEqual(history._moved_span([added, removed], 1, 1), 1)
-        self.assertIsNone(history._moved_span([], 1, 1))
-        duplicate = [added, removed, history._Hunk(2, (b"moved",), 30, ())]
-        self.assertIsNone(history._moved_span(duplicate, 1, 1))
+        added = history._Hunk(40, (), 10, (b"before", b"def f():", b"    pass", b"after"))
+        removed = history._Hunk(5, (b"other", b"def f():", b"    pass"), 30, ())
+        self.assertEqual(history._moved_span([added, removed], 11, 12), 6)
+        self.assertIsNone(history._moved_span([added], 11, 12))
+        self.assertIsNone(history._moved_span([removed], 11, 12))
+        duplicate = history._Hunk(20, (b"def f():", b"    pass"), 50, ())
+        self.assertIsNone(history._moved_span([added, removed, duplicate], 11, 12))
+        tail = history._Hunk(60, (b"after",), 70, ())
+        self.assertIsNone(history._moved_span([added, tail], 13, 14))
 
     def test_parse_patch_log_parses_records_and_refuses_malformed_logs(self) -> None:
         from quality_gate import history
 
-        sha = "a" * 40
-        commit = history._Commit(sha, {})
+        first = history._Commit("a" * 40, {"a.py": (1, 1)})
+        second = history._Commit("b" * 40, {"b.py": (1, 0)})
+        first_record = (
+            b"\0" + b"a" * 40 + b"\n\ndiff --git a/a.py b/a.py\nindex 1..2 100644"
+            b"\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+        second_record = b"\0" + b"b" * 40 + b"\n"
+        commits = [first, second]
         self.assertEqual(
-            history._parse_patch_log(b"\0" + sha.encode("ascii") + b"\n", [commit], set()),
-            [{}],
+            history._parse_patch_log(first_record + second_record, commits, {"a.py"}),
+            [{"a.py": history._Patch([history._Hunk(1, (b"old",), 1, (b"new",))], deleted=False)}, {}],
         )
         for log_bytes, message in (
-            (b"header", "unexpected patch record count"),
-            (b"\0" + b"b" * 40 + b"\n", "unexpected commit ID in patch log"),
+            (b"header" + first_record + second_record, "unexpected patch record count"),
+            (first_record, "unexpected patch record count"),
+            (second_record + first_record, "unexpected commit ID in patch log"),
         ):
             with self.subTest(log=log_bytes), self.assertRaisesRegex(ValueError, message):
-                history._parse_patch_log(log_bytes, [commit], set())
+                history._parse_patch_log(log_bytes, commits, {"a.py"})
+        with self.assertRaisesRegex(ValueError, "b{40}: missing diff hunks for 'b.py'"):
+            history._parse_patch_log(first_record + second_record, commits, {"a.py", "b.py"})
 
     def test_walk_commit_handles_binary_patch_and_stopped_rows(self) -> None:
         from quality_gate import history
@@ -400,14 +412,23 @@ class HistoryHelperTests(unittest.TestCase):
             history._walk_history(Path("/fixture"), [commit], subjects)
         walk_commit.assert_called_once_with(commit, {}, subjects)
 
-    def test_parse_file_patch_accepts_normal_paths_and_refuses_malformed_headers(self) -> None:
+    def test_parse_file_patch_decodes_git_paths_and_refuses_malformed_headers(self) -> None:
         from quality_gate import history
 
-        block = b"--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+        block = b"a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
         path, patch = history._parse_file_patch(block)
         self.assertEqual(path, "a.py")
         self.assertEqual((patch.hunks[0].removed, patch.hunks[0].added), ((b"old",), (b"new",)))
+        self.assertFalse(patch.deleted)
+        for headers, expected, deleted in (
+            (b"a/gone.py\n+++ /dev/null", "gone.py", True),
+            (b"a/a b.py\t\n+++ b/a b.py\t", "a b.py", False),
+            (b'"a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"', "caf\u00e9.py", False),
+        ):
+            with self.subTest(path=expected):
+                path, patch = history._parse_file_patch(headers + b"\n@@ -1 +0,0 @@\n-old\n")
+                self.assertEqual((path, patch.deleted), (expected, deleted))
         with self.assertRaisesRegex(ValueError, "missing unified diff header"):
-            history._parse_file_patch(b"--- a/a.py\nbad\n")
+            history._parse_file_patch(b"a/a.py\nbad\n")
         with self.assertRaisesRegex(ValueError, "invalid diff path"):
-            history._parse_file_patch(b"--- c/a.py\n+++ c/a.py\n@@ -1 +1 @@\n-old\n+new\n")
+            history._parse_file_patch(b"c/a.py\n+++ c/a.py\n@@ -1 +1 @@\n-old\n+new\n")

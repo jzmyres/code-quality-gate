@@ -1960,7 +1960,7 @@ class FailsFirstHelperTests(unittest.TestCase):
             source = root / "source"
             target = root / "target"
             (source / "tests").mkdir(parents=True)
-            (target / "tests").mkdir(parents=True)
+            target.mkdir()
             regular = source / "tests" / "sample.py"
             regular.write_bytes(b"value = 1\n")
             regular.chmod(0o644)
@@ -1979,6 +1979,19 @@ class FailsFirstHelperTests(unittest.TestCase):
             installed_link = target / "tests" / "link.py"
             self.assertTrue(installed_link.is_symlink())
             self.assertEqual(installed_link.readlink(), Path("sample.py"))
+            link.unlink()
+            link.write_bytes(b"linked = 3\n")
+            fails_first._install_test_file(source, target, "tests/link.py")
+            self.assertFalse(installed_link.is_symlink())
+            self.assertEqual(installed_link.read_bytes(), b"linked = 3\n")
+            self.assertEqual(installed.read_bytes(), b"value = 1\n")
+            kept = target / "kept"
+            kept.mkdir()
+            (target / "tests" / "directory_link.py").symlink_to(kept)
+            (source / "tests" / "directory_link.py").write_bytes(b"plain = 4\n")
+            fails_first._install_test_file(source, target, "tests/directory_link.py")
+            self.assertEqual((target / "tests" / "directory_link.py").read_bytes(), b"plain = 4\n")
+            self.assertTrue(kept.is_dir())
             stale = target / "tests" / "stale.py"
             (stale / "nested").mkdir(parents=True)
             (source / "tests" / "stale.py").write_bytes(b"new = 2\n")
