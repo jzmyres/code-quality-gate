@@ -360,6 +360,8 @@ class BindingReaderTests(FixtureCase):
             elisp_lang._elisp_shape_function("sample.el", ["invalid"])
         with self.assertRaisesRegex(ValueError, "invalid Emacs wrapper report"):
             elisp_lang._elisp_shape_function("sample.el", ["sample", 1, 1, 1, "", [], ["bad"]])
+        with self.assertRaisesRegex(ValueError, "shape token"):
+            elisp_lang._elisp_shape_function("sample.el", ["sample", 1, 1, 1, "", [1], ["bad"]])
 
     def test_suppressions_refuse_an_unreadable_file(self) -> None:
         path = "sample.el"

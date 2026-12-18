@@ -1093,6 +1093,7 @@ def _elisp_shape_manifest(
 def _elisp_shape_function(path: str, row: object) -> NativeFunction:
     match row:
         case [str(name), int(start), int(end), int(cc), str(definition), list(tokens), forwarding]:
+            shape = tuple(json_field(token, str, "shape token") for token in tokens)
             match forwarding:
                 case None:
                     wrapper = None
@@ -1101,9 +1102,7 @@ def _elisp_shape_function(path: str, row: object) -> NativeFunction:
                     wrapper = Wrapper(callee, names, constants)
                 case _:
                     raise ValueError("invalid Emacs wrapper report")
-            return NativeFunction(path, name, start, end, cc, definition,
-                                  tuple(json_field(token, str, "shape token") for token in tokens),
-                                  wrapper)
+            return NativeFunction(path, name, start, end, cc, definition, shape, wrapper)
     raise ValueError(f"{path}: invalid Emacs function shape report")
 
 
