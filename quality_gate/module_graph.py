@@ -466,8 +466,7 @@ def _components(outgoing: Outgoing, incoming: Incoming) -> list[list[str]]:
 
 
 def _cycle_from(start: str, members: set[str], outgoing: Outgoing) -> tuple[Edge, ...]:
-    parent: dict[str, Edge | None] = {}
-    parent[start] = None
+    parent: dict[str, Edge | None] = {start: None}
     queue = deque([start])
     while queue:
         source = queue.popleft()

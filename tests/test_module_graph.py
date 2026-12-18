@@ -4261,10 +4261,16 @@ class ModuleGraphOccurrenceTests(_GraphFixture):
             report_rows(report, "outside_extractor"), projected, "tree outside-extractor occurrences"
         )
 
-    def test_cycle_search_returns_empty_when_no_cycle_exists(self) -> None:
-        self.assertEqual(
-            module_graph._cycle_from("start", {"start"}, {"start": {}}), (),
-        )
+    def test_cycle_search_returns_the_shortest_cycle_through_members_back_to_its_start(self) -> None:
+        ab, ba = module_graph.Edge("a", "b", 1), module_graph.Edge("b", "a", 2)
+        bc, ca = module_graph.Edge("b", "c", 3), module_graph.Edge("c", "a", 4)
+        ad, da = module_graph.Edge("a", "d", 5), module_graph.Edge("d", "a", 6)
+        outgoing = {"a": {"b": ab, "d": ad}, "b": {"a": ba, "c": bc}, "c": {"a": ca}, "d": {"a": da}}
+        members = {"a", "b", "c"}
+        self.assertEqual(module_graph._cycle_from("a", members, outgoing), (ab, ba))
+        self.assertEqual(module_graph._cycle_from("c", members, outgoing), (ca, ab, bc))
+        self.assertEqual(module_graph._cycle_from("a", {"a"}, outgoing), ())
+        self.assertEqual(module_graph._cycle_from("start", {"start"}, {"start": {}}), ())
 
 
 class DefinesTestsTests(FixtureCase):
