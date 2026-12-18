@@ -15,10 +15,10 @@ neither definitions nor uses. A language without a dependency graph reader repor
 modules as not measured.
 
 For Python, a path load whose location is built from the loading file's own path and a literal
-file name resolves to that sibling file, covering `Path(__file__).with_name("x.py")` and
-`Path(__file__).parent / "x.py"` with or without `.resolve()`, through a local variable bound
-to the same expression, and with any supported loader. Attribute uses in the loading file count
-as uses of the sibling file's definitions.
+file name resolves to that sibling file. This covers `Path(__file__).with_name("x.py")` and
+`Path(__file__).parent / "x.py"`, written as the path argument of either path loader. Attribute
+uses in the loading file count as uses of the sibling file's definitions. The [module graph
+guide](#module-graph) states which names can spell `Path`.
 
 Limitations:
 
@@ -61,12 +61,12 @@ when some resolution would leave at least two used parts. A gap can change a spl
 wording even when every resolution still gives a split. Each gap's diagnostic line names the
 measurements it withholds.
 
-A `runpy.run_path` or `runpy.run_module` call whose `run_name` is `"__main__"` names no
-definitions of the loaded file. When its location cannot be resolved it stays a reported gap,
-still withholds its own module's `parts` because the unknown edge can join parts, and withholds
-no `interface` or `depth` measurement. This is a static proof boundary: running a file as
-`__main__` can still execute repository code at run time; the interface measures static name
-uses only.
+A `runpy.run_path` or `runpy.run_module` call whose `run_name` is the literal `"__main__"` names
+no definitions of the loaded file, provided the file binds `runpy` only by its direct import.
+When its location cannot be resolved it stays a reported gap, still withholds its own module's
+`parts` because the unknown edge can join parts, and withholds no `interface` or `depth`
+measurement. This is a static proof boundary: running a file as `__main__` can still execute
+repository code at run time; the interface measures static name uses only.
 
 When the graph reader or the shape reader refuses a file, or loading it for the shape reader
 raises a filesystem error, that file's evidence is unknown and the check is an error that

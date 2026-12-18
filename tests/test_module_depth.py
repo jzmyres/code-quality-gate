@@ -1,6 +1,9 @@
 """Measure the interface, size and parts of modules through the gate command."""
 from __future__ import annotations
 
+import itertools
+import subprocess
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -12,8 +15,7 @@ from support import (
 )
 
 from quality_gate import adapters, checks, graph_evidence, languages, shell_syntax, tools
-from quality_gate.adapter_core import AdapterContext
-from quality_gate.files import InventoryClasses
+from quality_gate.adapters import load_config
 
 __all__ = ()
 
@@ -688,53 +690,26 @@ files = ["pkg/loader.py"]
 entry_points = []
 allowed_dependencies = ["defs"]
 """
-        locations = {
-            "with_name": 'Path(__file__).with_name("defs.py")',
-            "parent": 'Path(__file__).parent / "defs.py"',
-            "resolved": 'Path(__file__).resolve().with_name("defs.py")',
-            "parent_resolved": 'Path(__file__).resolve().parent / "defs.py"',
-            "with_name_resolved": 'Path(__file__).with_name("defs.py").resolve()',
-            "parent_whole_resolved": '(Path(__file__).parent / "defs.py").resolve()',
-        }
-        suffix = (
-            "unused: object\n"
-            "typed: Path = Path(__file__).with_name('typed.py')\n"
-            "other_path = object().with_name('defs.py')\n"
-            "other_parent = object().parent / 'defs.py'\n"
-            "other_parent_resolve = object().resolve().parent / 'defs.py'\n"
-            "other_resolve = object().resolve().with_name('defs.py')\n"
-            "other_whole_resolve = (object().parent / 'defs.py').resolve()\n"
-            "other, = (None,)\n"
-            "path = 'not-sibling.py'\n"
-        )
+        locations = ('Path(__file__).with_name("defs.py")', 'Path(__file__).parent / "defs.py"')
         loaders = {
-            "runpy": (
-                "import runpy\n",
-                "path = {location}\ndefs = runpy.run_path(path)\ndefs.shared()\n",
-            ),
-            "runpy_module": (
-                "import runpy\n",
-                "path = {location}\ndefs = runpy.run_module(path)\ndefs.shared()\n",
-            ),
+            "runpy": "import runpy\ndefs = runpy.run_path({location})\n",
             "importlib": (
-                "import importlib.util\n",
+                "import importlib.util\n"
                 "spec = importlib.util.spec_from_file_location('defs', {location})\n"
                 "defs = importlib.util.module_from_spec(spec)\n"
                 "spec.loader.exec_module(defs)\n"
-                "defs.shared()\n",
             ),
         }
-        for form, location in locations.items():
-            for loader, (imports, body) in loaders.items():
-                source = "from pathlib import Path\n" + imports + body.format(location=location) + suffix
-                with self.subTest(form=form, loader=loader):
-                    check = self._measure({
-                        "pkg/defs.py": "def shared():\n    pass\n",
-                        "pkg/loader.py": source,
-                    }, modules=modules)
-                    row = self._module_rows(check)["defs"]
-                    self.assertEqual(row["interface"], 1)
-                    self.assertNotIn("gaps", report_object(check, "measurement"))
+        for location, (loader, load) in itertools.product(locations, loaders.items()):
+            with self.subTest(location=location, loader=loader):
+                check = self._measure({
+                    "pkg/defs.py": "def shared():\n    pass\n\ndef unused():\n    pass\n",
+                    "pkg/loader.py": (
+                        "from pathlib import Path\n" + load.format(location=location) + "defs.shared()\n"
+                    ),
+                }, modules=modules)
+                self.assertEqual(self._module_rows(check)["defs"]["interface"], 1)
+                self.assertNotIn("gaps", report_object(check, "measurement"))
 
     def test_a_main_run_withholds_only_its_own_parts(self) -> None:
         for operand in ("run_path", "run_module"):
@@ -768,39 +743,15 @@ allowed_dependencies = ["defs"]
         self.assertEqual((row["interface"], row["depth"]), (0, None))
         self.assertNotIn("gaps", report_object(check, "measurement"))
 
-    def _gate_module_depth(self) -> dict[str, object]:
-        self.default_tool_env()
-        original = adapters.module_depth._owners
-        selected = frozenset({
-            "quality_gate/covrun.py", "quality_gate/python_lang.py", "quality_gate/module_depth.py",
-        })
-
-        def owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
-            return {
-                path: module for path, module in original(context, classes).items()
-                if path in selected
-            }
-
-        with mock.patch.object(adapters.module_depth, "_owners", owners):
-            result = self.run_qg(
-                "check", "--only", "module-depth", "--json", cwd=GATE, repo=GATE,
-            )
-        self.assertEqual(result.returncode, 0, output(result))
-        return self.check_by_id(self.parse_json(result), "module-depth")
-
-    def test_gate_module_depth_has_no_gap_at_python_lang(self) -> None:
-        check = self._gate_module_depth()
-        self.assertEqual([
-            row for row in report_rows(check, "measurement", "gaps")
-            if row["file"] == "quality_gate/python_lang.py"
-        ], [])
-
-    def test_gate_module_depth_measures_every_module_interface(self) -> None:
-        check = self._gate_module_depth()
-        self.assertEqual([
-            row["module"] for row in report_rows(check, "measurement", "modules")
-            if row["interface"] is None
-        ], [])
+    def test_a_main_run_through_a_rebound_loader_withholds_the_interface(self) -> None:
+        check = self._measure({
+            "a/defs.py": "def leaked():\n    pass\n",
+            "b/run.py": (
+                "import runpy\nrunpy = other\nrunpy.run_module(name, run_name='__main__')\nleaked()\n"
+            ),
+        }, modules=MAIN_RUN_MODULES)
+        self.assertIsNone(self._module_rows(check)["a"]["interface"])
+        self._assert_gap(check, "runpy.run_module", ["a.depth", "a.interface"])
 
     def test_a_gap_covering_only_a_reached_definition_keeps_the_interface(self) -> None:
         check = self._measure({
@@ -877,3 +828,37 @@ allowed_dependencies = ["b"]
         self.assertEqual((row["interface"], row["parts"]), (2, None))
         self.assertEqual(report_rows(check, "findings"), [])
         self._assert_gap(check, "importlib.import_module", ["a.parts", "a.split"])
+
+
+class GateModuleDepthTests(FixtureCase):
+    """Judge one module-depth run over every declared module of the gate's own tree."""
+
+    _result: subprocess.CompletedProcess[str]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Run the command once for the tests that read its report."""
+        super().setUpClass()
+        with tempfile.TemporaryDirectory(prefix="qg-gate-depth-") as temporary:
+            fixture = cls()
+            fixture._create_workspace(Path(temporary))
+            fixture.default_tool_env()
+            cls._result = fixture.run_qg("check", "--only", "module-depth", "--json", cwd=GATE, repo=GATE)
+
+    def _gate_check(self) -> dict[str, object]:
+        self.assertEqual(self._result.returncode, 0, output(self._result))
+        return self.check_by_id(self.parse_json(self._result), "module-depth")
+
+    def test_the_loader_table_leaves_no_unresolved_reference(self) -> None:
+        self.assertEqual([
+            row for row in report_rows(self._gate_check(), "measurement", "gaps")
+            if row["file"] == "quality_gate/python_lang.py"
+        ], [])
+
+    def test_every_declared_module_has_a_measured_interface_and_depth(self) -> None:
+        rows = report_rows(self._gate_check(), "measurement", "modules")
+        self.assertCountEqual([row["module"] for row in rows], load_config(GATE).modules)
+        self.assertEqual([
+            row["module"] for row in rows
+            if row["interface"] is None or (row["depth"] is None and row["interface"] != 0)
+        ], [])

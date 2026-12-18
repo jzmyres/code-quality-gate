@@ -58,16 +58,17 @@ def _fail(message: str) -> int:
 def _verify_coverage(
     coverage_dir: Path, version: str, payload_sha256: str
 ) -> None:
-    path = Path(__file__).with_name("payload.py")
-    spec = importlib.util.spec_from_file_location("_qg_payload_digest", path)
+    spec = importlib.util.spec_from_file_location(
+        "_qg_payload_digest", Path(__file__).with_name("payload.py")
+    )
     if spec is None or spec.loader is None:
-        raise ValueError(f"cannot load the payload verifier at {path}")
+        raise ValueError(f"cannot load the payload verifier payload.py beside {__file__}")
     verifier = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(verifier)
     except OSError as error:
         raise ValueError(
-            f"cannot load the payload verifier at {path}: {error}"
+            f"cannot load the payload verifier payload.py beside {__file__}: {error}"
         ) from error
     digest: Callable[[Path], str] = verifier.payload_digest
     try:

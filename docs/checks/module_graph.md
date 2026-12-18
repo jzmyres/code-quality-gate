@@ -24,8 +24,9 @@ Python recognizes three forms for `path-load` edges.
 
 - `import runpy` followed by `runpy.run_path(...)`, with a string literal path passed
   as the first positional argument or as `path_name=`.
-- `import runpy` followed by `runpy.run_module(...)`, with a string literal location passed
-  as the first positional argument or as `mod_name=`.
+- `import runpy` followed by `runpy.run_module(...)`, with a string literal module name passed
+  as the first positional argument or as `mod_name=`. The name resolves as an import does, and
+  a package resolves to its `__main__` module.
 - `import importlib.util` followed by `importlib.util.spec_from_file_location(...)`,
   with a string literal path passed as the second positional argument or as `location=`.
 
@@ -34,10 +35,12 @@ top-level statement. The whole file must have a single binding for the loader's 
 name. A star import or a repository module or package that provides the head name also
 makes the loader unresolved. Arguments must match the loader's signature and use no
 unpacking. Relative paths are resolved from the calling Python file's directory and
-can identify a measured module in any language. A location built from `Path(__file__)`
-and a literal file name using `.with_name(...)` or `.parent / ...`, with or without
-`.resolve()`, resolves to that sibling file and is equivalent to its relative file name.
-A local variable bound to that expression resolves the same way.
+can identify a measured module in any language. A path argument written as
+`Path(__file__).with_name("x.py")` or `Path(__file__).parent / "x.py"` is equivalent to the
+literal path `"x.py"`. The literal must be a file name without a directory. `Path` can be any
+spelling of `pathlib.Path` through a name that the whole file binds only by one import, and the
+file must not rebind `__file__` or use a star import. A path passed through a variable is
+unresolved.
 
 Every other name or attribute reference ending in `run_path`, `run_module` or
 `spec_from_file_location` produces one unresolved diagnostic in `outside_extractor`,

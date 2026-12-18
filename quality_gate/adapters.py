@@ -28,6 +28,7 @@ from . import (
     history,
     languages,
     lint,
+    module_depth,
     module_graph,
     mutation,
     names,
@@ -58,7 +59,6 @@ from . import (
     variant_dispatch,
     verification,
 )
-from . import module_depth as module_depth
 from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor

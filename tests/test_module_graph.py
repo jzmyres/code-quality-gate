@@ -922,6 +922,82 @@ reason = "Suite files"
         ])
         self.assertNotIn("outside_extractor", report_object(measurement))
 
+    def test_module_graph_resolves_only_a_literal_name_beside_the_loading_file(self) -> None:
+        self.configure_graph()
+        self.add_file("pkg/target.py", "")
+        self.add_file("pkg/sub/target.py", "")
+        self.add_file("pkg/caller.py", (
+            "import runpy\nfrom pathlib import Path\n"
+            "runpy.run_path(Path(__file__).with_name('target.py'))\n"
+            "runpy.run_path(Path(__file__).parent / 'target.py')\n"
+            "runpy.run_path(Path(__file__).parent / 'sub/target.py')\n"
+            "runpy.run_path(Path(__file__).parent.parent / 'target.py')\n"
+            "runpy.run_path(Path(other).with_name('target.py'))\n"
+            "runpy.run_path(Path(__file__).with_name(other))\n"
+            "path = Path(__file__).with_name('target.py')\n"
+            "runpy.run_path(path)\n"
+        ))
+        context = self.graph_context(["pkg/caller.py", "pkg/target.py", "pkg/sub/target.py"])
+        measurement = _measurement(module_graph._run_module_graph(context))
+        self.assertEqual(measurement["edges"], [
+            edge("pkg/caller.py", "pkg/target.py", line, "path-load") for line in (3, 4)
+        ])
+        self.assert_unresolved_path_loads(
+            measurement, (5, 6, 7, 8, 10), "string literal", source="pkg/caller.py",
+        )
+
+    def test_module_graph_resolves_a_sibling_only_through_one_pathlib_import(self) -> None:
+        self.configure_graph()
+        self.add_file("target.py", "")
+        resolved = {
+            "member": "from pathlib import Path",
+            "module": "import pathlib",
+            "renamed": "from pathlib import Path as P",
+        }
+        refused = {
+            "assigned": "from pathlib import Path\nPath = other",
+            "defined": "class Path: pass",
+            "file_assigned": "from pathlib import Path\n__file__ = other",
+            "foreign": "from other import Path",
+            "parameter": "from pathlib import Path\ndef f(Path): pass",
+            "repeated": "from pathlib import Path\nfrom other import Path",
+            "star": "from pathlib import Path\nfrom other import *",
+        }
+        spellings = {"module": "pathlib.Path", "renamed": "P"}
+        for name, imports in (resolved | refused).items():
+            self.add_file(f"{name}.py", (
+                f"import runpy; {imports}\n"
+                f"runpy.run_path({spellings.get(name, 'Path')}(__file__).with_name('target.py'))\n"
+            ))
+        context = self.graph_context(["target.py", *(f"{name}.py" for name in resolved | refused)])
+        measurement = _measurement(module_graph._run_module_graph(context))
+        self.assertEqual(
+            [row["source"] for row in report_rows(measurement, "edges") if row["kind"] == "path-load"],
+            [f"{name}.py" for name in resolved],
+        )
+        self.assertEqual(
+            [row["file"] for row in report_rows(measurement, "outside_extractor")],
+            [f"{name}.py" for name in refused],
+        )
+
+    def test_module_graph_resolves_a_module_run_by_its_import_name(self) -> None:
+        self.configure_graph()
+        for path in ("pkg/__init__.py", "pkg/__main__.py", "pkg/target.py", "target.py"):
+            self.add_file(path, "")
+        self.add_file("caller.py", (
+            "import runpy\nrunpy.run_module('pkg.target')\nrunpy.run_module(mod_name='pkg')\n"
+            "runpy.run_module('target.py')\n"
+        ))
+        context = self.graph_context([
+            "caller.py", "pkg/__init__.py", "pkg/__main__.py", "pkg/target.py", "target.py",
+        ])
+        measurement = _measurement(module_graph._run_module_graph(context))
+        self.assertEqual(measurement["edges"], [
+            edge("caller.py", "pkg/__main__.py", 3, "path-load"),
+            edge("caller.py", "pkg/target.py", 2, "path-load"),
+        ])
+        self.assert_unresolved_path_loads(measurement, (4,), "'target.py' does not resolve")
+
     def test_module_graph_refuses_other_bindings_anywhere_in_the_file(self) -> None:
         self.configure_graph()
         fixtures = {

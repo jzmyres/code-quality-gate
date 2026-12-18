@@ -814,6 +814,7 @@ def _static_import_bindings(
         yield discovery.origin(alias.name, directories), local, ()
 
 
+_RUN_MODULE = "runpy.run_module"
 PATH_LOADERS = {
     "runpy.run_path": (
         Signature((
@@ -823,7 +824,7 @@ PATH_LOADERS = {
         )),
         "path_name",
     ),
-    "runpy.run_module": (
+    _RUN_MODULE: (
         Signature((
             Parameter("mod_name", Parameter.POSITIONAL_OR_KEYWORD),
             Parameter("init_globals", Parameter.POSITIONAL_OR_KEYWORD, default=None),
@@ -924,94 +925,38 @@ def path_operand(call: ast.Call, target: str) -> ast.expr | None:
     return _loader_arguments(call, target).get(PATH_LOADERS[target][1])
 
 
-def _loading_file_path(node: ast.expr) -> bool:
-    match node:
-        case ast.Call(func=func, args=[ast.Name(id="__file__")], keywords=[]):
-            return ".".join(callee_parts(func)) in _PATH_TYPES
-        case ast.Call(func=ast.Attribute(value=inner, attr="resolve"), args=[], keywords=[]):
-            return _loading_file_path(inner)
-    return False
+def _sole_imports(
+    table: symtable.SymbolTable, imports: list[ast.Import | ast.ImportFrom],
+) -> dict[str, str]:
+    """Map each name the whole file binds only by one import; a star import can bind every name."""
+    heads = _imported_heads(imports)
+    rebound = {symbol.get_name() for _, symbol in _loader_assignments(table, {*heads, "__file__"})}
+    return {
+        name: target for name, target in ScopedImports([*imports]).names.items()
+        if heads[name] + heads["*"] == 1 and rebound.isdisjoint((name, "__file__"))
+    }
 
 
-def _loading_parent(node: ast.expr) -> bool:
-    match node:
-        case ast.Attribute(value=base, attr="parent"):
-            return _loading_file_path(base)
-        case ast.Call(func=ast.Attribute(value=inner, attr="resolve"), args=[], keywords=[]):
-            return _loading_parent(inner)
-    return False
-
-
-def _sibling_literal(node: ast.expr, aliases: Mapping[str, str]) -> str | None:
+def _sibling_name(node: ast.expr | None, sole_imports: Mapping[str, str]) -> str | None:
+    """Return the literal file name a path expression selects beside the loading file."""
     match node:
         case ast.Call(
-            func=ast.Attribute(value=inner, attr="resolve"), args=[], keywords=[],
+            func=ast.Attribute(value=own, attr="with_name"),
+            args=[ast.Constant(value=str() as name)], keywords=[],
+        ) | ast.BinOp(
+            left=ast.Attribute(value=own, attr="parent"), op=ast.Div(),
+            right=ast.Constant(value=str() as name),
         ):
-            return _sibling_literal(inner, aliases)
-        case ast.Name(id=name):
-            return aliases.get(name)
-        case ast.BinOp(
-            left=base, op=ast.Div(), right=ast.Constant(value=str() as name),
-        ) if _loading_parent(base):
-            return name
-        case ast.Call(
-            func=ast.Attribute(value=base, attr="with_name"),
-            args=[ast.Constant(value=str() as name)],
-            keywords=[],
-        ) if _loading_file_path(base):
-            return name
+            pass
+        case _:
+            return None
+    match own:
+        case ast.Call(func=func, args=[ast.Name(id="__file__")], keywords=[]):
+            head, *rest = callee_parts(func) or ("",)
+            constructor = ".".join((sole_imports.get(head, ""), *rest))
+            if constructor in _PATH_TYPES and name == PurePosixPath(name).name:
+                return name
     return None
-
-
-class _SiblingPathLiterals(ast.NodeVisitor):
-    """Collect sibling path literals by expression, following lexical assignments."""
-
-    def __init__(self) -> None:
-        self.aliases: list[dict[str, str]] = [{}]
-        self.literals: dict[int, str] = {}
-
-    @override
-    def visit(self, node: ast.AST) -> None:
-        if isinstance(node, ast.expr):
-            literal = _sibling_literal(node, self.aliases[-1])
-            if literal is not None:
-                self.literals[id(node)] = literal
-        super().visit(node)
-
-    def _visit_scoped(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        body = set(node.body)
-        for child in ast.iter_child_nodes(node):
-            if child not in body:
-                self.visit(child)
-        self.aliases.append({})
-        for statement in node.body:
-            self.visit(statement)
-        self.aliases.pop()
-
-    visit_FunctionDef = _visit_scoped
-    visit_AsyncFunctionDef = _visit_scoped
-    visit_ClassDef = _visit_scoped
-
-    def _bind(self, targets: Sequence[ast.expr], literal: str | None) -> None:
-        for target in targets:
-            if isinstance(target, ast.Name):
-                if literal is None:
-                    self.aliases[-1].pop(target.id, None)
-                else:
-                    self.aliases[-1][target.id] = literal
-            else:
-                for name in assignment_names(target):
-                    self.aliases[-1].pop(name, None)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        literal = _sibling_literal(node.value, self.aliases[-1])
-        self.generic_visit(node)
-        self._bind(node.targets, literal)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        literal = None if node.value is None else _sibling_literal(node.value, self.aliases[-1])
-        self.generic_visit(node)
-        self._bind((node.target,), literal)
 
 
 def string_literal(node: ast.expr | None) -> str | None:
@@ -1125,28 +1070,34 @@ class _PythonGraphInputs:
 
 
 def _path_load_operand(
-    reference: LoaderReference, path_literals: Mapping[int, str],
-) -> tuple[str | None, str | None, bool]:
+    reference: LoaderReference, sole_imports: Mapping[str, str],
+) -> tuple[str | None, str | None, str | None]:
     if reference.call is None or reference.target not in PATH_LOADERS:
-        return None, "the loader is not called directly", True
+        return None, "the loader is not called directly", None
     try:
         arguments = _loader_arguments(reference.call, reference.target)
     except TypeError as error:
-        return None, f"invalid loader arguments ({error})", True
+        return None, f"invalid loader arguments ({error})", None
     operand = arguments.get(PATH_LOADERS[reference.target][1])
-    literal = string_literal(operand)
-    value = literal if literal is not None else path_literals.get(id(operand))
-    run_name = string_literal(arguments.get("run_name"))
+    value = string_literal(operand)
+    if value is None:
+        value = _sibling_name(operand, sole_imports)
     refusal = None if value is not None else "the path argument must be an unambiguous string literal"
-    return value, refusal, run_name != "__main__"
+    return value, refusal, string_literal(arguments.get("run_name"))
 
 
 def _path_load_targets(
-    root: Path, source: str, paths: dict[str, str], literal: str | None,
+    discovery: _PythonDiscovery, reference: LoaderReference, source: str, paths: dict[str, str],
+    literal: str | None,
 ) -> tuple[str, ...]:
     if literal is None:
         return tuple(sorted(paths.values()))
-    target = measured_path(root, source, paths, literal)
+    if reference.target == _RUN_MODULE:
+        directories = discovery.imports.directories(Path(source))
+        executed = discovery.origin(f"{literal}.__main__", directories)
+        target = paths.get(executed or discovery.origin(literal, directories) or "")
+    else:
+        target = measured_path(discovery.imports.root, source, paths, literal)
     return (target,) if target is not None else ()
 
 
@@ -1165,9 +1116,10 @@ def _path_loads(
     for reference in facts.references:
         target = reference.target
         reason = _loader_reference_refusal(reference, positions, import_refusals)
-        established, operand_error, uses_names = _path_load_operand(reference, facts.path_literals)
+        established, operand_error, run_name = _path_load_operand(reference, facts.sole_imports)
+        uses_names = (reason, run_name) != (None, "__main__")
         reason = reason or operand_error
-        possible = _path_load_targets(discovery.imports.root, source, paths, established)
+        possible = _path_load_targets(discovery, reference, source, paths, established)
         if reason is None:
             if possible:
                 yield Edge(
@@ -1758,7 +1710,7 @@ class _PythonSource:
     refusals: dict[str, str]
     references: list[LoaderReference]
     dynamic_imports: list[DynamicImport]
-    path_literals: dict[int, str]
+    sole_imports: dict[str, str]
 
 
 def extract_python(
@@ -1771,13 +1723,11 @@ def extract_python(
     imports = [node for node in nodes if isinstance(node, _IMPORTS)]
     if discovery is None:
         discovery = _PythonDiscovery(PythonImports(root, (".",)), _repository_finder())
-    scanner = _SiblingPathLiterals()
-    scanner.visit(tree)
     return _PythonSource(
         imports, _loader_import_positions(tree), _loader_binding_refusals(table, nodes, imports),
         list(_loader_references(tree)),
         list(_DynamicBindings(tree, table, nodes, imports).calls(discovery, Path(source), providers)),
-        scanner.literals,
+        _sole_imports(table, imports),
     )
 
 
