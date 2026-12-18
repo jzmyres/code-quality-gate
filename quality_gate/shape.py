@@ -94,7 +94,9 @@ CLONE_MAX_TOKENS = 49
 CALL_SITES_FIELD: Final = "call_sites"
 DIRECT_TEST_FIELD: Final = "direct_test"
 CALLER_FIELD: Final = "caller"
+CALLER_CC_FIELD: Final = "caller_cc"
 HELPER_FIELD: Final = "helper"
+HELPER_CC_FIELD: Final = "helper_cc"
 HELPER_FILE_FIELD: Final = "helper_file"
 HELPER_NAME_FIELD: Final = "helper_name"
 CC_BEFORE_FIELD: Final = "cc_before"
@@ -197,6 +199,7 @@ class _ShapeInput:
     limit: float
     paths: tuple[str, ...] = ()
     unresolved_calls: tuple[CallSite, ...] = ()
+    production_functions: tuple[FunctionShape, ...] = ()
 
 
 def _after_path(header: str) -> str | None:
@@ -603,7 +606,8 @@ def _shape_input(
                   indexes_by_tree=_ShapeTrees(indexes=indexes, previous=previous))
     unresolved = _unresolved_sites(indexes)
     return _ShapeInput(functions, _base_complexities(base_functions), added, candidates,
-                      orphans, current, spec, limit, tuple(scoped), unresolved)
+                      orphans, current, spec, limit, tuple(scoped), unresolved,
+                      _selected_functions(selected, lambda item: True))
 
 
 def _unresolved_sites(indexes: ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
@@ -1120,6 +1124,73 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
     return list(findings.values())
 
 
+def _same_file_caller(
+    shape: _ShapeInput, helper: FunctionShape, site: CallSite,
+) -> FunctionShape | None:
+    callers: dict[str | None, FunctionShape] = {
+        function.identity: function
+        for function in (*shape.functions, *shape.production_functions)
+    }
+    caller = callers.get(site.caller)
+    if caller is None or caller.cc + helper.cc - 1 > shape.limit:
+        return None
+    return caller
+
+
+def _cpf_helper_finding(
+    shape: _ShapeInput, helper: FunctionShape, site: CallSite,
+) -> Finding | None:
+    if helper.is_method or site.path != helper.path:
+        subject = (
+            f"CPF {helper.identity} -> {site.caller} (1 call site, no direct "
+            "test; limit 1 call site with no direct test; expected a direct "
+            "test, a second caller, or the function to stay with its caller)"
+        )
+        measurement = {
+            RULE_FIELD: "CPF",
+            CALL_SITES_FIELD: 1,
+            DIRECT_TEST_FIELD: False,
+            "file": helper.path,
+            NAME_FIELD: helper.name,
+            CALLER_FIELD: site.caller,
+            HELPER_FIELD: helper.identity,
+            HELPER_FILE_FIELD: helper.path,
+            HELPER_NAME_FIELD: helper.name,
+        }
+        return Finding(
+            subject, 1, _span(helper), measurement,
+            (_location(helper),), rule=f"{ADAPTER.name}/CPF",
+        )
+    caller = _same_file_caller(shape, helper, site)
+    if caller is None:
+        return None
+    subject = (
+        f"CPF {helper.identity} -> {caller.identity} (1 call site, no direct "
+        f"test; caller CC {caller.cc}, helper CC {helper.cc}, limit "
+        f"{_number_text(shape.limit)} CC; expected inline the helper, or give "
+        "it a direct test because it has a meaningful independent contract; "
+        "never rename it or move it to another file)"
+    )
+    measurement = {
+        RULE_FIELD: "CPF",
+        CALL_SITES_FIELD: 1,
+        DIRECT_TEST_FIELD: False,
+        "file": helper.path,
+        NAME_FIELD: helper.name,
+        CALLER_FIELD: caller.identity,
+        HELPER_FIELD: helper.identity,
+        HELPER_FILE_FIELD: helper.path,
+        HELPER_NAME_FIELD: helper.name,
+        CALLER_CC_FIELD: caller.cc,
+        HELPER_CC_FIELD: helper.cc,
+        "limit": shape.limit,
+    }
+    return Finding(
+        subject, 1, _span(helper), measurement,
+        (_location(caller), _location(helper)), rule=f"{ADAPTER.name}/CPF",
+    )
+
+
 def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
     """Each added untested single-use helper, and each one inside a payoff target."""
     targets = _cpf_targets(shape)
@@ -1156,28 +1227,9 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
                 (_location(function), _location(helper)), rule=f"{ADAPTER.name}/CPF",
             ))
             continue
-        if not helper.is_method and site.path == helper.path:
-            continue
-        subject = (
-            f"CPF {helper.identity} -> {site.caller} (1 call site, no direct "
-            "test; limit 1 call site with no direct test; expected a direct "
-            "test, a second caller, or the function to stay with its caller)"
-        )
-        measurement = {
-            RULE_FIELD: "CPF",
-            CALL_SITES_FIELD: 1,
-            DIRECT_TEST_FIELD: False,
-            "file": helper.path,
-            NAME_FIELD: helper.name,
-            CALLER_FIELD: site.caller,
-            HELPER_FIELD: helper.identity,
-            HELPER_FILE_FIELD: helper.path,
-            HELPER_NAME_FIELD: helper.name,
-        }
-        findings.append(Finding(
-            subject, 1, _span(helper), measurement,
-            (_location(helper),), rule=f"{ADAPTER.name}/CPF",
-        ))
+        finding = _cpf_helper_finding(shape, helper, site)
+        if finding is not None:
+            findings.append(finding)
     return findings
 
 

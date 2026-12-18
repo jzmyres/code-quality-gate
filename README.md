@@ -1172,7 +1172,10 @@ Notes:
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
   0.95). Its files are the production files its adapter judges, and CPF's limit is the
-  `threshold` of the `crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
+  `threshold` of the `crap` check `crap_check` names. CPF also flags an added non-method function
+  whose only production call site is in its own file, with no direct test or value reference, when
+  caller CC + helper CC - 1 is at most that limit; a helper whose inlining would exceed the limit
+  is not flagged. `--diff-base` replaces `base` in both scopes. The check's measurement names the
   judged commit and its source.
 * A `mutation` check enforces every finding. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)

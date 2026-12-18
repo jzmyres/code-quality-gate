@@ -27,7 +27,13 @@ threshold of `0`.
   and after in a changed file has complexity above the CRAP limit before and at most it after, and
   the commit adds a helper whose only call site is inside that function and which no test
   references. An added method, or an added function whose only call site is in another module, with
-  exactly one production caller and no direct test also fails as a single-use helper. A function
+  exactly one production caller and no direct test also fails as a single-use helper. An added
+  non-method function whose only call site is in its own file also fails when the caller's
+  complexity plus the helper's complexity minus one is at most the CRAP limit, naming the caller,
+  the helper, both complexities and the limit; the finding expects the helper to be inlined, or
+  given a direct test because it has a meaningful independent contract, and never renamed or moved
+  to another file to dodge it (a moved helper is still judged by the other-module case). A helper
+  whose inlining would exceed the limit is not flagged. A function
   value reference outside the helper's definition can introduce a caller the gate cannot see, so
   CPF skips the helper. This includes Python callbacks passed as arguments and Emacs Lisp symbol
   occurrences such as `#'helper`, `'helper`, or a bare symbol in data. A direct callee occurrence
@@ -108,7 +114,8 @@ a `crap` check are all rejected. A required source that cannot
 be read, decoded or parsed raises an error naming the path. A path Git still quotes in the patch also raises an error.
 
 The shapes the rules accept are deliberate. A single-use helper with a direct test passes CPF and
-PTW-SU; a helper with two call sites passes them too. A refactor that moves decisions into a data
+PTW-SU; a helper with two call sites passes them too. A same-file helper whose inlining would put
+its caller over the CRAP limit also passes CPF. A refactor that moves decisions into a data
 table adds no single-use helper, so CPF does not fire, but each table entry still needs a direct test
 or UNCALLED refuses it. A tested decision function plus a thin effect adapter is accepted when the
 adapter has a direct test or a second caller. That is the QF12 shape: its helpers are directly
@@ -118,13 +125,14 @@ Each finding's `subject` names the rule, the functions and the measured values, 
 limit. The human report adds the check id and the location:
 
     check: shape: CPF pkg/app.py:process CC 7 -> 2, helper pkg/app.py:_step (1 call site, no direct test; limit 6 CC; expected the helper to have a direct test or a second caller, or the function to stay unsplit): value 1 exceeds threshold 0 at pkg/app.py:1-5
+    check: shape: CPF pkg/app.py:_step -> pkg/app.py:process (1 call site, no direct test; caller CC 3, helper CC 2, limit 6 CC; expected inline the helper, or give it a direct test because it has a meaningful independent contract; never rename it or move it to another file): value 1 exceeds threshold 0 at pkg/app.py:10-13
     check: shape: PTW-SU pkg/app.py:render_json -> json.dumps (forwards data, 2 constants, 1 call site, no direct test; limit 1 call site with no direct test; expected a direct test, a second caller, or no wrapper): value 1 exceeds threshold 0 at pkg/app.py:8-9
     check: shape: SCC chain depth 7: pkg/chain.py:run -> pkg/chain.py:_chain_1 -> pkg/chain.py:_chain_2 -> pkg/chain.py:_chain_3 -> pkg/chain.py:_chain_4 -> pkg/chain.py:_chain_5 -> pkg/chain.py:_chain_6 (limit 6; expected at most 6 consecutive single-caller functions): value 1 exceeds threshold 0 at pkg/chain.py:1-3
     check: shape: LTC pkg/app.py:chip_class <-> pkg/app.py:lane_class (34 normalised tokens, similarity 1.00; limit 30-49 tokens at similarity 0.95; expected no duplicated run below the clone detector's 50-token minimum): value 1 exceeds threshold 0 at pkg/app.py:1-4
     check: shape: UNCALLED pkg/app.py:_run_files (0 call sites, no value reference or direct test; expected a direct test, an outside call or value reference, or the decision kept as data in its one owner): value 1 exceeds threshold 0 at pkg/app.py:5-6
 
 The `measurement` carries the measured values per rule: `rule`, `file`, `name`, `caller`, `helper`,
-`call_sites`, `direct_test`, `callee`, `forwarded`, `constants`, `cc_before`, `cc_after`, `limit`,
+`caller_cc`, `helper_cc`, `call_sites`, `direct_test`, `callee`, `forwarded`, `constants`, `cc_before`, `cc_after`, `limit`,
 `chain_depth`, `chain`, `longest`, `ratio` and `tokens`. The check reports
 `{"functions": N, "added": M}` in its measurement, so a run shows how much it measured. The metric
 version is `python-shape/1`.

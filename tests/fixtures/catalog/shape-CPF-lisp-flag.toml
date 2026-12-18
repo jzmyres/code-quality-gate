@@ -13,4 +13,4 @@ expect = "flag"
 message = "refactor target"
 
 [commits.files]
-"src/mod.el" = "(defun measure (value) (step value) (when value 6))\n(defun step (value)\n  (when value 1) (when value 2) (when value 3)\n  (when value 4) (when value 5))\n(measure t)\n"
+"src/mod.el" = "(defun measure (value) (step value) (when value 6))\n(defun step (value)\n  (when value 1) (when value 2) (when value 3)\n  (when value 4) (when value 5) (when value 6))\n(measure t)\n"

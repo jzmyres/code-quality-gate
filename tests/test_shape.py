@@ -46,7 +46,9 @@ ELISP_CASES = {
 (shape--render 1)
 """),
     "SCC": ("", """(defun scc-first () (scc--second))
-(defun scc--second () (scc--third))
+(defun scc--second ()
+  (when t 1) (when t 2) (when t 3) (when t 4) (when t 5) (when t 6)
+  (scc--third))
 (defmacro scc--third () 3)
 (scc-first)
 """),
@@ -88,7 +90,19 @@ measure
 """,
     ),
     "PTW-SU": ("", 'render() { printf "%s" "$@"; }\nrender one\n'),
-    "SCC": ("", "scc_first() { scc_second; }\nscc_second() { scc_third; }\nscc_third() { :; }\nscc_first\n"),
+    "SCC": ("", """scc_first() { scc_second; }
+scc_second() {
+    if probe; then echo item; fi
+    if probe; then echo item; fi
+    if probe; then echo item; fi
+    if probe; then echo item; fi
+    if probe; then echo item; fi
+    if probe; then echo item; fi
+    scc_third
+}
+scc_third() { :; }
+scc_first
+"""),
     "LTC": ("", """ltc_first() {
     printf '%s' "$1"
     if test -n "$1"; then

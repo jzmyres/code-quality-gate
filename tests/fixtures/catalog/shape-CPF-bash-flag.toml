@@ -12,4 +12,4 @@ expect = "flag"
 message = "refactor target"
 
 [commits.files]
-"src/mod.sh" = "measure() {\n    step\n    if probe; then :; fi\n}\nstep() {\n    if probe; then :; fi\n    if probe; then :; fi\n    if probe; then :; fi\n    if probe; then :; fi\n    if probe; then :; fi\n}\nmeasure\n"
+"src/mod.sh" = "measure() {\n    step\n    if probe; then :; fi\n}\nstep() {\n    if probe; then :; fi\n    if probe; then :; fi\n    if probe; then :; fi\n    if probe; then :; fi\n    if probe; then :; fi\n    if probe; then :; fi\n}\nmeasure\n"
