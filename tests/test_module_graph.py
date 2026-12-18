@@ -4261,6 +4261,11 @@ class ModuleGraphOccurrenceTests(_GraphFixture):
             report_rows(report, "outside_extractor"), projected, "tree outside-extractor occurrences"
         )
 
+    def test_cycle_search_returns_empty_when_no_cycle_exists(self) -> None:
+        self.assertEqual(
+            module_graph._cycle_from("start", {"start"}, {"start": {}}), (),
+        )
+
 
 class DefinesTestsTests(FixtureCase):
     def defines_tests(self, path: str, language: str | None) -> bool:

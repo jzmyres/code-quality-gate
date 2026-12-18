@@ -15,8 +15,7 @@ from .adapter_core import (
     source_selection,
     catalog_rules,
 )
-from .comments import CommentDriver, CommentSource, ReadError
-from .files import MeasurementUnavailableError, partition_languages
+from .comments import CommentDriver, CommentSource, ReadError, measure_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
 from .runner import remaining_budget
 from .guidance import AdapterGuidance
@@ -44,23 +43,11 @@ def _measure(
     *, driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     """Collect discarded-failure evidence from the language drivers and retain reader errors."""
-    findings, errors = [], []
-    for language, paths in partition_languages(languages).items():
-        rows, failures = _measure_language(source, language, paths, driver_for)
-        findings.extend(rows)
-        errors.extend(failures)
+    findings, errors = measure_languages(
+        source, languages, driver_for=driver_for,
+        unmeasured=lambda path, _language, error: ReadError(path, f"{path}: {error}"),
+    )
     return sorted(findings, key=lambda row: (row.path, row.line)), sorted(errors, key=lambda row: row.path)
-
-
-def _measure_language(
-    source: CommentSource, language: str | None, paths: list[str],
-    driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
-) -> tuple[list[Finding], list[ReadError]]:
-    try:
-        driver = driver_for(language)
-    except MeasurementUnavailableError as error:
-        return [], [ReadError(path, f"{path}: {error}") for path in paths]
-    return driver(source, paths)
 
 
 def _swallowed_occurrence(row: Finding) -> static_findings.Occurrence:

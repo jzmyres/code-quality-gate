@@ -18,7 +18,7 @@ from .files import input_sha256, read_input
 from .gate_result import RunDocument
 from .policy import POLICY_NAME, Config, UsageError
 from .runner import EXECUTION_ERROR
-from .tools import ResolvedTool, RunTools, Tool, read_lock
+from .tools import RunTools, Tool, read_lock
 
 _GATE_ROOT = Path(__file__).resolve().parent.parent
 
@@ -35,17 +35,14 @@ class _Identity(TypedDict):
     gate: dict[str, str]
 
 
-def _gate_files(root: Path) -> list[Path]:
+def _gate_identity(root: Path) -> dict[str, str]:
     package = root / "quality_gate"
-    return [root / "qg.py", *sorted(
+    paths = [root / "qg.py", *sorted(
         path for path in package.rglob("*")
         if "__pycache__" not in path.relative_to(package).parent.parts
     )]
-
-
-def _gate_identity(root: Path) -> dict[str, str]:
     files: dict[str, str] = {}
-    for path in _gate_files(root):
+    for path in paths:
         if not path.is_file():
             continue
         try:
@@ -55,36 +52,11 @@ def _gate_identity(root: Path) -> dict[str, str]:
     return files
 
 
-def _tool_digest(tool: Tool, directory: Path) -> str | None:
-    if not directory.is_dir():
-        return None
-    try:
-        return tools_module.tool_payload_digest(tool, directory)
-    except OSError:
-        return "invalid"
-
-
-def _tool_identity(tools: dict[str, ResolvedTool]) -> dict[str, _ToolIdentity]:
-    return {
-        name: _ToolIdentity(version=tool.version, payload_sha256=_tool_digest(tool, directory))
-        for name, (tool, directory, _) in tools.items()
-    }
-
-
 def _identity_sha256(read: Callable[[], bytes | None]) -> str | None:
     try:
         return input_sha256(read())
     except UsageError:
         return "refused"
-
-
-def _capture_identity(run: RunIdentity) -> _Identity:
-    return {
-        "inputs": {name: _identity_sha256(partial(read_input, run.root, name)) for name in run.files},
-        "effective_inputs": {run.lock_name(): _identity_sha256(partial(read_lock, run.tools.lock))},
-        "tools": _tool_identity(run.tools.resolved),
-        "gate": _gate_identity(_GATE_ROOT),
-    }
 
 
 def _section_problems[Value](
@@ -94,15 +66,6 @@ def _section_problems[Value](
         f"{what} {name} changed during the run"
         for name in sorted(set(old) | set(new))
         if old.get(name) != new.get(name)
-    ]
-
-
-def _identity_problems(before: _Identity, after: _Identity) -> list[str]:
-    return [
-        *_section_problems(before["inputs"], after["inputs"], "input"),
-        *_section_problems(before["effective_inputs"], after["effective_inputs"], "effective input"),
-        *_section_problems(before["tools"], after["tools"], "tool payload"),
-        *_section_problems(before["gate"], after["gate"], "gate file"),
     ]
 
 
@@ -137,7 +100,35 @@ class RunIdentity:
             name: _ToolIdentity(version=tool.version, payload_sha256=digest)
             for name, (tool, _, digest) in self.tools.resolved.items()
         }
-        return "; ".join(_identity_problems(before, _capture_identity(self)))
+        captured: _Identity = {
+            "inputs": {
+                name: _identity_sha256(partial(read_input, self.root, name)) for name in self.files
+            },
+            "effective_inputs": {
+                self.lock_name(): _identity_sha256(partial(read_lock, self.tools.lock)),
+            },
+            "tools": {},
+            "gate": {},
+        }
+        tools: dict[str, _ToolIdentity] = {}
+        tool_pin: Tool
+        for name, (tool_pin, directory, _) in self.tools.resolved.items():
+            if not directory.is_dir():
+                payload: str | None = None
+            else:
+                try:
+                    payload = tools_module.tool_payload_digest(tool_pin, directory)
+                except OSError:
+                    payload = "invalid"
+            tools[name] = _ToolIdentity(version=tool_pin.version, payload_sha256=payload)
+        captured["tools"] = tools
+        captured["gate"] = _gate_identity(_GATE_ROOT)
+        return "; ".join([
+            *_section_problems(before["inputs"], captured["inputs"], "input"),
+            *_section_problems(before["effective_inputs"], captured["effective_inputs"], "effective input"),
+            *_section_problems(before["tools"], captured["tools"], "tool payload"),
+            *_section_problems(before["gate"], captured["gate"], "gate file"),
+        ])
 
     def finish(
         self, code: int, document: RunDocument, notices: list[str],

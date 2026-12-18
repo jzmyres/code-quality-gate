@@ -385,17 +385,6 @@ def _recipe_comment(line: str, start: int, prefix: str) -> int | None:
     return None
 
 
-def _make_lines(text: str) -> Iterator[tuple[int, str]]:
-    first, lines = 1, []
-    for number, line in enumerate(text.split("\n"), 1):
-        lines.append(line)
-        if (len(line) - len(line.rstrip("\\"))) % 2 == 0:
-            yield first, "\n".join(lines)
-            first, lines = number + 1, []
-    if lines:
-        yield first, "\n".join(lines)
-
-
 @dataclass
 class _MakeComments:
     prefix: str = "\t"
@@ -425,7 +414,17 @@ class _MakeComments:
 def _make_comments(source: Path, path: str) -> list[Finding]:
     findings = []
     scan = _MakeComments()
-    for number, line in _make_lines(source.read_text(encoding="utf-8")):
+    text = source.read_text(encoding="utf-8")
+    chunks: list[tuple[int, str]] = []
+    first, lines = 1, []
+    for number, line in enumerate(text.split("\n"), 1):
+        lines.append(line)
+        if (len(line) - len(line.rstrip("\\"))) % 2 == 0:
+            chunks.append((first, "\n".join(lines)))
+            first, lines = number + 1, []
+    if lines:
+        chunks.append((first, "\n".join(lines)))
+    for number, line in chunks:
         if (index := scan.scan(line)) is not None:
             number += line.count("\n", 0, index)
             findings.append(Finding.from_text(path, number, line[index:].partition("\n")[0]))
@@ -443,31 +442,36 @@ def _unmeasured(path: str, language: str | None, error: MeasurementUnavailableEr
     return ReadError(path, f"{path}: {error}")
 
 
+def measure_languages[Row](
+    source: CommentSource, languages: Mapping[str, str | None],
+    *, driver_for: Callable[[str | None], CommentDriver[CommentSource, Row]],
+    unmeasured: Callable[[str, str | None, MeasurementUnavailableError], ReadError],
+) -> tuple[list[Row], list[ReadError]]:
+    """Collect each language reader's rows and failures, formatting unavailable readers."""
+    findings: list[Row] = []
+    errors: list[ReadError] = []
+    for language, paths in partition_languages(languages).items():
+        try:
+            driver = driver_for(language)
+        except MeasurementUnavailableError as error:
+            errors.extend(unmeasured(path, language, error) for path in paths)
+            continue
+        rows, failures = driver(source, paths)
+        findings.extend(rows)
+        errors.extend(failures)
+    return findings, errors
+
+
 def _measure(
     source: CommentSource, files: list[str], languages: Mapping[str, str | None], *,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     """Report forbidden comments and files that could not be analyzed."""
-    findings: list[Finding] = []
-    errors: list[ReadError] = []
     selected = {path: languages.get(path) for path in sorted(set(files))}
-    for language, paths in partition_languages(selected).items():
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            errors.extend(_unmeasured(path, language, error) for path in paths)
-            continue
-        rows, failures = driver(source, paths)
-        findings.extend(rows)
-        errors.extend(failures)
-    return sorted(findings, key=lambda row: (row.path, row.line)), errors
-
-
-def _comment_occurrence(row: Finding) -> static_findings.Occurrence:
-    location = ratchet.Location(row.path, row.line, row.line)
-    return static_findings.Occurrence(
-        row.path, row.signature, (location,), dict(row.report()), rule=f"{ADAPTER.name}/comment",
+    findings, errors = measure_languages(
+        source, selected, driver_for=driver_for, unmeasured=_unmeasured,
     )
+    return sorted(findings, key=lambda row: (row.path, row.line)), errors
 
 
 def _run_comments(context: AdapterContext) -> CheckResult:
@@ -486,7 +490,14 @@ def _run_comments(context: AdapterContext) -> CheckResult:
         measurement,
         "comment",
         evidence=static_findings.SourceEvidence(
-            rows=(_comment_occurrence(row) for row in findings), errors=[error.text for error in errors]
+            rows=(
+                static_findings.Occurrence(
+                    row.path, row.signature, (ratchet.Location(row.path, row.line, row.line),),
+                    dict(row.report()), rule=f"{ADAPTER.name}/comment",
+                )
+                for row in findings
+            ),
+            errors=[error.text for error in errors],
         ),
     )
 

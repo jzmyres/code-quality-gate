@@ -266,22 +266,6 @@ def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> 
     }
 
 
-def _overlay_live_diff(
-    root: Path, base: str, paths: set[str], added: dict[str, set[int]],
-) -> set[str]:
-    new_live_paths = set()
-    for path, live in compare_hidden_paths(root, base, "shape live diff").items():
-        paths.discard(path)
-        added.pop(path, None)
-        if live.changed and live.content is not None:
-            paths.add(path)
-            if live.base_mode in (None, "160000"):
-                new_live_paths.add(path)
-            else:
-                added[path] = _live_added_lines(root, base, path, live.content)
-    return new_live_paths
-
-
 def diff_lines(root: Path, base: str) -> Diff:
     """The added line numbers of every changed path, and new whole files."""
     raw = git(
@@ -295,7 +279,16 @@ def diff_lines(root: Path, base: str) -> Diff:
         "shape diff",
     )
     paths, added = _hunks(raw)
-    new_live_paths = _overlay_live_diff(root, base, paths, added)
+    new_live_paths = set()
+    for path, live in compare_hidden_paths(root, base, "shape live diff").items():
+        paths.discard(path)
+        added.pop(path, None)
+        if live.changed and live.content is not None:
+            paths.add(path)
+            if live.base_mode in (None, "160000"):
+                new_live_paths.add(path)
+            else:
+                added[path] = _live_added_lines(root, base, path, live.content)
     untracked = frozenset(untracked_files(root, "shape untracked-file selection"))
     changed_paths = frozenset(paths) | untracked
     return Diff(
@@ -325,17 +318,6 @@ class BaseSources:
     def blob(self, relative: str) -> bytes:
         """Read a file from the pinned base tree without using working-tree contents."""
         return _base_blob(self.root, self.base, relative)
-
-
-def _base_caller_paths(
-    sources: BaseSources, spec: _ShapeSpec, selected: dict[str, str], diff: Diff,
-) -> set[str]:
-    paths = selected.keys() & diff.paths
-    if spec.scope == CHANGED_SCOPE:
-        paths.update(live_diff_paths(
-            sources.root, sources.base, "shape base caller selection", include_deleted=True,
-        ))
-    return paths
 
 
 def _base_inputs(sources: BaseSources, paths: set[str]) -> dict[str, dict[str, bytes]]:
@@ -699,21 +681,6 @@ def _literal_targets(
     return definitions
 
 
-def _string_references(
-    targets: Mapping[str, FileIndex[FunctionShape]],
-    corpus: Mapping[str, FileIndex[FunctionShape]],
-) -> Iterator[CallSite]:
-    """Resolve literal text from any reader against this language's definitions."""
-    names = _string_targets(targets)
-    punctuated = _punctuated_names(names)
-    for path, index in _production_indexes(corpus):
-        for value, line in index.strings:
-            matches = _literal_targets(value, names, punctuated)
-            for identity, name in sorted(matches.items()):
-                yield CallSite(name, name, path, line, None, definition=identity,
-                               namespace=NAMESPACE_BOTH)
-
-
 def _with_string_references(
     indexes: ShapeIndexes[FunctionShape],
     corpus: Mapping[str, ShapeIndexes[FunctionShape]],
@@ -721,7 +688,17 @@ def _with_string_references(
 ) -> ShapeIndexes[FunctionShape]:
     targets = indexes if fallback is None else {**fallback, **indexes}
     files = dict(itertools.chain.from_iterable(group.items() for group in corpus.values()))
-    return ShapeIndexes(indexes, indexes.references + tuple(_string_references(targets, files)))
+    names = _string_targets(targets)
+    punctuated = _punctuated_names(names)
+    references = []
+    for path, index in _production_indexes(files):
+        for value, line in index.strings:
+            matches = _literal_targets(value, names, punctuated)
+            for identity, name in sorted(matches.items()):
+                references.append(CallSite(
+                    name, name, path, line, None, definition=identity, namespace=NAMESPACE_BOTH,
+                ))
+    return ShapeIndexes(indexes, indexes.references + tuple(references))
 
 
 def _current_paths(kinds: Mapping[str, str], readable: Container[str | None]) -> dict[str, list[str]]:
@@ -812,7 +789,11 @@ def _shape_inputs(
     kinds = registered_languages(context, context.inventory_files)
     selected_kinds = registered_languages(context, selected)
     sources = BaseSources(context.root, base.commit)
-    before_paths = _base_caller_paths(sources, spec, selected_kinds, diff)
+    before_paths = selected_kinds.keys() & diff.paths
+    if spec.scope == CHANGED_SCOPE:
+        before_paths.update(live_diff_paths(
+            sources.root, sources.base, "shape base caller selection", include_deleted=True,
+        ))
     historical = _base_inputs(sources, before_paths)
     drivers = _shape_drivers({*kinds.values(), *historical}, driver_for)
     selected_paths = _current_paths(selected_kinds, drivers)
@@ -1053,23 +1034,18 @@ def test_only_definitions(
             yield function, _reaching_test(function.identity, direct, reported, predecessors)
 
 
-def _has_use(
-    function: FunctionShape, calls: Mapping[str, tuple[CallSite, ...]],
-    references: Mapping[str, tuple[CallSite, ...]],
-) -> bool:
-    """Recognize outside calls and value references to a definition."""
-    name = function.final_name
-    return any(_outside_sites(calls.get(name, ()), function)) or any(
-        _outside_sites(references.get(name, ()), function)
-    )
-
-
 def _has_direct_test(function: FunctionShape, uses: _ShapeUses) -> bool:
     return function.final_name in uses.tests or function.identity in uses.tests
 
 
 def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
-    return not _has_direct_test(function, uses) and not _has_use(function, uses.calls, uses.references)
+    if _has_direct_test(function, uses):
+        return False
+    name = function.final_name
+    return not (
+        any(_outside_sites(uses.calls.get(name, ()), function))
+        or any(_outside_sites(uses.references.get(name, ()), function))
+    )
 
 
 def _span(function: FunctionShape) -> str:
@@ -1479,11 +1455,15 @@ def _finish_shape(
         itertools.chain.from_iterable(map(_findings, shapes)), key=lambda item: item.subject,
     )
     measurement = _shape_measurement(shapes, base, len(functions), context.prefix)
+    if spec.scope == CHANGED_SCOPE and base.source != "base" and len(functions) == 0:
+        summary = f"judged {base.commit}: no changed definitions"
+    else:
+        summary = f"{len(functions)} functions measured"
     return finish_ratchet(
         context.check,
         context.prefix,
         start,
-        _shape_summary(spec, base, len(functions)),
+        summary,
         record=RatchetRecord(findings=findings, measurement=measurement),
     )
 
@@ -1502,12 +1482,6 @@ def _shape_measurement(shapes: list[_ShapeInput], base: DiffBase, count: int, pr
         print(f"{prefix}: {len(unresolved)} unresolved calls", flush=True)
         return {**measurement, "unresolved_calls": unresolved}
     return measurement
-
-
-def _shape_summary(spec: _ShapeSpec, base: DiffBase, count: int) -> str:
-    if spec.scope == CHANGED_SCOPE and base.source != "base" and count == 0:
-        return f"judged {base.commit}: no changed definitions"
-    return f"{count} functions measured"
 
 
 def _shape_driver(registry: LanguageRegistry) -> Callable[[str | None], ShapeDriver]:

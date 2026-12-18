@@ -180,15 +180,6 @@ class _Provenance:
     gzip: _GzipDigests | None = None
 
 
-def _copy_regular(parent: int, name: str, destination: Path, relative: str) -> None:
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    with os.fdopen(fd, "rb") as source:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise ValueError(f"{relative}: expected a regular file")
-        with destination.open("wb") as target:
-            shutil.copyfileobj(source, target)
-
-
 def _copy_input(root: Path, destination: Path, relative: str, open_parent: _OpenParent) -> bool | None:
     """Capture a file without following links. Return whether the source was regular."""
     parent = open_parent(root, relative)
@@ -203,7 +194,12 @@ def _copy_input(root: Path, destination: Path, relative: str, open_parent: _Open
             return False
         if not stat.S_ISREG(mode):
             raise ValueError(f"{relative}: expected a regular file or symlink")
-        _copy_regular(parent, name, destination, relative)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError(f"{relative}: expected a regular file")
+            with destination.open("wb") as target:
+                shutil.copyfileobj(source, target)
         return True
     finally:
         os.close(parent)
@@ -251,24 +247,6 @@ class _VerifiedScannerExecution:
     open_parent: _OpenParent
     run: _ScanRun
     git_run: _GitRun
-
-
-def _stash_ignore_files(directory: Path, paths: Mapping[str, bool]) -> dict[str, bytes]:
-    stashed = {}
-    for name in sorted(_SCANNER_IGNORE_FILES & paths.keys()):
-        target = directory / name
-        stashed[name] = target.read_bytes()
-        target.unlink()
-    return stashed
-
-
-def _scan_passes(directory: Path, paths: Mapping[str, bool]) -> Iterable[tuple[str, ...]]:
-    stashed = _stash_ignore_files(directory, paths)
-    yield (".",)
-    if stashed:
-        for name, content in stashed.items():
-            (directory / name).write_bytes(content)
-        yield tuple(stashed)
 
 
 def _pointer_value(value: JsonValue, pointer: tuple[str, ...]) -> JsonValue:
@@ -451,15 +429,6 @@ def _gzip_payload_digest(path: Path, payload: _GzipPayload) -> str | None:
     return hashlib.sha256(content).hexdigest()
 
 
-def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader) -> str | None:
-    if isinstance(payload, _GitPayload):
-        return git.digest(payload)
-    if isinstance(payload, _GzipPayload):
-        return _gzip_payload_digest(directory / payload.path, payload)
-    with (directory / payload).open("rb") as stream:
-        return hashlib.file_digest(stream, _SHA256_NAME).hexdigest()
-
-
 def _pinned_payloads(
     directory: Path, selected: Iterable[_Provenance], git: _GitPayloadReader,
 ) -> Iterable[_Provenance]:
@@ -467,7 +436,13 @@ def _pinned_payloads(
     for declaration in selected:
         payload = declaration.payload
         if payload not in digests:
-            digests[payload] = _payload_digest(directory, payload, git)
+            if isinstance(payload, _GitPayload):
+                digests[payload] = git.digest(payload)
+            elif isinstance(payload, _GzipPayload):
+                digests[payload] = _gzip_payload_digest(directory / payload.path, payload)
+            else:
+                with (directory / payload).open("rb") as stream:
+                    digests[payload] = hashlib.file_digest(stream, _SHA256_NAME).hexdigest()
         if digests[payload] == declaration.payload_sha256:
             yield declaration
 
@@ -678,16 +653,6 @@ def _written_name(node: ast.AST) -> str | None:
     return None
 
 
-def _exact_identifier(
-    record: _Record, target: ast.Name, names: set[str], writes: Counter[str | None],
-) -> bool:
-    source = _line_source(record, target)
-    return (
-        target.id in names and writes[target.id] == 1
-        and source is not None and source[1] == target.id.encode("ascii")
-    )
-
-
 def _dictionary_assignment(statement: ast.stmt) -> tuple[ast.Name, ast.Dict] | None:
     match statement:
         case ast.Assign(targets=[ast.Name() as target], value=ast.Dict() as dictionary):
@@ -719,7 +684,11 @@ def _literal_entry(
 ) -> tuple[str, dict[str, _DigestSpan]] | None:
     """One proven literal assignment, or None when the proof is refused."""
     try:
-        if _exact_identifier(record, target, names, writes):
+        source = _line_source(record, target)
+        if (
+            target.id in names and writes[target.id] == 1
+            and source is not None and source[1] == target.id.encode("ascii")
+        ):
             return target.id, _literal_dictionary(record, dictionary)
     except _ProofRefusalError:
         return None
@@ -906,26 +875,6 @@ def _counted_direct_rows(
     }
 
 
-def _replayed_candidates(
-    findings: Sequence[_Finding],
-    records: dict[str, _Record],
-    candidates: dict[int, int],
-    run_report: _ReportRun,
-) -> set[int]:
-    archives = {
-        index: count for index, count in candidates.items()
-        if records[findings[index].coordinate.path].gzip is not None
-    }
-    python = {
-        index: count for index, count in candidates.items() if records[findings[index].coordinate.path].python
-    }
-    return (
-        (candidates.keys() - archives.keys() - python.keys())
-        | _counted_direct_rows(findings, archives, run_report, archive_depth=1)
-        | _counted_direct_rows(findings, python, run_report, archive_depth=0)
-    )
-
-
 def _direct_raw_row(row: _Finding, path: str) -> bool:
     return "\ufffd" not in path and row.raw_file and row.direct
 
@@ -1047,7 +996,19 @@ def _tracked_digest_rows(
 def _verified_provenance_rows(
     findings: Sequence[_Finding], records: dict[str, _Record], run_report: _ReportRun,
 ) -> set[int]:
-    return _replayed_candidates(findings, records, _verified_finding_rows(findings, records), run_report)
+    candidates = _verified_finding_rows(findings, records)
+    archives = {
+        index: count for index, count in candidates.items()
+        if records[findings[index].coordinate.path].gzip is not None
+    }
+    python = {
+        index: count for index, count in candidates.items() if records[findings[index].coordinate.path].python
+    }
+    return (
+        (candidates.keys() - archives.keys() - python.keys())
+        | _counted_direct_rows(findings, archives, run_report, archive_depth=1)
+        | _counted_direct_rows(findings, python, run_report, archive_depth=0)
+    )
 
 
 @dataclass(frozen=True)
@@ -1120,13 +1081,24 @@ def _verified_scan_findings(
 ) -> tuple[RunResult, list[_Finding]]:
     findings: list[_Finding] = []
     reports_by_exit = {}
-    for targets in _scan_passes(directory, paths):
+    stashed = {}
+    for name in sorted(_SCANNER_IGNORE_FILES & paths.keys()):
+        target = directory / name
+        stashed[name] = target.read_bytes()
+        target.unlink()
+    passes: list[tuple[str, ...]] = [(".",)]
+    if stashed:
+        passes.append(tuple(stashed))
+    for targets in passes:
         child = run_report(targets, ())
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
         if child.execution != COMPLETED:
             return safe_child, findings
         findings.extend(_report(child))
         reports_by_exit[child.returncode] = safe_child
+        for name, content in stashed.items():
+            (directory / name).write_bytes(content)
+        stashed.clear()
     return reports_by_exit.get(_FINDINGS_EXIT, safe_child), findings
 
 
@@ -1238,21 +1210,6 @@ def _git_payload(raw: RawTable, path: Path, where: str) -> _GitPayload:
     return _GitPayload(name, commit, blob, size)
 
 
-def _gzip_payload(raw: RawTable, path: Path, where: str) -> _GzipPayload:
-    check_keys(raw, _GZIP_PAYLOAD_FIELDS, path, where)
-    name = string(raw, PATH_FIELD, path, f"{where}.path")
-    validate_exact_path(path, f"{where}.path", name)
-    compressed = _provenance_digest(raw, _COMPRESSED_DIGEST_FIELD, path, where)
-    size = integer(
-        raw,
-        _DECODED_SIZE_FIELD,
-        path,
-        f"{where}.decoded_size",
-        bounds=IntegerBounds(minimum=0, maximum=MAX_GZIP_PAYLOAD_BYTES),
-    )
-    return _GzipPayload(name, compressed, size)
-
-
 def _provenance_payload(
     row: RawTable, path: Path, where: str, *, python: bool,
 ) -> Payload:
@@ -1260,7 +1217,18 @@ def _provenance_payload(
     key = f"{where}.payload"
     if isinstance(value, dict):
         if value.keys() & {_COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD}:
-            return _gzip_payload(value, path, key)
+            check_keys(value, _GZIP_PAYLOAD_FIELDS, path, key)
+            name = string(value, PATH_FIELD, path, f"{key}.path")
+            validate_exact_path(path, f"{key}.path", name)
+            compressed = _provenance_digest(value, _COMPRESSED_DIGEST_FIELD, path, key)
+            size = integer(
+                value,
+                _DECODED_SIZE_FIELD,
+                path,
+                f"{key}.decoded_size",
+                bounds=IntegerBounds(minimum=0, maximum=MAX_GZIP_PAYLOAD_BYTES),
+            )
+            return _GzipPayload(name, compressed, size)
         if python:
             raise config_error(path, key, "a tracked raw or gzip payload for a .py record", "Git object")
         return _git_payload(value, path, key)
@@ -1329,13 +1297,6 @@ def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpe
     ))
 
 
-def _scanner_measurement(scan: _VerifiedScan) -> SourceMeasurement:
-    return {
-        "verified_sha256_provenance": scan.verified,
-        "verified_tracked_file_digests": scan.tracked_file_digests,
-    }
-
-
 def _verified_secrets_result(
     context: AdapterContext, start: float, scan: _VerifiedScan, budget: int,
 ) -> CheckResult:
@@ -1343,11 +1304,15 @@ def _verified_secrets_result(
     reason = child.error
     if child.execution == COMPLETED and scan.unresolved:
         reason = f"Betterleaks reported {scan.unresolved} unresolved finding(s)"
+    measurement: SourceMeasurement = {
+        "verified_sha256_provenance": scan.verified,
+        "verified_tracked_file_digests": scan.tracked_file_digests,
+    }
     return check_result(
         context.check, start,
         "pass" if child.execution == COMPLETED and scan.unresolved == 0 else "fail",
         execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
-        budget_seconds=budget, measurement=measurement_payload(_scanner_measurement(scan)),
+        budget_seconds=budget, measurement=measurement_payload(measurement),
         findings=scan.findings,
     )
 

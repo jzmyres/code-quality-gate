@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import signal
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -327,6 +328,57 @@ class ModuleDirectoryCheckTests(FixtureCase):
 
 
 class CheckHelperContractTests(unittest.TestCase):
+    def test_gate_identity_refuses_unreadable_gate_file(self) -> None:
+        from quality_gate import identity
+        from quality_gate.policy import UsageError
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "quality_gate").mkdir()
+            (root / "qg.py").write_bytes(b"")
+            with mock.patch.object(Path, "read_bytes", side_effect=OSError("denied")):
+                with self.assertRaisesRegex(UsageError, r"cannot identify gate file .*denied"):
+                    identity._gate_identity(root)
+
+    def test_identity_changes_reports_missing_and_invalid_tool_payloads(self) -> None:
+        from quality_gate import identity
+        from quality_gate import tools as tool_module
+        from quality_gate.tools import ResolvedTool, RunTools, Tool
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock = root / "tools.lock"
+            lock.write_bytes(b"")
+            present = root / "present"
+            present.mkdir()
+            tool = Tool("ruff", "0.17.0", "https://example.invalid/ruff", "sha", "stored", "ruff")
+            run_tools = RunTools(
+                lock, "lock-sha", {},
+                {
+                    "denied": ResolvedTool(tool, present, "stored"),
+                    "missing": ResolvedTool(tool, root / "missing", "stored"),
+                },
+            )
+            before = identity._Identity(
+                inputs={},
+                effective_inputs={f"tool lock {lock.name}": "input"},
+                tools={},
+                gate={},
+            )
+            run = identity.RunIdentity(root, [], run_tools, before)
+            with (
+                mock.patch.object(identity, "_identity_sha256", return_value="input"),
+                mock.patch.object(identity, "_gate_identity", return_value={}),
+                mock.patch.object(
+                    tool_module, "tool_payload_digest", side_effect=OSError("denied"),
+                ),
+            ):
+                message = run.changes()
+        self.assertEqual(
+            message,
+            "tool payload denied changed during the run; tool payload missing changed during the run",
+        )
+
     def test_run_builtins_runs_inventory_and_hygiene_and_collects_results(self) -> None:
         from quality_gate import checks
         from quality_gate.policy import HYGIENE, INVENTORY

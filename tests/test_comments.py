@@ -668,6 +668,13 @@ reason = "Unmeasured configuration"
             comments.Finding(path, 3, "# real"),
         ])
 
+    def test_make_reader_keeps_a_comment_on_a_trailing_continuation(self) -> None:
+        path = "rules.mk"
+        self.add_file(path, "all:\n\t# real \\")
+        self.assertEqual(comments._make_comments(self.repo / path, path), [
+            comments.Finding(path, 2, "# real \\"),
+        ])
+
     def test_toml_reader_tracks_a_comment_after_a_multiline_string(self) -> None:
         path = "settings.toml"
         self.add_file(path, 'value = """start\n# literal\nend""" # real\n')

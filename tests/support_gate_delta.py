@@ -550,10 +550,11 @@ class GateDeltaFixture:
     def change_gate_source(self) -> None:
         path = self.test.gate / "quality_gate" / "source_chars.py"
         source = path.read_text(encoding="utf-8")
-        original = "return _file_findings(relative, source_bytes)"
+        original = "return _rejected_findings(relative, text, _REJECTED)"
         self.test.assertEqual(source.count(original), 1)
         path.write_text(source.replace(
-            original, r'return _file_findings(relative, source_bytes.replace(b"value", b"\x1balue"))',
+            original,
+            'return _rejected_findings(relative, text.replace("value", "\\x1balue"), _REJECTED)',
         ), encoding="utf-8")
 
     def seed_deletion_of_a_rules_last_match(self) -> Callable[..., _CheckRun]:

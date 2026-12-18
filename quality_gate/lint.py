@@ -71,18 +71,6 @@ _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", "pyproject.toml")
 _EXTEND_PER_FILE = "extend-per-file-ignores"
 
 
-def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
-    """Accept only the repository-root Ruff configuration filenames."""
-    if "ruff_config" not in raw:
-        return None
-    field = f"{key}.ruff_config"
-    name = string(raw, "ruff_config", path, field)
-    if name not in _RUFF_CONFIG_NAMES:
-        choices = ", ".join(_RUFF_CONFIG_NAMES)
-        raise config_error(path, field, f"a repository-root config ({choices})", repr(name))
-    return name
-
-
 def _ruff_limit(table: RawTable, key: str) -> int | None:
     section, _, option = key.rpartition(".")
     scope = table.get(section) if section else table
@@ -139,14 +127,6 @@ class LintToolError(GateError):
         super().__init__(f"{tool} for {', '.join(files)}: {reason}")
 
 
-def _occurrence(row: Diagnostic, adapter: str) -> static_findings.Occurrence:
-    """Map a diagnostic to a stable occurrence keyed by tool rule and message."""
-    return static_findings.Occurrence.from_line(
-        row.path, row.line, (row.rule, row.message), _diagnostic_detail(row),
-        rule=f"{adapter}/{row.catalog_rule}",
-    )
-
-
 type DiagnosticDriver[Spec] = Callable[[Path, list[str], Spec], list[Diagnostic]]
 
 
@@ -192,7 +172,14 @@ def measure_diagnostics(
     except GateError as error:
         return tests_result(str(error), source=source)
     findings = static_findings.aggregate(
-        source.check.adapter, (_occurrence(row, source.check.adapter) for row in batch.diagnostics),
+        source.check.adapter,
+        (
+            static_findings.Occurrence.from_line(
+                row.path, row.line, (row.rule, row.message), _diagnostic_detail(row),
+                rule=f"{source.check.adapter}/{row.catalog_rule}",
+            )
+            for row in batch.diagnostics
+        ),
     )
     return finish_ratchet(
         source.check,
@@ -217,13 +204,6 @@ def _run(context: AdapterContext) -> CheckResult:
     return measure_diagnostics(source, "lint", partial(collect, context, spec, selected, driver_for))
 
 
-def _resolved_path(root: Path, target: Path, path: Path, key: str, kind: str) -> Path:
-    try:
-        return (root / target).resolve()
-    except (OSError, RuntimeError) as error:
-        raise config_error(path, key, f"a repository-relative {kind}", str(error)) from error
-
-
 def _safe_relative(value: str, target: Path) -> bool:
     return bool(value.strip()) and "\0" not in value and not target.is_absolute() and ".." not in target.parts
 
@@ -244,7 +224,10 @@ def validate_relative_path(
     target = Path(value)
     if not _safe_relative(value, target):
         raise config_error(path, key, f"a repository-relative {kind}", repr(value))
-    resolved = _resolved_path(root, target, path, key, kind)
+    try:
+        resolved = (root / target).resolve()
+    except (OSError, RuntimeError) as error:
+        raise config_error(path, key, f"a repository-relative {kind}", str(error)) from error
     if not resolved.is_relative_to(root.resolve()):
         raise config_error(path, key, f"a repository-relative {kind}", repr(value))
     if not matches(resolved):
@@ -268,9 +251,17 @@ def common_spec(
 
 
 def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    load_path, budget = common_spec(raw, root, path, key)
+    ruff_config = None
+    if "ruff_config" in raw:
+        field = f"{key}.ruff_config"
+        name = string(raw, "ruff_config", path, field)
+        if name not in _RUFF_CONFIG_NAMES:
+            choices = ", ".join(_RUFF_CONFIG_NAMES)
+            raise config_error(path, field, f"a repository-root config ({choices})", repr(name))
+        ruff_config = name
     return ParsedSpec(
-        LintSpec(*common_spec(raw, root, path, key),
-                 ruff_config=_parse_ruff_config(raw, path, key)), "lint/1", ("static",), threshold=0,
+        LintSpec(load_path, budget, ruff_config=ruff_config), "lint/1", ("static",), threshold=0,
     )
 
 

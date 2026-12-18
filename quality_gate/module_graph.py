@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from operator import itemgetter
 from pathlib import Path, PurePosixPath
-from typing import Final, NotRequired, TypedDict, TypeGuard
+from typing import Final, NotRequired, TypedDict
 
 from . import languages, policy, ratchet, static_findings
 from .guidance import AdapterGuidance
@@ -189,7 +189,10 @@ class _DirectoryLayer:
             tuple(component): [] for component in self.components
         }
         for source, target, edge in self.pairs:
-            if source != target and _internal_group(source, target, membership):
+            if (
+                source != target
+                and source in membership and membership[source] == membership.get(target)
+            ):
                 component = tuple(self.components[membership[source]])
                 cycles[component].append((source, target, edge))
         return cycles
@@ -462,21 +465,18 @@ def _components(outgoing: Outgoing, incoming: Incoming) -> list[list[str]]:
     return sorted(components)
 
 
-def _cycle_path(last: Edge, parent: dict[str, Edge | None]) -> tuple[Edge, ...]:
-    cycle = [last]
-    while (previous := parent[cycle[-1].source]) is not None:
-        cycle.append(previous)
-    return tuple(reversed(cycle))
-
-
 def _cycle_from(start: str, members: set[str], outgoing: Outgoing) -> tuple[Edge, ...]:
-    parent: dict[str, Edge | None] = {start: None}
+    parent: dict[str, Edge | None] = {}
+    parent[start] = None
     queue = deque([start])
     while queue:
         source = queue.popleft()
         neighbors = outgoing[source]
         if source != start and start in neighbors:
-            return _cycle_path(neighbors[start], parent)
+            cycle = [neighbors[start]]
+            while (previous := parent[cycle[-1].source]) is not None:
+                cycle.append(previous)
+            return tuple(reversed(cycle))
         for target in sorted(neighbors.keys() & members - parent.keys()):
             parent[target] = neighbors[target]
             queue.append(target)
@@ -573,22 +573,6 @@ def _graph_report(
     }
 
 
-def _measure_edges(
-    graph: GraphSource, groups: dict[str | None, list[str]],
-    driver_for: Callable[[str | None], EdgeDriver],
-) -> list[Edge]:
-    edges: list[Edge] = []
-    for language in dict.fromkeys((languages.LISP, languages.BASH, languages.PYTHON, *groups)):
-        sources = groups.get(language, [])
-        _measure = optional_driver(driver_for, language)
-        if _measure is None:
-            continue
-        mark_step("module graph dependencies")
-        edges.extend(_measure(graph, sources, None))
-    mark_step("module graph dependencies")
-    return edges
-
-
 def _dependencies(
     root: Path,
     sources: Mapping[str, str],
@@ -606,7 +590,16 @@ def _dependencies(
     resolved_root = root.resolve()
     paths = {str(resolved_root / module): module for module in modules}
     graph = GraphSource(root, modules, paths, evidence, execution.evidence_dir, execution.budget)
-    edges = _measure_edges(graph, partition_languages(sources), execution.driver_for)
+    groups = partition_languages(sources)
+    edges: list[Edge] = []
+    for language in dict.fromkeys((languages.LISP, languages.BASH, languages.PYTHON, *groups)):
+        group_paths = groups.get(language, [])
+        measure = optional_driver(execution.driver_for, language)
+        if measure is None:
+            continue
+        mark_step("module graph dependencies")
+        edges.extend(measure(graph, group_paths, None))
+    mark_step("module graph dependencies")
     return Extraction(modules, edges, evidence)
 
 
@@ -682,14 +675,13 @@ def _legacy_edges(edges: list[Edge]) -> list[Edge]:
     return [representatives[coordinate] for coordinate in sorted(representatives)]
 
 
-def _directory(path: str) -> _TreeRow:
-    return {PATH_FIELD: path, "directories": [], "files": []}
-
-
 def _tree_directories(files: Iterable[Path]) -> dict[Path, _TreeRow]:
     parents = {parent for file in files for parent in file.parents}
     parents.add(Path("."))
-    return {path: _directory(path.as_posix()) for path in parents}
+    return {
+        path: {PATH_FIELD: path.as_posix(), "directories": [], "files": []}
+        for path in parents
+    }
 
 
 def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _TreeRow:
@@ -705,19 +697,6 @@ def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _Tr
 
 def _cycle_membership(components: list[list[str]]) -> dict[str, int]:
     return {path: index for index, component in enumerate(components) for path in component}
-
-
-def _internal_group(source: str, target: str, membership: dict[str, int]) -> bool:
-    return source in membership and membership[source] == membership.get(target)
-
-
-def _directory_groups(
-    pairs: list[tuple[str, str, Edge]],
-) -> dict[tuple[str, str], list[EdgeRow]]:
-    groups = defaultdict(list)
-    for source, target, edge in pairs:
-        groups[source, target].append(edge.to_json())
-    return groups
 
 
 def _directory_layer(depth: int, parents: dict[str, tuple[str, ...]], edges: list[Edge]) -> _DirectoryLayer:
@@ -739,7 +718,9 @@ def _directory_layers(extraction: Extraction) -> Iterator[_DirectoryLayer]:
 
 
 def _directory_rollup(layer: _DirectoryLayer) -> _DirectoryRollup:
-    groups = _directory_groups(layer.pairs)
+    groups: dict[tuple[str, str], list[EdgeRow]] = defaultdict(list)
+    for source, target, edge in layer.pairs:
+        groups[source, target].append(edge.to_json())
     cycles: list[_DirectoryCycle] = [
         _DirectoryCycle(component=list(component), edges=[edge.to_json() for _, _, edge in pairs])
         for component, pairs in layer.cyclic_pairs().items()
@@ -907,22 +888,21 @@ class _BoundedRollup(TypedDict):
     cycles: list[_DirectoryCycle]
 
 
-def _bounded_rollup(row: _DirectoryRollup) -> _BoundedRollup:
-    if not isinstance(row, dict):
-        raise TypeError("expected a directory rollup")
-    return {
-        "depth": row["depth"],
-        "directory_count": len(row["directories"]),
-        "edge_count": len(row["edges"]),
-        "cycles": row["cycles"],
-    }
-
-
 def _bounded_rollups(report: static_findings.ReportFields) -> list[_BoundedRollup]:
     rows = report[_DIRECTORY_ROLLUPS]
     if not isinstance(rows, list):
         raise TypeError("expected directory rollup list")
-    return [_bounded_rollup(row) for row in rows]
+    bounded: list[_BoundedRollup] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise TypeError("expected a directory rollup")
+        bounded.append({
+            "depth": row["depth"],
+            "directory_count": len(row["directories"]),
+            "edge_count": len(row["edges"]),
+            "cycles": row["cycles"],
+        })
+    return bounded
 
 
 def _graph_counts(report: static_findings.ReportFields) -> dict[str, int]:
@@ -1108,14 +1088,6 @@ def _graph_findings(
     return findings
 
 
-def _graph_candidates(context: AdapterContext) -> list[str]:
-    selected, _ = select_files(
-        context.config, context.check, context.inventory_files, context.classes,
-        context.language_drivers,
-    )
-    return selected
-
-
 def _require_graph_budget() -> None:
     if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
@@ -1174,17 +1146,6 @@ def _report_graph_diagnostics(
             cache.diagnosed.add(id(graph))
 
 
-def _graph_error(
-    context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence,
-) -> CheckResult:
-    """Include the dependency evidence collected before a graph error."""
-    result = ratchet_error(context.check, start, context.prefix, error)
-    if _extraction_rows(partial):
-        result.measurement = measurement_payload(partial.report())
-        _print_graph_diagnostics(context, _extraction_rows(partial))
-    return result
-
-
 _GRAPH_RULES = (
     _ANCESTOR_INTERNAL, _CYCLE, _FOLDER_CYCLE, _MODULE_CYCLE,
     _PROGRAM_DEPENDENCY, _SUBTREE_INTERNAL, _SUITE_IMPORT,
@@ -1209,19 +1170,20 @@ class _ExtractionFinding(TypedDict):
 type _ContractRow = OwnershipFinding | ContractFinding | _ExtractionFinding
 
 
-def _is_interface_finding(finding: _ContractRow) -> TypeGuard[_InterfaceFinding]:
-    return finding["rule"] == _rule(ratchet.MODULE_INTERFACE)
-
-
 def _contract_message(finding: _ContractRow) -> str:
-    if _is_interface_finding(finding):
-        edge = finding["edge"]
-        failed = ", ".join(finding["failed_conditions"])
-        permitted = json.dumps(finding["permitted_entry_points"], ensure_ascii=False)
+    if finding["rule"] == _rule(ratchet.MODULE_INTERFACE):
+        row = dict(finding)
+        edge = row["edge"]
+        failed_conditions = row["failed_conditions"]
+        permitted_entry_points = row["permitted_entry_points"]
+        assert isinstance(edge, dict)
+        assert isinstance(failed_conditions, list)
+        failed = ", ".join(failed_conditions)
+        permitted = json.dumps(permitted_entry_points, ensure_ascii=False)
         return (
-            f"{finding['rule']}: {edge['source']}:{edge[LINE_FIELD]} -> "
+            f"{row['rule']}: {edge['source']}:{edge[LINE_FIELD]} -> "
             f"{edge['target']} ({edge['kind']}), "
-            f"{finding['source_module']} -> {finding['target_module']}: {failed}; "
+            f"{row['source_module']} -> {row['target_module']}: {failed}; "
             f"permitted entry points: {permitted}"
         )
     row = dict(finding)
@@ -1282,13 +1244,6 @@ def _module_contracts(context: AdapterContext) -> _ModuleContracts | None:
     return _ModuleContracts(owners, interfaces, list(findings), ownership_failed=bool(findings))
 
 
-def _missing_owners(config: Config, missing: set[str]) -> ConfigError:
-    return ConfigError(
-        f"{config.path}: checks.module-graph.classes: expected to select every file owned by [modules], "
-        f"missing {', '.join(sorted(missing))}"
-    )
-
-
 def validate_contract_selection(config: Config, classes: dict[str, str]) -> None:
     """Refuse a module graph selection that excludes inventoried paths claimed by modules."""
     if not isinstance(classes, InventoryClasses):
@@ -1297,7 +1252,10 @@ def validate_contract_selection(config: Config, classes: dict[str, str]) -> None
     if check is None or not isinstance(check.spec, _GraphSpec):
         return
     if claimed := _owners_outside_selection(config, classes, check):
-        raise _missing_owners(config, claimed)
+        raise ConfigError(
+            f"{config.path}: checks.module-graph.classes: expected to select every file owned by [modules], "
+            f"missing {', '.join(sorted(claimed))}"
+        )
 
 
 def _owners_outside_selection(config: Config, classes: InventoryClasses, check: CheckDef) -> set[str]:
@@ -1341,25 +1299,6 @@ def _reader_findings(evidence: DependencyEvidence) -> list[_ContractRow]:
     ]
 
 
-def _contract_graph_error(
-    context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence, stage: str,
-) -> CheckResult:
-    execution = EXECUTION_ERROR
-    message = str(error)
-    if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
-        execution = BUDGET_EXCEEDED
-        message = budget_detail(f"{stage}: {error}", start, RATCHET_BUDGET_SECONDS)
-    result = check_result(
-        context.check, start, EXECUTION_ERROR, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
-        measurement=measurement_payload(partial.report()) if _extraction_rows(partial) else None,
-    )
-    _record_contracts(result, context.check.id, [
-        *_reader_findings(partial),
-        _ExtractionFinding(rule=_rule(ratchet.MODULE_EXTRACTION), stage=stage, message=message),
-    ])
-    return result
-
-
 @dataclass
 class _GraphRun:
     context: AdapterContext
@@ -1401,7 +1340,10 @@ class _GraphRun:
     def measure(self, spec: _GraphSpec) -> CheckResult:
         context = self.context
         mark_step(self.stage)
-        candidates = _graph_candidates(context)
+        candidates, _ = select_files(
+            context.config, context.check, context.inventory_files, context.classes,
+            context.language_drivers,
+        )
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
         test_suites = languages.shape_test_paths(context)
@@ -1436,9 +1378,31 @@ class _GraphRun:
         return result
 
     def failed(self, error: Exception) -> CheckResult:
+        context = self.context
         if self.contracts is None:
-            return _graph_error(self.context, self.start, error, self.partial)
-        result = _contract_graph_error(self.context, self.start, error, self.partial, self.stage)
+            result = ratchet_error(context.check, self.start, context.prefix, error)
+            if _extraction_rows(self.partial):
+                result.measurement = measurement_payload(self.partial.report())
+                _print_graph_diagnostics(context, _extraction_rows(self.partial))
+            return result
+        execution = EXECUTION_ERROR
+        message = str(error)
+        if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
+            execution = BUDGET_EXCEEDED
+            message = budget_detail(
+                f"{self.stage}: {error}", self.start, RATCHET_BUDGET_SECONDS,
+            )
+        result = check_result(
+            context.check, self.start, EXECUTION_ERROR, execution=execution,
+            budget_seconds=RATCHET_BUDGET_SECONDS,
+            measurement=(
+                measurement_payload(self.partial.report()) if _extraction_rows(self.partial) else None
+            ),
+        )
+        _record_contracts(result, context.check.id, [
+            *_reader_findings(self.partial),
+            _ExtractionFinding(rule=_rule(ratchet.MODULE_EXTRACTION), stage=self.stage, message=message),
+        ])
         self.contracts.record(result)
         return result
 

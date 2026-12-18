@@ -766,7 +766,7 @@ class GraphReachTests(unittest.TestCase):
         check = dataclasses.replace(fixture_check("graph"), spec=module_graph._GraphSpec())
         context = fixture_context(check=check, sources=_FixtureSources(files=paths, inventory_files=paths))
         with (
-            mock.patch.object(module_graph, "_graph_candidates", return_value=paths),
+            mock.patch.object(module_graph, "select_files", return_value=(paths, [])),
             mock.patch.object(
                 languages, "registered_languages", return_value=dict.fromkeys(paths, languages.BASH),
             ),

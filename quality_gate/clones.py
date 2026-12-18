@@ -260,14 +260,6 @@ def _sarif_fingerprint(result: JsonObject, where: str, report: Path) -> str:
     return fingerprint
 
 
-def _sarif_location_list(result: JsonObject, where: str, report: Path) -> list[JsonValue]:
-    locations = result.get("locations")
-    related = result.get("relatedLocations", [])
-    if not isinstance(locations, list) or not isinstance(related, list):
-        raise _no_completed(report, f"{where} has malformed locations")
-    return [*locations, *related]
-
-
 def _sarif_locations(
     locations: list[JsonValue], root: Path, where: str, report: Path,
     aliases: dict[str, str],
@@ -302,7 +294,11 @@ def _parse_sarif(report: Path, root: Path, aliases: dict[str, str] | None = None
         if not isinstance(result, dict):
             raise _no_completed(report, f"{where} is not an object")
         fingerprint = _sarif_fingerprint(result, where, report)
-        raw_locations = _sarif_location_list(result, where, report)
+        location_rows = result.get("locations")
+        related_rows = result.get("relatedLocations", [])
+        if not isinstance(location_rows, list) or not isinstance(related_rows, list):
+            raise _no_completed(report, f"{where} has malformed locations")
+        raw_locations = [*location_rows, *related_rows]
         locations, complete = _sarif_locations(raw_locations, root, where, report, source_paths)
         clones.append(_Clone(fingerprint, locations, complete))
     return clones
@@ -315,18 +311,6 @@ def _format_source(raw: JsonValue) -> int | None:
     if isinstance(sources, bool) or not isinstance(sources, int):
         return None
     return sources
-
-
-def _format_sources[Value](formats: Value) -> dict[str, int] | None:
-    if not isinstance(formats, dict):
-        return None
-    analyzed: dict[str, int] = {}
-    for name, raw in formats.items():
-        sources = _format_source(raw)
-        if sources is None:
-            return None
-        analyzed[name] = sources
-    return analyzed
 
 
 def _selected_skipped(formats: dict[str, str], analyzed: dict[str, int] | None) -> list[str]:
@@ -362,7 +346,17 @@ def _jscpd_sources(report: Path) -> _SourceCounts:
         raise _no_completed(
             report, "statistics.total.sources is not an integer"
         )
-    return _SourceCounts(sources, _format_sources(statistics.get("formats")))
+    formats = statistics.get("formats")
+    by_format: dict[str, int] | None = None
+    if isinstance(formats, dict):
+        by_format = {}
+        for name, raw in formats.items():
+            count = _format_source(raw)
+            if count is None:
+                by_format = None
+                break
+            by_format[name] = count
+    return _SourceCounts(sources, by_format)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -378,43 +372,6 @@ class _CloneCompletion:
     ratchet: RatchetResult | None = None
     diagnostics: Diagnostics | None = None
     reason: str | None = None
-
-
-def _jscpd_command(
-    binary: Path,
-    inputs: dict[str, str],
-    output: Path,
-    config: Path,
-    *,
-    limits: _CloneLimits,
-) -> list[str]:
-    return [
-        str(binary),
-        "--config",
-        str(config),
-        "--min-tokens",
-        str(limits.min_tokens),
-        "--min-lines",
-        str(MIN_LINES),
-        "--max-size",
-        str(limits.max_bytes),
-        "--ignore",
-        ".qg-never-match",
-        "--no-gitignore",
-        "--mode",
-        "mild",
-        "--format",
-        ",".join(sorted(set(inputs.values()))),
-        "--reporters",
-        "json,sarif",
-        "--output",
-        str(output),
-        "--fail-on-empty",
-        "--no-tips",
-        "--no-colors",
-        "--",
-        *inputs,
-    ]
 
 
 def _raise_jscpd_termination(
@@ -455,17 +412,6 @@ def _raise_jscpd_failure(result: RunResult, diagnostics: Diagnostics) -> None:
         )
 
 
-def _eligibility_command(command: list[str], output: Path, count: int) -> list[str]:
-    flags = command[:command.index("--")]
-    for name, value in (
-        ("--min-tokens", "0"), ("--min-lines", "0"),
-        ("--reporters", "json"), ("--output", str(output)),
-    ):
-        flags[flags.index(name) + 1] = value
-    return [*flags, "--complexity", "--absolute", "--summary-top", str(count),
-            *command[command.index("--"):]]
-
-
 def _eligibility_tokens[Value](
     files: list[Value], expected: dict[str, str], report: Path,
 ) -> dict[str, int]:
@@ -500,23 +446,33 @@ def _input_summary(report: Path, root: Path, inputs: dict[str, str]) -> dict[str
     return tokens
 
 
-def _physical_lines(path: Path) -> int:
-    raw = path.read_bytes()
-    return raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
-
-
 def _count_eligible(
     command: list[str], root: Path, output: Path, inputs: dict[str, str], min_tokens: int
 ) -> int:
     mark_step("jscpd input eligibility")
+    flags = command[:command.index("--")]
+    for name, value in (
+        ("--min-tokens", "0"), ("--min-lines", "0"),
+        ("--reporters", "json"), ("--output", str(output)),
+    ):
+        flags[flags.index(name) + 1] = value
+    eligibility = [
+        *flags, "--complexity", "--absolute", "--summary-top", str(len(inputs)),
+        *command[command.index("--"):],
+    ]
     child = run(
-        _eligibility_command(command, output, len(inputs)), cwd=root,
+        eligibility, cwd=root,
         limits=RunLimits(budget_seconds=_CLONE_ELIGIBILITY_BUDGET_SECONDS),
     )
     _raise_jscpd_failure(child, child.diagnostics())
     tokens = _input_summary(output / "jscpd-complexity.json", root, inputs)
-    return sum(tokens[str((root / path).resolve())] >= min_tokens
-               and _physical_lines(root / path) >= MIN_LINES for path in inputs)
+    eligible = 0
+    for path in inputs:
+        if tokens[str((root / path).resolve())] >= min_tokens:
+            raw = (root / path).read_bytes()
+            if raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n")) >= MIN_LINES:
+                eligible += 1
+    return eligible
 
 
 def _empty_jscpd_run(result: RunResult, sarif: Path, json_report: Path) -> bool:
@@ -553,13 +509,34 @@ def _run_jscpd(
         inputs, aliases = _clone_inputs(root, output, formats)
         _write_clone_config(config, inputs)
         mark_step("clone command preparation")
-        command = _jscpd_command(
-            binary,
-            inputs,
-            output,
-            config,
-            limits=_CloneLimits(min_tokens=min_tokens, max_bytes=max_bytes)
-        )
+        limits = _CloneLimits(min_tokens=min_tokens, max_bytes=max_bytes)
+        command = [
+            str(binary),
+            "--config",
+            str(config),
+            "--min-tokens",
+            str(limits.min_tokens),
+            "--min-lines",
+            str(MIN_LINES),
+            "--max-size",
+            str(limits.max_bytes),
+            "--ignore",
+            ".qg-never-match",
+            "--no-gitignore",
+            "--mode",
+            "mild",
+            "--format",
+            ",".join(sorted(set(inputs.values()))),
+            "--reporters",
+            "json,sarif",
+            "--output",
+            str(output),
+            "--fail-on-empty",
+            "--no-tips",
+            "--no-colors",
+            "--",
+            *inputs,
+        ]
         mark_step("jscpd")
         result = run(command, cwd=root, limits=RunLimits(budget_seconds=_CLONE_SCAN_BUDGET_SECONDS))
         diagnostics = result.diagnostics()
@@ -596,17 +573,13 @@ def _complete_clone_locations(clones: list[_Clone], selected: set[str]) -> bool:
 
 
 def _clone_finding(fingerprint: str, actual: list[_Clone], selected: set[str]) -> Finding:
-    spans = _clone_spans(actual)
+    spans = tuple(location for clone in actual for location in clone.locations)
     locations = "; ".join(map(str, spans))
     return Finding(
         fingerprint, len(actual), locations,
         locations=spans if _complete_clone_locations(actual, selected) else None,
         rule=f"{ADAPTER.name}/clone",
     )
-
-
-def _clone_spans(clones: list[_Clone]) -> tuple[Location, ...]:
-    return tuple(location for clone in clones for location in clone.locations)
 
 
 def _clone_inputs(
@@ -685,37 +658,19 @@ def _clone_findings(clones: list[_Clone], files: list[str]) -> list[Finding]:
     ]
 
 
-def _directive_lines(
-    relative: str, source_bytes: bytes
-) -> list[tuple[str, int, str]]:
-    text = source_bytes.decode("utf-8", "replace")
-    return [
-        (relative, number, directive)
-        for number, line in enumerate(text.splitlines(), 1)
-        for directive in _IGNORE_DIRECTIVES
-        if directive in line
-    ]
-
-
 def _directive_matches(root: Path, files: list[str]) -> list[tuple[str, int, str]]:
     matches: list[tuple[str, int, str]] = []
     for relative in files:
         report_document = read_regular(root, relative)
         if report_document is not None:
-            matches.extend(_directive_lines(relative, report_document))
+            text = report_document.decode("utf-8", "replace")
+            matches.extend(
+                (relative, number, directive)
+                for number, line in enumerate(text.splitlines(), 1)
+                for directive in _IGNORE_DIRECTIVES
+                if directive in line
+            )
     return matches
-
-
-def _refuse_directives(root: Path, files: list[str]) -> None:
-    matches = _directive_matches(root, files)
-    if not matches:
-        return
-    relative, line, directive = matches[0]
-    count = len(matches)
-    noun = "directive" if count == 1 else "directives"
-    raise GateError(
-        f"{relative}:{line}: {directive} is not allowed (found {count} ignore {noun})"
-    )
 
 
 def _prepare_clones(
@@ -725,7 +680,14 @@ def _prepare_clones(
         mark_step("clone tool preparation")
         binary = tool_binary(_JSCPD)
         mark_step("clone source scan")
-        _refuse_directives(root, files)
+        matches = _directive_matches(root, files)
+        if matches:
+            relative, line, directive = matches[0]
+            count = len(matches)
+            noun = "directive" if count == 1 else "directives"
+            raise GateError(
+                f"{relative}:{line}: {directive} is not allowed (found {count} ignore {noun})"
+            )
     except UnsupportedError as error:
         return None, _CloneMeasurement([], Diagnostics(), EXECUTION_ERROR, str(error), unsupported=True)
     except GateError as error:
@@ -828,44 +790,30 @@ def _run_clones(context: AdapterContext) -> CheckResult:
         spec.min_tokens,
         config.max_bytes,
     )
-    return _finish_clones(check, start, prefix, measurement)
-
-
-def _finish_clones(
-    check: CheckDef,
-    start: float,
-    prefix: str,
-    measurement: _CloneMeasurement,
-) -> CheckResult:
     if measurement.error is not None:
-        return _clone_failure(check, start, prefix, measurement)
-    return _clone_ratchet(
-               check,
-               measurement,
-               output=_CloneOutput(start=start, prefix=prefix))
-
-
-@dataclass(frozen=True, kw_only=True)
-class _CloneOutput:
-    start: float
-    prefix: str
-
-
-def _clone_ratchet(
-    check: CheckDef,
-    measurement: _CloneMeasurement,
-    *,
-    output: _CloneOutput,
-) -> CheckResult:
+        reason = measurement.error
+        if execution_outcome(measurement.execution).budget:
+            reason = budget_detail(reason, start, RATCHET_BUDGET_SECONDS)
+        print(f"{prefix}: {reason}", file=sys.stderr)
+        return _clone_result(
+            check,
+            start,
+            completion=_CloneCompletion(
+                outcome=_clone_outcome(measurement),
+                execution=measurement.execution,
+                diagnostics=measurement.diagnostics,
+                reason=reason,
+            ),
+        )
     ratchet, failure = evaluate_ratchet(
         measurement.findings,
         check,
-        output.prefix,
+        prefix,
     )
     if ratchet is None:
         return _clone_result(
             check,
-            output.start,
+            start,
             completion=_CloneCompletion(
                 outcome=failure or EXECUTION_ERROR,
                 execution=COMPLETED,
@@ -875,32 +823,14 @@ def _clone_ratchet(
         )
     result = _clone_result(
         check,
-        output.start,
+        start,
         completion=_CloneCompletion(
             outcome=ratchet.outcome, ratchet=ratchet, diagnostics=measurement.diagnostics
         ),
     )
     if ratchet.satisfied:
-        _print_clone_summary(output.prefix, measurement.findings)
+        _print_clone_summary(prefix, measurement.findings)
     return result
-
-
-def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: _CloneMeasurement) -> CheckResult:
-    reason = measurement.error
-    assert reason is not None
-    if execution_outcome(measurement.execution).budget:
-        reason = budget_detail(reason, start, RATCHET_BUDGET_SECONDS)
-    print(f"{prefix}: {reason}", file=sys.stderr)
-    return _clone_result(
-        check,
-        start,
-        completion=_CloneCompletion(
-            outcome=_clone_outcome(measurement),
-            execution=measurement.execution,
-            diagnostics=measurement.diagnostics,
-            reason=reason,
-        ),
-    )
 
 
 ADAPTER = AdapterDescriptor(

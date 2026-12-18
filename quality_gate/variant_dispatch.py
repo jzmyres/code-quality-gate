@@ -197,51 +197,6 @@ def _vsd_finding(group: list[Owner]) -> Finding:
     )
 
 
-def _trial_finding(trial: Trial) -> Finding:
-    span = trial.owner
-    first, second, argument_text = trial.first, trial.second, trial.argument
-    subject = (
-        f"TRIAL variant-dispatch: {span.path}:{span.start_line} {span.name} "
-        f"tries {first} then {second} on {argument_text}; select "
-        "the reader from the table that names the formats, by the record's "
-        "declared format, instead of trying each."
-    )
-    return Finding(
-        subject,
-        1,
-        f"{span.path}:{span.start_line}",
-        {
-            CALLER_FIELD: span.name,
-            FIRST_FIELD: first,
-            SECOND_FIELD: second,
-            "argument": argument_text,
-        },
-        (Location(span.path, span.start_line, span.end_line),),
-        rule=f"{ADAPTER.name}/TRIAL",
-    )
-
-
-def _literal_candidate(use: LiteralUse, owner: Owner) -> _Candidate:
-    location = Location(use.path, use.line, use.line)
-    message = (
-        f"{_VOCABULARY_LITERAL} variant-dispatch: {location} uses {json.dumps(use.literal)} "
-        f"outside its owning table {owner.path}:{owner.start_line} {owner.name}. "
-        "Read this value through its owning table."
-    )
-    return _Candidate(Finding(
-        message, 1, str(location),
-        {
-            static_findings.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
-            "literal": use.literal,
-            OWNER_FIELD: {PATH_FIELD: owner.path, LINE_FIELD: owner.start_line, NAME_FIELD: owner.name},
-            "message": message,
-        },
-        (location,),
-        kind=_VOCABULARY_LITERAL,
-        rule=f"{ADAPTER.name}/{_VOCABULARY_LITERAL}",
-    ), (owner,))
-
-
 type _TableIndex = dict[tuple[TableScope, str], list[Owner]]
 type _Production = dict[str, TableScope]
 
@@ -344,7 +299,26 @@ def _literal_candidates(
         if owner is None or owner.path not in references.from_path(use.path):
             continue
         if not _through_table(use, owner, references, readers, tables):
-            candidates.append(_literal_candidate(use, owner))
+            location = Location(use.path, use.line, use.line)
+            message = (
+                f"{_VOCABULARY_LITERAL} variant-dispatch: {location} uses {json.dumps(use.literal)} "
+                f"outside its owning table {owner.path}:{owner.start_line} {owner.name}. "
+                "Read this value through its owning table."
+            )
+            candidates.append(_Candidate(Finding(
+                message, 1, str(location),
+                {
+                    static_findings.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
+                    "literal": use.literal,
+                    OWNER_FIELD: {
+                        PATH_FIELD: owner.path, LINE_FIELD: owner.start_line, NAME_FIELD: owner.name,
+                    },
+                    "message": message,
+                },
+                (location,),
+                kind=_VOCABULARY_LITERAL,
+                rule=f"{ADAPTER.name}/{_VOCABULARY_LITERAL}",
+            ), (owner,)))
     return candidates
 
 
@@ -355,23 +329,42 @@ def _candidate_findings(
         _Candidate(_vsd_finding(group), tuple(group))
         for group in _groups(owners)
     ]
-    candidates.extend(
-        _Candidate(_trial_finding(trial), (trial.owner,)) for trial in trials
-    )
+    for trial in trials:
+        span = trial.owner
+        first, second, argument_text = trial.first, trial.second, trial.argument
+        subject = (
+            f"TRIAL variant-dispatch: {span.path}:{span.start_line} {span.name} "
+            f"tries {first} then {second} on {argument_text}; select "
+            "the reader from the table that names the formats, by the record's "
+            "declared format, instead of trying each."
+        )
+        candidates.append(_Candidate(Finding(
+            subject,
+            1,
+            f"{span.path}:{span.start_line}",
+            {
+                CALLER_FIELD: span.name,
+                FIRST_FIELD: first,
+                SECOND_FIELD: second,
+                "argument": argument_text,
+            },
+            (Location(span.path, span.start_line, span.end_line),),
+            rule=f"{ADAPTER.name}/TRIAL",
+        ), (span,)))
     return candidates
 
 
 def _changed_candidates(
     spec: _VariantSpec, diff: Diff, candidates: list[_Candidate]
 ) -> list[_Candidate]:
-    return [
-        candidate for candidate in candidates
-        if any(touched(spec, diff, span) for span in _candidate_spans(candidate))
-    ]
-
-
-def _candidate_spans(candidate: _Candidate) -> tuple[Owner | Location, ...]:
-    return (*candidate.owners, *(candidate.finding.locations or ()))
+    changed: list[_Candidate] = []
+    for candidate in candidates:
+        spans: tuple[Owner | Location, ...] = (
+            *candidate.owners, *(candidate.finding.locations or ())
+        )
+        if any(touched(spec, diff, span) for span in spans):
+            changed.append(candidate)
+    return changed
 
 
 def _read_shapes(
@@ -435,18 +428,13 @@ def _individual_findings(candidates: list[_Candidate]) -> list[Finding]:
     return findings
 
 
-def _finding_domain(candidates: list[_Candidate]) -> list[Finding]:
-    findings = _individual_findings(candidates)
-    findings.sort(key=lambda finding: finding.subject)
-    return findings
-
-
 def _finish(
     context: AdapterContext, check: CheckDef, start: float,
     measured: tuple[list[_Candidate], int, DiffBase | None],
 ) -> CheckResult:
     candidates, count, base = measured
-    findings = _finding_domain(candidates)
+    findings = _individual_findings(candidates)
+    findings.sort(key=lambda finding: finding.subject)
     ratchet, failure = evaluate_ratchet(findings, check, context.prefix)
     measurement: dict[str, int | dict[str, str]] = {OWNERS_FIELD: count}
     if base is not None:

@@ -109,10 +109,6 @@ def _parse_spec(
     )
 
 
-def _label(code: int) -> str:
-    return f"U+{code:04X}"
-
-
 def _subject(relative: str, name: str) -> str:
     return f"{relative}:{name}"
 
@@ -158,9 +154,11 @@ class _DecodeMeasurement(TypedDict):
     column: int
 
 
-def _line_ranges(
-    relative: str, positions: list[tuple[int, int]]
-) -> tuple[Location, ...]:
+def _finding(
+    relative: str, code: int, positions: list[tuple[int, int]]
+) -> Finding:
+    label = f"U+{code:04X}"
+    first_line, first_column = positions[0]
     ranges: list[Location] = []
     start = end = positions[0][0]
     for line, _column in positions[1:]:
@@ -170,14 +168,6 @@ def _line_ranges(
             ranges.append(Location(relative, start, end))
             start = end = line
     ranges.append(Location(relative, start, end))
-    return tuple(ranges)
-
-
-def _finding(
-    relative: str, code: int, positions: list[tuple[int, int]]
-) -> Finding:
-    label = _label(code)
-    first_line, first_column = positions[0]
     return Finding(
         _subject(relative, label),
         len(positions),
@@ -185,26 +175,8 @@ def _finding(
         measurement=dict(_CharacterMeasurement(
             path=relative, line=first_line, column=first_column, codepoint=label,
         )),
-        locations=_line_ranges(relative, positions),
+        locations=tuple(ranges),
         rule=f"{ADAPTER.name}/character",
-    )
-
-
-def _decode_finding(
-    relative: str, source_bytes: bytes, error: UnicodeDecodeError
-) -> Finding:
-    line = source_bytes.count(b"\n", 0, error.start) + 1
-    column = error.start - source_bytes.rfind(b"\n", 0, error.start)
-    return Finding(
-        _subject(relative, "decode"),
-        1,
-        f"{relative}:byte {error.start}",
-        measurement=dict(_DecodeMeasurement(
-            path=relative, byte_offset=error.start, line=line, column=column,
-        )),
-        locations=(Location(relative, line, line),),
-        kind="decode",
-        rule=f"{ADAPTER.name}/decode",
     )
 
 
@@ -221,22 +193,30 @@ def _not_scanned_finding(relative: str) -> Finding:
     )
 
 
-def _file_findings(relative: str, source_bytes: bytes) -> list[Finding]:
-    try:
-        text = source_bytes.decode("utf-8")
-    except UnicodeDecodeError as error:
-        return [
-            *_rejected_findings(relative, source_bytes, _REJECTED_BYTES),
-            _decode_finding(relative, source_bytes, error),
-        ]
-    return _rejected_findings(relative, text, _REJECTED)
-
-
 def _scan_file(root: Path, relative: str) -> list[Finding]:
     source_bytes = read_regular(root, relative)
     if source_bytes is None:
         return [_not_scanned_finding(relative)]
-    return _file_findings(relative, source_bytes)
+    try:
+        text = source_bytes.decode("utf-8")
+    except UnicodeDecodeError as error:
+        line = source_bytes.count(b"\n", 0, error.start) + 1
+        column = error.start - source_bytes.rfind(b"\n", 0, error.start)
+        return [
+            *_rejected_findings(relative, source_bytes, _REJECTED_BYTES),
+            Finding(
+                _subject(relative, "decode"),
+                1,
+                f"{relative}:byte {error.start}",
+                measurement=dict(_DecodeMeasurement(
+                    path=relative, byte_offset=error.start, line=line, column=column,
+                )),
+                locations=(Location(relative, line, line),),
+                kind="decode",
+                rule=f"{ADAPTER.name}/decode",
+            ),
+        ]
+    return _rejected_findings(relative, text, _REJECTED)
 
 
 def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
@@ -245,13 +225,6 @@ def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
         findings.extend(_scan_file(root, relative))
     findings.sort(key=lambda item: item.subject)
     return findings
-
-
-def _changed_files(root: Path, spec: _SourceCharsSpec, base: DiffBase) -> list[str]:
-    names = live_diff_paths(root, base.commit, "source-character change selection", include_deleted=False)
-    if spec.include_untracked:
-        names.extend(untracked_files(root))
-    return list(dict.fromkeys(names))
 
 
 def _source_chars_measurement(
@@ -269,7 +242,12 @@ def _source_chars_measurement(
             context.root, spec.base,
             resolved=context.base_override,
         )
-        changed = set(_changed_files(context.root, spec, base))
+        names = live_diff_paths(
+            context.root, base.commit, "source-character change selection", include_deleted=False,
+        )
+        if spec.include_untracked:
+            names.extend(untracked_files(context.root))
+        changed = set(dict.fromkeys(names))
         selected = [relative for relative in selected if relative in changed]
     mark_step("source character scan")
     return selected, _measure_source_chars(context.root, selected), base

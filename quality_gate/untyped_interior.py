@@ -82,12 +82,6 @@ class Finding:
 type Driver = Callable[[Path, list[str], frozenset[str]], list[Finding]]
 
 
-def _validate_source(path: Path, key: str, source: str) -> None:
-    parts = source.split(".")
-    if len(parts) < 2 or not all(part.isidentifier() for part in parts):
-        raise config_error(path, key, "a dotted Python function name", repr(source))
-
-
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Require both policy lists and validate exact paths and dotted call targets."""
     boundary = string_list(raw, "boundary", path, f"{key}.boundary")
@@ -99,7 +93,11 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
             "untyped-boundary", f"{key}.boundary", filename, paths=(filename,),
         ))
     for index, source in enumerate(sources):
-        _validate_source(path, f"{key}.sources[{index}]", source)
+        parts = source.split(".")
+        if len(parts) < 2 or not all(part.isidentifier() for part in parts):
+            raise config_error(
+                path, f"{key}.sources[{index}]", "a dotted Python function name", repr(source),
+            )
     return ParsedSpec(
         _Policy(frozenset(boundary), frozenset(sources)), f"{_FAMILY}/1", ("static",),
         threshold=0, allowances=tuple(allowances),

@@ -108,13 +108,6 @@ class _DependencyReport(TypedDict):
     edges: NotRequired[list[EdgeRow]]
 
 
-def _outside_diagnostics(rows: list[ReaderDiagnostic]) -> list[LocatedDiagnostic]:
-    return [
-        LocatedDiagnostic(file=row["file"], line=row["line"], message=row["message"])
-        for row in sorted(rows, key=_LOCATED_ORDER)
-    ]
-
-
 @dataclass(frozen=True)
 class FunctionSite:
     """Locate a named function call or definition in a measured file."""
@@ -151,7 +144,11 @@ class DependencyEvidence:
 
     def diagnostics(self) -> list[LocatedDiagnostic]:
         """Render unresolved dependencies and reader refusals as human-readable messages."""
-        return _outside_diagnostics([*self.unresolved, *self.reader_refusals])
+        rows: list[ReaderDiagnostic] = [*self.unresolved, *self.reader_refusals]
+        return [
+            LocatedDiagnostic(file=row["file"], line=row["line"], message=row["message"])
+            for row in sorted(rows, key=_LOCATED_ORDER)
+        ]
 
     def report(self) -> _DependencyReport:
         """Serialize source resolution facts that remain available after incomplete extraction."""

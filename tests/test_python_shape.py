@@ -2274,6 +2274,16 @@ class HelperInputTests(ShapeCase):
         self.assertEqual(diff.added, {"pkg/app.py": frozenset({1})})
         self.assertEqual(diff.whole, frozenset({"pkg/new.py"}))
 
+    def test_diff_lines_reads_hidden_unchanged_and_new_paths(self) -> None:
+        self.base_commit({"pkg/app.py": "VALUE = 0\n"})
+        self.add_file("pkg/new.py", "VALUE = 1\n")
+        self.git("add", "pkg/new.py")
+        self.git("update-index", "--assume-unchanged", "pkg/app.py", "pkg/new.py")
+        diff = diff_lines(self.repo, "HEAD")
+        self.assertEqual(diff.paths, frozenset({"pkg/new.py"}))
+        self.assertEqual(diff.added, {})
+        self.assertEqual(diff.whole, frozenset({"pkg/new.py"}))
+
     def test_before_complexities_reads_the_base_tree(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         inputs = shape.BaseSources(self.repo, "HEAD")

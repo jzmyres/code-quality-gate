@@ -288,6 +288,23 @@ class CloneGateTests(FixtureCase):
         )
         self.clone_failure(env, "jscpd failed", "analyzed no files")
 
+    def test_jscpd_ignore_directives_are_refused(self) -> None:
+        self.write_config(with_clones())
+        for payload, count, noun in (
+            (f"print('b')\n{IGNORE_START}\n", 1, "directive"),
+            (f"print('b')\n{IGNORE_START}\n{IGNORE_END}\n", 2, "directives"),
+        ):
+            with self.subTest(count=count):
+                self.add_file("b.py", payload)
+                env = self.install_fake_jscpd(sarif_report([]))
+                result = self.run_qg("check", env=env)
+                text = output(result)
+                self.assertEqual(result.returncode, 1, text)
+                directive = IGNORE_START
+                self.assertIn(
+                    f"b.py:2: {directive} is not allowed (found {count} ignore {noun})", text,
+                )
+
     def test_jscpd_is_invoked_with_the_gate_options_and_files(self) -> None:
         self.add_file("a.sh", SHELL_SOURCE)
         arguments = self.clone_arguments(
@@ -488,6 +505,19 @@ class CloneGateTests(FixtureCase):
         with mock.patch.object(clones, "tool_binary", side_effect=unavailable):
             result = clones._run_clones(context)
         self.assertEqual(result.reason, "detector unavailable")
+        budget = clones._CloneMeasurement([], clones.Diagnostics(), "budget", "exceeded")
+        with mock.patch.object(clones, "_measure_clones", return_value=budget):
+            result = clones._run_clones(context)
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn("(timeout; deadline: 600 seconds; elapsed:", result.reason or "")
+        failed = clones._CloneMeasurement([], clones.Diagnostics(), "completed")
+        with (
+            mock.patch.object(clones, "_measure_clones", return_value=failed),
+            mock.patch.object(clones, "evaluate_ratchet", return_value=(None, "unsupported")),
+        ):
+            result = clones._run_clones(context)
+        self.assertEqual(result.outcome, "unsupported")
+        self.assertEqual(result.execution, "completed")
 
     def test_clone_scan_resolves_the_detector_through_the_shared_lookup(self) -> None:
         args_file = self.base / "jscpd-args.txt"
@@ -768,6 +798,33 @@ class EligibilityInventoryTests(unittest.TestCase):
 class SarifLocationTests(unittest.TestCase):
     root = Path("/repo")
     report = Path("report.sarif")
+
+    def test_parse_sarif_refuses_non_object_results_and_malformed_locations(self) -> None:
+        run = {"tool": {"driver": {"name": "jscpd"}}}
+        fingerprint = {"partialFingerprints": {"jscpdCloneHash/v1": "fp"}}
+        cases = (
+            ({"version": "2.1.0", "runs": [run | {"results": [1]}]}, "is not an object"),
+            (
+                {"version": "2.1.0", "runs": [run | {"results": [fingerprint | {"locations": "bad"}]}]},
+                "has malformed locations",
+            ),
+            (
+                {
+                    "version": "2.1.0",
+                    "runs": [run | {"results": [
+                        fingerprint | {"locations": [], "relatedLocations": "bad"},
+                    ]}],
+                },
+                "has malformed locations",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            report = Path(temporary) / "report.sarif"
+            for document, needle in cases:
+                with self.subTest(needle=needle, document=document):
+                    report.write_text(json.dumps(document), encoding="utf-8")
+                    with self.assertRaisesRegex(policy.UnsupportedError, needle):
+                        clones._parse_sarif(report, self.root)
 
     def test_duplicate_results_are_invalid_json(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

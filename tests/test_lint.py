@@ -1,9 +1,15 @@
 """Exercise the unified lint check against the tools used by the shipped policy."""
 from __future__ import annotations
 
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
 from support import BASE_CONFIG, GATE, FixtureCase, output
 from support_lint import LINT_CONFIG, LISP_SOURCE
 
+from quality_gate import lint
 from quality_gate.adapters import load_config
 from quality_gate.policy import ConfigError
 
@@ -460,3 +466,33 @@ per-file-ignores = { "b.py" = ["F821", "ANN001"] }
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("pyproject.toml", result.stderr)
         self.assertIn("a symlink", result.stderr)
+
+
+class PathValidationTests(unittest.TestCase):
+    def test_relative_path_checks_root_escape_resolution_and_kind(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "repo"
+            root.mkdir()
+            outside = base / "outside"
+            outside.mkdir()
+            (root / "link").symlink_to(outside, target_is_directory=True)
+            config = Path("quality-gate.toml")
+            lint.validate_relative_path(None, "anything", config, "load_path[0]", Path.is_file)
+            for value, message in (
+                ("", r"a repository-relative regular file"),
+                ("../outside", r"a repository-relative regular file"),
+                ("/absolute", r"a repository-relative regular file"),
+                ("link", r"a repository-relative regular file"),
+                (
+                    "missing.py",
+                    r"expected a regular file, got 'missing\.py' is missing or not a regular file",
+                ),
+            ):
+                with self.subTest(value=value), self.assertRaisesRegex(ConfigError, message):
+                    lint.validate_relative_path(root, value, config, "load_path[0]", Path.is_file)
+            with mock.patch.object(Path, "resolve", side_effect=OSError("loop")):
+                with self.assertRaisesRegex(
+                    ConfigError, r"expected a repository-relative regular file, got loop",
+                ):
+                    lint.validate_relative_path(root, "missing.py", config, "load_path[0]", Path.is_file)

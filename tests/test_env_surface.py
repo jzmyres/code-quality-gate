@@ -664,6 +664,12 @@ def local(argv):
             env_surface._env_surface_spec(
                 {"allow_computed_python": "true"}, self.repo, self.config_path, "checks.environment",
             )
+        with self.assertRaisesRegex(
+            policy.ConfigError, r"checks\.environment\.allow: expected an array of tables",
+        ):
+            env_surface._env_surface_spec(
+                {"allow": {"name": "HOME"}}, self.repo, self.config_path, "checks.environment",
+            )
 
     def test_env_surface_measures_gate_package_without_policy(self) -> None:
         files = [path.relative_to(GATE).as_posix() for path in (GATE / "quality_gate").rglob("*")
@@ -777,6 +783,7 @@ class ProcessReachTests(unittest.TestCase):
         reach, _ = self.reach("import subprocess as sp\n")
         for source, expected in (
             ("sp.run = other", True), ("del subprocess.run", True), ("os.environ = {}", True),
+            ("os.environ.run = 1", True), ("self.environ.run = 1", False),
             ("self.run = other", False), ("x = subprocess.run", False), ("subprocess.name = 1", False),
         ):
             with self.subTest(source=source):

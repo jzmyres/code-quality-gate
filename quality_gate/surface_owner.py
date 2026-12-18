@@ -79,22 +79,15 @@ def _shared_finding(
 type _DriverLookup = Callable[[str | None], languages.SurfaceDriver]
 
 
-def _read_surfaces(
-    context: AdapterContext, selected: list[str], driver_for: _DriverLookup,
-) -> list[languages.Surface]:
-    classified = source_languages(context.root, selected, context.classes)
-    rows: list[languages.Surface] = []
-    for language, paths in partition_languages(classified).items():
-        rows.extend(driver_for(language)(context.root, paths))
-    return rows
-
-
 def _run(context: AdapterContext) -> CheckResult:
     """Report one finding for each surface used by multiple production files."""
     _spec, start, selected, _classes = adapter_selection(context)
     try:
         driver_for: _DriverLookup = languages.driver_lookup(context.language_drivers, "surfaces")
-        rows = _read_surfaces(context, selected, driver_for)
+        classified = source_languages(context.root, selected, context.classes)
+        rows: list[languages.Surface] = []
+        for language, paths in partition_languages(classified).items():
+            rows.extend(driver_for(language)(context.root, paths))
     except (GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     findings = [*_shared_surfaces(rows), *_duplicate_launches(rows)]

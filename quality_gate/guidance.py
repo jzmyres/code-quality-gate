@@ -170,21 +170,6 @@ def _read_adapter(table: RawTable, path: Path, label: str) -> AdapterGuidance:
     return AdapterGuidance(principle=principle, fixes=fixes, refused=refused)
 
 
-def _read_guidance(
-    document: RawTable, path: Path, adapters: Iterable[str],
-) -> Guidance:
-    check_keys(document, (_GENERAL, _ADAPTERS), path, "")
-    general = _read_general(_required_table(document, _GENERAL, path, _GENERAL), path)
-    tables = _required_table(document, _ADAPTERS, path, _ADAPTERS)
-    adapter_names = tuple(dict.fromkeys(adapters))
-    check_keys(tables, adapter_names, path, _ADAPTERS)
-    entries: dict[str, AdapterGuidance] = {}
-    for name in adapter_names:
-        label = f"{_ADAPTERS}.{name}"
-        entries[name] = _read_adapter(_required_table(tables, name, path, label), path, label)
-    return Guidance(general=general, adapters=entries)
-
-
 def _refuse_gaming(texts: Iterable[str], path: Path, label: str) -> None:
     """Refuse advice to pass a check without fixing its finding; only a refused list names those remedies."""
     for text in texts:
@@ -278,6 +263,13 @@ def validate_field(document: JsonObject) -> None:
             field(mapping(row, "checks").get("adapter"), str, "checks.adapter")
             for row in array(document.get("checks"), "checks")
         )
-        _read_guidance(table, path, adapters)
+        check_keys(table, (_GENERAL, _ADAPTERS), path, "")
+        _read_general(_required_table(table, _GENERAL, path, _GENERAL), path)
+        tables = _required_table(table, _ADAPTERS, path, _ADAPTERS)
+        adapter_names = tuple(dict.fromkeys(adapters))
+        check_keys(tables, adapter_names, path, _ADAPTERS)
+        for name in adapter_names:
+            label = f"{_ADAPTERS}.{name}"
+            _read_adapter(_required_table(tables, name, path, label), path, label)
     except ConfigError as error:
         raise ValueError(str(error)) from error

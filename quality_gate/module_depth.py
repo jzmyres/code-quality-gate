@@ -246,14 +246,6 @@ def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     })
 
 
-def _refusal(reader: languages.ShapeDriver, request: languages.ShapeSources) -> str | None:
-    try:
-        reader(request)
-    except ValueError as error:
-        return str(error)
-    return None
-
-
 def _read_sources(root: Path, paths: Iterable[str], refusals: dict[str, str]) -> dict[str, bytes]:
     """Read files without a recorded refusal and record each filesystem error as a refusal."""
     sources: dict[str, bytes] = {}
@@ -276,9 +268,11 @@ def _read_shapes(
     except ValueError as error:
         kept = dict(request.contents)
         for path, source in request.contents.items():
-            reason = _refusal(reader, replace(request, contents={path: source}))
-            if reason is not None:
-                refusals[path] = f"{path}: {reason}"
+            try:
+                reader(replace(request, contents={path: source}))
+                continue
+            except ValueError as refusal_error:
+                refusals[path] = f"{path}: {refusal_error}"
                 del kept[path]
         if kept == request.contents:
             raise error

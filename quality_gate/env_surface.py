@@ -145,12 +145,6 @@ def _namespace_node(node: ast.AST) -> bool:
     return False
 
 
-def _root_name(node: ast.AST) -> str | None:
-    while isinstance(node, ast.Attribute):
-        node = node.value
-    return node.id if isinstance(node, ast.Name) else None
-
-
 def _called_names(func: ast.expr) -> set[str]:
     return {
         node.attr if isinstance(node, ast.Attribute) else node.id
@@ -180,10 +174,14 @@ class _ProcessReach:
 
     def process_store(self, node: ast.AST) -> bool:
         """Report a store or deletion of a launch or environment attribute on a process name."""
-        return (
-            isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load)
-            and node.attr in _PROCESS_ATTRIBUTES and _root_name(node.value) in self.process
-        )
+        if not isinstance(node, ast.Attribute) or isinstance(node.ctx, ast.Load):
+            return False
+        if node.attr not in _PROCESS_ATTRIBUTES:
+            return False
+        root: ast.AST = node.value
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        return (root.id if isinstance(root, ast.Name) else None) in self.process
 
     def module_wide(self, node: ast.AST) -> bool:
         """Report a construct that can rebind what any function in the module resolves."""
@@ -309,7 +307,15 @@ class _PythonReader(ast.NodeVisitor):
 
     def __init__(self, tree: ast.Module, path: str) -> None:
         self.names = PythonImports(tree.body).names
-        self.constants = _string_constants(tree)
+        bindings = _binding_counts(ast.walk(tree))
+        constants: dict[str, str] = {}
+        for statement in tree.body:
+            match statement:
+                case (ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=str() as value))
+                      | ast.AnnAssign(target=ast.Name(id=name), value=ast.Constant(value=str() as value))):
+                    if bindings[name] == 1:
+                        constants[name] = value
+        self.constants = constants
         self.path = path
         self.findings: list[EnvironmentFinding] = []
         self.consumed: set[ast.AST] = set()
@@ -478,19 +484,6 @@ class _PythonReader(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _string_constants(tree: ast.Module) -> dict[str, str]:
-    """Resolve string constants with a single binding in the module."""
-    bindings = _binding_counts(ast.walk(tree))
-    constants: dict[str, str] = {}
-    for statement in tree.body:
-        match statement:
-            case (ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=str() as value))
-                  | ast.AnnAssign(target=ast.Name(id=name), value=ast.Constant(value=str() as value))):
-                if bindings[name] == 1:
-                    constants[name] = value
-    return constants
-
-
 def _python_findings(root: Path, path: str) -> list[EnvironmentFinding]:
     tree = read_python(path, root / path).tree
     reader = _PythonReader(tree, path)
@@ -594,19 +587,6 @@ def _env_allow_entry[Value](raw: Value, path: Path, key: str) -> _AllowEntry:
     )
 
 
-def _env_allowances(
-    allowed: tuple[_AllowEntry, ...], *, computed: bool, key: str,
-) -> tuple[policy.Allowance, ...]:
-    allowances = [
-        policy.Allowance("env-allow", f"{key}.allow", entry.subject) for entry in allowed
-    ]
-    if computed:
-        allowances.append(policy.Allowance(
-            "env-computed", f"{key}.allow_computed_python", "allow_computed_python=true",
-        ))
-    return tuple(allowances)
-
-
 def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Parse an allowlist, defaulting to no allowed names."""
     entries = raw.get("allow", [])
@@ -619,17 +599,16 @@ def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
     computed = raw.get("allow_computed_python", False)
     if not isinstance(computed, bool):
         raise config_error(path, f"{key}.allow_computed_python", "a boolean", describe(computed))
+    allowances = [
+        policy.Allowance("env-allow", f"{key}.allow", entry.subject) for entry in allowed
+    ]
+    if computed:
+        allowances.append(policy.Allowance(
+            "env-computed", f"{key}.allow_computed_python", "allow_computed_python=true",
+        ))
     return ParsedSpec(
         _EnvSurfaceSpec(allowed, computed), "env-surface/1", ("static",), threshold=0,
-        allowances=_env_allowances(allowed, computed=computed, key=key),
-    )
-
-
-def _env_occurrence(row: EnvironmentFinding) -> static_findings.Occurrence:
-    location = ratchet.Location(row.path, row.line, row.line)
-    identity = (row.access, row.name, row.signature)
-    return static_findings.Occurrence(
-        row.path, identity, (location,), dict(row.report()), rule=f"{ADAPTER.name}/{row.access}",
+        allowances=tuple(allowances),
     )
 
 
@@ -645,7 +624,15 @@ def _run_env_surface(context: AdapterContext) -> CheckResult:
         measurement,
         "environment",
         evidence=static_findings.SourceEvidence(
-            rows=(_env_occurrence(row) for row in findings if not spec.permits(row)), errors=errors,
+            rows=(
+                static_findings.Occurrence(
+                    row.path, (row.access, row.name, row.signature),
+                    (ratchet.Location(row.path, row.line, row.line),), dict(row.report()),
+                    rule=f"{ADAPTER.name}/{row.access}",
+                )
+                for row in findings if not spec.permits(row)
+            ),
+            errors=errors,
         ),
     )
 
