@@ -87,6 +87,24 @@ class ShellSyntaxTests(TestCase):
             self.shfmt_run.side_effect = runner.run
             self.assertEqual(self.parse(b'{"Stmts": []}', "stdin.sh", lambda node: {}), {"Stmts": []})
 
+    def test_output_returns_stdout_or_raises_the_failure(self) -> None:
+        success = runner.RunResult((), "completed", 0, stdout=b"tree")
+        self.assertEqual(
+            shell_syntax._output(success, "sample.sh", runner.execution_outcome, "shfmt parse failed"),
+            b"tree",
+        )
+        for result, reason in (
+            (runner.RunResult((), "budget", None), r"sample\.sh: shfmt deadline exceeded"),
+            (runner.RunResult((), "error", None, error="cannot start"),
+             r"sample\.sh: cannot run shfmt: cannot start"),
+            (runner.RunResult((), "completed", 1, stderr=b"1:1: bad\n"),
+             r"sample\.sh: shfmt parse failed"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                shell_syntax._output(
+                    result, "sample.sh", runner.execution_outcome, "shfmt parse failed",
+                )
+
     def test_expired_check_never_launches_shfmt(self) -> None:
         with runner.check_deadline("comments", time.monotonic() - 2, 1):
             with self.assertRaisesRegex(ValueError, r"late\.sh: shfmt deadline exceeded"):

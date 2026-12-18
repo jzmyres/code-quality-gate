@@ -171,18 +171,16 @@ def _ert_mutation_reason(result: RunResult, _remaining: float) -> str | None:
     return None
 
 
-def _mutation_suite(spec: ElispTestsSpec) -> MutationSuite:
-    """Build the batch ERT command a mutation copy runs for one required suite."""
+def required_mutation_suite(_context: AdapterContext, check: CheckDef) -> MutationSuite | None:
+    """Build the ERT command when a mutation check requires this test adapter."""
+    if not isinstance(check.spec, ElispTestsSpec):
+        return None
+    spec = check.spec
     load_path = tuple(argument for path in spec.load_path for argument in ("-L", path))
     return MutationSuite(
         (*BATCH_PREFIX, *load_path, "-l", spec.suite, "-f", "ert-run-tests-batch-and-exit"),
         (spec.suite,), failure_exit=1, verify=_ert_mutation_reason,
     )
-
-
-def required_mutation_suite(_context: AdapterContext, check: CheckDef) -> MutationSuite | None:
-    """Build the ERT command when a mutation check requires this test adapter."""
-    return _mutation_suite(check.spec) if isinstance(check.spec, ElispTestsSpec) else None
 
 
 MUTATION_RUNNER = MutationRunner(
@@ -253,17 +251,6 @@ class _Shards:
             self.spec, self.root, self.selected, workdir / STAGE_FILENAME, RunState(workdir).result,
         )
 
-def _run_shards(shards: _Shards, limit: int) -> RunResult:
-    argv = [sys.executable, "-I", str(Path(__file__).with_name("elisp_shards.py"))]
-    commands = [
-        emacs_scratch_command(tuple(shards.command(index)), shards.workdir(index))
-        for index in range(limit)
-    ]
-    request = [str(shards.directory), str(shards.temporary), commands, shards.only]
-    return run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
-               limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
-
-
 def _count[Value](value: Value) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -272,10 +259,6 @@ def _definition_shape[Value](item: Value) -> TypeGuard[JsonObject]:
     return isinstance(item, dict) and set(item) == {
         "symbol", "file", "position", "stop_points", "reached", "entered",
     }
-
-
-def _definition_names(item: JsonObject) -> bool:
-    return isinstance(item["symbol"], str) and isinstance(item["file"], str) and bool(item["file"])
 
 
 def _definition_file(item: JsonObject, selected: list[str]) -> bool:
@@ -294,7 +277,8 @@ def _definition_counts(item: JsonObject) -> bool:
 
 
 def _definition[Value](item: Value, selected: list[str]) -> bool:
-    return (_definition_shape(item) and _definition_names(item)
+    return (_definition_shape(item)
+            and isinstance(item["symbol"], str) and isinstance(item["file"], str) and bool(item["file"])
             and _definition_file(item, selected) and _definition_counts(item))
 
 
@@ -422,13 +406,6 @@ def _validated_rows[Value](ids: list[str], rows: list[Value], positions: range) 
     return validated
 
 
-def _compare_selection(expected: list[str], actual: list[str]) -> None:
-    for position, (first, current) in enumerate(zip_longest(expected, actual)):
-        if first != current:
-            raise ValueError(f"ERT selection differs at position {position}: "
-                             f"expected {first!r} from child 0, got {current!r}")
-
-
 def _validate_result_totals(
     document: JsonObject, selected: int, rows: list[_ErtResult],
 ) -> None:
@@ -445,23 +422,11 @@ def _validate_result_totals(
                          f"got selected={document['selected']}, {native_counts}")
 
 
-def _validate_results(
-    document: JsonObject,
-    index: int,
-    workers: int,
-    expected: list[str] | None,
-) -> None:
-    match document:
-        case {"selected_ids": list(ids), "test_results": list(rows)}:
-            pass
-        case _:
-            raise ValueError("expected selected_ids and test_results arrays")
-    if not _validate_selected_ids(ids):
-        raise AssertionError("validation returned without a verdict")
-    if expected is not None:
-        _compare_selection(expected, ids)
-    positions = range(index, len(ids), workers)
-    _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions))
+def _compare_selection(expected: list[str], actual: list[str]) -> None:
+    for position, (first, current) in enumerate(zip_longest(expected, actual)):
+        if first != current:
+            raise ValueError(f"ERT selection differs at position {position}: "
+                             f"expected {first!r} from child 0, got {current!r}")
 
 
 def _reached(visits: list[int]) -> int:
@@ -549,7 +514,17 @@ def _valid_document[Value](
     if not _validate_shape(document):
         raise AssertionError("validation returned without a verdict")
     _validate_counts(document)
-    _validate_results(document, selection.index, selection.workers, selection.expected)
+    match document:
+        case {"selected_ids": list(ids), "test_results": list(rows)}:
+            pass
+        case _:
+            raise ValueError("expected selected_ids and test_results arrays")
+    if not _validate_selected_ids(ids):
+        raise AssertionError("validation returned without a verdict")
+    if selection.expected is not None:
+        _compare_selection(selection.expected, ids)
+    positions = range(selection.index, len(ids), selection.workers)
+    _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions))
     _validate_definitions(document, selection.selected, selection.workers)
     return True
 
@@ -616,19 +591,16 @@ def ert_temporary_directory() -> tempfile.TemporaryDirectory[str]:
     return temporary_directory(prefix="qg-elisp-")
 
 
-def _same_file(first: Path, second: Path) -> bool:
-    try:
-        return os.path.samefile(first, second)
-    except OSError:
-        return False
-
-
 def _suite_collision(context: AdapterContext, selected: list[str], start: float) -> CheckResult | None:
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
     suite = context.root / spec.suite
     for name in selected:
-        if _same_file(context.root / name, suite):
+        try:
+            same = os.path.samefile(context.root / name, suite)
+        except OSError:
+            same = False
+        if same:
             reason = f"check {context.check.id}: suite {spec.suite} is also instrumented as {name}"
             return tests_result(
                        reason,
@@ -885,7 +857,14 @@ def _run_suite(
     mark_step("Emacs test command")
     try:
         with sampler:
-            group = _run_shards(shards, limit)
+            argv = [sys.executable, "-I", str(Path(__file__).with_name("elisp_shards.py"))]
+            commands = [
+                emacs_scratch_command(tuple(shards.command(index)), shards.workdir(index))
+                for index in range(limit)
+            ]
+            request = [str(shards.directory), str(shards.temporary), commands, shards.only]
+            group = run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
+                        limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
     finally:
         temporary_reason = _finish_shard_temporary(temporary)
     return _finish_shards(

@@ -177,6 +177,65 @@ class ElispCrapTests(FixtureCase):
         result, document = self.run_json(*args, env=env)
         return result, document, self.check_by_id(document, "crap")
 
+    def test_edebug_evidence_rejects_non_lists_and_invalid_rows(self) -> None:
+        self.assertFalse(elisp_crap._edebug_evidence(None))
+        self.assertFalse(elisp_crap._edebug_evidence([{"file": "src/core.el"}]))
+        valid = elisp_crap._EdebugDefinition(
+            file="src/core.el", symbol="sample", position=1,
+            stop_points=1, reached=1, entered=True,
+        )
+        self.assertTrue(elisp_crap._edebug_evidence([valid]))
+
+    def test_file_key_uses_file_identity_and_falls_back_to_the_name(self) -> None:
+        present = self.repo / "src/core.el"
+        present_stat = present.stat()
+        self.assertEqual(
+            elisp_crap._file_key(self.repo, "src/core.el"),
+            (present_stat.st_dev, present_stat.st_ino),
+        )
+        self.assertEqual(elisp_crap._file_key(self.repo, "src/missing.el"), "src/missing.el")
+
+    def test_complexity_child_failure_on_signal_and_nonzero_exit(self) -> None:
+        wrapper = self.base / "emacs"
+        helper = Path(elisp_crap.__file__).with_name("elisp") / "qg-elisp-complexity.el"
+        load_path = shlex.quote(str(helper.parent))
+        helper_path = shlex.quote(str(helper))
+        cases = (
+            ("kill -9 $$", "exit -9"),
+            (
+                f'"$real_emacs" -Q --batch -L {load_path} -l {helper_path} --eval "$4"; exit 3',
+                "exit 3",
+            ),
+        )
+        for command, reason in cases:
+            with self.subTest(reason=reason):
+                env = write_complexity_wrapper(wrapper, command)
+                result, _document, check = self.run_crap(env=env)
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertEqual(check["outcome"], "unsupported")
+                self.assertIn(reason, result.stderr)
+
+    def test_within_span_checks_file_identity_and_half_open_span(self) -> None:
+        definition = elisp_crap._Definition(
+            file="src/core.el", name="sample", identity=["sample"], line=1, end_line=2,
+            start=10, end=20, has_body=True, cc=1,
+        )
+        file_keys: dict[str, elisp_crap._FileKey] = {
+            "src/core.el": (1, 1), "src/other.el": (2, 2),
+        }
+        entry = elisp_crap._EdebugDefinition(
+            file="src/core.el", symbol="sample", position=10,
+            stop_points=1, reached=1, entered=True,
+        )
+        self.assertTrue(elisp_crap._within_span(definition, entry, file_keys))
+        for file, position in (("src/core.el", 9), ("src/core.el", 20), ("src/other.el", 10)):
+            with self.subTest(file=file, position=position):
+                other = elisp_crap._EdebugDefinition(
+                    file=file, symbol="sample", position=position,
+                    stop_points=1, reached=1, entered=True,
+                )
+                self.assertFalse(elisp_crap._within_span(definition, other, file_keys))
+
     def test_evidence_is_removed_with_the_run_directory(self) -> None:
         self.add_file(
             "tests/suite.el",

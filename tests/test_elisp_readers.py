@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable, Iterable
 from functools import partial
+from unittest import mock
 
 from support import FixtureCase
 
@@ -17,6 +18,7 @@ from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
 from quality_gate.languages import LISP, NativeFunction, ShapeSources
 from quality_gate.lint import LintSpec
+from quality_gate.policy import GateError
 from quality_gate.runner import RunLimits, read_child, run
 
 __all__ = ()
@@ -332,6 +334,44 @@ class BindingReaderTests(FixtureCase):
         command = elisp_crap._command(self.repo, files, report, DEFAULT_RULES)
         read_child(command, cwd=self.repo, budget=30)
         return elisp_crap._read_result(report, files)[1]
+
+    def test_comment_report_validates_rows_and_report_shapes(self) -> None:
+        path = "sample.el"
+        report = elisp_lang._elisp_comment_report(
+            [path, [[[1, "# note", "# note"]], 2, 1, None, None, None], None]
+        )
+        assert isinstance(report, elisp_lang._CommentReport)
+        self.assertEqual((report.path, report.comments), (path, [(1, "# note", "# note")]))
+        with self.assertRaisesRegex(ValueError, "invalid Emacs comment row"):
+            elisp_lang._elisp_comment_report(
+                [path, [[[1, 2, 3]], 2, 1, None, None, None], None]
+            )
+        with self.assertRaisesRegex(ValueError, "invalid Emacs comment file report"):
+            elisp_lang._elisp_comment_report("invalid")
+        with self.assertRaisesRegex(ValueError, rf"{re.escape(path)}: invalid Emacs comment report"):
+            elisp_lang._elisp_comment_report([path, None, None])
+
+    def test_variant_shape_rejects_an_invalid_row(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"sample\.el: invalid Emacs variant row"):
+            list(elisp_lang._elisp_variant_shape("sample.el", ["invalid"]))
+
+    def test_shape_function_rejects_invalid_rows(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"sample\.el: invalid Emacs function shape report"):
+            elisp_lang._elisp_shape_function("sample.el", ["invalid"])
+        with self.assertRaisesRegex(ValueError, "invalid Emacs wrapper report"):
+            elisp_lang._elisp_shape_function("sample.el", ["sample", 1, 1, 1, "", [], ["bad"]])
+
+    def test_suppressions_refuse_an_unreadable_file(self) -> None:
+        path = "sample.el"
+        with (
+            mock.patch.object(elisp_lang, "_form_lines", return_value={path: []}),
+            mock.patch.object(
+                elisp_lang, "_elisp_reports",
+                return_value=[ReadError(path, f"cannot read {path}: broken")],
+            ),
+            self.assertRaisesRegex(GateError, rf"cannot read {path}: broken"),
+        ):
+            list(elisp_lang.measure_suppressions(self.repo, [path]))
 
     def test_form_readers_keep_quoted_and_executable_positions_without_detector(self) -> None:
         """Read multiline source with the swallowed detector unavailable to other analyses."""

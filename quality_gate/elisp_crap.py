@@ -299,23 +299,6 @@ def _child_failure(context: AdapterContext, start: float, child: RunResult) -> C
     )
 
 
-def _complexity_document(
-    context: AdapterContext, selected: list[str], start: float, child: RunResult, result: Path,
-) -> tuple[list[_Definition] | None, CheckResult | None]:
-    try:
-        mark_step("Emacs complexity result")
-        definitions, reason = _read_result(result, selected)
-    except GateError as error:
-        if child.returncode != 0:
-            return None, _child_failure(context, start, child)
-        return None, ratchet_error(context.check, start, context.prefix, error)
-    if reason is not None:
-        return None, _failed_measurement(context, start, [reason])
-    if child.returncode != 0:
-        return None, _child_failure(context, start, child)
-    return definitions, None
-
-
 def _complexity(
     context: AdapterContext, selected: list[str], start: float,
 ) -> tuple[list[_Definition] | None, CheckResult | None]:
@@ -328,7 +311,18 @@ def _complexity(
                     cwd=context.root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if child.execution != COMPLETED:
             return None, _child_failure(context, start, child)
-        return _complexity_document(context, selected, start, child, result)
+        try:
+            mark_step("Emacs complexity result")
+            definitions, reason = _read_result(result, selected)
+        except GateError as error:
+            if child.returncode != 0:
+                return None, _child_failure(context, start, child)
+            return None, ratchet_error(context.check, start, context.prefix, error)
+        if reason is not None:
+            return None, _failed_measurement(context, start, [reason])
+        if child.returncode != 0:
+            return None, _child_failure(context, start, child)
+        return definitions, None
 
 
 def definition_identities(root: Path, selected: list[str]) -> list[str]:
@@ -348,18 +342,18 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     return [_identity(definition) for definition in definitions]
 
 
-def _edebug_definition[Value](row: Value) -> TypeGuard[_EdebugDefinition]:
-    match row:
-        case {
-            "file": str(), "symbol": str(), "position": int(), "stop_points": int(),
-            "reached": int(), "entered": bool(),
-        }:
-            return True
-    return False
-
-
 def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
-    return isinstance(rows, list) and all(_edebug_definition(row) for row in rows)
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        match row:
+            case {
+                "file": str(), "symbol": str(), "position": int(), "stop_points": int(),
+                "reached": int(), "entered": bool(),
+            }:
+                continue
+        return False
+    return True
 
 
 def _has_edebug_evidence(context: AdapterContext) -> bool:
@@ -392,23 +386,6 @@ def _required(
                      evidence=RatchetEvidence(reason=reason))
 
 
-def _finish_scores(
-    context: AdapterContext, start: float, scores: crap.Scores,
-) -> CheckResult:
-    if scores.failures:
-        return _failed_measurement(context, start, scores.failures, scores=scores)
-    return finish_crap_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        record=CrapRecord(
-            findings=scores.findings,
-            nouns=("functions", "functions"),
-            measurement=measurement_payload(crap.report(scores.findings, _is_private_name)),
-        ),
-    )
-
-
 def _run_elisp_crap(context: AdapterContext) -> CheckResult:
     """Read complexity once and score it against an earlier Edebug run."""
     _version, failure = probe_version(context)
@@ -434,7 +411,18 @@ def _run_crap(context: AdapterContext) -> CheckResult:
     assert definitions is not None
     mark_step("Elisp attribution")
     scores = _analyse(context.root, definitions, evidence)
-    return _finish_scores(context, start, scores)
+    if scores.failures:
+        return _failed_measurement(context, start, scores.failures, scores=scores)
+    return finish_crap_ratchet(
+        context.check,
+        context.prefix,
+        start,
+        record=CrapRecord(
+            findings=scores.findings,
+            nouns=("functions", "functions"),
+            measurement=measurement_payload(crap.report(scores.findings, _is_private_name)),
+        ),
+    )
 
 
 DRIVER = CrapDriver(

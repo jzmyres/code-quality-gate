@@ -13,7 +13,7 @@ from support import (
     BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object, report_rows, report_text,
 )
 
-from quality_gate import adapters, comments, languages, runner, shell_lang
+from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
@@ -313,6 +313,28 @@ classes = ["python"]
         else:
             run.assert_not_called()
         return checked
+
+    def test_read_shell_requires_a_shell_parser(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"sample\.sh: shell parser is required"):
+            shell_lang.read_shell(self.repo, ["sample.sh"], None)
+
+    def test_read_comments_returns_parsed_findings_and_checks_the_deadline(self) -> None:
+        path = "sample.sh"
+        self.add_file(path, "# note\n")
+        tree: JsonObject = {"Hash": {"Line": 2}, "Text": " note"}
+        source = self.repo / path
+        with mock.patch.object(shell_syntax, "parse_shell", return_value=tree):
+            findings = shell_lang._read_comments(
+                comments.CommentSource(self.repo, lambda budget: budget, 30), source, path,
+            )
+        self.assertEqual(findings, [comments.Finding(path, 2, "# note")])
+        with (
+            mock.patch.object(shell_syntax, "parse_shell", return_value=tree),
+            self.assertRaisesRegex(ValueError, "shfmt deadline exceeded"),
+        ):
+            shell_lang._read_comments(
+                comments.CommentSource(self.repo, lambda _budget: 0, 30), source, path,
+            )
 
     def test_comments_none_shell_findings(self) -> None:
         source = "# full line\ntrue  # inline\n# shellcheck disable=SC2086\ntrue\n#\n#!/bin/sh\n"

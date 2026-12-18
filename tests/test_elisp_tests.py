@@ -25,6 +25,7 @@ from support import (
     assert_temporary_failure,
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
+    fixture_context,
     long_temporary_directory,
     output,
     report_field,
@@ -175,6 +176,46 @@ class ElispTests(FixtureCase):
         rows = [line.split(maxsplit=2) for path in (self.base / "runs").iterdir()
                 for line in path.read_text().splitlines()]
         return [(name, pid, Path(directory)) for name, pid, directory in rows]
+
+    def test_suite_collision_treats_unstatable_files_as_distinct(self) -> None:
+        files = ["src/core.el"]
+        policy_config = adapters.load_config(self.repo)
+        context = fixture_context(
+            root=self.repo, config=policy_config, check=policy_config.checks["legacy-tests"],
+            prefix="fixture",
+        )
+        with mock.patch.object(os.path, "samefile", side_effect=OSError("gone")):
+            self.assertIsNone(collector._suite_collision(context, files, 1.0))
+
+    def test_missing_child_status_distinguishes_incomplete_and_completed_children(self) -> None:
+        path = Path("result.json")
+        incomplete = gate_runner.RunResult((), "error", None)
+        self.assertIs(collector._missing_child_status(incomplete, path), incomplete)
+        completed = gate_runner.RunResult((), "completed", 7)
+        missing = collector._missing_child_status(completed, path)
+        self.assertEqual(
+            (missing.returncode, missing.execution, missing.error),
+            (None, collector._EXECUTION_ERROR, "missing status result.json, supervisor exit 7"),
+        )
+
+    def test_child_status_reports_text_errors_and_refuses_other_status_types(self) -> None:
+        directory = self.base / "child-status"
+        workdir = directory / "child-0"
+        workdir.mkdir(parents=True)
+        shards = collector._Shards(
+            collector.ElispTestsSpec("tests/suite.el", (), 60),
+            self.repo, [], directory, self.base, None,
+        )
+        group = gate_runner.RunResult((), "completed", 0)
+        (workdir / "exit.json").write_text(json.dumps("child failed"), encoding="utf-8")
+        failed = collector._child_status(shards, 0, group)
+        self.assertEqual(
+            (failed.returncode, failed.execution, failed.error),
+            (None, collector._EXECUTION_ERROR, "child failed"),
+        )
+        (workdir / "exit.json").write_text(json.dumps(1.5), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"expected an exit status, got 1\.5"):
+            collector._child_status(shards, 0, group)
 
     def test_run_alone_rejects_an_unknown_test_name(self) -> None:
         """Name the missing test in the staged child's failure."""

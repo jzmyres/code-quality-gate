@@ -11,6 +11,8 @@ from support import FixtureCase, output, report_rows, report_text
 from support_lint import CLEAN_MODULE, LISP_SOURCE, config
 
 from quality_gate.elisp_batch import batch_command
+from quality_gate import elisp_lint, runner
+from quality_gate.lint import Diagnostic, LintSpec, LintToolError
 
 __all__ = ()
 
@@ -117,6 +119,19 @@ reason = "Dependency fixture"
             [line for line in result.stderr.splitlines() if line.startswith("  Command: ")],
             ["  Command: python3 -I qg.py check --only lint"],
         )
+
+    def test_a_reader_value_error_is_a_lint_tool_error(self) -> None:
+        diagnostic = Diagnostic(
+            "src/lint-sample.el", 1, "byte-compile", "message", catalog_rule="byte-compile",
+        )
+        version = runner.RunResult((), "completed", 0, stdout=b"30.1")
+        with (
+            mock.patch.object(elisp_lint, "run", return_value=version),
+            mock.patch.object(elisp_lint, "_batch_diagnostics", side_effect=[[diagnostic]]),
+            mock.patch.object(elisp_lint, "definitions", side_effect=ValueError("reader failed")),
+            self.assertRaisesRegex(LintToolError, r"Emacs reader \(emacs\).*reader failed"),
+        ):
+            elisp_lint.measure(self.repo, ["src/lint-sample.el"], LintSpec((), 60))
 
     def test_missing_emacs_and_invalid_child_reports_fail(self) -> None:
         bin_dir = self.base / "bin"

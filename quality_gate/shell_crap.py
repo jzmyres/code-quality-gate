@@ -96,20 +96,16 @@ class _UnmeasuredFile(TypedDict):
     reason: str
 
 
-def _unmeasured_files(context: AdapterContext, unmeasured: dict[str, str]) -> list[_UnmeasuredFile]:
-    rows = []
-    for path, reason in unmeasured.items():
-        print(f"{context.prefix}: {path}: not measured ({reason})", file=sys.stderr)
-        rows.append(_UnmeasuredFile(path=path, reason=reason))
-    return rows
-
-
 def _finish(
     context: AdapterContext, start: float, selected: list[str], measured: _Measurements,
 ) -> CheckResult:
     scores = crap.score(measured.records)
     report = dict(crap.report(scores.findings, None))
-    report["unmeasured"] = _unmeasured_files(context, measured.unmeasured)
+    unmeasured: list[_UnmeasuredFile] = []
+    for path, reason in measured.unmeasured.items():
+        print(f"{context.prefix}: {path}: not measured ({reason})", file=sys.stderr)
+        unmeasured.append(_UnmeasuredFile(path=path, reason=reason))
+    report["unmeasured"] = unmeasured
     measurement = measurement_payload(report)
     if measured.records or context.changed_only:
         result = _verdict(context, start, scores, measurement)

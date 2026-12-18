@@ -235,6 +235,21 @@ class LanguageRegistryTests(unittest.TestCase):
                 self.assertEqual(change.apply(source).splitlines()[1], source.splitlines()[1])
                 driver(change.apply(source), path)
 
+    def test_shell_mutation_names_a_missing_definition(self) -> None:
+        path = "fixture.sh"
+        source = b"f() { :; }\n"
+        driver = shell_syntax.GRAPH_SHELL_PARSER
+        index = shell_lang.measure_shape_facts(
+            languages.ShapeSources(Path("."), {path: source}), parse_shell=driver,
+        )
+        function, = index[path].functions
+        assert isinstance(function, languages.NativeFunction)
+        missing = replace(function, name="missing")
+        with self.assertRaisesRegex(
+            ValueError, r"fixture\.sh: shfmt JSON cannot locate function missing at line 1",
+        ):
+            shell_lang.measure_mutants(missing, source, 20, parse_shell=driver)
+
     def test_suite_parser_preserves_spec_and_metric(self) -> None:
         suites = importlib.import_module("quality_gate.suites")
         spec = elisp_tests.ElispTestsSpec("suite.el", (), 60)

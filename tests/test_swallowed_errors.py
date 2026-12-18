@@ -5,6 +5,8 @@ from support import report_rows, report_text, report_value
 from support import BASE_CONFIG, FixtureCase, output
 
 from quality_gate import comments, elisp_lang, python_lang, shell_lang, shell_syntax
+from quality_gate.json_input import JsonObject
+from quality_gate.swallowed_errors import Finding as SwallowedFinding
 
 __all__ = ()
 
@@ -401,6 +403,44 @@ reason = "The legacy file intentionally ignores errors"
         source.write_bytes(b"# coding: latin-1\ntry:\n    work('\xe9')\nexcept:\n    pass\n")
         row, = python_lang._python_swallowed(source, path)
         self.assertEqual((row.path, row.line, row.construct), (path, 4, "bare except: pass"))
+
+    def test_shell_swallowed_rows_report_a_discarding_or_fallback(self) -> None:
+        path = "sample.sh"
+        content = b"work || true\n"
+        word: JsonObject = {
+            "Pos": {"Offset": 8, "Line": 1},
+            "End": {"Offset": 12, "Line": 1},
+            "Parts": [{"Type": "Lit", "Value": "true"}],
+        }
+        tree: JsonObject = {
+            "Type": "BinaryCmd",
+            "Op": "||",
+            "OpPos": {"Line": 1, "Offset": 5},
+            "Pos": {"Offset": 0, "Line": 1},
+            "End": {"Offset": 12, "Line": 1},
+            "X": {},
+            "Y": {"Cmd": {"Type": "CallExpr", "Args": [word]}},
+        }
+        fields = shell_lang._ShellFields(path, content)
+        self.assertEqual(
+            list(shell_lang._shell_swallowed_rows(fields, tree)),
+            [SwallowedFinding(path, 1, "bash", "|| true", "work || true")],
+        )
+        self.assertEqual(list(shell_lang._shell_swallowed_rows(fields, {**tree, "Op": "&&"})), [])
+
+    def test_shell_fallback_status_covers_missing_commands_and_empty_groups(self) -> None:
+        fields = shell_lang._ShellFields("sample.sh", b"")
+        self.assertFalse(shell_lang._reports_status({}, fields, captured=False))
+        status = shell_lang._fallback_status({"Y": {}}, fields)
+        self.assertEqual((status.final, status.negated, status.first), ({}, False, None))
+        node: JsonObject = {
+            "OpPos": {"Line": 1},
+            "Y": {"Cmd": {"Type": shell_lang._SHELL_BLOCK, "Stmts": []}},
+        }
+        with self.assertRaisesRegex(
+            ValueError, r"sample\.sh:1: shell fallback cannot be measured: fallback group is empty",
+        ):
+            shell_lang._fallback_status(node, fields)
 
     def test_shell_reader_rejects_a_parse_that_exhausts_the_deadline(self) -> None:
         path = "sample.sh"

@@ -65,18 +65,14 @@ def _shell_comments(fields: _ShellFields, tree: JsonObject) -> Iterator[tuple[in
         yield fields.read(node, "Hash.Line", int), text
 
 
-def _shell_findings(source: Path, path: str) -> list[Finding]:
+def _read_comments(context: comments.CommentSource, source: Path, path: str) -> list[Finding]:
     content = source.read_bytes()
     tree = shell_syntax.parse_shell(content, path, _shell_comment_fields)
-    return [
+    findings = [
         Finding.from_text(path, line, text)
         for line, text in _shell_comments(_ShellFields(path, content), tree)
         if not (line == 1 and content.startswith(b"#!") and shebang_words(text))
     ]
-
-
-def _read_comments(context: comments.CommentSource, source: Path, path: str) -> list[Finding]:
-    findings = _shell_findings(source, path)
     if context.remaining_budget(float("inf")) <= 0:
         raise ValueError("shfmt deadline exceeded")
     return findings
@@ -285,14 +281,6 @@ _SHELL_SUBTREE_LOCATIONS = _SHELL_LITERAL_LOCATIONS | {"Position", "Left", "Righ
 _ShellWord = tuple[list[JsonObject], bytes]
 
 
-def _read_shell_file(root: Path, source: str, parse_shell: ShellParser) -> tuple[_ShellFields, JsonObject]:
-    try:
-        content = (root / source).read_bytes()
-    except OSError as error:
-        raise SourceReadError(f"{source}: {error}", stage="preparation") from error
-    return _ShellFields(source, content), parse_shell(content, source)
-
-
 def read_shell(
     root: Path, sources: Sequence[str], parse_shell: ShellParser | None,
     *, refusals: list[ReaderRefusal] | None = None,
@@ -303,11 +291,17 @@ def read_shell(
         if parse_shell is None:
             raise ValueError(f"{source}: shell parser is required")
         try:
-            scripts[source] = _read_shell_file(root, source, parse_shell)
+            try:
+                content = (root / source).read_bytes()
+            except OSError as error:
+                raise SourceReadError(f"{source}: {error}", stage="preparation") from error
+            script = _ShellFields(source, content), parse_shell(content, source)
         except SourceReadError as error:
             if refusals is None:
                 raise
             refusals.append(error.refusal(source))
+        else:
+            scripts[source] = script
     return scripts
 
 
@@ -452,11 +446,6 @@ def _unproved_quoted_byte(value: bytes, index: int, byte: int) -> bool:
     return byte in b'`"$'
 
 
-def _source_literal(part: JsonObject, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
-    value = fields.read(part, "Value", str).encode()
-    return value if proof.literal(value, quoted=False) else None
-
-
 def _source_single_quote(part: JsonObject, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
     if fields.read(part, "Dollar", bool, _SHELL_SINGLE_QUOTE):
         return None
@@ -492,7 +481,8 @@ def _source_double_quote(part: JsonObject, proof: _SourceWordProof, fields: _She
 def _source_word_part(part: JsonObject, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
     kind = fields.read(part, "Type", str)
     if kind == _SHELL_LITERAL:
-        return _source_literal(part, proof, fields)
+        value = fields.read(part, "Value", str).encode()
+        return value if proof.literal(value, quoted=False) else None
     if kind == _SHELL_SINGLE_QUOTE:
         return _source_single_quote(part, proof, fields)
     if kind == _SHELL_DOUBLE_QUOTE:
@@ -886,15 +876,6 @@ def _assignment_name(node: JsonObject, fields: _ShellFields) -> tuple[str, bool]
     return name, bool(equals)
 
 
-def _shell_value_names(node: JsonObject, kind: str, fields: _ShellFields) -> Iterator[tuple[str, int]]:
-    if kind == "WordIter":
-        yield fields.read(node, "Name.Value", str), fields.read(node, "Pos.Line", int)
-    for assign in _assignment_nodes(node, kind, fields):
-        name, has_value = _assignment_name(assign, fields)
-        if has_value:
-            yield name, fields.read(assign, "Pos.Line", int)
-
-
 def _assignment_nodes(node: JsonObject, kind: str, fields: _ShellFields) -> Sequence[JsonObject]:
     if kind == _SHELL_CALL and not fields.nodes(node, "Args", kind):
         return fields.nodes(node, "Assigns", kind)
@@ -1095,12 +1076,6 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphR
         graph.evidence.unresolved.append(call.outside(source, line, all_targets))
 
 
-def _is_status_expansion(node: JsonObject) -> bool:
-    parameter = node.get("Param")
-    value = parameter.get("Value") if isinstance(parameter, dict) else None
-    return (node.get("Type"), value) == ("ParamExp", "?")
-
-
 def _observable_output(redirects: list[JsonObject], fields: _ShellFields, *, captured: bool) -> bool:
     """Whether standard output stays observable; a substitution CAPTURED it unless redirected."""
     silent = {b"/dev/null", b"-", b"1"} if captured else {b"/dev/null", b"-"}
@@ -1134,7 +1109,10 @@ def _reports_status(stmt: JsonObject, fields: _ShellFields, *, captured: bool) -
     if not _observable_output(redirects, fields, captured=captured):
         return False
     return any(
-        _is_status_expansion(node)
+        (
+            parameter.get("Value") if isinstance(parameter := node.get("Param"), dict) else None,
+            node.get("Type"),
+        ) == ("?", "ParamExp")
         for argument in args for node, _ in _shell_nodes(argument, fields, root_kind="Word")
     )
 
@@ -1166,21 +1144,19 @@ class _FallbackStatus:
     first: JsonObject | None
 
 
-def _group_statements(statement: JsonObject, fields: _ShellFields) -> list[JsonObject] | None:
-    """The statements of a brace group or subshell, or None for any other command."""
-    command = fields.optional_node(statement, "Cmd", "Stmt")
-    if command is None:
-        return None
-    kind = fields.read(command, "Type", str)
-    return fields.nodes(command, "Stmts", kind) if kind in _SHELL_GROUPS else None
-
-
 def _fallback_status(node: JsonObject, fields: _ShellFields) -> _FallbackStatus:
     """Follow brace groups and subshells to the last statement, whose status they return."""
     statement = fields.node(node, "Y")
     negated = fields.read(statement, "Negated", bool, "Stmt")
     first = None
-    while (statements := _group_statements(statement, fields)) is not None:
+    while True:
+        command = fields.optional_node(statement, "Cmd", "Stmt")
+        if command is None:
+            break
+        kind = fields.read(command, "Type", str)
+        if kind not in _SHELL_GROUPS:
+            break
+        statements = fields.nodes(command, "Stmts", kind)
         if not statements:
             raise _unmeasurable_fallback(node, fields, "fallback group is empty")
         first = statements[0] if first is None else first
@@ -1485,12 +1461,12 @@ def _variant_shell_declarations(tree: JsonObject, fields: _ShellFields) -> Itera
             } if kind == _SHELL_DECLARATION:
                 assert command is not None
                 args = fields.nodes(command, "Args")
-                if any(_variant_shell_array_option(arg, fields) for arg in args):
+                if any(
+                    bool(arg.get("Naked"))
+                    and _variant_shell_literal(fields.node(arg, "Value"), fields) == "-A"
+                    for arg in args
+                ):
                     yield from args
-
-
-def _variant_shell_array_option(arg: JsonObject, fields: _ShellFields) -> bool:
-    return bool(arg.get("Naked")) and _variant_shell_literal(fields.node(arg, "Value"), fields) == "-A"
 
 
 def _variant_shell_tables(tree: JsonObject, fields: _ShellFields) -> Iterator[tuple[Owner, JsonObject]]:
@@ -1513,7 +1489,9 @@ def _variant_shell_scope(
     if kind == "FuncDecl":
         _variant_shell_function(node, fields, owners)
         return
-    literals.update(_variant_shell_branch_literals(node, kind, fields))
+    reader = _VARIANT_SHELL_BRANCHES.get(kind)
+    if reader is not None and len(values := reader(node, fields)) > 1:
+        literals.update(values)
     schema = _shell_schema(kind, fields)
     for child, role in _shell_children(node, kind, schema, fields):
         _variant_shell_scope(child, role or fields.read(child, "Type", str), fields, owners, literals)
@@ -1529,13 +1507,6 @@ def _variant_shell_function(node: JsonObject, fields: _ShellFields, owners: list
 
 
 _VARIANT_SHELL_BRANCHES = {_SHELL_CASE_CLAUSE: _variant_shell_case, _SHELL_IF_CLAUSE: _variant_shell_if}
-
-
-def _variant_shell_branch_literals(node: JsonObject, kind: str, fields: _ShellFields) -> set[str]:
-    reader = _VARIANT_SHELL_BRANCHES.get(kind)
-    if reader is not None and len(values := reader(node, fields)) > 1:
-        return values
-    return set()
 
 
 def _shell_comparison_words(node: JsonObject, fields: _ShellFields) -> Iterator[JsonObject]:
@@ -1757,14 +1728,6 @@ class _ShellArgument:
     position: str | None
 
 
-def _shell_forwarded_position(spelling: bytes) -> str | None:
-    if spelling == b'"$@"':
-        return "$@"
-    if match := _SHELL_POSITIONAL.fullmatch(spelling):
-        return "$" + (match[1] or match[2]).decode()
-    return None
-
-
 def _shell_all_forwarded(positional: tuple[str, ...]) -> bool:
     required = {f"${index}" for index in range(1, len(positional) + 1)}
     return positional == ("$@",) or (bool(positional) and set(positional) == required)
@@ -1811,7 +1774,15 @@ def _shell_call_sites(
 
 def _shell_shape_argument(node: JsonObject, fields: _ShellFields) -> _ShellArgument:
     word = _shell_word(node, fields)
-    return _ShellArgument(_source_word(word, fields), _shell_forwarded_position(word[1]))
+    literal = _source_word(word, fields)
+    spelling = word[1]
+    if spelling == b'"$@"':
+        position = "$@"
+    elif match := _SHELL_POSITIONAL.fullmatch(spelling):
+        position = "$" + (match[1] or match[2]).decode()
+    else:
+        position = None
+    return _ShellArgument(literal, position)
 
 
 def _shell_shape_invocation(node: JsonObject, fields: _ShellFields) -> _ShellInvocation | None:
@@ -1842,8 +1813,17 @@ class _ShellShape:
     references: list[CallSite] = field(default_factory=list)
 
     def record_values(self, node: JsonObject, kind: str, *, top: bool) -> None:
-        if top:
-            self.values.extend(("", name) for name, _ in _shell_value_names(node, kind, self.fields))
+        if not top:
+            return
+        if kind == "WordIter":
+            name = self.fields.read(node, "Name.Value", str)
+            self.fields.read(node, "Pos.Line", int)
+            self.values.append(("", name))
+        for assign in _assignment_nodes(node, kind, self.fields):
+            name, has_value = _assignment_name(assign, self.fields)
+            if has_value:
+                self.fields.read(assign, "Pos.Line", int)
+                self.values.append(("", name))
 
     def record_expansion(self, node: JsonObject, kind: str, enclosing: tuple[str, ...]) -> None:
         if kind != "ParamExp":
@@ -2094,24 +2074,17 @@ def measure_mutants(
     """Locate Bash mutation targets with the pinned parser's UTF-8 offsets."""
     fields = _ShellFields(function.path, source)
     tree = parse_shell(source, function.path)
-    body = _shell_mutation_body(tree, fields, function)
-    changes = sorted(_shell_body_mutants(body, "Stmt", fields), key=lambda edit: edit.start)
-    return Mutants(changes[:limit], reach=partial(
-        _shell_entry_probe, start=fields.read(body, "Pos.Offset", int),
-        end=fields.read(body, "End.Offset", int), source=source,
-    ))
-
-
-def _shell_mutation_body(tree: JsonObject, fields: _ShellFields, function: FunctionShape) -> JsonObject:
     for node, kind in _shell_nodes(tree, fields):
-        if kind == "FuncDecl" and _same_shell_definition(node, fields, function):
-            return fields.node(node, "Body")
+        if (
+            kind == "FuncDecl"
+            and fields.read(node, "Name.Value", str) == function.name
+            and fields.read(node, "Pos.Line", int) == function.start_line
+            and json.dumps(_shell_structure(node), sort_keys=True) == function.definition
+        ):
+            body = fields.node(node, "Body")
+            changes = sorted(_shell_body_mutants(body, "Stmt", fields), key=lambda edit: edit.start)
+            return Mutants(changes[:limit], reach=partial(
+                _shell_entry_probe, start=fields.read(body, "Pos.Offset", int),
+                end=fields.read(body, "End.Offset", int), source=source,
+            ))
     raise fields.error(f"cannot locate function {function.name} at line {function.start_line}")
-
-
-def _same_shell_definition(node: JsonObject, fields: _ShellFields, function: FunctionShape) -> bool:
-    return (
-        fields.read(node, "Name.Value", str) == function.name
-        and fields.read(node, "Pos.Line", int) == function.start_line
-        and json.dumps(_shell_structure(node), sort_keys=True) == function.definition
-    )

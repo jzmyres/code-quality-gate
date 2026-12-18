@@ -187,14 +187,6 @@ def _emacs_script(shebang: str) -> bool:
     return name == "emacs"
 
 
-def _comment_row(row: object) -> CommentRow:
-    match row:
-        case [int() as line, str() as text, str() as physical]:
-            return line, text, physical
-        case _:
-            raise ValueError("invalid Emacs comment row")
-
-
 def _elisp_comment_report(report: object) -> _CommentReport | ReadError:
     match report:
         case [str(path), [list(comments), int(last), int(first), commentary, code, shebang], None]:
@@ -202,8 +194,14 @@ def _elisp_comment_report(report: object) -> _CommentReport | ReadError:
             positions = (
                 last, first, optional_field(commentary, int, label), optional_field(code, int, label),
             )
-            return _CommentReport(path, [_comment_row(row) for row in comments], positions,
-                                  optional_field(shebang, str, label))
+            rows: list[CommentRow] = []
+            for row in comments:
+                match row:
+                    case [int() as line, str() as text, str() as physical]:
+                        rows.append((line, text, physical))
+                    case _:
+                        raise ValueError("invalid Emacs comment row")
+            return _CommentReport(path, rows, positions, optional_field(shebang, str, label))
         case [str(path), _, str(error)]:
             return ReadError(path, f"cannot read {path}: {error}")
         case [str(path), _, None]:
@@ -412,19 +410,6 @@ def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEva
     return [DynamicEvaluation(path, line, "eval") for path in candidates for line in sorted(lines[path])]
 
 
-def _comment_suppressions(report: _CommentReport) -> Suppressions:
-    """Split lint directives in comments into those for one definition and those for the whole file."""
-    lines: list[int] = []
-    file_wide: list[tuple[int, str]] = []
-    for line, text, _ in report.comments:
-        for match in _ELISP_LINT_DIRECTIVE.finditer(text):
-            if match[1] in _ELISP_DEFINITION_DIRECTIVES:
-                lines.append(line)
-            else:
-                file_wide.append((line, match[1]))
-    return lines, file_wide
-
-
 def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
     """Read the compiler and Checkdoc suppressions in forms, comments and file-local variables."""
     mark_step("Emacs Lisp lint suppressions")
@@ -432,7 +417,14 @@ def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Su
     for report in _elisp_reports(root, files, RATCHET_BUDGET_SECONDS):
         if isinstance(report, ReadError):
             raise GateError(report.text)
-        lines, file_wide = _comment_suppressions(report)
+        lines: list[int] = []
+        file_wide: list[tuple[int, str]] = []
+        for line, text, _ in report.comments:
+            for match in _ELISP_LINT_DIRECTIVE.finditer(text):
+                if match[1] in _ELISP_DEFINITION_DIRECTIVES:
+                    lines.append(line)
+                else:
+                    file_wide.append((line, match[1]))
         yield report.path, (sorted(lines + forms[report.path]), file_wide)
 
 
@@ -801,19 +793,12 @@ def _elisp_arguments(
         return None
     bound = dict(zip(signature.positional, values, strict=False))
     rest = len(signature.positional)
-    return _elisp_bind_tail(signature, values[rest:], keywords[rest:], bound)
-
-
-def _elisp_bind_tail(
-    signature: _ElispSignature,
-    values: list[str | None],
-    keywords: list[str | None],
-    bound: dict[str, str | None],
-) -> dict[str, str | None] | None:
+    tail_values = values[rest:]
+    tail_keywords = keywords[rest:]
     if signature.keys:
-        additional = _elisp_key_arguments(signature.keys, values, keywords)
+        additional = _elisp_key_arguments(signature.keys, tail_values, tail_keywords)
         return None if additional is None else bound | additional
-    if values and not signature.accepts_rest:
+    if tail_values and not signature.accepts_rest:
         return None
     return bound
 
@@ -873,20 +858,15 @@ def _elisp_invocation(events: _GeneralityEvents, row: _GeneralityRow) -> None:
             events.calls.append((path, line, name, _elisp_optional_texts(values),
                                  _elisp_optional_texts(keywords)))
         case _:
-            _elisp_declaration(events, row)
+            match kind, arguments:
+                case "subclass", [str() as name, list() as bases]:
+                    events.subclass.append((path, line, name, _elisp_text_list(bases, kind)))
+                case "computed", [list() as targets]:
+                    events.computed.append((path, line, _elisp_text_list(targets, kind)))
 
 
 def _elisp_text_list(value: object, label: str) -> list[str]:
     return [json_field(item, str, label) for item in array(value, label)]
-
-
-def _elisp_declaration(events: _GeneralityEvents, row: _GeneralityRow) -> None:
-    path, line, kind, arguments = row
-    match kind, arguments:
-        case "subclass", [str() as name, list() as bases]:
-            events.subclass.append((path, line, name, _elisp_text_list(bases, kind)))
-        case "computed", [list() as targets]:
-            events.computed.append((path, line, _elisp_text_list(targets, kind)))
 
 
 def _elisp_group(rows: list[_GeneralityRow]) -> _GeneralityEvents:
@@ -992,17 +972,6 @@ def _elisp_implementation_counts(events: _GeneralityEvents) -> Counter[tuple[str
     return implementations
 
 
-def _generality_elisp_data(
-    events: _GeneralityEvents, evidence: _GeneralityElispData
-) -> Iterator[generality.Finding]:
-    for path, line, name, default in events.custom:
-        if evidence.unchanged(name, default):
-            yield generality.Finding(generality.Definition(path, line, name), "unchanged_defcustom")
-    for path, line, family, name in events.abstraction:
-        if evidence.implementations[family, name] == 1:
-            yield generality.Finding(generality.Definition(path, line, name), "single_implementation")
-
-
 def _generality_elisp_tables(
     events: _GeneralityEvents, evidence: _GeneralityElispData
 ) -> Iterator[generality.Finding]:
@@ -1027,7 +996,19 @@ def measure_speculative_generality(
     grouped = _elisp_group(events)
     evidence = _GeneralityElispData.from_events(grouped, _elisp_group(extra))
     _generality_elisp_calls(grouped, context.policy, result)
-    for row in (*_generality_elisp_data(grouped, evidence), *_generality_elisp_tables(grouped, evidence)):
+    rows: list[generality.Finding] = []
+    for path, line, name, default in grouped.custom:
+        if evidence.unchanged(name, default):
+            rows.append(generality.Finding(
+                generality.Definition(path, line, name), "unchanged_defcustom",
+            ))
+    for path, line, family, name in grouped.abstraction:
+        if evidence.implementations[family, name] == 1:
+            rows.append(generality.Finding(
+                generality.Definition(path, line, name), "single_implementation",
+            ))
+    rows.extend(_generality_elisp_tables(grouped, evidence))
+    for row in rows:
         result.record(context.policy, row)
 
 
@@ -1046,11 +1027,6 @@ def _elisp_variant_use(path: str, line: int, literal: str, callee: str | None) -
         yield LiteralUse(path, line, literal, (callee,) if callee else ())
 
 
-def _elisp_variant_reader(path: str, name: str, reads: list[object]) -> TableReader:
-    names = _elisp_text_list(reads, "table read")
-    return TableReader(path, name, frozenset((value,) for value in names))
-
-
 def _elisp_variant_shape(path: str, row: object) -> Iterator[Owner | LiteralUse | TableReader]:
     match row:
         case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
@@ -1060,7 +1036,8 @@ def _elisp_variant_shape(path: str, row: object) -> Iterator[Owner | LiteralUse 
         case [int() as line, str() as literal, (str() | None) as callee]:
             yield from _elisp_variant_use(path, line, literal, callee)
         case [str() as name, list() as reads]:
-            yield _elisp_variant_reader(path, name, reads)
+            names = _elisp_text_list(reads, "table read")
+            yield TableReader(path, name, frozenset((value,) for value in names))
         case _:
             raise ValueError(f"{path}: invalid Emacs variant row")
 
@@ -1113,22 +1090,20 @@ def _elisp_shape_manifest(
     return entries
 
 
-def _elisp_shape_wrapper(row: object) -> Wrapper | None:
-    match row:
-        case None:
-            return None
-        case [str(callee), list(parameters), int(constants)]:
-            names = tuple(json_field(name, str, "forwarded parameter") for name in parameters)
-            return Wrapper(callee, names, constants)
-    raise ValueError("invalid Emacs wrapper report")
-
-
 def _elisp_shape_function(path: str, row: object) -> NativeFunction:
     match row:
         case [str(name), int(start), int(end), int(cc), str(definition), list(tokens), forwarding]:
+            match forwarding:
+                case None:
+                    wrapper = None
+                case [str(callee), list(parameters), int(constants)]:
+                    names = tuple(json_field(name, str, "forwarded parameter") for name in parameters)
+                    wrapper = Wrapper(callee, names, constants)
+                case _:
+                    raise ValueError("invalid Emacs wrapper report")
             return NativeFunction(path, name, start, end, cc, definition,
                                   tuple(json_field(token, str, "shape token") for token in tokens),
-                                  _elisp_shape_wrapper(forwarding))
+                                  wrapper)
     raise ValueError(f"{path}: invalid Emacs function shape report")
 
 
@@ -1236,12 +1211,6 @@ def _api_row(path: str, row: object) -> _ApiRow:
     raise ValueError(f"{path}: invalid Emacs interface report row")
 
 
-def _api_rows(reports: _FormReports, paths: list[str]) -> Iterator[_ApiRow]:
-    for path in paths:
-        for row in _form_rows(reports, path):
-            yield _api_row(path, row)
-
-
 def _elisp_api_indexes(
     rows: list[_ApiRow],
 ) -> tuple[dict[str, set[str]], dict[str, set[str]], frozenset[str]]:
@@ -1308,7 +1277,9 @@ def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
     paths = [path for path in sources.paths if path not in sources.tests]
     command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.API_READER)
     report = _run_reader(sources.root, paths, command, DEFAULT_TESTS_BUDGET_SECONDS)
-    return _api_findings(list(_api_rows(_form_reports(report, paths), paths)), sources.selected)
+    reports = _form_reports(report, paths)
+    rows = [_api_row(path, row) for path in paths for row in _form_rows(reports, path)]
+    return _api_findings(rows, sources.selected)
 
 
 def _elisp_mutant(source: bytes, line_starts: list[int], row: object) -> Mutation:

@@ -134,16 +134,6 @@ def _batch_diagnostics(
     ]
 
 
-def _require_readable(root: Path, files: list[str], spec: LintSpec) -> None:
-    """Refuse a file Emacs cannot read, which the compiler reports like any other diagnostic."""
-    try:
-        list(definitions(root, files, spec.budget_seconds))
-    except SourceReadError:
-        raise
-    except ValueError as error:
-        raise LintToolError(f"Emacs reader ({EMACS})", files, str(error)) from error
-
-
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run isolated byte compilation and Checkdoc, returning diagnostics with file and line information."""
     mark_step("Emacs lint version check")
@@ -164,7 +154,12 @@ def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
                                    directory,
                                    emacs_pass=_LintPass(version=version, mode="compile")))
         if diagnostics:
-            _require_readable(root, files, spec)
+            try:
+                list(definitions(root, files, spec.budget_seconds))
+            except SourceReadError:
+                raise
+            except ValueError as error:
+                raise LintToolError(f"Emacs reader ({EMACS})", files, str(error)) from error
         diagnostics.extend(_batch_diagnostics(
                                spec,
                                root,

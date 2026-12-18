@@ -31,19 +31,21 @@ def _run_shellcheck(root: Path, files: list[str], spec: LintSpec) -> RunResult:
     return child
 
 
-def _diagnostic[Value](row: Value, files: list[str]) -> Diagnostic:
-    match row:
-        case {"file": str(path), "line": int(line), "code": int(code), "message": str(message)} if (
-            path in files and line > 0 and message
-        ):
-            return Diagnostic(path, line, f"SC{code}", message, catalog_rule="shellcheck")
-    raise ValueError("invalid ShellCheck diagnostic")
-
-
 def _report(child: RunResult, files: list[str]) -> list[Diagnostic]:
     match load_json(child.stdout.decode("utf-8")):
         case {"comments": list(rows)} if bool(rows) == (child.returncode == 1):
-            return [_diagnostic(row, files) for row in rows]
+            diagnostics: list[Diagnostic] = []
+            for row in rows:
+                match row:
+                    case {
+                        "file": str(path), "line": int(line), "code": int(code), "message": str(message),
+                    } if path in files and line > 0 and message:
+                        diagnostics.append(Diagnostic(
+                            path, line, f"SC{code}", message, catalog_rule="shellcheck",
+                        ))
+                    case _:
+                        raise ValueError("invalid ShellCheck diagnostic")
+            return diagnostics
     raise ValueError("expected a complete ShellCheck report matching the exit status")
 
 
