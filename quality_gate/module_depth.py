@@ -80,6 +80,7 @@ class _Part:
 class _Dependencies:
     """Split resolved edges into files reached in other modules and the graph of links within modules."""
     reach: Mapping[str, AbstractSet[str]]
+    naming: Mapping[str, AbstractSet[str]]
     links: DependencyGraph
 
     @cached_property
@@ -260,15 +261,18 @@ def _resolved_dependencies(
 ) -> _Dependencies:
     """Partition the resolved edges between readable production files."""
     reach: dict[str, set[str]] = defaultdict(set)
+    naming: dict[str, set[str]] = defaultdict(set)
     links: list[module_graph.Edge] = []
     for edge in edges:
         if edge.source not in files or edge.target not in files:
             continue
         if owners[edge.source] != owners[edge.target]:
             reach[edge.source].add(edge.target)
+            if edge.uses_names:
+                naming[edge.source].add(edge.target)
         else:
             links.append(edge)
-    return _Dependencies(reach, DependencyGraph(links))
+    return _Dependencies(reach, naming, DependencyGraph(links))
 
 
 @dataclass(frozen=True)
@@ -276,6 +280,7 @@ class _PossibleEdge:
     source: str
     target: str
     internal: bool
+    named: frozenset[_Binding]
 
 
 @dataclass
@@ -289,7 +294,7 @@ class _MeasuredGraph:
     def reached(self) -> Mapping[str, set[_Binding]]:
         """Collect bindings reached by the resolved cross-module edges."""
         reached: dict[str, set[_Binding]] = defaultdict(set)
-        for source, targets in self.resolved.reach.items():
+        for source, targets in self.resolved.naming.items():
             for target in targets:
                 reached[target].update(self.files[target].named_by(self.files[source]))
         return reached
@@ -317,8 +322,12 @@ class _MeasuredGraph:
         source = row["file"]
         if source not in self.files:
             return ()
+        uses_names = row.get("uses_names", True)
         return tuple(
-            _PossibleEdge(source, target, self.owners[source] == self.owners[target])
+            _PossibleEdge(
+                source, target, self.owners[source] == self.owners[target],
+                frozenset(self.files[target].named_by(self.files[source])) if uses_names else frozenset(),
+            )
             for target in row["possible_targets"] if target in self.parts and target != source
         )
 
@@ -338,8 +347,7 @@ class _MeasuredGraph:
             fields = {_Withheld.PARTS} if joins else set()
             changes_part = joins
         else:
-            named = self.files[edge.target].named_by(self.files[edge.source])
-            adds_interface = named - self.reached.get(edge.target, set())
+            adds_interface = edge.named - self.reached.get(edge.target, set())
             fields = {_Withheld.INTERFACE, _Withheld.DEPTH} if adds_interface else set()
             changes_part = not target_part.used
         if can_split and changes_part:

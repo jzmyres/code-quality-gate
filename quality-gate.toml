@@ -241,7 +241,7 @@ allowed_dependencies = ["policy", "runner", "composition", "core", "ratchet"]
 [modules.python]
 files = ["quality_gate/covrun.py"]
 entry_points = []
-allowed_dependencies = []
+allowed_dependencies = ["core"]
 
 [modules.python-api]
 files = ["quality_gate/python_api.py"]

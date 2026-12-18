@@ -7,10 +7,13 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, FixtureCase, only_finding, output, report_array, report_object, report_rows, report_text,
+    BASE_CONFIG, FixtureCase, GATE, only_finding, output, report_array, report_object, report_rows,
+    report_text,
 )
 
 from quality_gate import adapters, checks, graph_evidence, languages, shell_syntax, tools
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.files import InventoryClasses
 
 __all__ = ()
 
@@ -32,6 +35,18 @@ SINGLE_MODULE = """
 files = ["a/*"]
 entry_points = []
 allowed_dependencies = []
+"""
+
+MAIN_RUN_MODULES = """
+[modules.a]
+files = ["a/*"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.b]
+files = ["b/*"]
+entry_points = []
+allowed_dependencies = ["a"]
 """
 
 
@@ -660,6 +675,132 @@ allowed_dependencies = []
         row = self._module_rows(check)["a"]
         self.assertEqual((row["files"], row["definitions"], row["parts"]), (2, 1, None))
         self._assert_gap(check, "runpy.run_path", ["a.parts"])
+
+    def test_sibling_path_loads_resolve_and_count_attribute_uses(self) -> None:
+        modules = """
+[modules.defs]
+files = ["pkg/defs.py"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.loader]
+files = ["pkg/loader.py"]
+entry_points = []
+allowed_dependencies = ["defs"]
+"""
+        locations = {
+            "with_name": 'Path(__file__).with_name("defs.py")',
+            "parent": 'Path(__file__).parent / "defs.py"',
+            "resolved": 'Path(__file__).resolve().with_name("defs.py")',
+            "parent_resolved": 'Path(__file__).resolve().parent / "defs.py"',
+            "with_name_resolved": 'Path(__file__).with_name("defs.py").resolve()',
+            "parent_whole_resolved": '(Path(__file__).parent / "defs.py").resolve()',
+        }
+        suffix = (
+            "unused: object\n"
+            "typed: Path = Path(__file__).with_name('typed.py')\n"
+            "other_path = object().with_name('defs.py')\n"
+            "other_parent = object().parent / 'defs.py'\n"
+            "other_parent_resolve = object().resolve().parent / 'defs.py'\n"
+            "other_resolve = object().resolve().with_name('defs.py')\n"
+            "other_whole_resolve = (object().parent / 'defs.py').resolve()\n"
+            "other, = (None,)\n"
+            "path = 'not-sibling.py'\n"
+        )
+        loaders = {
+            "runpy": (
+                "import runpy\n",
+                "path = {location}\ndefs = runpy.run_path(path)\ndefs.shared()\n",
+            ),
+            "runpy_module": (
+                "import runpy\n",
+                "path = {location}\ndefs = runpy.run_module(path)\ndefs.shared()\n",
+            ),
+            "importlib": (
+                "import importlib.util\n",
+                "spec = importlib.util.spec_from_file_location('defs', {location})\n"
+                "defs = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(defs)\n"
+                "defs.shared()\n",
+            ),
+        }
+        for form, location in locations.items():
+            for loader, (imports, body) in loaders.items():
+                source = "from pathlib import Path\n" + imports + body.format(location=location) + suffix
+                with self.subTest(form=form, loader=loader):
+                    check = self._measure({
+                        "pkg/defs.py": "def shared():\n    pass\n",
+                        "pkg/loader.py": source,
+                    }, modules=modules)
+                    row = self._module_rows(check)["defs"]
+                    self.assertEqual(row["interface"], 1)
+                    self.assertNotIn("gaps", report_object(check, "measurement"))
+
+    def test_a_main_run_withholds_only_its_own_parts(self) -> None:
+        for operand in ("run_path", "run_module"):
+            with self.subTest(operand=operand):
+                check = self._measure({
+                    "a/defs.py": "def shared():\n    pass\n\ndef leaked():\n    pass\n",
+                    "b/run.py": (
+                        f"import runpy\nrunpy.{operand}(name, run_name='__main__')\nleaked()\n"
+                    ),
+                    "b/consumer.py": "from a.defs import shared\nshared()\n",
+                    "b/marker.py": "VALUE = 1\n",
+                }, modules=MAIN_RUN_MODULES, diagnostics=(
+                    f"module b: unresolved reference b/run.py:2: unresolved path load "
+                    f"runpy.{operand}: the path argument must be an unambiguous string literal; "
+                    "withholds b.parts",
+                ))
+                rows = self._module_rows(check)
+                self.assertEqual((rows["a"]["interface"], rows["a"]["depth"]), (1, 5))
+                self.assertEqual(rows["b"]["interface"], 0)
+                self.assertIsNone(rows["b"]["parts"])
+                self._assert_gap(check, f"runpy.{operand}", ["b.parts"])
+
+    def test_a_resolved_main_run_names_no_definitions(self) -> None:
+        check = self._measure({
+            "a/defs.py": "def leaked():\n    pass\n",
+            "b/run.py": (
+                "import runpy\nrunpy.run_path('../a/defs.py', run_name='__main__')\nleaked()\n"
+            ),
+        }, modules=MAIN_RUN_MODULES)
+        row = self._module_rows(check)["a"]
+        self.assertEqual((row["interface"], row["depth"]), (0, None))
+        self.assertNotIn("gaps", report_object(check, "measurement"))
+
+    def _gate_module_depth(self) -> dict[str, object]:
+        self.default_tool_env()
+        original = adapters.module_depth._owners
+        selected = frozenset({
+            "quality_gate/covrun.py", "quality_gate/python_lang.py", "quality_gate/module_depth.py",
+        })
+
+        def owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
+            return {
+                path: module for path, module in original(context, classes).items()
+                if path in selected
+            }
+
+        with mock.patch.object(adapters.module_depth, "_owners", owners):
+            result = self.run_qg(
+                "check", "--only", "module-depth", "--json", cwd=GATE, repo=GATE,
+            )
+        self.assertEqual(result.returncode, 0, output(result))
+        return self.check_by_id(self.parse_json(result), "module-depth")
+
+    def test_gate_module_depth_has_no_gap_at_python_lang(self) -> None:
+        check = self._gate_module_depth()
+        self.assertEqual([
+            row for row in report_rows(check, "measurement", "gaps")
+            if row["file"] == "quality_gate/python_lang.py"
+        ], [])
+
+    def test_gate_module_depth_measures_every_module_interface(self) -> None:
+        check = self._gate_module_depth()
+        self.assertEqual([
+            row["module"] for row in report_rows(check, "measurement", "modules")
+            if row["interface"] is None
+        ], [])
 
     def test_a_gap_covering_only_a_reached_definition_keeps_the_interface(self) -> None:
         check = self._measure({

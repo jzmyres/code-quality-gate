@@ -20,10 +20,12 @@ For a project with packages under `src/`, add `python_import_roots = ["src"]` at
 `quality-gate.toml`. The default is `["."]` for packages at the repository root. A mixed layout can
 list both directories. Module graph extraction and Python mutation test association share this setting. See the [policy schema](../SCHEMA.md#python-import-roots).
 
-Python recognizes two forms for `path-load` edges.
+Python recognizes three forms for `path-load` edges.
 
 - `import runpy` followed by `runpy.run_path(...)`, with a string literal path passed
   as the first positional argument or as `path_name=`.
+- `import runpy` followed by `runpy.run_module(...)`, with a string literal location passed
+  as the first positional argument or as `mod_name=`.
 - `import importlib.util` followed by `importlib.util.spec_from_file_location(...)`,
   with a string literal path passed as the second positional argument or as `location=`.
 
@@ -32,17 +34,22 @@ top-level statement. The whole file must have a single binding for the loader's 
 name. A star import or a repository module or package that provides the head name also
 makes the loader unresolved. Arguments must match the loader's signature and use no
 unpacking. Relative paths are resolved from the calling Python file's directory and
-can identify a measured module in any language.
+can identify a measured module in any language. A location built from `Path(__file__)`
+and a literal file name using `.with_name(...)` or `.parent / ...`, with or without
+`.resolve()`, resolves to that sibling file and is equivalent to its relative file name.
+A local variable bound to that expression resolves the same way.
 
-Every other name or attribute reference ending in `run_path` or
+Every other name or attribute reference ending in `run_path`, `run_module` or
 `spec_from_file_location` produces one unresolved diagnostic in `outside_extractor`,
 with the file, the line where the loader is spelled, and the reason. Each
-`from ... import` of either name also produces one diagnostic at the import statement,
+`from ... import` of any of those names also produces one diagnostic at the import statement,
 with or without an alias. References in variable, parameter, and return annotations,
 type aliases, and type parameter bounds and defaults are always unresolved. When
 code assigns or destructures a loader into an alias, the diagnostic points to the
 original loader spelling. Later references using only the alias and dynamic namespace
-writes are outside the static analysis.
+writes are outside the static analysis. A `runpy.run_path` or `runpy.run_module` call with
+`run_name="__main__"` on an unresolved location is still an unresolved path load, but its
+loaded names are not used by the caller and it withholds no interface or depth measurement.
 
 The graph parses files classified as shell by the inventory using the shared shfmt reader.
 A literal path argument to `source` or `.` gives a `source` edge. A literal command name containing `/`
@@ -366,9 +373,9 @@ failures, including Emacs preparation and reader errors, use `module-extraction`
 always reject. Ordinary unresolved dependency records do not fail the check.
 
 Only the declared owner can invoke a capability entry point. The `capability-owner` rule matches
-the exact resolved target on `path-load` edges from Python `runpy.run_path` and
-`importlib.util.spec_from_file_location`, `require` edges from Emacs Lisp, and `source` and
-`execute` edges from the shell. Python `import` edges follow the module interface rule. The rule
+the exact resolved target on `path-load` edges from Python `runpy.run_path`,
+`runpy.run_module` and `importlib.util.spec_from_file_location`, `require` edges from Emacs
+Lisp, and `source` and `execute` edges from the shell. Python `import` edges follow the module interface rule. The rule
 uses only resolved graph edges, so an unresolved operand produces no capability finding. Capability
 violations are checked across the full graph, regardless of the diff, allowed
 dependencies or module entry points. A call can violate both the interface and capability rules.

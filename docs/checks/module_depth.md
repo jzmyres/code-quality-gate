@@ -14,6 +14,12 @@ stays private while neither module's file depends on the other's. Test files con
 neither definitions nor uses. A language without a dependency graph reader reports its
 modules as not measured.
 
+For Python, a path load whose location is built from the loading file's own path and a literal
+file name resolves to that sibling file, covering `Path(__file__).with_name("x.py")` and
+`Path(__file__).parent / "x.py"` with or without `.resolve()`, through a local variable bound
+to the same expression, and with any supported loader. Attribute uses in the loading file count
+as uses of the sibling file's definitions.
+
 Limitations:
 
 - A use matches a definition by its name plus a dependency edge to the defining file; the
@@ -52,7 +58,15 @@ production use in the gap's own file names a definition there that no resolved u
 reached; a gap in a test file withholds nothing. A gap withholds `parts` when it can join two
 parts of its own module, and `split` only when it can join parts or reach an unused part
 when some resolution would leave at least two used parts. A gap can change a split finding's
-wording even when every resolution still gives a split.
+wording even when every resolution still gives a split. Each gap's diagnostic line names the
+measurements it withholds.
+
+A `runpy.run_path` or `runpy.run_module` call whose `run_name` is `"__main__"` names no
+definitions of the loaded file. When its location cannot be resolved it stays a reported gap,
+still withholds its own module's `parts` because the unknown edge can join parts, and withholds
+no `interface` or `depth` measurement. This is a static proof boundary: running a file as
+`__main__` can still execute repository code at run time; the interface measures static name
+uses only.
 
 When the graph reader or the shape reader refuses a file, or loading it for the shape reader
 raises a filesystem error, that file's evidence is unknown and the check is an error that
