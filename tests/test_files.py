@@ -206,6 +206,8 @@ class FileHelperContractTests(unittest.TestCase):
             sample.write_bytes(b"content")
             pipe = root / "pipe"
             os.mkfifo(pipe)
+            link = root / "link"
+            link.symlink_to(sample)
             parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 self.assertEqual(
@@ -218,8 +220,15 @@ class FileHelperContractTests(unittest.TestCase):
                     files._read_regular_at(
                         parent, "pipe", path=pipe, nonregular="expected a regular file",
                     )
+                with self.assertRaises(OSError) as refused:
+                    files._read_regular_at(
+                        parent, "link", path=link, nonregular="expected a regular file",
+                    )
+                self.assertEqual(refused.exception.errno, errno.ELOOP)
             finally:
                 os.close(parent)
+
+    def test_read_regular_at_records_a_failed_read_that_its_caller_handles(self) -> None:
         stream = mock.MagicMock()
         stream.fileno.return_value = 9
         stream.read.side_effect = OSError(errno.EIO, "read failed")
@@ -229,8 +238,9 @@ class FileHelperContractTests(unittest.TestCase):
             mock.patch.object(files.os, "fstat", return_value=mock.Mock(st_mode=stat.S_IFREG)),
             mock.patch.object(files.os, "fdopen", return_value=stream),
             self.assertRaisesRegex(files._InputError, "expected a readable file, got "),
+            files.complete_reads(),
         ):
-            with files.complete_reads():
+            with self.assertRaisesRegex(files._InputError, "expected a readable file, got "):
                 files._read_regular_at(
                     0, "sample.txt", path=Path("/fixture/sample.txt"),
                     nonregular="expected a regular file",

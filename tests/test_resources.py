@@ -305,10 +305,12 @@ class ResourceTests(unittest.TestCase):
         ))
         denied = PermissionError(errno.EACCES, "denied")
         self.assertFalse(resources._lost_address_space(denied, directory, process))
-        vanished = OSError(None, "vanished")
-        with mock.patch.object(resources, "_process", return_value=None):
-            self.assertTrue(resources._lost_address_space(vanished, directory, process))
-        with mock.patch.object(resources, "_process", return_value=process):
-            self.assertFalse(resources._lost_address_space(vanished, directory, process))
-        with mock.patch.object(resources, "_process", return_value=resources._Process(1, 1, 6)):
-            self.assertTrue(resources._lost_address_space(vanished, directory, process))
+        for vanished in (OSError(None, "vanished"), FileNotFoundError(errno.ENOENT, "vanished")):
+            for current, lost in ((None, True), (process, False), (resources._Process(1, 1, 6), True)):
+                with (
+                    self.subTest(errno=vanished.errno, current=current),
+                    mock.patch.object(resources, "_process", return_value=current),
+                ):
+                    self.assertIs(
+                        resources._lost_address_space(vanished, directory, process), lost,
+                    )

@@ -961,6 +961,8 @@ class PolicyValueHelperTests(unittest.TestCase):
             r"api_shape\.error_root: expected a non-empty string, got missing",
         ):
             policy._qualified_error_root({}, path)
+        with self.assertRaisesRegex(policy.ConfigError, r"api_shape.*extra"):
+            policy._qualified_error_root({"error_root": "pkg.errors.GateError", "extra": 1}, path)
 
     def test_module_values_rejects_unknown_allowed_dependency(self) -> None:
         path = Path("/policy.toml")

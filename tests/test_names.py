@@ -184,11 +184,13 @@ class NameHelperContractTests(unittest.TestCase):
     def test_elisp_prefix_chooses_file_or_private_prefix(self) -> None:
         self.assertEqual(names._elisp_prefix("sample", "sample-run"), ("file_prefix", "sample-"))
         self.assertEqual(
-            names._elisp_prefix("sample", "sample-internal-run"), ("private_prefix", "sample--"),
+            names._elisp_prefix("sample", "sample-run-private-now"), ("file_prefix", "sample-"),
         )
-        self.assertEqual(
-            names._elisp_prefix("sample", "sample-_run"), ("private_prefix", "sample--"),
-        )
-        self.assertEqual(
-            names._elisp_prefix("sample", "sample--run"), ("private_prefix", "sample--"),
-        )
+        for private in (
+            "sample-internal-run", "sample-private-run", "sample-run-internal", "sample-run-private",
+            "sample-_run", "sample--run", "sample-run--now",
+        ):
+            with self.subTest(name=private):
+                self.assertEqual(
+                    names._elisp_prefix("sample", private), ("private_prefix", "sample--"),
+                )
