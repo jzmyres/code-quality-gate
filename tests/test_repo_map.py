@@ -9,9 +9,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest import TestCase, mock
 
-from quality_gate import checks, gate_result, python_crap
+from quality_gate import checks, gate_result, map_rows, python_crap
 from quality_gate.adapters import ADAPTERS
-from quality_gate.json_input import JsonObject
+from quality_gate.json_input import JsonObject, JsonValue
 from quality_gate.map_rows import build_map_rows
 from quality_gate.policy import LAYER_ORDER
 from support import (
@@ -144,6 +144,78 @@ def located_span(path: str) -> list[dict[str, object]]:
 
 
 class MapRowTests(TestCase):
+
+    def test_prune_empty_removes_only_empty_children_recursively(self) -> None:
+        rows: list[JsonValue] = [
+            {"kind": "leaf", "children": []},
+            {"kind": "root", "children": [
+                {"kind": "child", "children": [{"kind": "grandchild", "children": []}]},
+                {"kind": "open", "children": [{"kind": "kept"}]},
+            ]},
+            {"kind": "kept"},
+        ]
+        map_rows._prune_empty(rows)
+        self.assertEqual(rows, [
+            {"kind": "leaf"},
+            {"kind": "root", "children": [
+                {"kind": "child", "children": [{"kind": "grandchild"}]},
+                {"kind": "open", "children": [{"kind": "kept"}]},
+            ]},
+            {"kind": "kept"},
+        ])
+        bad_rows: list[JsonValue] = ["bad"]
+        with self.assertRaises(ValueError):
+            map_rows._prune_empty(bad_rows)
+
+    def test_board_column_definitions_lists_each_display_column(self) -> None:
+        self.assertEqual(map_rows.board_column_definitions(), [
+            {"key": "lines", "label": "Lines", "meaning": "Total lines in the module's text files."},
+            {"key": "api", "label": "API",
+             "meaning": "Public definitions out of the module's recorded function rows."},
+            {"key": "uses", "label": "Uses",
+             "meaning": "Number of other modules this module depends on."},
+            {"key": "used_by", "label": "By",
+             "meaning": "Number of other modules that depend on this module."},
+            {"key": "elimination", "label": "E",
+             "meaning": "Number of elimination problems in this module."},
+            {"key": "architecture", "label": "A",
+             "meaning": "Number of architecture problems in this module."},
+            {"key": "interface", "label": "I",
+             "meaning": "Number of interface problems in this module."},
+            {"key": "shape", "label": "S",
+             "meaning": "Number of shape problems in this module."},
+            {"key": "detail", "label": "D",
+             "meaning": "Number of detail problems in this module."},
+            {"key": "at", "label": "At",
+             "meaning": "Number of measurements exactly at a check's limit."},
+            {"key": "near", "label": "Near",
+             "meaning": "Number of measurements below a maximum by at most 20%."},
+            {"key": "untested", "label": "Unt",
+             "meaning": "Number of functions with measured test coverage of zero."},
+        ])
+
+    def test_map_renders_absent_check_findings_and_plan_checks_as_missing(self) -> None:
+        snapshot: JsonObject = {
+            "repository": "example", "decision": None,
+            "check_groups": [{
+                "layer": "detail", "checks": ["inventory"], "clean": False, "status": "fail", "debt": 1,
+            }],
+            "check_states": {"inventory": {"state": "fail", "reason": "failed"}},
+            "check_findings": {"inventory": []},
+            "checks": [{
+                "id": "inventory", "adapter": "inventory", "execution": "completed",
+                "outcome": "fail", "satisfied": False, "reason": "failed",
+                "findings": [], "measurement": {},
+            }],
+            "finding_totals": {"inventory": {"blocking": 0, "measurement": 0}},
+            "layers": [{"name": "detail", "checks": ["inventory"]}],
+            "plan": {
+                "active_layer": None,
+                "layers": [{"name": "detail", "status": "done", "checks": None}],
+            },
+        }
+        rows = build_map_rows(snapshot)
+        self.assertEqual(report_object(rows[3])["node"], {"section": 4})
 
     def test_limits_count_the_same_omissions_as_the_module_board(self) -> None:
         for check in ("inventory", "hygiene"):

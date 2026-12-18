@@ -55,14 +55,6 @@ def _judged_code(context: AdapterContext) -> _Paths:
     return _partition(context, [path for path in context.files if path in code and classes[path] in names])
 
 
-def _unknown_language_reason(paths: list[str]) -> str:
-    limit = 10
-    preview = ", ".join(paths[:limit])
-    if len(paths) > limit:
-        preview += f" and {len(paths) - limit} more"
-    return f"{len(paths)} files: {preview}"
-
-
 class _Gaps:
     """Print each gap in a check's evidence and keep what it means for its language.
 
@@ -99,7 +91,11 @@ class _Gaps:
         for language in sorted(read, key=_by_name):
             paths = list(read[language])
             if language is None:
-                reason = _unknown_language_reason(paths)
+                limit = 10
+                preview = ", ".join(paths[:limit])
+                if len(paths) > limit:
+                    preview += f" and {len(paths) - limit} more"
+                reason = f"{len(paths)} files: {preview}"
                 self._notice("unknown language", reason)
                 self.causes.setdefault(None, f"{cause} for {reason}")
             elif not rule.supports(language, self.context.language_drivers):
@@ -206,15 +202,6 @@ def allowance_rows(
     )
 
 
-def _allowance_entries(context: AdapterContext) -> tuple[LedgerEntry, ...]:
-    check = context.check
-    try:
-        allowances = check_allowances(context.root, context.config, check)
-    except GateError as error:
-        return (_entry(context, None, (_NOT_MEASURED, f"allowances not read ({error})"), []),)
-    return allowance_rows(check.id, check.adapter, allowances)
-
-
 def _dynamic_entry(context: AdapterContext, language: str | None, site: DynamicEvaluation) -> LedgerEntry:
     subject = f"{site.path}:{site.line}"
     reason = f"{subject}: dynamic evaluation {site.construct} not measured"
@@ -285,10 +272,19 @@ def record(
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
+    check = context.check
+    try:
+        allowances = check_allowances(context.root, context.config, check)
+    except GateError as error:
+        allowance_entries: tuple[LedgerEntry, ...] = (
+            _entry(context, None, (_NOT_MEASURED, f"allowances not read ({error})"), []),
+        )
+    else:
+        allowance_entries = allowance_rows(check.id, check.adapter, allowances)
     result.ledger = (
         *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
         *_site_entries(context, read, result.unmeasured_sites),
-        *_allowance_entries(context),
+        *allowance_entries,
     )
     causes = unmeasured(context.prefix, result.ledger)
     if missing or (causes and result.is_satisfied()):

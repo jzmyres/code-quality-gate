@@ -1,7 +1,9 @@
 """Exercise survey and check snapshots through the command line."""
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 from collections.abc import Mapping
 from unittest import mock
 
@@ -27,6 +29,55 @@ class SurveyTests(FixtureCase):
         result = self.run_qg("survey", "--map", str(path))
         self.assertEqual(result.returncode, 0, output(result))
         return report_object(json.loads(path.read_text(encoding="utf-8")))
+
+    def test_inventory_row_classifies_paths_without_raising(self) -> None:
+        """Report each survey inventory kind, including unreadable and non-regular paths."""
+        self.add_file("text.py", "one\ntwo\n")
+        self.add_file("binary.py", b"left\x00right")
+        (self.repo / "link.py").symlink_to("text.py")
+        classes = files.InventoryClasses(
+            {
+                "quality-gate.toml": "config", "gitlink.py": "python", "text.py": "python",
+                "binary.py": "python", "link.py": "python", "missing.py": "python",
+            },
+            {},
+            set(),
+            gitlinks={"gitlink.py"},
+        )
+        expected = {
+            "quality-gate.toml": ("unmeasured", None),
+            "gitlink.py": ("gitlink", None),
+            "text.py": ("text", 2),
+            "binary.py": ("binary", None),
+            "link.py": ("not_regular", None),
+            "missing.py": ("unmeasured", None),
+        }
+        for path, (kind, lines) in expected.items():
+            with self.subTest(path=path):
+                row = survey._inventory_row(self.repo, path, classes)
+                self.assertEqual((row["kind"], row["lines"]), (kind, lines))
+                self.assertEqual(row["class"], classes[path])
+                self.assertFalse(row["code"])
+
+    def test_command_survey_writes_a_map_and_returns_zero(self) -> None:
+        """Write the survey snapshot through the command surface."""
+        self.commit_all()
+        path = self.base / "survey.json"
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.env(), clear=True):
+            code = survey.command_survey(self.repo, str(path))
+        self.assertEqual(code, 0)
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        self.assertEqual(snapshot["schema"], "repo-map/3")
+        self.assertIs(snapshot["survey"], expr2=True)
+
+    def test_command_survey_refuses_a_directory_outside_git(self) -> None:
+        """Report a survey failure without writing the requested map."""
+        path = self.base / "survey.json"
+        with contextlib.chdir(self.base), mock.patch.dict(os.environ, self.env(), clear=True):
+            with self.assertRaises(policy.GateError) as caught:
+                survey.command_survey(self.base, str(path))
+        self.assertIn("survey file enumeration", str(caught.exception))
+        self.assertFalse(path.exists())
 
     def test_survey_progress_events_cover_its_steps(self) -> None:
         """Report one ordered start and done for each planned survey step."""

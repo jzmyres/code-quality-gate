@@ -257,16 +257,16 @@ def _check_groups(
     return groups
 
 
-def _matches(row: RankedMapRow, item: MapFinding) -> bool:
-    finding = item["finding"]
-    return (
-        finding.get("subject") == row["subject"] and finding.get("value") == row["value"]
-        and row["location"] in (finding.get("location"), *(span["path"] for span in item["locations"]))
-    )
-
-
 def _attach_ranked_findings(row: RankedMapRow, findings: list[MapFinding]) -> None:
-    row["findings"] = [item for item in findings if _matches(row, item)]
+    matched = []
+    for item in findings:
+        finding = item["finding"]
+        if (
+            finding.get("subject") == row["subject"] and finding.get("value") == row["value"]
+            and row["location"] in (finding.get("location"), *(span["path"] for span in item["locations"]))
+        ):
+            matched.append(item)
+    row["findings"] = matched
 
 
 def _match_worklists(
@@ -401,21 +401,9 @@ def _headroom_band(finding: JsonObject) -> str | None:
     return "near" if near else None
 
 
-def _headroom_counts(rows: Iterable[MapFinding]) -> dict[str, int]:
-    bands = Counter(band for row in rows if (band := _headroom_band(row["finding"])) is not None)
-    return {"at": bands["at"], "near": bands["near"]}
-
-
-def _untested(functions: Sequence[MapFunction], label: str) -> int | _Metric:
-    coverage = [metric for function in functions
-                if (metric := function["metrics"]["coverage"])["status"] == "measured"]
-    if not coverage:
-        return _missing(f"no function with measured coverage in {label}")
-    return sum(1 for metric in coverage if metric.get("value") == 0)
-
-
 def _headroom(rows: Iterable[MapFinding], functions: Sequence[MapFunction], label: str) -> _Record:
-    return {**_headroom_counts(rows), "untested": _untested(functions, label)}
+    bands = Counter(band for row in rows if (band := _headroom_band(row["finding"])) is not None)
+    return {"at": bands["at"], "near": bands["near"], "untested": _untested(functions, label)}
 
 
 def _node_overlays(node: MapNode) -> dict[str, _Metric]:
@@ -457,37 +445,31 @@ def _functions_of(files: Sequence[MapFile]) -> list[MapFunction]:
     return [function for file in files for function in _listed_functions(file)]
 
 
-def _file_metrics(file: MapFile) -> None:
-    functions = _listed_functions(file)
-    scores = [_function_metrics(function, file["path"]) for function in functions]
-    fallback = _crap_fallback(file["crap"])
-    file["metrics"] = {
-        **{name: _combine_metrics([score[name] for score in scores], combine, fallback)
-           for name, _, _, _, combine in _CRAP_METRICS},
-        **_node_overlays(file),
-        "findings": _problem_count(file["finding_counts"]),
-        "lines": _number_metric(file.get("lines"), "file line count"),
-    }
-    file["headroom"] = _headroom(_overlay_rows(file["findings"]), functions, f"file {file['path']}")
-
-
-def _container_rollup(files: Sequence[MapFile], metric: str, combine: _Combine, label: str) -> _Metric:
-    if not files:
-        return _missing(f"no files in {label}")
-    values = [
-        value for file in files if (value := file["metrics"][metric])["status"] != "not applicable"
-    ]
-    if values:
-        return _combine_metrics(values, combine, values[0])
-    return _inapplicable(f"{metric} is not applicable to any file in {label}")
+def _untested(functions: Sequence[MapFunction], label: str) -> int | _Metric:
+    coverage = [metric for function in functions
+                if (metric := function["metrics"]["coverage"])["status"] == "measured"]
+    if not coverage:
+        return _missing(f"no function with measured coverage in {label}")
+    return sum(1 for metric in coverage if metric.get("value") == 0)
 
 
 def _container_metrics(
     files: Sequence[MapFile], counts: dict[str, int], lines: _Metric, label: str,
 ) -> dict[str, _Metric]:
+    metrics: dict[str, _Metric] = {}
+    for name, combine in _CONTAINER_METRICS:
+        values = [
+            value for file in files
+            if (value := file["metrics"][name])["status"] != "not applicable"
+        ]
+        if not files:
+            metrics[name] = _missing(f"no files in {label}")
+        elif values:
+            metrics[name] = _combine_metrics(values, combine, values[0])
+        else:
+            metrics[name] = _inapplicable(f"{name} is not applicable to any file in {label}")
     return {
-        **{name: _container_rollup(files, name, combine, label)
-           for name, combine in _CONTAINER_METRICS},
+        **metrics,
         "churn": _inapplicable("churn is measured per file and function"),
         "findings": _problem_count(counts),
         "lines": lines,
@@ -566,7 +548,19 @@ def _derive_nodes(modules: list[MapModule], findings: dict[str, list[MapFinding]
     for index, module in enumerate(modules):
         files = module["files"]
         for file in files:
-            _file_metrics(file)
+            functions = _listed_functions(file)
+            scores = [_function_metrics(function, file["path"]) for function in functions]
+            fallback = _crap_fallback(file["crap"])
+            file["metrics"] = {
+                **{name: _combine_metrics([score[name] for score in scores], combine, fallback)
+                   for name, _, _, _, combine in _CRAP_METRICS},
+                **_node_overlays(file),
+                "findings": _problem_count(file["finding_counts"]),
+                "lines": _number_metric(file.get("lines"), "file line count"),
+            }
+            file["headroom"] = _headroom(
+                _overlay_rows(file["findings"]), functions, f"file {file['path']}",
+            )
         lines = _number_metric(module["size"].get("lines"), "module line count")
         module["metrics"] = _container_metrics(files, module["finding_counts"], lines,
                                                f"module {module['name']}")

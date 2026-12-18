@@ -372,21 +372,22 @@ def _relations(
         text.text += f" {suffix(row)}"
 
 
-def _metric(record: _Data, percent_scale: int | None) -> JsonObject:
-    if (unavailable := record.unavailable()) is not None:
-        status, separator, reason = _plain(unavailable).partition(": ")
-        cell: JsonObject = {"text": status, "value": None}
-        if separator:
-            cell["reason"] = reason
-        return cell
-    value = record.get(_VALUE).number()
-    text = _number(value) if percent_scale is None else _percent(value, percent_scale)
-    return {"text": text, "value": value}
-
-
 def _cells(node: _Data) -> JsonObject:
     metrics = node.get("metrics")
-    return {key: _metric(metrics.get(key), scale) for key, _, scale in _METRICS}
+    cells: JsonObject = {}
+    for key, _, scale in _METRICS:
+        record = metrics.get(key)
+        if (unavailable := record.unavailable()) is not None:
+            status, separator, reason = _plain(unavailable).partition(": ")
+            cell: JsonObject = {"text": status, "value": None}
+            if separator:
+                cell["reason"] = reason
+            cells[key] = cell
+            continue
+        value = record.get(_VALUE).number()
+        text = _number(value) if scale is None else _percent(value, scale)
+        cells[key] = {"text": text, "value": value}
+    return cells
 
 
 def _metric_columns(cells: JsonObject) -> tuple[tuple[_Role, str], ...]:
@@ -656,11 +657,6 @@ def _integer_or_none(record: _Data) -> int | None:
     return None if isinstance(record.value, dict) else record.integer()
 
 
-def _public_count(module: _Data) -> int | None:
-    record = module.get(_PUBLIC_DEFINITIONS)
-    return None if record.unavailable() is not None else record.get("count").integer()
-
-
 def _related_count(record: _Data) -> int | None:
     return None if record.unavailable() is not None else len(record.get(_MODULES).items())
 
@@ -680,7 +676,11 @@ def _board(module: _Data, layers: dict[str, list[str]], unmeasured: dict[str, st
     functions = sum(len(file.get(_FUNCTIONS).items()) for file in module.get("files").items())
     return _Board(
         lines=_measured_count(_module_size(module)[1], unmeasured.get(_LINES)),
-        public=_measured_count(_public_count(module), unmeasured.get(_API)),
+        public=_measured_count(
+            None if (public_record := module.get(_PUBLIC_DEFINITIONS)).unavailable() is not None
+            else public_record.get("count").integer(),
+            unmeasured.get(_API),
+        ),
         functions=functions,
         uses=_measured_count(_related_count(module.get(_USES)), unmeasured.get(_USES)),
         used_by=_measured_count(_related_count(module.get(_USED_BY)), unmeasured.get(_USED_BY)),
@@ -698,18 +698,6 @@ def _board(module: _Data, layers: dict[str, list[str]], unmeasured: dict[str, st
 
 def _rank_number(value: int | None) -> int:
     return 0 if value is None else value
-
-
-def _rank_key(name: str, board: _Board) -> tuple[int | Fraction | str, ...]:
-    share = Fraction(_rank_number(board.public), max(board.functions, 1))
-    reach = _rank_number(board.uses) + _rank_number(board.used_by)
-    at = _measured_count(board.at, board.unmeasured.get(_AT))
-    near = _measured_count(board.near, board.unmeasured.get(_NEAR))
-    return (
-        *(-_rank_number(count) for count in board.problems), -share, -reach,
-        -_rank_number(board.lines), -_rank_number(at), -_rank_number(board.untested),
-        -_rank_number(near), name,
-    )
 
 
 def _layer_checks(snapshot: _Data) -> dict[str, list[str]]:
@@ -758,28 +746,31 @@ def _board_checks(snapshot: _Data) -> dict[str, Iterable[str]]:
     }
 
 
-def _board_omissions(
-    snapshot: _Data, layers: dict[str, list[str]], omissions: dict[str, str],
-) -> dict[str, str]:
-    inputs = {
-        **layers, **_board_checks(snapshot), _AT: omissions, _NEAR: omissions,
-    }
-    return {
-        key: reason for key, checks in inputs.items()
-        if (reason := _first_omission(omissions, checks)) is not None
-    }
-
-
 def _module_boards(snapshot: _Data) -> list[tuple[_Data, _Board]]:
     layers = _layer_checks(snapshot)
     omissions = _unmeasured_checks(snapshot.get(_CHECK_STATES), _snapshot_checks(snapshot, layers))
-    unmeasured = _board_omissions(snapshot, layers, omissions)
+    inputs = {
+        **layers, **_board_checks(snapshot), _AT: omissions, _NEAR: omissions,
+    }
+    unmeasured = {
+        key: reason for key, checks in inputs.items()
+        if (reason := _first_omission(omissions, checks)) is not None
+    }
     return [(module, _board(module, layers, unmeasured)) for module in snapshot.get(_MODULES).items()]
 
 
 def _ranked_modules(boards: list[tuple[_Data, _Board]]) -> list[tuple[_Data, _Board]]:
     assigned = (pair for pair in boards if pair[0].get("assigned").flag() is not False)
-    return sorted(assigned, key=lambda pair: _rank_key(pair[0].get("name").text(), pair[1]))
+    return sorted(assigned, key=lambda pair: (
+        *(-_rank_number(count) for count in pair[1].problems),
+        -Fraction(_rank_number(pair[1].public), max(pair[1].functions, 1)),
+        -(_rank_number(pair[1].uses) + _rank_number(pair[1].used_by)),
+        -_rank_number(pair[1].lines),
+        -_rank_number(_measured_count(pair[1].at, pair[1].unmeasured.get(_AT))),
+        -_rank_number(pair[1].untested),
+        -_rank_number(_measured_count(pair[1].near, pair[1].unmeasured.get(_NEAR))),
+        pair[0].get("name").text(),
+    ))
 
 
 def _board_cell(
@@ -814,26 +805,6 @@ def _layer_cell(name: str, count: int | None, board: _Board) -> JsonObject:
     return cell
 
 
-def _board_cells(module: _Data, board: _Board) -> JsonObject:
-    headroom = module.get("headroom")
-    cells: JsonObject = {
-        _LINES: _board_cell(_count(board.lines, "line"), board.lines, module.get(_SIZE),
-                           omission=board.unmeasured.get(_LINES)),
-        _API: _api_cell(module, board),
-    }
-    for key, label, value in ((_USES, "uses", board.uses), (_USED_BY, "used by", board.used_by)):
-        cells[key] = _board_cell(_count(value, "module"), value, module.get(key), label=f"{label} ",
-                                 omission=board.unmeasured.get(key))
-    cells.update({
-        name: _layer_cell(name, count, board)
-        for name, count in zip(LAYER_ORDER, board.problems, strict=True)
-    })
-    for key, value in ((_AT, board.at), (_NEAR, board.near), (_UNTESTED, board.untested)):
-        cells[key] = _board_cell(_number(value), value, headroom.get(key), label=f"{key} ",
-                                 omission=board.unmeasured.get(key))
-    return cells
-
-
 def board_column_definitions() -> list[JsonValue]:
     """Describe the board's columns in display order for map consumers."""
     return [{"key": key, "label": label, "meaning": meaning} for key, label, meaning in _BOARD_COLUMNS]
@@ -855,7 +826,22 @@ def _module(view: _View, module: _Data, board: _Board | None, snapshot: _Data) -
         title = _plain(name)
         count = f"({_count(files, 'file')})"
         metrics = _cells(module)
-        board_cells = _board_cells(module, board)
+        headroom = module.get("headroom")
+        board_cells: JsonObject = {
+            _LINES: _board_cell(_count(board.lines, "line"), board.lines, module.get(_SIZE),
+                               omission=board.unmeasured.get(_LINES)),
+            _API: _api_cell(module, board),
+        }
+        for key, label, value in ((_USES, "uses", board.uses), (_USED_BY, "used by", board.used_by)):
+            board_cells[key] = _board_cell(_count(value, "module"), value, module.get(key), label=f"{label} ",
+                                           omission=board.unmeasured.get(key))
+        board_cells.update({
+            name: _layer_cell(name, count, board)
+            for name, count in zip(LAYER_ORDER, board.problems, strict=True)
+        })
+        for key, value in ((_AT, board.at), (_NEAR, board.near), (_UNTESTED, board.untested)):
+            board_cells[key] = _board_cell(_number(value), value, headroom.get(key), label=f"{key} ",
+                                           omission=board.unmeasured.get(key))
         body = view.row(
             ("name", title), ("count", count), *_board_columns(board_cells), *_metric_columns(metrics),
             label=f"{title}  {count}", node={"module": name}, cells={**metrics, **board_cells},
@@ -886,26 +872,6 @@ def _guidance(view: _View, record: _Data) -> None:
     view.line(("detail", f"Do not: {_MISSING if refusals.value is None else refused}"))
 
 
-def _approach(view: _View, snapshot: _Data) -> None:
-    general = snapshot.get(_GUIDANCE).get("general")
-    order = general.get("order")
-    if order.value is None:
-        view.line(("detail", f"Order: {_MISSING}"), kind=_MISSING)
-    else:
-        body = view.row(("name", "Order:"), opened=True, inline=True)
-        for number, item in enumerate(order.items(), 1):
-            body.line(("detail", f"{number}. {item.text()}"))
-    for label, key in (("Principles", "principles"), ("Never", "refused")):
-        entries = general.get(key)
-        if entries.value is None:
-            view.line(("name", label), ("status", _MISSING))
-        else:
-            items = entries.items()
-            body = view.row(("name", label), ("count", str(len(items))))
-            for item in items:
-                body.line(("detail", item.text()))
-
-
 def _check_counts(record: _Data) -> tuple[str, str]:
     if record.value is None:
         return f"counts {_MISSING}", _MISSING
@@ -915,16 +881,10 @@ def _check_counts(record: _Data) -> tuple[str, str]:
         for count, (noun, plural) in zip(counts, _FINDING_COUNTS, strict=True)
         if count != 0
     )
-    return heading or "0 findings", _check_count_detail(*counts)
-
-
-def _check_count_detail(blocking: int | None, measurements: int | None) -> str:
-    return (f"{_count(blocking, 'problem')} · {_number(blocking)} blocking · "
-            f"{_count(measurements, _MEASUREMENT)}")
-
-
-def _for_check(record: _Data, check: str) -> list[_Data]:
-    return [item for item in record.items() if item.get("check").string() == check]
+    return heading or "0 findings", (
+        f"{_count(counts[0], 'problem')} · {_number(counts[0])} blocking · "
+        f"{_count(counts[1], _MEASUREMENT)}"
+    )
 
 
 def _check_findings(view: _View, snapshot: _Data, check: str) -> None:
@@ -934,7 +894,9 @@ def _check_findings(view: _View, snapshot: _Data, check: str) -> None:
         view.line(("name", "Located findings"), ("status", _MISSING))
     if unlocated.value is None:
         view.line(("name", "Unlocated findings"), ("status", _MISSING))
-    problems, measurements = _partition(located.items() + _for_check(unlocated, check))
+    problems, measurements = _partition(
+        located.items() + [item for item in unlocated.items() if item.get("check").string() == check]
+    )
     _finding_rows(view, check, problems, measurements)
 
 
@@ -990,12 +952,6 @@ def _ranked(view: _View, rows: list[_Data]) -> None:
         _evidence_fields(body, row, (_FINDINGS,))
 
 
-def _fix_first(view: _View, layer: _Data) -> None:
-    rows = list(_top_items(layer))
-    if rows:
-        _ranked(view.row(("name", "Fix first:"), opened=True, inline=True), rows)
-
-
 def _top_items(layer: _Data) -> Iterable[_Data]:
     for check in layer.get(_CHECKS).items():
         yield from check.get("top_items").items()
@@ -1042,7 +998,9 @@ def _group(
     body = view.row(*_group_columns(group), opened=opened, **folded)
     _group_checks(body, checks, snapshot, reports)
     if active.value is not None and group.get("layer").string() == active.get("name").string():
-        _fix_first(body, active)
+        fix_rows = list(_top_items(active))
+        if fix_rows:
+            _ranked(body.row(("name", "Fix first:"), opened=True, inline=True), fix_rows)
 
 
 def _groups(view: _View, snapshot: _Data) -> None:
@@ -1130,14 +1088,6 @@ def _total(values: list[int | None]) -> int | None:
     return sum(known) if len(known) == len(values) else None
 
 
-def _layer_debt(totals: _Data, checks: list[str], omissions: dict[str, str]) -> str:
-    counts = [
-        None if check in omissions else totals.get(check).get(_BLOCKING).integer()
-        for check in checks
-    ]
-    return _debt_count(_known_total(counts), counts.count(None))
-
-
 def _known_total(values: Iterable[int | None]) -> int | None:
     known = [value for value in values if value is not None]
     return sum(known) if known else None
@@ -1167,14 +1117,6 @@ def _headroom_texts(
     ]
 
 
-def _problem_texts(snapshot: _Data, members: dict[str, list[str]], omissions: dict[str, str]) -> list[str]:
-    totals = snapshot.get(_FINDING_TOTALS)
-    return [
-        f"{name} {_layer_debt(totals, members.get(name, []), omissions)}"
-        for name in LAYER_ORDER
-    ]
-
-
 def _status_limits(view: _View, snapshot: _Data, checks: list[str], omissions: dict[str, str]) -> None:
     boards = _module_boards(snapshot)
     files = chain.from_iterable(module.get("files").items() for module, _ in boards)
@@ -1198,7 +1140,16 @@ def _status(view: _View, snapshot: _Data) -> None:
         summary = f"{len(omissions)} of {len(checks)} checks, most often: {reason.splitlines()[0]}"
         _status_line(view, "Not measured", summary)
     _status_line(view, "Checks by layer", *_layer_check_texts(states, members))
-    _status_line(view, "Problems by layer", *_problem_texts(snapshot, members, omissions))
+    totals = snapshot.get(_FINDING_TOTALS)
+    problems: list[str] = []
+    for name in LAYER_ORDER:
+        member_checks = members.get(name, [])
+        counts = [
+            None if check in omissions else totals.get(check).get(_BLOCKING).integer()
+            for check in member_checks
+        ]
+        problems.append(f"{name} {_debt_count(_known_total(counts), counts.count(None))}")
+    _status_line(view, "Problems by layer", *problems)
     _status_limits(view, snapshot, checks, omissions)
     _status_line(view, "Meaning", "a pass means no measured violation; it does not prove the design is good")
     glossary = view.row(("name", "How to read this map"))
@@ -1208,15 +1159,23 @@ def _status(view: _View, snapshot: _Data) -> None:
 
 def _checks(view: _View, snapshot: _Data) -> None:
     _groups(view, snapshot)
-    _approach(view, snapshot)
-
-
-def _row_module(text: _LinkText, name: _Data, modules: dict[str, _Data]) -> None:
-    module = modules.get(name.text(), _Data(None, _MODULES))
-    files, lines = _module_size(module)
-    text.add_link("module", name.string())
-    text.text += f" ({_count(files, 'file')}, {_count(lines, 'line')})  uses: "
-    _relations(text, module.get(_USES), "module")
+    general = snapshot.get(_GUIDANCE).get("general")
+    order = general.get("order")
+    if order.value is None:
+        view.line(("detail", f"Order: {_MISSING}"), kind=_MISSING)
+    else:
+        body = view.row(("name", "Order:"), opened=True, inline=True)
+        for number, item in enumerate(order.items(), 1):
+            body.line(("detail", f"{number}. {item.text()}"))
+    for label, key in (("Principles", "principles"), ("Never", "refused")):
+        entries = general.get(key)
+        if entries.value is None:
+            view.line(("name", label), ("status", _MISSING))
+        else:
+            items = entries.items()
+            body = view.row(("name", label), ("count", str(len(items))))
+            for item in items:
+                body.line(("detail", item.text()))
 
 
 def _component(text: _LinkText, record: _Data, modules: dict[str, _Data]) -> None:
@@ -1226,7 +1185,11 @@ def _component(text: _LinkText, record: _Data, modules: dict[str, _Data]) -> Non
     for index, name in enumerate(names):
         if index:
             text.text += "  |  "
-        _row_module(text, name, modules)
+        module = modules.get(name.text(), _Data(None, _MODULES))
+        files, lines = _module_size(module)
+        text.add_link("module", name.string())
+        text.text += f" ({_count(files, 'file')}, {_count(lines, 'line')})  uses: "
+        _relations(text, module.get(_USES), "module")
 
 
 def _isolated(view: _View, record: _Data) -> None:
@@ -1288,36 +1251,23 @@ def _coupling(view: _View, record: _Data) -> None:
         body.linked_line(text)
 
 
-def _structure(view: _View, snapshot: _Data) -> None:
+def _design(view: _View, snapshot: _Data) -> None:
     view.rows.append({"kind": "graph", "open": True})
     _rows(view, snapshot.get(_MODULE_ROWS), _index(snapshot.get(_MODULES), "name"))
     _coupling(view, snapshot.get(_COUPLING))
     _evidence(view, "Clone groups", snapshot.get(_CLONE_GROUPS))
-
-
-def _public_names(view: _View, module: _Data) -> None:
-    title = _plain(module.get("name").text())
-    record = module.get(_PUBLIC_DEFINITIONS)
-    if (unavailable := record.unavailable()) is not None:
-        view.line(("name", title), ("detail", unavailable), kind=_status_kind(unavailable.partition(":")[0]))
-        return
-    names = ", ".join(item.text() for item in record.get("names").items()) or "none"
-    count = _count(record.get("count").integer(), "public name")
-    view.line(("name", title), ("count", count), ("detail", names))
-
-
-def _design(view: _View, snapshot: _Data) -> None:
-    _structure(view, snapshot)
     for module, _ in _ranked_modules(_module_boards(snapshot)):
-        _public_names(view, module)
-
-
-def _plan_reason(reason: _Data) -> str:
-    count = reason.get("count").integer()
-    description = reason.get("reason").text()
-    if count == 0:
-        return f"{reason.get('kind').text()}  {description}"
-    return _count(count, "blocking finding", description)
+        title = _plain(module.get("name").text())
+        record = module.get(_PUBLIC_DEFINITIONS)
+        if (unavailable := record.unavailable()) is not None:
+            view.line(
+                ("name", title), ("detail", unavailable),
+                kind=_status_kind(unavailable.partition(":")[0]),
+            )
+            continue
+        names = ", ".join(item.text() for item in record.get("names").items()) or "none"
+        count = _count(record.get("count").integer(), "public name")
+        view.line(("name", title), ("count", count), ("detail", names))
 
 
 def _plan_checks(view: _View, entries: _Data) -> None:
@@ -1327,7 +1277,13 @@ def _plan_checks(view: _View, entries: _Data) -> None:
         count = _number(entry.get("count").integer())
         body = view.row(("name", entry.get("check").text()), ("count", f"({count})"))
         for reason in entry.get("reasons").items():
-            body.line(("detail", _plan_reason(reason)))
+            reason_count = reason.get("count").integer()
+            description = reason.get("reason").text()
+            if reason_count == 0:
+                reason_text = f"{reason.get('kind').text()}  {description}"
+            else:
+                reason_text = _count(reason_count, "blocking finding", description)
+            body.line(("detail", reason_text))
         rows = entry.get("top_items").items()
         if rows:
             _ranked(body.row(("count", _count(len(rows), "top item"))), rows)

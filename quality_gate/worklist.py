@@ -23,16 +23,6 @@ from .policy import RULE_FIELD, CheckDef, Config, GateError, LAYER_ORDER, UsageE
 from .runner import COMPLETED
 
 
-def _requested_check(config: Config, identifier: str) -> CheckDef:
-    check = config.checks.get(identifier)
-    if check is None:
-        known = ", ".join(config.checks) or "none"
-        raise UsageError(
-            f"qg.py worklist: unknown check {identifier!r}; known checks: {known}"
-        )
-    return check
-
-
 def _run_selected(root: Path, config: Config, selected: list[CheckDef]) -> dict[str, CheckResult]:
     """Measure the selected checks and their prerequisites on a valid inventory."""
     inventory, files, classes, code = inventory_check(root, config)
@@ -91,12 +81,6 @@ class _Worklist:
         )
 
 
-def _worklist_report(
-    selected: list[CheckDef], results: dict[str, CheckResult],
-) -> _Worklist:
-    return _Worklist(_worklist_findings(selected, results))
-
-
 def _worklist_findings(
     selected: list[CheckDef], measured: dict[str, CheckResult],
 ) -> list[_Finding]:
@@ -150,7 +134,15 @@ def _requested_worklist(
     root: Path, config: Config, check_ids: list[str],
 ) -> tuple[list[CheckDef], dict[str, CheckResult], gate_result.LayerReport]:
     """Measure named checks without computing a layer status."""
-    selected = [_requested_check(config, name) for name in check_ids]
+    selected = []
+    for identifier in check_ids:
+        check = config.checks.get(identifier)
+        if check is None:
+            known = ", ".join(config.checks) or "none"
+            raise UsageError(
+                f"qg.py worklist: unknown check {identifier!r}; known checks: {known}"
+            )
+        selected.append(check)
     status: gate_result.LayerReport = {}
     return selected, _run_selected(root, config, selected), status
 
@@ -168,7 +160,7 @@ def command_worklist(
             else:
                 selected, results, status = _default_worklist(root, config)
             _require_measured(config, selected, results)
-            report = _worklist_report(selected, results)
+            report = _Worklist(_worklist_findings(selected, results))
     except UsageError:
         raise
     except (GateError, OSError) as error:

@@ -2080,6 +2080,11 @@ class PayloadDigestTests(unittest.TestCase):
     def test_digest_is_stable_across_runs(self) -> None:
         self.assertEqual(payload_digest(self.root), payload_digest(self.root))
 
+    def test_digest_reports_an_entry_whose_mode_cannot_be_read(self) -> None:
+        with mock.patch.object(Path, "lstat", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(OSError, r"cannot inspect .*: denied"):
+                payload_digest(self.root)
+
     def test_digest_matches_a_fixed_oracle(self) -> None:
         root = self.base / "oracle"
         (root / "z").mkdir(parents=True)

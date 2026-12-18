@@ -53,15 +53,14 @@ def _section(rows: list[JsonObject], section: int) -> JsonObject:
     return row
 
 
-def _module_name(row: JsonObject) -> str:
-    return field(mapping(row.get("node"), "node").get("module"), str, "node.module")
-
-
 def _module_row(section: JsonObject, name: str) -> JsonObject:
     children = _children(section)
     row = _node_row(children, {"module": name})
     if row is None:
-        names = ", ".join(_module_name(child) for child in children if "node" in child)
+        names = ", ".join(
+            field(mapping(child.get("node"), "node").get("module"), str, "node.module")
+            for child in children if "node" in child
+        )
         raise UsageError(f"outline: unknown module {name!r}; expected one of: {names}")
     return row
 

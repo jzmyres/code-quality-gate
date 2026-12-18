@@ -27,13 +27,6 @@ def _content_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _payload_mode(path: Path) -> int:
-    try:
-        return path.lstat().st_mode
-    except OSError as error:
-        raise OSError(f"cannot inspect {path}: {error}") from error
-
-
 def _payload_link(path: Path, relative: str) -> list[str]:
     try:
         target = os.readlink(path)
@@ -43,7 +36,10 @@ def _payload_link(path: Path, relative: str) -> list[str]:
 
 
 def _payload_record(path: Path, relative: str) -> list[str]:
-    mode = _payload_mode(path)
+    try:
+        mode = path.lstat().st_mode
+    except OSError as error:
+        raise OSError(f"cannot inspect {path}: {error}") from error
     if stat.S_ISLNK(mode):
         return _payload_link(path, relative)
     if stat.S_ISDIR(mode):
@@ -56,15 +52,16 @@ def _payload_record(path: Path, relative: str) -> list[str]:
     )
 
 
-def _payload_entries(root: Path) -> list[tuple[str, list[str]]]:
+def payload_digest(directory: Path) -> str:
+    """The canonical SHA-256 of every entry under an install directory."""
     entries: list[tuple[str, list[str]]] = []
-    pending: list[tuple[Path, PurePosixPath]] = [(root, PurePosixPath())]
+    pending: list[tuple[Path, PurePosixPath]] = [(directory, PurePosixPath())]
     while pending:
-        directory, prefix = pending.pop()
+        current, prefix = pending.pop()
         try:
-            children = list(os.scandir(directory))
+            children = list(os.scandir(current))
         except OSError as error:
-            raise OSError(f"cannot list {directory}: {error}") from error
+            raise OSError(f"cannot list {current}: {error}") from error
         for child in children:
             relative = prefix / child.name
             record = _payload_record(Path(child.path), str(relative))
@@ -72,13 +69,8 @@ def _payload_entries(root: Path) -> list[tuple[str, list[str]]]:
             if record[0] == "directory":
                 pending.append((Path(child.path), relative))
     entries.sort(key=lambda item: item[0])
-    return entries
-
-
-def payload_digest(directory: Path) -> str:
-    """The canonical SHA-256 of every entry under an install directory."""
     digest = hashlib.sha256()
-    for _relative, record in _payload_entries(directory):
+    for _relative, record in entries:
         line = json.dumps(record, separators=(",", ":")) + "\n"
         digest.update(line.encode("utf-8"))
     return digest.hexdigest()

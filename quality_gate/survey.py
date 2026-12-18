@@ -53,25 +53,23 @@ def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str])
     )
 
 
-def _file_size(root: Path, path: str) -> tuple[str, int | None]:
-    try:
-        raw = read_regular(root, path)
-    except policy.GateError:
-        return "unmeasured", None
-    if raw is None:
-        return "not_regular", None
-    if b"\x00" in raw:
-        return "binary", None
-    return "text", raw.count(b"\n")
-
-
 def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str, str | int | bool | None]:
     if path in classes.gitlinks:
         kind, lines = "gitlink", None
     elif path == _POLICY_FILE:
         kind, lines = "unmeasured", None
     else:
-        kind, lines = _file_size(root, path)
+        try:
+            raw = read_regular(root, path)
+        except policy.GateError:
+            kind, lines = "unmeasured", None
+        else:
+            if raw is None:
+                kind, lines = "not_regular", None
+            elif b"\x00" in raw:
+                kind, lines = "binary", None
+            else:
+                kind, lines = "text", raw.count(b"\n")
     return {
         gate_result.PATH_FIELD: path, "class": classes[path], "lines": lines, gate_result.KIND_FIELD: kind,
         "code": path in classes.code_paths,
@@ -157,42 +155,35 @@ def _survey_scratch(root: Path) -> Iterator[None]:
                 os.environ["TMPDIR"] = previous
 
 
-def _survey_document(
-    root: Path, progress: checks.CheckProgress,
-) -> tuple[gate_result.RunDocument, InventoryClasses]:
-    progress.start(policy.INVENTORY)
-    config, classes = _survey_inventory(root)
-    inventory = _inventory_result(root, classes)
-    progress.done(inventory)
-    catalog = load_guidance(ADAPTERS)
-    graph, = checks.run_policy_checks(
-        workspace=checks.CheckInventory(
-            root=root, config=config, files=list(classes), classes=classes, inventory_code=0,
-        ),
-        selection=checks.CheckSelectionPlan(base_override=DiffBaseOverride()),
-        progress=progress,
-    )
-    results = [inventory, graph]
-    decision = gate_result.decision(results)
-    document = gate_result.run_document(root, config.policy_sha256)
-    document.update(gate_result.RunDocument(
-        decision=decision, state=decision, classes={},
-        checks=[result.to_json() for result in results],
-        guidance=run_guidance(catalog, (result.adapter for result in results)),
-        rules=checks.rule_report(results),
-    ))
-    gate_result.add_scope(document, CheckScope("full"))
-    document["history"] = measure_history(root, config.history, document["revision"], results)
-    return document, classes
-
-
 def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
     """Measure the derived module graph and write a survey snapshot."""
     events = checks.CheckProgress(enabled=progress)
     events.plan([policy.INVENTORY, _GRAPH])
     try:
         with _survey_scratch(root):
-            document, classes = _survey_document(root, events)
+            events.start(policy.INVENTORY)
+            config, classes = _survey_inventory(root)
+            inventory = _inventory_result(root, classes)
+            events.done(inventory)
+            catalog = load_guidance(ADAPTERS)
+            graph, = checks.run_policy_checks(
+                workspace=checks.CheckInventory(
+                    root=root, config=config, files=list(classes), classes=classes, inventory_code=0,
+                ),
+                selection=checks.CheckSelectionPlan(base_override=DiffBaseOverride()),
+                progress=events,
+            )
+            results = [inventory, graph]
+            decision = gate_result.decision(results)
+            document = gate_result.run_document(root, config.policy_sha256)
+            document.update(gate_result.RunDocument(
+                decision=decision, state=decision, classes={},
+                checks=[result.to_json() for result in results],
+                guidance=run_guidance(catalog, (result.adapter for result in results)),
+                rules=checks.rule_report(results),
+            ))
+            gate_result.add_scope(document, CheckScope("full"))
+            document["history"] = measure_history(root, config.history, document["revision"], results)
             definitions = {
                 path: public_definition_names(root, path, classes[path])
                 for path in sorted(classes.code_paths)

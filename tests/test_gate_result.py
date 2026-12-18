@@ -16,6 +16,7 @@ from support import fixture_mapping, report_array, report_rows
 from support import GATE
 
 from quality_gate.adapter_core import Measurement, Reporting
+from quality_gate.gate_result import CheckResult
 
 __all__ = ()
 
@@ -321,6 +322,116 @@ class TestResultReportingTests(unittest.TestCase):
         self.assertEqual(finished.outcome, "fail")
         self.assertEqual(finished.reason, "suite summary; temporary files left behind")
         self.assertEqual(stderr.getvalue(), f"check: suite: {finished.reason}\nchild output\n")
+
+
+class DecisionHelperTests(unittest.TestCase):
+    def _result(self, identifier: str, kind: str, outcome: str) -> CheckResult:
+        return CheckResult(
+            identifier, kind, kind, (), f"{kind}/1", outcome, "completed", 0.0, None,
+        )
+
+    def test_builtins_pass_checks_only_builtin_result_kinds(self) -> None:
+        self.assertTrue(gate_result._builtins_pass([]))
+        self.assertTrue(gate_result._builtins_pass([
+            self._result("inventory", "inventory", "pass"),
+            self._result("hygiene", "hygiene", "pass"),
+        ]))
+        self.assertFalse(gate_result._builtins_pass([
+            self._result("inventory", "inventory", "fail"),
+        ]))
+        self.assertTrue(gate_result._builtins_pass([
+            self._result("detail", "check", "fail"),
+        ]))
+
+    def test_checks_pass_checks_only_check_result_kind(self) -> None:
+        self.assertTrue(gate_result._checks_pass([]))
+        self.assertTrue(gate_result._checks_pass([
+            self._result("detail", "check", "pass"),
+        ]))
+        self.assertFalse(gate_result._checks_pass([
+            self._result("detail", "check", "fail"),
+        ]))
+        self.assertTrue(gate_result._checks_pass([
+            self._result("inventory", "inventory", "fail"),
+        ]))
+
+    def test_measurement_value_normalizes_containers_and_rejects_objects(self) -> None:
+        self.assertEqual(gate_result._measurement_value("text"), "text")
+        self.assertEqual(gate_result._measurement_value(4), 4)
+        self.assertEqual(gate_result._measurement_value(1.5), 1.5)
+        self.assertEqual(gate_result._measurement_value({"flag": True}), {"flag": True})
+        self.assertIsNone(gate_result._measurement_value(None))
+        self.assertEqual(
+            gate_result._measurement_value({"left": [1, (2, "x")]}),
+            {"left": [1, (2, "x")]},
+        )
+        with self.assertRaisesRegex(TypeError, "Object of type object is not JSON serializable"):
+            gate_result._measurement_value(object())
+
+    def test_ranked_path_uses_only_legacy_display_when_locations_are_empty(self) -> None:
+        self.assertEqual(
+            gate_result._ranked_path({"location": "pkg/b.py:4; pkg/c.py"}, []), "pkg/b.py",
+        )
+        self.assertEqual(gate_result._ranked_path({"location": "pkg/b.py"}, []), "pkg/b.py")
+        self.assertIsNone(gate_result._ranked_path({"location": 4}, []))
+        self.assertIsNone(gate_result._ranked_path({}, []))
+
+    def test_location_coverage_is_partial_when_a_finding_has_no_locations(self) -> None:
+        found = ratchet.FindingResult(
+            "subject", 2.0, 1.0, blocking=True, location="pkg/a.py:1", locations=None,
+            rule="shape/CPF",
+        )
+        verdict = ratchet.RatchetResult([found], {"subject": 2.0}, "fail", satisfied=False)
+        result = CheckResult(
+            "shape", "check", "shape", (), "shape/1", "fail", "completed", 0.0, None,
+            ratchet=verdict, declared_location_coverage="complete",
+        )
+        self.assertEqual(result.to_json()["location_coverage"], "partial")
+        located = ratchet.FindingResult(
+            "subject", 2.0, 1.0, blocking=True, location="pkg/a.py:1",
+            locations=(ratchet.Location("pkg/a.py", 1, 1),), rule="shape/CPF",
+        )
+        complete = ratchet.RatchetResult([located], {"subject": 2.0}, "fail", satisfied=False)
+        result = CheckResult(
+            "shape", "check", "shape", (), "shape/1", "fail", "completed", 0.0, None,
+            ratchet=complete, declared_location_coverage="complete",
+        )
+        self.assertEqual(result.to_json()["location_coverage"], "complete")
+
+    def test_check_causes_reports_roots_after_required_failures(self) -> None:
+        inventory = policy.CheckDef("inventory", "inventory", "inventory/1", (), None, None)
+        tests = policy.CheckDef("tests", "tests", "tests/1", ("tests",), None, None)
+        detail = policy.CheckDef(
+            "detail", "detail", "detail/1", (), None, None, required=("tests",),
+        )
+        config = policy.Config(
+            path=Path("quality-gate.toml"), root=Path("."), schema=policy.SUPPORTED_SCHEMA,
+            classes={}, rules=(), max_bytes=1024,
+            checks={"inventory": inventory, "tests": tests, "detail": detail},
+            modules={}, capabilities={}, policy_sha256="0" * 64,
+        )
+        passing = [
+            gate_result.check_result(check, None, "pass") for check in (inventory, tests, detail)
+        ]
+        self.assertEqual(gate_result.check_causes(config, passing), {
+            "inventory": None, "tests": None, "detail": None,
+        })
+        failed = [
+            gate_result.check_result(inventory, None, "pass"),
+            gate_result.check_result(tests, None, "fail"),
+            gate_result.check_result(detail, None, "fail"),
+        ]
+        self.assertEqual(gate_result.check_causes(config, failed), {
+            "inventory": None, "tests": None, "detail": ["tests"],
+        })
+        inventory_failed = [
+            gate_result.check_result(inventory, None, "fail"),
+            gate_result.check_result(tests, None, "fail"),
+            gate_result.check_result(detail, None, "fail"),
+        ]
+        self.assertEqual(gate_result.check_causes(config, inventory_failed), {
+            "inventory": ["inventory"], "tests": ["inventory"], "detail": ["inventory"],
+        })
 
 
 class GateVersionTests(unittest.TestCase):
