@@ -1229,3 +1229,104 @@ class UnittestShardEntryTests(unittest.TestCase):
             "test_probe.PassingTest.test_other",
             "test_probe.PassingTest.test_passes",
         ])
+
+
+class ShardHelperContractTests(unittest.TestCase):
+    def test_discovery_scope_package_hook_finds_load_tests_or_parse_failure(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        package = root / "tests" / "pkg"
+        package.mkdir(parents=True)
+        (package / "test_one.py").write_text("import unittest\n", encoding="utf-8")
+        (package / "__init__.py").write_text("def load_tests(*_):\n    pass\n", encoding="utf-8")
+        scope = shards._scope(root, "tests", None, "test*.py")
+        files = ["tests/pkg/test_one.py"]
+        self.assertEqual(
+            scope.package_hook(files), "package tests/pkg/__init__.py defines load_tests",
+        )
+        (package / "__init__.py").write_text("def broken(:\n", encoding="utf-8")
+        self.assertIn("package tests/pkg/__init__.py does not parse", scope.package_hook(files) or "")
+        (package / "__init__.py").unlink()
+        self.assertIsNone(scope.package_hook(files))
+
+    def test_discovery_scope_selected_package_names_selected_init_under_start(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root / "tests" / "pkg").mkdir(parents=True)
+        (root / "tests" / "pkg" / "__init__.py").touch()
+        (root / "other").mkdir()
+        (root / "other" / "__init__.py").touch()
+        scope = shards._scope(root, "tests", None, "test*.py")
+        self.assertEqual(
+            scope.selected_package(["tests/pkg/__init__.py"]),
+            "package tests/pkg/__init__.py is selected",
+        )
+        self.assertIsNone(scope.selected_package(["tests/pkg/test_one.py"]))
+        self.assertIsNone(scope.selected_package(["other/__init__.py"]))
+
+    def test_record_problem_detail_formats_missing_unexpected_and_duplicated(self) -> None:
+        ids = ["case.a", "case.b"]
+        records: list[list[object]] = [[position] for position in (0, 0, 1)]
+        self.assertEqual(
+            shards._record_problem_detail(ids, [0, 1], records),
+            "duplicated position 1 ('case.a')",
+        )
+        records = [[position] for position in (0, 0, 2)]
+        self.assertEqual(
+            shards._record_problem_detail(ids, [0, 1], records),
+            "missing position 2 ('case.b'); unexpected position 3 ('<outside discovery>'); "
+            "duplicated position 1 ('case.a')",
+        )
+        self.assertEqual(shards._record_problem_detail(ids, [0, 1], [[0], [1]]), "")
+
+    def test_unittest_source_names_the_defining_file_and_rejects_unlocatable_case(self) -> None:
+        case = unittest.FunctionTestCase(lambda: None)
+        with contextlib.chdir(GATE):
+            self.assertEqual(shards._unittest_source(case), "tests/test_test_shards.py")
+        module = types.ModuleType("fileless_source_test")
+        fileless = type("FilelessSourceCase", (unittest.TestCase,), {"__module__": module.__name__})()
+        with mock.patch.dict(sys.modules, {module.__name__: module}):
+            with self.assertRaisesRegex(ValueError, "no defining source file"):
+                shards._unittest_source(fileless)
+
+    def test_discovery_start_reads_start_and_refuses_other_commands(self) -> None:
+        self.assertEqual(
+            shards.discovery_start("shards", ["-s", "tests", "-p", "test*.py"]), "tests",
+        )
+        self.assertEqual(
+            shards.discovery_start("unittest", ["discover", "-s", "tests", "-t", "."]), "tests",
+        )
+        self.assertEqual(shards.discovery_start("shards", ["-p", "test*.py"]), ".")
+        self.assertEqual(shards.discovery_start("unittest", ["discover", "tests"]), "tests")
+        self.assertIsNone(shards.discovery_start("unittest", ["tests.test_b"]))
+        self.assertIsNone(shards.discovery_start("shards", ["-s"]))
+
+
+    def test_run_claimed_blocks_runs_each_block_once_in_claim_order(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        counter = directory / "counter"
+        counter.touch()
+        plan = {"ids": ["case.a", "case.b", "case.c"], "blocks": [[0], [1], [2]]}
+        journal = io.StringIO()
+        with mock.patch.object(shards, "_run_cases", return_value=None) as run_cases:
+            shards._run_claimed_blocks([], plan, counter, 7, journal)
+        self.assertEqual([call.args[2] for call in run_cases.call_args_list], [[0], [1], [2]])
+        self.assertEqual(counter.stat().st_size, 3 * 4)
+
+    def test_parallel_blocks_returns_none_for_serial_or_single_block(self) -> None:
+        tests: list[unittest.TestCase] = []
+        ids: list[str] = []
+        with mock.patch.object(shards, "_ordered_blocks", return_value=[[0], [1]]) as ordered:
+            self.assertEqual(shards._parallel_blocks(tests, ids, 2), [[0], [1]])
+            ordered.assert_called_once_with(tests, ids)
+        with mock.patch.object(shards, "_ordered_blocks", return_value=[[0]]):
+            self.assertIsNone(shards._parallel_blocks(tests, ids, 4))
+        with mock.patch.object(shards, "_ordered_blocks") as ordered:
+            self.assertIsNone(shards._parallel_blocks(tests, ids, 1))
+            ordered.assert_not_called()
+
+    def test_read_worker_rejects_a_report_that_is_not_discovery_ids(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = directory / "worker.json"
+        path.with_suffix(".log").write_text("worker diagnostic\n", encoding="utf-8")
+        path.write_text(json.dumps({"ids": []}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "expected a discovery ID list of strings"):
+            shards._read_worker(0, path, ["case.a"], [[0]])

@@ -1287,5 +1287,157 @@ class SupervisedProcessTests(FixtureCase):
         self.assertEqual(offenders, [])
 
 
+class RunnerHelperContractTests(unittest.TestCase):
+    def test_publication_directory_stages_on_active_scratch_or_destination(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        active = directory / "active"
+        active.mkdir()
+        destination = directory / "destination"
+        destination.mkdir()
+        token = runner._scratch.set(runner._Scratch(active, -1))
+        try:
+            with runner.publication_directory(prefix="qg-publication-", dir=destination) as staged:
+                self.assertEqual(Path(staged).parent, active)
+        finally:
+            runner._scratch.reset(token)
+        token = runner._scratch.set(None)
+        try:
+            with runner.publication_directory(prefix="qg-publication-", dir=destination) as staged:
+                self.assertEqual(Path(staged).parent, destination)
+        finally:
+            runner._scratch.reset(token)
+
+    def test_owned_scratch_locks_and_removes_its_run_directory(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with runner._owned_scratch(directory) as scratch:
+            self.assertEqual(scratch.directory.parent, directory)
+            self.assertTrue(scratch.directory.is_dir())
+            path = scratch.directory
+        self.assertFalse(path.exists())
+
+    def test_owned_scratch_reports_creation_and_cleanup_failures(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(runner, "temporary_directory", side_effect=OSError("denied")):
+            with self.assertRaisesRegex(runner.UsageError, "cannot create a run directory"):
+                with runner._owned_scratch(directory):
+                    pass
+        path = directory / "qg-run-fake"
+        path.mkdir()
+        temporary = mock.Mock()
+        temporary.name = str(path)
+        temporary.cleanup.side_effect = OSError("denied")
+        with mock.patch.object(runner, "temporary_directory", return_value=temporary):
+            with self.assertRaisesRegex(runner.ScratchCleanupError, "cannot remove the run directory"):
+                with runner._owned_scratch(directory):
+                    pass
+            captured = io.StringIO()
+            with contextlib.redirect_stderr(captured), self.assertRaisesRegex(RuntimeError, "body"):
+                with runner._owned_scratch(directory):
+                    raise RuntimeError("body")
+        self.assertIn("cannot remove the run directory", captured.getvalue())
+
+    def test_batch_child_snapshot_requires_subreaper_and_children(self) -> None:
+        with (
+            mock.patch.object(runner, "_subreaper_failure", return_value=None),
+            mock.patch.object(runner, "_children", return_value={11, 12}),
+        ):
+            self.assertEqual(runner._batch_child_snapshot(), {11, 12})
+        with mock.patch.object(runner, "_subreaper_failure", return_value="unavailable"):
+            with self.assertRaisesRegex(
+                runner.UsageError, "cannot make the batch a child subreaper: unavailable",
+            ):
+                runner._batch_child_snapshot()
+        with (
+            mock.patch.object(runner, "_subreaper_failure", return_value=None),
+            mock.patch.object(runner, "_children", side_effect=PermissionError("denied")),
+        ):
+            with self.assertRaisesRegex(runner.UsageError, "cannot enumerate the process table"):
+                runner._batch_child_snapshot()
+
+    def test_proc_group_running_selects_live_group_members(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        member = directory / "101"
+        member.mkdir()
+        (member / "stat").write_text("123 (sh) S 1 77 0 -1 0\n", encoding="utf-8")
+        other = directory / "102"
+        other.mkdir()
+        (other / "stat").write_text("124 (sh) S 1 78 0 -1 0\n", encoding="utf-8")
+        entries = [
+            SimpleNamespace(name="101", path=str(member)),
+            SimpleNamespace(name="102", path=str(other)),
+            SimpleNamespace(name="ignored", path=str(directory)),
+        ]
+        with mock.patch.object(runner.os, "scandir", return_value=contextlib.nullcontext(entries)):
+            self.assertTrue(runner._proc_group_running(77))
+            self.assertFalse(runner._proc_group_running(79))
+        with mock.patch.object(runner.os, "scandir", side_effect=OSError("denied")):
+            with self.assertRaises(OSError):
+                runner._proc_group_running(77)
+
+    def test_reap_during_run_excludes_known_and_reports_enumeration_errors(self) -> None:
+        with (
+            mock.patch.object(runner, "_children", return_value={3, 4}),
+            mock.patch.object(runner, "_wait_adopted", return_value=None) as wait_adopted,
+            mock.patch.object(runner.os, "getpid", return_value=99),
+        ):
+            self.assertIsNone(runner._reap_during_run({3}))
+            wait_adopted.assert_called_once_with({4})
+        with mock.patch.object(runner, "_children", side_effect=OSError("denied")):
+            failure = runner._reap_during_run(set())
+        assert failure is not None
+        self.assertIn("cannot enumerate the process table", failure)
+        self.assertIn("denied", failure)
+
+    def test_require_single_thread_refuses_live_threads(self) -> None:
+        main = mock.Mock()
+        worker = mock.Mock()
+        worker.name = "worker"
+        with (
+            mock.patch.object(runner.threading, "main_thread", return_value=main),
+            mock.patch.object(runner.threading, "enumerate", return_value=[main]),
+        ):
+            self.assertIsNone(runner._require_single_thread())
+        with (
+            mock.patch.object(runner.threading, "main_thread", return_value=main),
+            mock.patch.object(runner.threading, "enumerate", return_value=[main, worker]),
+        ):
+            with self.assertRaisesRegex(runner.UsageError, "cannot fork with live threads: worker"):
+                runner._require_single_thread()
+
+    def test_run_budget_uses_deadline_when_active(self) -> None:
+        self.assertEqual(runner._run_budget(30.0, 5.0), (30.0, 5.0))
+        with runner.check_deadline("check", 10.0, 4.0):
+            with mock.patch.object(runner.time, "monotonic", return_value=11.0):
+                self.assertEqual(runner._run_budget(30.0, 5.0), (3.0, 0.0))
+        with runner.check_deadline("check", 10.0, 4.0):
+            with mock.patch.object(runner.time, "monotonic", return_value=20.0):
+                self.assertEqual(runner._run_budget(30.0, 5.0), (0.0, 0.0))
+
+    def test_scratch_command_wraps_only_emacs_batch_commands(self) -> None:
+        directory = Path("/run/scratch")
+        active = runner._Scratch(directory, -1)
+        emacs = ("emacs", "-Q", "--batch", "--eval", "(princ 1)")
+        self.assertEqual(
+            runner._scratch_command(emacs, active),
+            runner.emacs_scratch_command(emacs, directory),
+        )
+        command = ("python3", "-c", "pass")
+        self.assertEqual(runner._scratch_command(command, active), command)
+
+    def test_scratch_root_absent_checks_lstat_and_notes_other_errors(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        missing = directory / "missing"
+        error = OSError("vanished")
+        self.assertTrue(runner._scratch_root_absent(missing, error))
+        self.assertFalse(vars(error).get("__notes__", ()))
+        present = directory / "present"
+        present.mkdir()
+        self.assertFalse(runner._scratch_root_absent(present, OSError("present")))
+        unreadable = OSError("denied")
+        with mock.patch.object(Path, "lstat", side_effect=PermissionError("denied")):
+            self.assertFalse(runner._scratch_root_absent(present, unreadable))
+        self.assertEqual(unreadable.__notes__, ["cannot verify scratch root absence: denied"])
+
+
 if __name__ == "__main__":
     unittest.main()

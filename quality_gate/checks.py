@@ -180,25 +180,6 @@ def needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
     return policy_order(config, needed)
 
 
-def _empty_class_result(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult | None:
-    check = context.check
-    budget = descriptor.budget_seconds(check.spec)
-    empty = empty_class_selection(context)
-    if empty is None:
-        return None
-    names, detail = empty
-    reason = f"0 files (no files selected, classes: {format_class_names(names)})"
-    if detail:
-        reason = f"{reason}. {detail}"
-        if descriptor.coverage_scored_functions:
-            reason = f"{reason}; zero inputs is not a pass"
-    outcome = gate_result.FAIL if detail else NOT_APPLICABLE
-    print(f"{context.prefix}: {outcome}: {reason}", file=sys.stderr)
-    return check_result(
-        check, None, outcome, budget_seconds=budget, reason=reason, measurement={_FILES_MEASURED: 0},
-    )
-
-
 @dataclass(frozen=True, kw_only=True)
 class _CheckWorkspace:
     root: Path
@@ -412,46 +393,6 @@ class CheckOptions:
 _DEFAULT_CHECK_OPTIONS = CheckOptions()
 
 
-def _measure_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult:
-    assert descriptor.run is not None
-    result = _empty_class_result(context, descriptor)
-    return descriptor.run(context) if result is None else result
-
-
-def _adapter_runner(
-    check: CheckDef,
-    descriptor: AdapterDescriptor,
-    *,
-    workspace: _CheckWorkspace,
-    execution: _CheckExecution,
-    destination: _CheckDestination,
-) -> CheckResult:
-    effective = replace(check, descriptor=descriptor)
-    narrowing = execution.changed_only
-    files = narrowing.files(check, workspace.files)
-    context = AdapterContext(
-        workspace.root,
-        workspace.config,
-        effective,
-        files,
-        workspace.classes,
-        destination.prefix,
-        execution.prior,
-        destination.evidence_dir,
-        execution.base_override,
-        inventory_files=workspace.files,
-        language_drivers=language_drivers(),
-        graph_cache=execution.graph_cache,
-        changed_only=check.id in narrowing.checks,
-    )
-    with runner.missing_tools(interpreter_language) as missing:
-        result = _measure_adapter(context, narrowing.descriptor(check.id, descriptor))
-    ledger.record(context, descriptor, result, missing)
-    result.reports_function_measurements = descriptor.reports_function_measurements
-    result.coverage_scored_functions = descriptor.coverage_scored_functions
-    return result
-
-
 def _run_check(
     check: CheckDef,
     *,
@@ -463,19 +404,48 @@ def _run_check(
     deadline: CheckDeadline
     with check_deadline(check.id, time.monotonic(), descriptor.budget_seconds(check.spec)) as deadline:
         start = deadline.started
-        result = _adapter_runner(
-            check,
-            descriptor,
-            workspace=workspace,
-            execution=execution,
-            destination=destination,
+        effective = replace(check, descriptor=descriptor)
+        narrowing = execution.changed_only
+        files = narrowing.files(check, workspace.files)
+        context = AdapterContext(
+            workspace.root,
+            workspace.config,
+            effective,
+            files,
+            workspace.classes,
+            destination.prefix,
+            execution.prior,
+            destination.evidence_dir,
+            execution.base_override,
+            inventory_files=workspace.files,
+            language_drivers=language_drivers(),
+            graph_cache=execution.graph_cache,
+            changed_only=check.id in narrowing.checks,
         )
+        selected_descriptor = narrowing.descriptor(check.id, descriptor)
+        with runner.missing_tools(interpreter_language) as missing:
+            assert selected_descriptor.run is not None
+            empty = empty_class_selection(context)
+            if empty is None:
+                result = selected_descriptor.run(context)
+            else:
+                names, detail = empty
+                reason = f"0 files (no files selected, classes: {format_class_names(names)})"
+                if detail:
+                    reason = f"{reason}. {detail}"
+                    if selected_descriptor.coverage_scored_functions:
+                        reason = f"{reason}; zero inputs is not a pass"
+                outcome = gate_result.FAIL if detail else NOT_APPLICABLE
+                print(f"{context.prefix}: {outcome}: {reason}", file=sys.stderr)
+                result = check_result(
+                    effective, None, outcome, budget_seconds=selected_descriptor.budget_seconds(check.spec),
+                    reason=reason, measurement={_FILES_MEASURED: 0},
+                )
+        ledger.record(context, descriptor, result, missing)
+        result.reports_function_measurements = descriptor.reports_function_measurements
+        result.coverage_scored_functions = descriptor.coverage_scored_functions
     result.duration_seconds = time.monotonic() - start
     return result
-
-
-def _check_budget(check: CheckDef) -> int:
-    return check_descriptor(check).budget_seconds(check.spec)
 
 
 def _skipped(check: CheckDef) -> CheckResult:
@@ -525,7 +495,7 @@ def _run_limit(selected_checks: Iterable[CheckDef]) -> float:
     check budgets would always fire first for a hanging last check.
     """
     return (
-        sum(_check_budget(check) for check in selected_checks)
+        sum(check_descriptor(check).budget_seconds(check.spec) for check in selected_checks)
         + RUN_ALLOWANCE_SECONDS
     )
 
@@ -542,20 +512,11 @@ def _arm_run_limit(limit: float) -> _SignalHandler:
     return previous
 
 
-def _disarm_run_limit(previous: _SignalHandler) -> None:
-    signal.setitimer(signal.ITIMER_REAL, 0.0)
-    signal.signal(signal.SIGALRM, previous)
-
-
-def _run_cleanup_message(directory: tempfile.TemporaryDirectory[str], error: OSError) -> str:
-    return f"check: cannot remove the run directory {directory.name}: {error}"
-
-
 def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report: bool = False) -> None:
     try:
         directory.cleanup()
     except OSError as error:
-        message = _run_cleanup_message(directory, error)
+        message = f"check: cannot remove the run directory {directory.name}: {error}"
         if report:
             print(message, file=sys.stderr)
         else:
@@ -593,22 +554,18 @@ def _run_selected_check(
     )
 
 
-def _snapshot_graph_languages(root: Path, classes: dict[str, str], cache: GraphCache) -> None:
-    """Resolve deferred inventory languages before a check can change the checkout."""
+def _policy_graph_cache(root: Path, *, inventory: _InventoryCodes) -> GraphCache:
+    cache = GraphCache()
+    if inventory.inventory_code != 0:
+        return cache
+    classes = inventory.classes
     if not isinstance(classes, InventoryClasses):
-        return
+        return cache
     for path in sorted(classes.deferred_links):
         try:
             source_languages(root, [path], classes)
         except GateError as error:
             cache.classification_errors[path] = error
-
-
-def _policy_graph_cache(root: Path, *, inventory: _InventoryCodes) -> GraphCache:
-    cache = GraphCache()
-    if inventory.inventory_code != 0:
-        return cache
-    _snapshot_graph_languages(root, inventory.classes, cache)
     return cache
 
 
@@ -740,13 +697,6 @@ class _BatchDelivery:
     failures: tuple[_UnitDelivery, ...] = ()
 
 
-def _merge_tool_resolutions(resolutions: dict[str, ResolvedTool] | None) -> None:
-    parent = resolved_tools()
-    if parent is not None and resolutions is not None:
-        for tool_name, resolution in resolutions.items():
-            parent.setdefault(tool_name, resolution)
-
-
 def _failing_check(unit: _Unit, completed_ids: Collection[str]) -> str:
     """The first check of UNIT that did not complete, or its last check."""
     for check in unit:
@@ -870,11 +820,6 @@ def _chain_description(failure: tuple[_FailureLink, ...]) -> str:
     )
 
 
-def _failure_note(delivery: _UnitDelivery) -> str:
-    detail = _chain_description(delivery.failure)
-    return f"concurrent worker for check {delivery.check_id} also failed: {detail}"
-
-
 def _dispatch_workers(
     dispatch: _ConfiguredDispatch, batch: list[_Unit],
     results: list[CheckResult], progress: CheckProgress,
@@ -910,7 +855,10 @@ def _emit_delivery(
     for result in delivery.results:
         progress.done(result)
     delivery.replay()
-    _merge_tool_resolutions(delivery.resolutions)
+    parent = resolved_tools()
+    if parent is not None and delivery.resolutions is not None:
+        for tool_name, resolution in delivery.resolutions.items():
+            parent.setdefault(tool_name, resolution)
     results.extend(delivery.results)
     dispatch.completed.update({result.id: result for result in delivery.results})
 
@@ -926,7 +874,8 @@ def _dispatch_in_process(
 
 def _add_worker_notes(error: BaseException, failures: Iterable[_UnitDelivery]) -> None:
     for failure in failures:
-        error.add_note(_failure_note(failure))
+        detail = _chain_description(failure.failure)
+        error.add_note(f"concurrent worker for check {failure.check_id} also failed: {detail}")
 
 
 def _replay_attribution(
@@ -949,16 +898,6 @@ def _note_replay_failure(
     else:
         replay_error.add_note(_replay_attribution(replay_error, replay_check, replay_chain))
     _add_worker_notes(replay_error, failures)
-
-
-def _raise_worker_failures(failures: Sequence[_UnitDelivery]) -> None:
-    if not failures:
-        return
-    first, *rest = failures
-    detail = _chain_description(first.failure)
-    error = GateError(f"concurrent worker for check {first.check_id} failed: {detail}")
-    _add_worker_notes(error, rest)
-    raise error
 
 
 @contextlib.contextmanager
@@ -991,7 +930,12 @@ def _apply_deliveries(
             continue
         with _replay_diagnostics(dispatch, unit, delivery, collected.failures, results):
             _dispatch_in_process(dispatch, unit, results, progress)
-    _raise_worker_failures(collected.failures)
+    if collected.failures:
+        first, *rest = collected.failures
+        detail = _chain_description(first.failure)
+        error = GateError(f"concurrent worker for check {first.check_id} failed: {detail}")
+        _add_worker_notes(error, rest)
+        raise error
 
 
 def _dispatch_batch(
@@ -1033,22 +977,6 @@ def _prepare_dispatch(
     )
 
 
-@contextlib.contextmanager
-def _policy_run_directory(selected_checks: list[CheckDef]) -> Iterator[Path]:
-    run_directory = temporary_directory(prefix="qg-run-")
-    previous = _arm_run_limit(_run_limit(selected_checks))
-    try:
-        try:
-            yield Path(run_directory.name)
-        except BaseException:
-            _remove_run_directory(run_directory, report=True)
-            raise
-        else:
-            _remove_run_directory(run_directory)
-    finally:
-        _disarm_run_limit(previous)
-
-
 def run_policy_checks(
     *,
     workspace: CheckInventory,
@@ -1062,18 +990,30 @@ def run_policy_checks(
     selected_checks = [config.checks[identifier] for identifier in selected]
     if results is None:
         results = []
-    with _policy_run_directory(selected_checks) as directory:
-        dispatch = _prepare_dispatch(
-            directory,
-            workspace=workspace,
-            selection=_PolicySelection(
-                selected_checks=selected_checks, base_override=selection.base_override,
-                changed_only=selection.changed_only,
-            ),
-            results=results,
-        )
-        for batch in _policy_batches(selected_checks, dispatch.closures):
-            _dispatch_batch(dispatch, batch, results, progress)
+    run_directory = temporary_directory(prefix="qg-run-")
+    previous = _arm_run_limit(_run_limit(selected_checks))
+    try:
+        try:
+            directory = Path(run_directory.name)
+            dispatch = _prepare_dispatch(
+                directory,
+                workspace=workspace,
+                selection=_PolicySelection(
+                    selected_checks=selected_checks, base_override=selection.base_override,
+                    changed_only=selection.changed_only,
+                ),
+                results=results,
+            )
+            for batch in _policy_batches(selected_checks, dispatch.closures):
+                _dispatch_batch(dispatch, batch, results, progress)
+        except BaseException:
+            _remove_run_directory(run_directory, report=True)
+            raise
+        else:
+            _remove_run_directory(run_directory)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, previous)
     return results
 
 
@@ -1172,12 +1112,6 @@ def _inventory_row(
     return row
 
 
-def _inventory_rows(
-    root: Path, files: list[str], classes: InventoryClasses, violations: list[Violation],
-) -> list[dict[str, str | int | bool | None]]:
-    return [_inventory_row(root, path, classes, violations) for path in files]
-
-
 def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str], dict[str, str], int]:
     """Record the candidate inventory and report any classification or read failures."""
     print("check: inventory", flush=True)
@@ -1192,7 +1126,7 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
         files, classified, violations = validate_inventory(root, config)
         reported = violations
         classes = classified
-        rows = _inventory_rows(root, files, classified, violations)
+        rows = [_inventory_row(root, path, classified, violations) for path in files]
     except GateError as error:
         failure = error
         reported = [error]
@@ -1210,27 +1144,6 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
     result.measurement = measurement_payload({INVENTORY: rows})
     return result, files, classes, int(check_unsatisfied(result))
 
-
-def _hygiene_check(root: Path, config: Config) -> CheckResult:
-    print("check: hygiene", flush=True)
-    hygiene_start = time.monotonic()
-    hygiene = hygiene_result(root, config)
-    messages = hygiene.messages
-    for message in messages:
-        print(message, file=sys.stderr)
-    if not messages:
-        print(hygiene.summary)
-    result = _builtin_result(
-        HYGIENE,
-        messages=messages,
-        completion=_BuiltinCompletion(
-            duration_seconds=time.monotonic() - hygiene_start,
-            violations=hygiene.violations, error=hygiene.error,
-        ),
-    )
-    result.ledger = ledger.allowance_rows(HYGIENE, HYGIENE, config.owner_allowances(HYGIENE))
-    ledger.unmeasured(f"check: {HYGIENE}", result.ledger)
-    return result
 
 DECISION_MESSAGES = {
     "accepted": "check: passed",
@@ -1386,45 +1299,17 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope, config: Conf
             _bounded_graph_result(result, scope)
 
 
-def _finalize_check(
-    root: Path,
-    config: Config,
-    *,
-    selection: _FinalizeSelection,
-    evidence: _ResultEvidence,
-    configuration_error: str | None,
-) -> tuple[int, gate_result.RunDocument]:
-    scope = selection.scope
-    exit_code = _decision_exit_code(evidence.decision)
-    if scope.name == "targeted":
-        _bounded_results(evidence.results, scope, config)
-    document = _result_document(
-        root,
-        config,
-        evidence=evidence,
-        selection=selection,
-    )
-    if configuration_error is not None:
-        document["error"] = configuration_error
-    gate_result.add_scope(document, scope)
-    return exit_code, document
-
-
-def _reject_unknown_checks(config: Config, identifiers: list[str]) -> None:
-    known = list(config.checks)
-    for identifier in identifiers:
-        if identifier not in known:
-            raise UsageError(
-                f"qg.py check: unknown check {identifier!r}; known checks: {', '.join(known) or 'none'}"
-            )
-
-
 def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str] | None:
     """Validate requested names and include the prerequisites needed for their execution."""
     if only_ids is None:
         return None
     require_distinct("check", only_ids)
-    _reject_unknown_checks(config, only_ids)
+    known = list(config.checks)
+    for identifier in only_ids:
+        if identifier not in known:
+            raise UsageError(
+                f"qg.py check: unknown check {identifier!r}; known checks: {', '.join(known) or 'none'}"
+            )
     return needed_order(config, [config.checks[name] for name in only_ids])
 
 
@@ -1508,22 +1393,6 @@ def _changed_only_plan(
     return _ChangedOnly(checks=tuple(narrowed), paths=changed), widened
 
 
-def _preflight_plan(
-    root: Path, config: Config, scope: CheckScope,
-) -> tuple[list[str], gate_result.PreflightReport, _ChangedOnly]:
-    """Run every configured check, narrowing file-local and suite-evidence checks to changed paths
-    and each suite to the tests that reach them."""
-    selected = list(config.checks)
-    changed_only, widened = _changed_only_plan(root, config, scope)
-    report = gate_result.PreflightReport(
-        changed_only=list(changed_only.checks),
-        widened=widened,
-        selected=[],
-    )
-    changed_only = replace(changed_only, order=tuple(config.checks), report=report)
-    return selected, report, _suite_plan(root, config, changed_only)
-
-
 def _run_builtins(
     root: Path, config: Config, results: list[CheckResult], progress: CheckProgress,
 ) -> tuple[list[str], dict[str, str], int]:
@@ -1532,9 +1401,26 @@ def _run_builtins(
     progress.done(inventory)
     results.append(inventory)
     progress.start(HYGIENE)
-    hygiene = _hygiene_check(root, config)
-    progress.done(hygiene)
-    results.append(hygiene)
+    print("check: hygiene", flush=True)
+    hygiene_start = time.monotonic()
+    hygiene = hygiene_result(root, config)
+    messages = hygiene.messages
+    for message in messages:
+        print(message, file=sys.stderr)
+    if not messages:
+        print(hygiene.summary)
+    result = _builtin_result(
+        HYGIENE,
+        messages=messages,
+        completion=_BuiltinCompletion(
+            duration_seconds=time.monotonic() - hygiene_start,
+            violations=hygiene.violations, error=hygiene.error,
+        ),
+    )
+    result.ledger = ledger.allowance_rows(HYGIENE, HYGIENE, config.owner_allowances(HYGIENE))
+    ledger.unmeasured(f"check: {HYGIENE}", result.ledger)
+    progress.done(result)
+    results.append(result)
     return files, classes, code
 
 
@@ -1597,7 +1483,15 @@ def _run_check_engine(
     preflight: gate_result.PreflightReport | None = None
     changed_only: _ChangedOnly | None = None
     if scope.name == _PREFLIGHT:
-        selected, preflight, changed_only = _preflight_plan(root, config, scope)
+        selected = list(config.checks)
+        narrowed, widened = _changed_only_plan(root, config, scope)
+        preflight = gate_result.PreflightReport(
+            changed_only=list(narrowed.checks),
+            widened=widened,
+            selected=[],
+        )
+        narrowed = replace(narrowed, order=tuple(config.checks), report=preflight)
+        changed_only = _suite_plan(root, config, narrowed)
     else:
         selected = _selected_check_ids(config, selection.only_ids)
     with _check_output(json_output=selection.json_output):
@@ -1611,13 +1505,19 @@ def _run_check_engine(
             result.caused_by = causes[result.id]
         unevaluated = finalize_selection.unevaluated
         decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
-        code, document = _finalize_check(
+        exit_code = _decision_exit_code(decision)
+        if scope.name == "targeted":
+            _bounded_results(results, scope, config)
+        document = _result_document(
             root,
             config,
-            selection=finalize_selection,
             evidence=_ResultEvidence(decision=decision, results=results),
-            configuration_error=configuration_error,
+            selection=finalize_selection,
         )
+        if configuration_error is not None:
+            document["error"] = configuration_error
+        gate_result.add_scope(document, scope)
+        code = exit_code
         layers = gate_result.layer_report(gate_result.layer_ledger(config, results))
         document["active_layer"] = layers["active_layer"]
         document["layers"] = layers["layers"]
@@ -1643,29 +1543,15 @@ def _publish_check(
             _print_check_report(document, results, notices)
 
 
-def _check_scope(
-    root: Path, scope: CheckScope | None, only: list[str] | None,
-) -> CheckScope:
-    if scope is None:
-        scope = requested_scope(only=only)
-        resolve_scope(root, scope, None, None)
-    return scope
-
-
 def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
-    scope = _check_scope(root, options.scope, options.only_ids)
+    scope = options.scope
+    if scope is None:
+        scope = requested_scope(only=options.only_ids)
+        resolve_scope(root, scope, None, None)
     return _RunSelection(
         only_ids=options.only_ids, scope=scope,
         json_output=options.json_output, map_requested=options.map_path is not None,
     )
-
-
-def _publish_check_map(document: gate_result.RunDocument, path: str | None) -> None:
-    if path is not None:
-        snapshot = gate_result.project_repository_map(
-            json.dumps(document, allow_nan=False), DECISION_MESSAGES, adapters=ADAPTERS,
-        )
-        gate_result.write_repository_map(path, snapshot)
 
 
 def command_check(
@@ -1690,7 +1576,11 @@ def command_check(
         code, document = identity.finish(code, document, notices)
         require_complete_reads()
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
-        _publish_check_map(document, options.map_path)
+        if options.map_path is not None:
+            snapshot = gate_result.project_repository_map(
+                json.dumps(document, allow_nan=False), DECISION_MESSAGES, adapters=ADAPTERS,
+            )
+            gate_result.write_repository_map(options.map_path, snapshot)
     except GateError:
         progress.end(EXECUTION_ERROR)
         raise
@@ -1772,31 +1662,29 @@ def _fixture_files(raw: RawTable, path: Path, key: str) -> dict[str, str]:
     }
 
 
-def _fixture_commits(document: RawTable, path: Path) -> Iterator[tuple[str, dict[str, str]]]:
-    yield "fixture base", _fixture_files(document, path, _FILES_MEASURED)
-    commits = document.get("commits", [])
-    if not isinstance(commits, list):
-        raise config_error(path, "commits", "an array of tables", repr(commits))
-    for index, raw in enumerate(commits):
-        key = f"commits[{index}]"
-        if not isinstance(raw, dict):
-            raise config_error(path, key, "a table", repr(raw))
-        check_keys(raw, ("message", _FILES_MEASURED), path, key)
-        yield string(raw, "message", path, f"{key}.message"), _fixture_files(raw, path, f"{key}.files")
-
-
 def _read_fixture(path: Path) -> _CatalogFixture:
     document = read_policy(path).document
     check_keys(document, (RULE_FIELD, "language", "expect", _FILES_MEASURED, "commits"), path, "")
     expect = string(document, "expect", path, "expect")
     if expect not in _VERDICTS:
         raise config_error(path, "expect", " or ".join(_VERDICTS), repr(expect))
-    return _CatalogFixture(
-        rule=string(document, RULE_FIELD, path, RULE_FIELD),
-        language=string(document, "language", path, "language"),
-        expect=expect,
-        commits=tuple(_fixture_commits(document, path)),
-    )
+    rule = string(document, RULE_FIELD, path, RULE_FIELD)
+    language = string(document, "language", path, "language")
+    commits: list[tuple[str, dict[str, str]]] = [
+        ("fixture base", _fixture_files(document, path, _FILES_MEASURED))
+    ]
+    raw_commits = document.get("commits", [])
+    if not isinstance(raw_commits, list):
+        raise config_error(path, "commits", "an array of tables", repr(raw_commits))
+    for index, raw in enumerate(raw_commits):
+        key = f"commits[{index}]"
+        if not isinstance(raw, dict):
+            raise config_error(path, key, "a table", repr(raw))
+        check_keys(raw, ("message", _FILES_MEASURED), path, key)
+        commits.append(
+            (string(raw, "message", path, f"{key}.message"), _fixture_files(raw, path, f"{key}.files"))
+        )
+    return _CatalogFixture(rule=rule, language=language, expect=expect, commits=tuple(commits))
 
 
 def _catalog_entries() -> dict[str, CatalogRule]:

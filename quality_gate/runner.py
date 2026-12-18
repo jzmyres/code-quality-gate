@@ -147,16 +147,15 @@ def temporary_file(*, dir: Path | None = None) -> IO[bytes]:
     return tempfile.TemporaryFile(dir=dir)
 
 
-def _publication_parent(destination: Path) -> Path:
-    active = _scratch.get()
-    if active is not None and destination.stat().st_dev == active.directory.stat().st_dev:
-        return active.directory
-    return destination
-
-
 def publication_directory(*, prefix: str, dir: Path) -> tempfile.TemporaryDirectory[str]:
     """Stage a publication on the filesystem that will perform the rename."""
-    return temporary_directory(prefix=prefix, dir=_publication_parent(dir))
+    active = _scratch.get()
+    parent = (
+        active.directory
+        if active is not None and dir.stat().st_dev == active.directory.stat().st_dev
+        else dir
+    )
+    return temporary_directory(prefix=prefix, dir=parent)
 
 
 def make_directories_writable(directory: Path) -> None:
@@ -171,10 +170,6 @@ def make_directories_writable(directory: Path) -> None:
         base = Path(current)
         for name in directories:
             unlock(base / name)
-
-
-def _scratch_size(directory: Path) -> int:
-    return sum(path.lstat().st_blocks * 512 for path in directory.rglob("*"))
 
 
 def _is_stale_root(directory: Path, cutoff: float) -> bool:
@@ -194,7 +189,9 @@ def _collect_root(directory: Path, cutoff: float) -> int | None:
         if not os.path.samestat(os.fstat(fd), directory.lstat()):
             return None
         make_directories_writable(directory)
-        size = os.fstat(fd).st_blocks * 512 + _scratch_size(directory)
+        size = os.fstat(fd).st_blocks * 512 + sum(
+            path.lstat().st_blocks * 512 for path in directory.rglob("*")
+        )
         shutil.rmtree(directory)
         return size
     finally:
@@ -385,11 +382,6 @@ def _cgroup_ancestors(root: Path, membership: Path) -> Iterator[Path]:
             break
 
 
-def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
-    quotas = (_read_cpu_max(ancestor / "cpu.max") for ancestor in _cgroup_ancestors(root, membership))
-    return min((quota for quota in quotas if quota is not None), default=None)
-
-
 def set_cpu_unit(unit: str) -> None:
     """Set the process's worker sizing unit before starting checks."""
     global _cpu_unit
@@ -442,7 +434,11 @@ def default_workers() -> int:
     """Bound test concurrency using CPU affinity and any readable cgroup quota."""
     cpus = os.sched_getaffinity(0)
     affinity = _physical_cores(cpus) if _selected_cpu_unit() == PHYSICAL_CPU_UNIT else len(cpus)
-    quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
+    quotas = (
+        _read_cpu_max(ancestor / "cpu.max")
+        for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP)
+    )
+    quota = min((value for value in quotas if value is not None), default=None)
     return max(1, min(affinity, quota if quota is not None else affinity))
 
 
@@ -828,22 +824,20 @@ def _subreaper_failure() -> str | None:
     return None
 
 
-def _signal_adopted(pid: int) -> str | None:
-    """Signal an adopted child's group and the child itself, or say why not."""
-    group_failure = _signal_group(pid, signal.SIGKILL)
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return group_failure
-    except OSError as error:
-        detail = f"cannot signal adopted child {pid}: {type(error).__name__}: {error}"
-        return _combine_cleanup(group_failure, detail)
-    return group_failure
-
-
 def _kill_adopted(adopted: set[int]) -> str | None:
     """Stop and non-blockingly reap the children this process adopted, or say why not."""
-    failures = [_signal_adopted(pid) for pid in sorted(adopted)]
+    failures: list[str | None] = []
+    for pid in sorted(adopted):
+        group_failure = _signal_group(pid, signal.SIGKILL)
+        failure = group_failure
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            failure = group_failure
+        except OSError as error:
+            detail = f"cannot signal adopted child {pid}: {type(error).__name__}: {error}"
+            failure = _combine_cleanup(group_failure, detail)
+        failures.append(failure)
     return _combine_cleanup(*failures, _wait_adopted(adopted))
 
 
@@ -1276,18 +1270,16 @@ def _read_ready(
                 del streams[name]
 
 
-def _process_finished(process: subprocess.Popen[bytes]) -> bool:
+def _finished(process: subprocess.Popen[bytes], selector: selectors.BaseSelector) -> bool:
     """Whether the leader exited and its group is gone; cleanup reports a group it cannot inspect."""
+    if selector.get_map():
+        return False
     if process.poll() is None:
         return False
     try:
         return not _group_alive(process.pid)
     except OSError:
         return False
-
-
-def _finished(process: subprocess.Popen[bytes], selector: selectors.BaseSelector) -> bool:
-    return not selector.get_map() and _process_finished(process)
 
 
 @dataclass(frozen=True)
@@ -1402,14 +1394,6 @@ def _reap(process: subprocess.Popen[bytes]) -> str | None:
     return None if gone else _kill_and_wait(process)
 
 
-def _was_signalled(execution: str, returncode: int | None) -> bool:
-    return (
-        execution != BUDGET_EXCEEDED
-        and returncode is not None
-        and returncode < 0
-    )
-
-
 def _combine_cleanup(*details: str | None) -> str | None:
     return "; ".join(dict.fromkeys(detail for detail in details if detail)) or None
 
@@ -1431,7 +1415,7 @@ def _execution_fields(
     """The run's outcome split into execution, error and timeout flag."""
     if cleanup_error is not None:
         return EXECUTION_ERROR, cleanup_error, True
-    if _was_signalled(execution, returncode):
+    if execution != BUDGET_EXCEEDED and returncode is not None and returncode < 0:
         return _SIGNAL_EXECUTION, None, False
     return execution, None, execution == BUDGET_EXCEEDED
 

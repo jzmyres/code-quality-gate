@@ -34,7 +34,6 @@ from types import CodeType, FunctionType, ModuleType, TracebackType
 from typing import (
     override,
     TYPE_CHECKING,
-    BinaryIO,
     NotRequired,
     Protocol,
     TextIO,
@@ -492,7 +491,7 @@ def _blocking_fixture(test: unittest.TestCase, result: _ShardResult) -> str | No
     return None
 
 
-def _check_suite(suite: unittest.TestSuite) -> None:
+def _flatten(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
     cls = type(suite)
     base = unittest.suite.BaseTestSuite
     if cls.run not in (base.run, unittest.TestSuite.run) or cls.__call__ is not base.__call__:
@@ -500,10 +499,6 @@ def _check_suite(suite: unittest.TestSuite) -> None:
             f"discovery suite {cls.__qualname__} in module {cls.__module__}: "
             "expected standard unittest suite execution, got a custom run or __call__"
         )
-
-
-def _flatten(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
-    _check_suite(suite)
     for test in suite:
         if isinstance(test, unittest.suite.BaseTestSuite):
             yield from _flatten(test)
@@ -522,16 +517,6 @@ def _discover(
             f"discovery start {start!r}: expected an importable test directory, got {error}"
         ) from error
     return list(_flatten(suite))
-
-
-def _module_blocks(modules: Sequence[str]) -> Iterator[range]:
-    last = {module: index for index, module in enumerate(modules)}
-    start = end = 0
-    for index, module in enumerate(modules):
-        end = max(end, last[module])
-        if index == end:
-            yield range(start, end + 1)
-            start = end + 1
 
 
 def _fixture_module(test: unittest.TestCase, test_id: str) -> str:
@@ -559,11 +544,6 @@ class _DiscoveryScope:
     def names(self, files: Iterable[str]) -> list[str]:
         """Name each loaded file as a module relative to the top-level directory."""
         return [".".join(path.relative_to(self.top).with_suffix("").parts) for path in self.loaded(files)]
-
-    def package_reason(self, files: Sequence[str]) -> str | None:
-        """Name why a package __init__.py may change what loading FILES by name runs, or None."""
-        reason = self.selected_package(files) or self.package_hook(files)
-        return None if reason is None else f"cannot load files by name: {reason}"
 
     def selected_package(self, files: Sequence[str]) -> str | None:
         """Name the first selected package __init__.py under the start directory, or None."""
@@ -615,14 +595,17 @@ class _SelectingLoader(unittest.TestLoader):
         scope = _scope(Path.cwd(), start_dir, top_level_dir, pattern)
         if str(scope.top) not in sys.path:
             sys.path.insert(0, str(scope.top))
-        return unittest.TestSuite(self._module_tests(name, pattern) for name in scope.names(self.files))
-
-    def _module_tests(self, name: str, pattern: str) -> unittest.TestSuite:
-        try:
-            module: ModuleType = _get_module_from_name(self)(name)
-        except ImportError:
-            return self.loadTestsFromName(name)
-        return self.loadTestsFromModule(module, pattern=pattern)
+        suites: list[unittest.TestSuite] = []
+        for name in scope.names(self.files):
+            suite: unittest.TestSuite
+            try:
+                module: ModuleType = _get_module_from_name(self)(name)
+            except ImportError:
+                suite = self.loadTestsFromName(name)
+            else:
+                suite = self.loadTestsFromModule(module, pattern=pattern)
+            suites.append(suite)
+        return unittest.TestSuite(suites)
 
 
 def _loader(files: Sequence[str]) -> unittest.TestLoader:
@@ -687,27 +670,30 @@ def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: S
             f"has start {reading.start!r} that is not a directory under the root, "
             "so loading files by name cannot follow it"
         )
-    return scope.package_reason(files)
+    reason = scope.selected_package(files) or scope.package_hook(files)
+    return None if reason is None else f"cannot load files by name: {reason}"
 
 
 def _ordered_blocks(tests: Sequence[unittest.TestCase], ids: Sequence[str]) -> list[list[int]]:
     modules = [_fixture_module(test, test_id) for test, test_id in zip(tests, ids, strict=True)]
-    return [list(block) for block in sorted(_module_blocks(modules), key=len, reverse=True)]
+    last = {module: index for index, module in enumerate(modules)}
+    start = end = 0
+    blocks: list[range] = []
+    for index, module in enumerate(modules):
+        end = max(end, last[module])
+        if index == end:
+            blocks.append(range(start, end + 1))
+            start = end + 1
+    return [list(block) for block in sorted(blocks, key=len, reverse=True)]
 
 
-@contextlib.contextmanager
-def _without_coverage() -> Iterator[None]:
+def _test_ids(tests: Iterable[unittest.TestCase]) -> list[str]:
     module = sys.modules.get("coverage")
     active = module.Coverage.current() if module is not None else None
     with contextlib.ExitStack() as restore:
         if active is not None:
             active.stop()
             restore.callback(active.start)
-        yield
-
-
-def _test_ids(tests: Iterable[unittest.TestCase]) -> list[str]:
-    with _without_coverage():
         return [test.id() for test in tests]
 
 
@@ -912,19 +898,6 @@ def _validate_schedule(
     return expected
 
 
-def _validate_record_shapes(ids: list[str], records: object) -> list[ReportRecord]:
-    if not isinstance(records, list):
-        raise ValueError("expected a list of terminal records")
-    for record in records:
-        position = record_position(record)
-        if len(record) != 12:
-            raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
-        record_cpu(record)
-        record_source(record)
-        record_assertions(record)
-    return records
-
-
 def _setup_fixtures(fixtures: object) -> set[tuple[str, str]]:
     if not valid_events(fixtures, ("error", "skipped")):
         raise ValueError("invalid unittest fixture events")
@@ -960,7 +933,16 @@ def validate_records(
 def _validate_records(
     ids: list[str], records: object, fixtures: object, claimed: Iterable[Iterable[int]], *, started: object,
 ) -> None:
-    terminal = _validate_record_shapes(ids, records)
+    if not isinstance(records, list):
+        raise ValueError("expected a list of terminal records")
+    for record in records:
+        position = record_position(record)
+        if len(record) != 12:
+            raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
+        record_cpu(record)
+        record_source(record)
+        record_assertions(record)
+    terminal = records
     expected = _validate_schedule(ids, claimed, terminal)
     fixture_events = _setup_fixtures(fixtures)
     for record in terminal:
@@ -1044,20 +1026,6 @@ def _read_worker_plan(path: Path) -> _WorkerPlan:
 _CLAIM = struct.Struct("!I")
 
 
-def _claim_block(counter: BinaryIO, worker: int, block_count: int) -> int | None:
-    """Append one owner entry and return its index in the block plan."""
-    fcntl.flock(counter, fcntl.LOCK_EX)
-    try:
-        index = counter.seek(0, os.SEEK_END) // _CLAIM.size
-        if index >= block_count:
-            return None
-        counter.write(_CLAIM.pack(worker))
-        counter.flush()
-        return index
-    finally:
-        fcntl.flock(counter, fcntl.LOCK_UN)
-
-
 def _claimed_blocks(counter: Path, worker: int, blocks: list[list[int]]) -> list[list[int]]:
     with counter.open("rb") as stream:
         fcntl.flock(stream, fcntl.LOCK_SH)
@@ -1077,7 +1045,20 @@ def _run_claimed_blocks(
     with counter_path.open("ab") as counter:
         blocks = plan["blocks"]
         observe = functools.partial(_journal_event, journal)
-        while (block := _claim_block(counter, index, len(blocks))) is not None:
+        while True:
+            fcntl.flock(counter, fcntl.LOCK_EX)
+            try:
+                claimed = counter.seek(0, os.SEEK_END) // _CLAIM.size
+                if claimed >= len(blocks):
+                    block: int | None = None
+                else:
+                    counter.write(_CLAIM.pack(index))
+                    counter.flush()
+                    block = claimed
+            finally:
+                fcntl.flock(counter, fcntl.LOCK_UN)
+            if block is None:
+                break
             _run_cases(tests, plan["ids"], blocks[block], observe)
 
 
@@ -1104,16 +1085,12 @@ def _worker_journal(path: Path, *, interrupted: bool) -> _WorkerFrames:
     except FileNotFoundError:
         return events
     with journal:
-        _read_worker_frames(journal, events, interrupted=interrupted)
+        for line in journal:
+            if interrupted and not line.endswith("\n"):
+                break
+            event, value = _decode_journal_frame(line)
+            _append_worker_frame(events, event, value)
     return events
-
-
-def _read_worker_frames(journal: TextIO, events: _WorkerFrames, *, interrupted: bool) -> None:
-    for line in journal:
-        if interrupted and not line.endswith("\n"):
-            break
-        event, value = _decode_journal_frame(line)
-        _append_worker_frame(events, event, value)
 
 
 def _append_worker_frame(events: _WorkerFrames, event: str, value: object) -> None:
@@ -1141,16 +1118,6 @@ def _worker_failure(
     return ValueError(f"Unrecorded tests: {outstanding}\n{log}\nshard worker {path.name}: {reason}")
 
 
-def _load_worker_report(path: Path) -> list[str]:
-    try:
-        ids = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError) as error:
-        raise ValueError(f"expected a readable JSON report at {path}, got {error}") from error
-    if not valid_ids(ids):
-        raise ValueError(f"{path}: expected a discovery ID list of strings")
-    return ids
-
-
 def _worker_exit_reason(status: int) -> str:
     reason = f"expected exit status 0, got {status}"
     if status < 0:
@@ -1175,7 +1142,12 @@ def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int
     try:
         if status:
             raise ValueError(_worker_exit_reason(status))
-        discovered = _load_worker_report(path)
+        try:
+            discovered = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError) as error:
+            raise ValueError(f"expected a readable JSON report at {path}, got {error}") from error
+        if not valid_ids(discovered):
+            raise ValueError(f"{path}: expected a discovery ID list of strings")
         if ids == discovered:
             _validate_records(ids, records, fixtures, claimed, started=started)
         return {"ids": discovered, "records": records, "fixtures": fixtures, "started": started}
@@ -1586,12 +1558,6 @@ def _unittest_source(case: unittest.TestCase) -> str:
     return source
 
 
-def _unittest_definition(case: unittest.TestCase) -> str:
-    method = getattr(case, vars(case)["_testMethodName"])
-    function = vars(case).get("_testFunc", method)
-    return inspect.getsource(inspect.unwrap(function))
-
-
 def _failed_module_path(name: str) -> str:
     parts = name.split(".")
     for directory in sys.path:
@@ -1620,7 +1586,9 @@ def _unittest_collection(
         if files.setdefault(name, source) != source:
             raise ValueError(f"unittest ID {name!r} has multiple defining files")
         if capture_source:
-            definitions[name] = _unittest_definition(case)
+            method = getattr(case, vars(case)["_testMethodName"])
+            function = vars(case).get("_testFunc", method)
+            definitions[name] = inspect.getsource(inspect.unwrap(function))
     return files, errors, definitions
 
 

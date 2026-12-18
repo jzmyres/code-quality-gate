@@ -1,13 +1,19 @@
 """Exercise check selection, adapter execution and result assembly."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import unittest
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest import mock
 
 if TYPE_CHECKING:
+    from quality_gate.gate_result import CheckResult
     from quality_gate.languages import Language
+    from quality_gate.tools import ResolvedTool
 
 from support import report_array, report_rows, report_text
 from support import BASE_CONFIG, FixtureCase, output, report_object, report_strings
@@ -317,3 +323,153 @@ class ModuleDirectoryCheckTests(FixtureCase):
             "a.py: code file outside declared module directories ('src')",
             report_text(inventory, "reason"),
         )
+
+
+class CheckHelperContractTests(unittest.TestCase):
+    def test_run_builtins_runs_inventory_and_hygiene_and_collects_results(self) -> None:
+        from quality_gate import checks
+        from quality_gate.policy import HYGIENE, INVENTORY
+
+        inventory = mock.Mock(id=INVENTORY)
+        hygiene = mock.Mock(messages=[], summary="hygiene summary", violations=[], error=None)
+        config = mock.Mock()
+        config.owner_allowances.return_value = []
+        progress = mock.Mock()
+        results: list[CheckResult] = []
+        with (
+            mock.patch.object(
+                checks, "inventory_check", return_value=(inventory, ["a.py"], {"a.py": "python"}, 0),
+            ),
+            mock.patch.object(checks, "hygiene_result", return_value=hygiene),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            returned = checks._run_builtins(Path("/repo"), config, results, progress)
+        self.assertEqual(returned, (["a.py"], {"a.py": "python"}, 0))
+        self.assertEqual([row.id for row in results], [INVENTORY, HYGIENE])
+        self.assertEqual(
+            progress.start.call_args_list,
+            [mock.call(INVENTORY), mock.call(HYGIENE)],
+        )
+        self.assertEqual(
+            [call.args[0].id for call in progress.done.call_args_list],
+            [INVENTORY, HYGIENE],
+        )
+
+    def test_replay_attribution_names_only_a_gate_error_cause_chain(self) -> None:
+        from quality_gate import checks, policy
+
+        error = policy.GateError("outer")
+        error.__cause__ = ValueError("cause")
+        self.assertEqual(
+            checks._replay_attribution(error, "second", checks._failure_chain(error)),
+            "sequential replay for check second failed differently; cause: ValueError: cause",
+        )
+        plain = RuntimeError("fresh")
+        self.assertEqual(
+            checks._replay_attribution(plain, "second", checks._failure_chain(plain)),
+            "sequential replay for check second failed differently",
+        )
+        bare = policy.GateError("outer")
+        self.assertEqual(
+            checks._replay_attribution(bare, "second", checks._failure_chain(bare)),
+            "sequential replay for check second failed differently",
+        )
+
+    def test_command_check_publishes_a_document_and_returns_its_code(self) -> None:
+        from quality_gate import checks, files
+        from quality_gate.identity import RunIdentity
+
+        config = mock.Mock(policy_sha256="sha")
+        document = {"decision": "accepted", "checks": []}
+        identity = mock.Mock()
+        identity.finish.return_value = (0, document)
+        snapshot: dict[str, object] = {"repository": {"checks": []}}
+        with (
+            mock.patch.object(RunIdentity, "start", return_value=identity),
+            mock.patch.object(checks, "judging_files", return_value=[]),
+            mock.patch.object(checks, "load_guidance", return_value=mock.Mock()),
+            mock.patch.object(checks, "_run_check_engine", return_value=(0, document)),
+            mock.patch.object(checks, "require_complete_reads", return_value=None),
+            mock.patch.object(checks, "run_guidance", return_value={}),
+            mock.patch.object(
+                checks.gate_result, "project_repository_map", return_value=snapshot,
+            ),
+            mock.patch.object(checks.gate_result, "write_repository_map") as write_map,
+        ):
+            code = checks.command_check(
+                Path("/repo"),
+                config,
+                mock.Mock(),
+                options=checks.CheckOptions(
+                    scope=files.CheckScope("targeted", "main"), map_path="map.json",
+                ),
+            )
+        self.assertEqual(code, 0)
+        write_map.assert_called_once_with("map.json", snapshot)
+        identity.finish.assert_called_once()
+
+    def test_command_check_reports_progress_error_and_reraises(self) -> None:
+        from quality_gate import checks, files, policy
+        from quality_gate.identity import RunIdentity
+        from quality_gate.runner import EXECUTION_ERROR
+
+        with (
+            mock.patch.object(checks, "CheckProgress") as progress_type,
+            mock.patch.object(checks, "judging_files", return_value=[]),
+            mock.patch.object(
+                RunIdentity, "start", side_effect=policy.GateError("stopped"),
+            ),
+            self.assertRaisesRegex(policy.GateError, "stopped"),
+        ):
+            checks.command_check(
+                Path("/repo"),
+                mock.Mock(),
+                mock.Mock(),
+                options=checks.CheckOptions(scope=files.CheckScope("full")),
+            )
+        progress_type.return_value.end.assert_called_once_with(EXECUTION_ERROR)
+
+    def test_emit_delivery_merges_worker_tool_resolutions_into_parent(self) -> None:
+        from quality_gate import checks
+        from quality_gate.gate_result import CheckResult as ResultRecord
+        from quality_gate.tools import ResolvedTool as ToolResolution
+        from quality_gate.tools import Tool
+
+        resolution = ToolResolution(
+            Tool("ruff", "0.17.0", "https://example.invalid/ruff", "sha", "payload", "ruff"),
+            Path("/tools/ruff"),
+            "payload",
+        )
+        result = ResultRecord(
+            id="smoke", kind="check", adapter="command", evidence=(),
+            metric_version="command/1", outcome="pass", execution="completed",
+            duration_seconds=0.0, budget_seconds=None,
+        )
+        delivery = checks._UnitDelivery(
+            results=[result],
+            output=[],
+            resolutions={"ruff": resolution},
+            failed_reads=[],
+        )
+        parent: dict[str, ResolvedTool] = {}
+        dispatch = mock.Mock(completed={})
+        results: list[CheckResult] = []
+        progress = checks.CheckProgress(enabled=False)
+        with mock.patch.object(checks, "resolved_tools", return_value=parent):
+            checks._emit_delivery(delivery, dispatch, results, progress)
+        self.assertIs(parent["ruff"], resolution)
+        self.assertEqual(results, [result])
+
+    def test_run_policy_checks_defaults_results_and_cleans_run_directory(self) -> None:
+        from quality_gate import checks
+
+        config = mock.Mock()
+        config.checks = {}
+        workspace = checks.CheckInventory(
+            root=Path("/repo"), config=config, files=[], classes={}, inventory_code=0,
+        )
+        dispatch = mock.Mock(closures={})
+        with mock.patch.object(checks, "_prepare_dispatch", return_value=dispatch):
+            results = checks.run_policy_checks(workspace=workspace)
+        self.assertEqual(results, [])
