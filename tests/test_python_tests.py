@@ -2389,5 +2389,17 @@ class SuiteProbeEntryTests(unittest.TestCase):
         })
 
 
+class SuiteProbeHelperTests(unittest.TestCase):
+    def test_registers_xdist_checks_both_plugin_spellings(self) -> None:
+        for name in ("xdist", "xdist.plugin"):
+            with self.subTest(name=name):
+                plugins = SimpleNamespace(
+                    hasplugin=lambda candidate, selected=name: candidate == selected,
+                )
+                self.assertTrue(suite_probe._registers_xdist(plugins))
+        plugins = SimpleNamespace(hasplugin=lambda plugin: False)
+        self.assertFalse(suite_probe._registers_xdist(plugins))
+
+
 if __name__ == "__main__":
     unittest.main()

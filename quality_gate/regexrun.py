@@ -24,20 +24,16 @@ class _PatternJob(TypedDict):
     patterns: dict[str, str]
 
 
-def _named_patterns(patterns: dict[object, object], path: Path) -> dict[str, str]:
-    validated = {}
-    for name, pattern in patterns.items():
-        if not isinstance(name, str) or not isinstance(pattern, str):
-            raise ValueError(f"{path}: expected text and named regular expressions")
-        validated[name] = pattern
-    return validated
-
-
 def _read_job(path: Path) -> _PatternJob:
     document: object = json.loads(path.read_text(encoding="utf-8"))
     match document:
         case {"text": str(text), "patterns": dict() as patterns}:
-            return {"text": text, "patterns": _named_patterns(patterns, path)}
+            validated: dict[str, str] = {}
+            for name, pattern in patterns.items():
+                if not isinstance(name, str) or not isinstance(pattern, str):
+                    raise ValueError(f"{path}: expected text and named regular expressions")
+                validated[name] = pattern
+            return {"text": text, "patterns": validated}
     raise ValueError(f"{path}: expected text and named regular expressions")
 
 

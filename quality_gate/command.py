@@ -75,14 +75,6 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the argument template and compile output patterns with their policy locations."""
-    spec = _parse_command(raw, path, full_key)
-    evidence = ("tests",) if spec.tests_pattern is not None else ("static",)
-    return ParsedSpec(spec, "command-exit/1", evidence)
-
-
-def _parse_command(
-    raw: RawTable, path: Path, full_key: str
-) -> CommandSpec:
     run = policy.command_argv(raw, path, full_key)
     if not run:
         raise config_error(path, f"{full_key}.run", "a non-empty argument list", "an empty list")
@@ -109,7 +101,7 @@ def _parse_command(
     tests_text, tests_re, skipped_text, skipped_re = output_patterns.test_patterns(
         raw, path, full_key
     )
-    return CommandSpec(
+    spec = CommandSpec(
         tuple(run),
         budget,
         must_match,
@@ -119,10 +111,8 @@ def _parse_command(
         skipped_text,
         skipped_re,
     )
-
-
-def _file_argument(name: str) -> str:
-    return f"./{name}" if name.startswith("-") else name
+    evidence = ("tests",) if spec.tests_pattern is not None else ("static",)
+    return ParsedSpec(spec, "command-exit/1", evidence)
 
 
 def _is_files_argument(argument: str) -> bool:
@@ -161,7 +151,7 @@ def _expand_argument(
 def _expand_run(
     spec: CommandSpec, files: list[str]
 ) -> tuple[list[str], str | None]:
-    file_arguments = [_file_argument(name) for name in files]
+    file_arguments = [f"./{name}" if name.startswith("-") else name for name in files]
     workers = str(default_workers()) if policy.WORKERS_TOKEN in spec.run else None
     expanded: list[str] = []
     for argument in spec.run:
@@ -235,41 +225,6 @@ def _command_failure(
         reason, source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix), evidence=evidence,
         tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"), findings=findings,
     )
-
-
-def _expanded_or_failure(
-    check: CheckDef,
-    spec: CommandSpec,
-    selected: list[str],
-    prefix: str,
-    start: float,
-) -> tuple[list[str] | None, CheckResult | None]:
-    try:
-        mark_step("command preparation")
-        expanded, unsupported = _expand_run(spec, selected)
-    except (OSError, UsageError) as error:
-        return None, _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
-            str(error),
-            outcome=EXECUTION_ERROR,
-            execution=EXECUTION_ERROR,
-            diagnostics=Diagnostics(error=str(error)),
-        )
-    if unsupported is not None:
-        return None, _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
-            unsupported,
-            outcome="unsupported",
-            execution=EXECUTION_ERROR,
-            diagnostics=Diagnostics(error=unsupported),
-        )
-    return expanded, None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -481,12 +436,31 @@ def _run_command(context: AdapterContext) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec, start, selected, _names = adapter_selection(context)
     assert isinstance(spec, CommandSpec)
-    expanded, failure = _expanded_or_failure(
-        check, spec, selected, prefix, start
-    )
-    if failure is not None:
-        return failure
-    assert expanded is not None
+    try:
+        mark_step("command preparation")
+        expanded, unsupported = _expand_run(spec, selected)
+    except (OSError, UsageError) as error:
+        return _command_failure(
+            check,
+            spec,
+            start,
+            prefix,
+            str(error),
+            outcome=EXECUTION_ERROR,
+            execution=EXECUTION_ERROR,
+            diagnostics=Diagnostics(error=str(error)),
+        )
+    if unsupported is not None:
+        return _command_failure(
+            check,
+            spec,
+            start,
+            prefix,
+            unsupported,
+            outcome="unsupported",
+            execution=EXECUTION_ERROR,
+            diagnostics=Diagnostics(error=unsupported),
+        )
     deadline = start + spec.budget_seconds
     mark_step("command")
     result = run(

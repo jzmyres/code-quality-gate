@@ -750,16 +750,6 @@ def _validate_module_path(path: Path, item: str, value: str) -> None:
         raise config_error(path, item, "a canonical repository-relative path", repr(value))
 
 
-def _validate_module_item(
-    path: Path, item: str, field: str, value: str, modules: dict[str, object],
-) -> None:
-    if field == "allowed_dependencies":
-        if value not in modules:
-            raise config_error(path, item, "a declared module", f"unknown module {value!r}")
-    else:
-        _validate_module_path(path, item, value)
-
-
 def _module_values(
     raw: dict[str, object], name: str, field: str, path: Path, modules: dict[str, object],
 ) -> tuple[str, ...]:
@@ -778,7 +768,11 @@ def _module_values(
                 path=path, where=item, expected="a unique value", actual=f"duplicate {value!r}"
             ),
         )
-        _validate_module_item(path, item, field, value, modules)
+        if field == "allowed_dependencies":
+            if value not in modules:
+                raise config_error(path, item, "a declared module", f"unknown module {value!r}")
+        else:
+            _validate_module_path(path, item, value)
     return values
 
 
@@ -787,18 +781,6 @@ def validate_exact_path(path: Path, item: str, value: str) -> None:
     _validate_module_path(path, item, value)
     if set(value).intersection("*?[]"):
         raise config_error(path, item, "an exact path without glob syntax", repr(value))
-
-
-def _module_file_patterns(
-    raw: dict[str, object], name: str, path: Path, modules: dict[str, object], *, residual: bool,
-) -> tuple[str, ...]:
-    if not residual:
-        return _module_values(raw, name, "files", path, modules)
-    key = f"modules.{name}.files"
-    patterns = optional_string_list(raw, "files", path, key)
-    if patterns:
-        raise config_error(path, key, "omitted or empty files for a residual module", repr(raw["files"]))
-    return patterns
 
 
 def parse_modules(document: dict[str, object], path: Path) -> dict[str, ModuleDef]:
@@ -824,8 +806,18 @@ def parse_modules(document: dict[str, object], path: Path) -> dict[str, ModuleDe
                 raise config_error(path, f"{key}.residual", "at most one residual module",
                                     f"already declared by {residual_owner!r}")
             residual_owner = name
+        if residual:
+            key = f"modules.{name}.files"
+            patterns = optional_string_list(raw, "files", path, key)
+            if patterns:
+                raise config_error(
+                    path, key, "omitted or empty files for a residual module", repr(raw["files"]),
+                )
+            files = patterns
+        else:
+            files = _module_values(raw, name, "files", path, raw_modules)
         modules[name] = ModuleDef(
-            files=_module_file_patterns(raw, name, path, raw_modules, residual=residual),
+            files=files,
             entry_points=_module_values(raw, name, "entry_points", path, raw_modules),
             allowed_dependencies=_module_values(raw, name, "allowed_dependencies", path, raw_modules),
             residual=residual,
@@ -1135,46 +1127,6 @@ def _command_layer(raw: dict[str, object], path: Path, key: str) -> str | None:
     return layer
 
 
-def _check_layer(
-    raw: dict[str, object], path: Path, key: str, declared: str | None,
-) -> str | None:
-    if declared == "configured":
-        return _command_layer(raw, path, key)
-    return None if declared == "no_debt" else declared
-
-
-def _parse_check_inputs(
-    raw: dict[str, object],
-    key: str,
-    descriptor: PolicyAdapter,
-    *,
-    root: Path,
-    path: Path,
-) -> ParsedSpec:
-    parse = descriptor.parse
-    assert parse is not None
-    return parse(raw, root, path, key)
-
-
-def _narrowed_classes(
-    raw: RawTable, path: Path, full_key: str, classes: Mapping[str, ClassDef],
-) -> tuple[str, ...] | None:
-    """Read a check's optional class narrowing and refuse a list that is empty or names an unknown class."""
-    if CLASSES_KEY not in raw:
-        return None
-    names = string_list(raw, CLASSES_KEY, path, f"{full_key}.{CLASSES_KEY}")
-    if not names:
-        raise config_error(path, f"{full_key}.classes", "at least one inventory class", "an empty list")
-    unknown = sorted(set(names) - classes.keys())
-    if unknown:
-        known = ", ".join(sorted(classes))
-        raise ConfigError(
-            f"{path}: {full_key}.classes: expected inventory classes from [{known}], "
-            f"got unknown classes {unknown}"
-        )
-    return names
-
-
 def _check_definition(
     name: str,
     raw: object,
@@ -1188,23 +1140,16 @@ def _check_definition(
     if not isinstance(raw, dict):
         raise config_error(path, full_key, "a table", describe(raw))
     descriptor = _check_header(raw, path, full_key, adapters)
-    layer = _check_layer(raw, path, full_key, descriptor.layer)
+    declared = descriptor.layer
+    if declared == "configured":
+        layer = _command_layer(raw, path, full_key)
+    else:
+        layer = None if declared == "no_debt" else declared
     return CheckDef(
         id=name, adapter=descriptor.name,
         metric_version="", evidence=(), spec=None, threshold=None,
         layer=layer, descriptor=descriptor,
     ), raw
-
-
-def _adapter_spec(check: CheckDef, raw: RawTable, *, root: Path, path: Path) -> ParsedSpec:
-    full_key = f"checks.{check.id}"
-    descriptor = check.descriptor
-    assert descriptor is not None
-    if not descriptor.parser_validates_keys:
-        check_keys(raw, descriptor.allowed_keys(), path, full_key)
-    parsed = _parse_check_inputs(raw, full_key, descriptor, root=root, path=path)
-    validate_threshold_reasons(raw, path, full_key)
-    return parsed
 
 
 def _threshold_keys(raw: RawTable) -> set[str]:
@@ -1353,9 +1298,16 @@ def _parse_checks(
         definitions[name] = _check_definition(name, raw, adapters=adapters, path=path)
     checks: dict[str, CheckDef] = {}
     for name, (check, table) in definitions.items():
-        checks[name] = _complete_check(
-            check, _adapter_spec(check, table, root=root, path=path), checks, path,
-        )
+        full_key = f"checks.{name}"
+        descriptor = check.descriptor
+        assert descriptor is not None
+        if not descriptor.parser_validates_keys:
+            check_keys(table, descriptor.allowed_keys(), path, full_key)
+        parse = descriptor.parse
+        assert parse is not None
+        parsed = parse(table, root, path, full_key)
+        validate_threshold_reasons(table, path, full_key)
+        checks[name] = _complete_check(check, parsed, checks, path)
     _validate_declaration_order(checks, path)
     return checks, tuple(unknown)
 
@@ -1368,9 +1320,24 @@ def _narrow_checks(
     for name, check in checks.items():
         raw = raw_checks[name]
         assert isinstance(raw, dict)
-        narrowed[name] = replace(
-            check, classes=_narrowed_classes(raw, path, f"checks.{name}", classes),
-        )
+        full_key = f"checks.{name}"
+        if CLASSES_KEY not in raw:
+            selected_classes: tuple[str, ...] | None = None
+        else:
+            names = string_list(raw, CLASSES_KEY, path, f"{full_key}.{CLASSES_KEY}")
+            if not names:
+                raise config_error(
+                    path, f"{full_key}.classes", "at least one inventory class", "an empty list",
+                )
+            unknown = sorted(set(names) - classes.keys())
+            if unknown:
+                known = ", ".join(sorted(classes))
+                raise ConfigError(
+                    f"{path}: {full_key}.classes: expected inventory classes from [{known}], "
+                    f"got unknown classes {unknown}"
+                )
+            selected_classes = names
+        narrowed[name] = replace(check, classes=selected_classes)
     return narrowed
 
 
@@ -1393,34 +1360,6 @@ def _declared_schema(document: dict[str, object], path: Path) -> int:
     return SUPPORTED_SCHEMA
 
 
-def _reasoned_path_patterns(
-    parent: dict[str, object], path: Path
-) -> tuple[_PublicationTree, ...]:
-    """Read path allowances that must each carry a reason for their inclusion."""
-    rows = parent.get("publication_trees", [])
-    label = "hygiene.publication_trees"
-    if not isinstance(rows, list):
-        raise config_error(path, label, "an array of tables", describe(rows))
-    trees = []
-    patterns: set[str] = set()
-    for index, row in enumerate(rows):
-        item = f"{label}[{index}]"
-        raw = read_scalar(path, item, row, POLICY_TABLE)
-        check_keys(raw, ("pattern", REASON_FIELD), path, item)
-        pattern = string(raw, "pattern", path, f"{item}.pattern")
-        _validate_module_path(path, f"{item}.pattern", pattern)
-        unique(
-            patterns,
-            pattern,
-            config_error,
-            problem=DuplicateKey(
-                path=path, where=item, expected="a unique pattern", actual=f"duplicate {pattern!r}"
-            ),
-        )
-        trees.append(_PublicationTree(pattern, string(raw, REASON_FIELD, path, f"{item}.reason")))
-    return tuple(trees)
-
-
 def _parse_hygiene(
     document: dict[str, object], path: Path
 ) -> tuple[int, tuple[_PublicationTree, ...], tuple[str, ...]]:
@@ -1437,7 +1376,30 @@ def _parse_hygiene(
     forbidden = optional_string_list(hygiene, "forbidden_paths", path, key)
     for index, pattern in enumerate(forbidden):
         _validate_module_path(path, f"{key}[{index}]", pattern)
-    trees = _reasoned_path_patterns(hygiene, path)
+    label = "hygiene.publication_trees"
+    rows = hygiene.get("publication_trees", [])
+    if not isinstance(rows, list):
+        raise config_error(path, label, "an array of tables", describe(rows))
+    publication_rows: list[_PublicationTree] = []
+    seen_patterns: set[str] = set()
+    for index, row in enumerate(rows):
+        item = f"{label}[{index}]"
+        raw = read_scalar(path, item, row, POLICY_TABLE)
+        check_keys(raw, ("pattern", REASON_FIELD), path, item)
+        pattern = string(raw, "pattern", path, f"{item}.pattern")
+        _validate_module_path(path, f"{item}.pattern", pattern)
+        unique(
+            seen_patterns,
+            pattern,
+            config_error,
+            problem=DuplicateKey(
+                path=path, where=item, expected="a unique pattern", actual=f"duplicate {pattern!r}"
+            ),
+        )
+        publication_rows.append(
+            _PublicationTree(pattern, string(raw, REASON_FIELD, path, f"{item}.reason"))
+        )
+    trees = tuple(publication_rows)
     return max_bytes, trees, forbidden
 
 
@@ -1595,26 +1557,20 @@ def _require_module_contract_check(
         raise config_error(path, "checks.module-graph.adapter", "module_graph", describe(adapter))
 
 
-def _inventory_selecting(check: CheckDef) -> bool:
-    descriptor = check.descriptor
-    return descriptor is not None and descriptor.selects_inventory_code
-
-
-def _refuse_selecting_check(path: Path, check: CheckDef) -> None:
-    if check.classes is not None:
-        raise ConfigError(
-            f"{path}: checks.{check.id}.{CLASSES_KEY}: check {check.id!r} selects every "
-            f"inventory code file itself and does not accept a {CLASSES_KEY!r} key"
-        )
-
-
 def _refuse_inventory_selection(
     path: Path, checks: dict[str, CheckDef],
 ) -> None:
     """Refuse class selections for checks that select every inventory code file themselves."""
     for check in checks.values():
-        if _inventory_selecting(check):
-            _refuse_selecting_check(path, check)
+        descriptor = check.descriptor
+        if (
+            descriptor is not None and descriptor.selects_inventory_code
+            and check.classes is not None
+        ):
+            raise ConfigError(
+                f"{path}: checks.{check.id}.{CLASSES_KEY}: check {check.id!r} selects every "
+                f"inventory code file itself and does not accept a {CLASSES_KEY!r} key"
+            )
 
 
 def _config_from_document(

@@ -243,6 +243,21 @@ class ArchitectureTests(unittest.TestCase):
         self._assert_language_drivers_belong_to_composition()
 
 
+class AdapterHelperTests(unittest.TestCase):
+    def test_survey_graph_check_narrows_module_graph_to_the_given_classes(self) -> None:
+        root = Path("/fixture")
+        path = root / "quality-gate.toml"
+        check = adapters.survey_graph_check(root, path, ["python", "doc"])
+        self.assertEqual(check.id, "module-graph")
+        self.assertEqual(check.adapter, "module_graph")
+        self.assertEqual(check.classes, ("python", "doc"))
+        self.assertEqual(check.evidence, ("static",))
+        self.assertEqual(check.metric_version, "module-graph/4")
+        self.assertEqual(check.threshold, 0)
+        self.assertIs(check.descriptor, adapters.ADAPTERS["module_graph"])
+        self.assertEqual(adapters.survey_graph_check(root, path, []).classes, ())
+
+
 class GitPayloadCommandTests(unittest.TestCase):
     def test_only_expected_git_payload_statuses_are_returned(self) -> None:
         cases = (

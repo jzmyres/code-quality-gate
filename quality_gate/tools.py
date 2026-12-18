@@ -146,24 +146,6 @@ def _tool_error(lock: Path, key: str, expected: str, actual: str) -> UsageError:
     return UsageError(f"{lock}: {key}: expected {expected}, got {actual}")
 
 
-def _safe_relative_binary(value: str) -> bool:
-    if "\0" in value or "\\" in value:
-        return False
-    return all(part not in ("", ".", "..") for part in value.split("/"))
-
-
-def _lock_version(lock: Path, name: str, raw: RawTable) -> str:
-    version = string(raw, _VERSION_FIELD, lock, f"{name}.version")
-    if TOOL_COMPONENT.fullmatch(version) is None:
-        raise _tool_error(
-            lock,
-            f"{name}.version",
-            "a version matching [A-Za-z0-9][A-Za-z0-9._+-]*",
-            describe(version),
-        )
-    return version
-
-
 def _lock_hex_digest(
     lock: Path, name: str, raw: RawTable, key: str
 ) -> str:
@@ -182,7 +164,10 @@ def _lock_hex_digest(
 
 def _lock_binary(lock: Path, name: str, raw: RawTable) -> str:
     binary = string(raw, _BINARY_FIELD, lock, f"{name}.binary")
-    if not _safe_relative_binary(binary):
+    if (
+        "\0" in binary or "\\" in binary
+        or any(part in ("", ".", "..") for part in binary.split("/"))
+    ):
         raise _tool_error(
             lock,
             f"{name}.binary",
@@ -216,9 +201,17 @@ def _parse_tool[Value](lock: Path, name: str, raw: Value) -> Tool:
                 "allowed keys: " + ", ".join(LOCK_KEYS),
                 "unknown key",
             )
+    version = string(raw, _VERSION_FIELD, lock, f"{name}.version")
+    if TOOL_COMPONENT.fullmatch(version) is None:
+        raise _tool_error(
+            lock,
+            f"{name}.version",
+            "a version matching [A-Za-z0-9][A-Za-z0-9._+-]*",
+            describe(version),
+        )
     return Tool(
         name=name,
-        version=_lock_version(lock, name, raw),
+        version=version,
         url=string(raw, _URL_FIELD, lock, f"{name}.url"),
         sha256=_lock_hex_digest(lock, name, raw, _ARCHIVE_DIGEST_FIELD).lower(),
         payload_sha256=_lock_hex_digest(lock, name, raw, PAYLOAD_SHA256_FIELD).lower(),
@@ -294,17 +287,6 @@ def resolved_tools() -> dict[str, ResolvedTool] | None:
     """Return the current run's resolutions, or None without a run's pins."""
     run = _RUN_TOOLS.get()
     return run.resolved if isinstance(run, RunTools) else None
-
-
-def _current_tools() -> tuple[Path, Mapping[str, Tool]]:
-    """Return the current run's lock and pins, or the gate's own outside a run."""
-    run = _RUN_TOOLS.get()
-    if isinstance(run, UsageError):
-        raise run
-    if run is not None:
-        return run.lock, run.pins
-    lock = default_lock_path()
-    return lock, load_tools(lock)
 
 
 def _tool_binary(tool: Tool, tools_root: Path) -> Path:
@@ -568,22 +550,6 @@ class _ZstdBuffer(ctypes.Structure):
     ]
 
 
-def _zstd_library() -> ctypes.CDLL:
-    library = ctypes.CDLL("libzstd.so.1")
-    buffer_pointer = ctypes.POINTER(_ZstdBuffer)
-    library.ZSTD_createDStream.restype = ctypes.c_void_p
-    library.ZSTD_createDStream.argtypes = []
-    library.ZSTD_freeDStream.restype = ctypes.c_size_t
-    library.ZSTD_freeDStream.argtypes = [ctypes.c_void_p]
-    library.ZSTD_decompressStream.restype = ctypes.c_size_t
-    library.ZSTD_decompressStream.argtypes = [ctypes.c_void_p, buffer_pointer, buffer_pointer]
-    library.ZSTD_isError.restype = ctypes.c_uint
-    library.ZSTD_isError.argtypes = [ctypes.c_size_t]
-    library.ZSTD_getErrorName.restype = ctypes.c_char_p
-    library.ZSTD_getErrorName.argtypes = [ctypes.c_size_t]
-    return library
-
-
 def _zstd_chunk(
     library: ctypes.CDLL, context: int, chunk: bytes, target: IO[bytes],
     buffer: ctypes.Array[ctypes.c_char],
@@ -603,22 +569,6 @@ def _zstd_chunk(
             remaining == 0 or outgoing.position < outgoing.size
         ):
             return remaining
-
-
-def _decompress_zstd(source: IO[bytes], target: IO[bytes]) -> None:
-    library = _zstd_library()
-    context: int | None = library.ZSTD_createDStream()
-    if not context:
-        raise ValueError("cannot allocate a Zstandard decoder")
-    try:
-        buffer = ctypes.create_string_buffer(128 * 1024)
-        remaining = 1
-        for chunk in iter(lambda: source.read(128 * 1024), b""):
-            remaining = _zstd_chunk(library, context, chunk, target, buffer)
-        if remaining:
-            raise ValueError("incomplete Zstandard frame")
-    finally:
-        library.ZSTD_freeDStream(context)
 
 
 _CONDA_TARBALL = re.compile(r"(info|pkg)-([A-Za-z0-9_][A-Za-z0-9._+-]*\.tar\.zst)")
@@ -734,7 +684,32 @@ def _conda_tar(
 ) -> Iterator[tarfile.TarFile]:
     try:
         with archive.open(member) as source, temporary_file(dir=staging) as tar:
-            _decompress_zstd(source, tar)
+            library = ctypes.CDLL("libzstd.so.1")
+            buffer_pointer = ctypes.POINTER(_ZstdBuffer)
+            library.ZSTD_createDStream.restype = ctypes.c_void_p
+            library.ZSTD_createDStream.argtypes = []
+            library.ZSTD_freeDStream.restype = ctypes.c_size_t
+            library.ZSTD_freeDStream.argtypes = [ctypes.c_void_p]
+            library.ZSTD_decompressStream.restype = ctypes.c_size_t
+            library.ZSTD_decompressStream.argtypes = [
+                ctypes.c_void_p, buffer_pointer, buffer_pointer,
+            ]
+            library.ZSTD_isError.restype = ctypes.c_uint
+            library.ZSTD_isError.argtypes = [ctypes.c_size_t]
+            library.ZSTD_getErrorName.restype = ctypes.c_char_p
+            library.ZSTD_getErrorName.argtypes = [ctypes.c_size_t]
+            context: int | None = library.ZSTD_createDStream()
+            if not context:
+                raise ValueError("cannot allocate a Zstandard decoder")
+            try:
+                buffer = ctypes.create_string_buffer(128 * 1024)
+                remaining = 1
+                for chunk in iter(lambda: source.read(128 * 1024), b""):
+                    remaining = _zstd_chunk(library, context, chunk, tar, buffer)
+                if remaining:
+                    raise ValueError("incomplete Zstandard frame")
+            finally:
+                library.ZSTD_freeDStream(context)
             tar.seek(0)
             with tarfile.open(fileobj=tar, mode="r:", errorlevel=2) as parsed:
                 yield parsed
@@ -781,25 +756,6 @@ def _extract_archive(archive_path: Path, destination: Path, tool: Tool) -> None:
     _ARCHIVE_EXTRACTORS[tool.format](archive_path, destination, tool)
 
 
-def _install_target(tool: Tool, tools_root: Path) -> Path:
-    destination = tools_root / f"{tool.name}-{tool.version}"
-    try:
-        root = tools_root.resolve()
-        resolved = destination.resolve()
-    except (OSError, RuntimeError) as error:
-        raise GateError(
-            f"tools: {tool.name} {tool.version}: cannot resolve install "
-            f"destination {destination}: {error}; nothing installed"
-        ) from error
-    if not resolved.is_relative_to(root):
-        raise GateError(
-            f"tools: {tool.name} {tool.version}: install destination "
-            f"{destination} resolves outside the tools directory {root}; "
-            "nothing installed"
-        )
-    return destination
-
-
 def _make_read_only(tool: Tool, directory: Path) -> None:
     """Remove every write bit from a verified payload tree."""
     try:
@@ -814,7 +770,12 @@ def _make_read_only(tool: Tool, directory: Path) -> None:
         ) from error
 
 
-def _remove_install(destination: Path) -> None:
+def _replace_destination(build: Path, destination: Path) -> None:
+    """Replace the installed payload and restore its read-only mode.
+
+    Renaming a directory across parents requires its own write bit, so
+    the payload root is writable only during the move.
+    """
     try:
         if destination.is_symlink() or destination.is_file():
             destination.unlink()
@@ -825,15 +786,6 @@ def _remove_install(destination: Path) -> None:
         raise GateError(
             f"tools: cannot remove install at {destination}: {error}"
         ) from error
-
-
-def _replace_destination(build: Path, destination: Path) -> None:
-    """Replace the installed payload and restore its read-only mode.
-
-    Renaming a directory across parents requires its own write bit, so
-    the payload root is writable only during the move.
-    """
-    _remove_install(destination)
     mode = stat.S_IMODE(build.lstat().st_mode)
     os.chmod(build, mode | stat.S_IWUSR)
     os.replace(build, destination)
@@ -883,7 +835,21 @@ def _build_install(tool: Tool, temporary_path: Path) -> Path:
 
 
 def _fetch_tool(tool: Tool, tools_root: Path) -> None:
-    destination = _install_target(tool, tools_root)
+    destination = tools_root / f"{tool.name}-{tool.version}"
+    try:
+        root = tools_root.resolve()
+        resolved = destination.resolve()
+    except (OSError, RuntimeError) as error:
+        raise GateError(
+            f"tools: {tool.name} {tool.version}: cannot resolve install "
+            f"destination {destination}: {error}; nothing installed"
+        ) from error
+    if not resolved.is_relative_to(root):
+        raise GateError(
+            f"tools: {tool.name} {tool.version}: install destination "
+            f"{destination} resolves outside the tools directory {root}; "
+            "nothing installed"
+        )
     binary = _tool_binary(tool, tools_root)
     try:
         if _existing_payload_matches(tool, destination):
@@ -1015,8 +981,7 @@ def _check_directory_records(
     return directories
 
 
-def _check_tree_records(directory: Path, fd: int, binary: Path) -> dict[str, _PayloadEntry]:
-    """Reopen parents from the install root to keep descriptor use independent of depth."""
+def _check_tree_digest(directory: Path, fd: int, binary: Path) -> str:
     records: dict[str, _PayloadEntry] = {}
     root_depth = len(directory.parts)
     pending = _check_directory_records(directory, "", fd, binary, records)
@@ -1027,11 +992,6 @@ def _check_tree_records(directory: Path, fd: int, binary: Path) -> dict[str, _Pa
             _check_descriptor(path, os.O_DIRECTORY, parent) as child,
         ):
             pending.extend(_check_directory_records(path, relative_prefix, child, binary, records))
-    return records
-
-
-def _check_tree_digest(directory: Path, fd: int, binary: Path) -> str:
-    records = _check_tree_records(directory, fd, binary)
     try:
         binary_record = records[binary.relative_to(directory).as_posix()]
     except KeyError:
@@ -1106,7 +1066,14 @@ def command_tools_path(lock: Path, name: str) -> int:
     return 0
 
 def _pinned_tool(name: str) -> tuple[Path, Tool]:
-    lock, tools = _current_tools()
+    run = _RUN_TOOLS.get()
+    if isinstance(run, UsageError):
+        raise run
+    if run is not None:
+        lock, tools = run.lock, run.pins
+    else:
+        lock = default_lock_path()
+        tools = load_tools(lock)
     tool = tools.get(name)
     if tool is None:
         known = ", ".join(sorted(tools)) or "none"

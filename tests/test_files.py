@@ -1,12 +1,18 @@
 """Tests for interpreter detection and module directories in inventory."""
 from __future__ import annotations
 
+import errno
 import importlib
+import os
+import stat
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from support import BASE_CONFIG, FixtureCase, output, with_clones
 from quality_gate.adapters import load_config
-from quality_gate.policy import Config, ConfigError
+from quality_gate.policy import Config, ConfigError, GateError, UsageError
 
 __all__ = ()
 ALLOWED_CLASSIFICATIONS = (
@@ -186,3 +192,96 @@ class ModuleDirectoryInventoryTests(FixtureCase):
                 "code file outside declared module directories ('src')",
             ],
         )
+
+
+class FileHelperContractTests(unittest.TestCase):
+    def test_format_class_names_joins_names_or_reports_none(self) -> None:
+        self.assertEqual(files.format_class_names(["python", "test"]), "python, test")
+        self.assertEqual(files.format_class_names([]), "none")
+
+    def test_read_regular_at_reads_bytes_and_reports_invalid_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample = root / "sample.txt"
+            sample.write_bytes(b"content")
+            pipe = root / "pipe"
+            os.mkfifo(pipe)
+            parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                self.assertEqual(
+                    files._read_regular_at(
+                        parent, "sample.txt", path=sample, nonregular="expected a regular file",
+                    ),
+                    b"content",
+                )
+                with self.assertRaisesRegex(GateError, "expected a regular file"):
+                    files._read_regular_at(
+                        parent, "pipe", path=pipe, nonregular="expected a regular file",
+                    )
+            finally:
+                os.close(parent)
+        stream = mock.MagicMock()
+        stream.fileno.return_value = 9
+        stream.read.side_effect = OSError(errno.EIO, "read failed")
+        stream.__enter__.return_value = stream
+        with (
+            mock.patch.object(files.os, "open", return_value=9),
+            mock.patch.object(files.os, "fstat", return_value=mock.Mock(st_mode=stat.S_IFREG)),
+            mock.patch.object(files.os, "fdopen", return_value=stream),
+            self.assertRaisesRegex(files._InputError, "expected a readable file, got "),
+        ):
+            with files.complete_reads():
+                files._read_regular_at(
+                    0, "sample.txt", path=Path("/fixture/sample.txt"),
+                    nonregular="expected a regular file",
+                )
+
+    def test_selected_link_source_reads_target_shebang_or_reports_no_language(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "tool"
+            script.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            link = root / "link"
+            link.symlink_to(script)
+            selection = files._selected_link_source(link)
+            self.assertEqual((selection.language, selection.code), ("python", True))
+            dangling = root / "dangling"
+            dangling.symlink_to(root / "missing")
+            missing = files._selected_link_source(dangling)
+            self.assertEqual((missing.language, missing.code), (None, False))
+            (root / "folder").mkdir()
+            directory_link = root / "folder-link"
+            directory_link.symlink_to(root / "folder")
+            folder = files._selected_link_source(directory_link)
+            self.assertEqual((folder.language, folder.code), (None, False))
+
+    def test_resolve_preflight_scope_sets_commit_and_changed_paths_or_requires_a_base(self) -> None:
+        root = Path("/fixture")
+        scope = files.CheckScope(
+            files.PREFLIGHT_SCOPE,
+            judged=files.DiffBaseOverride(base=files.DiffBase("abc123", "--diff-base")),
+        )
+        with mock.patch.object(files, "_scope_paths", return_value=frozenset({"a.py"})) as scope_paths:
+            files._resolve_preflight_scope(root, scope, "abc123")
+        self.assertEqual(scope.commit, "abc123")
+        self.assertEqual(scope.changed, frozenset({"a.py"}))
+        scope_paths.assert_called_once_with(
+            root, "abc123", "check: --preflight --diff-base 'abc123': changed-file selection",
+        )
+        broken = files.CheckScope(
+            files.PREFLIGHT_SCOPE, judged=files.DiffBaseOverride(error=ConfigError("bad base")),
+        )
+        with self.assertRaisesRegex(UsageError, "bad base"):
+            files._resolve_preflight_scope(root, broken, None)
+
+    def test_unresolved_scope_sets_the_reason_or_reports_an_explicit_base(self) -> None:
+        automatic = files.CheckScope(files.TARGETED_SCOPE, "missing-ref")
+        files._unresolved_scope(automatic, None, "got no such revision")
+        self.assertEqual(
+            automatic.reason, "scope base unavailable: 'missing-ref' got no such revision",
+        )
+        explicit = files.CheckScope(files.TARGETED_SCOPE, "main")
+        with self.assertRaisesRegex(
+            UsageError, "check: --base 'bad': expected an existing commit, got no such revision",
+        ):
+            files._unresolved_scope(explicit, "bad", "got no such revision")

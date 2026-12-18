@@ -18,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -31,7 +32,7 @@ from quality_gate import tools as gate_tools
 from quality_gate.cli import main
 from quality_gate.coverage_tool import COVERAGE_TOOLS, coverage_tool_name
 from quality_gate.payload import payload_digest
-from quality_gate.policy import GateError, UnsupportedError
+from quality_gate.policy import GateError, UnsupportedError, UsageError
 from quality_gate.tools import (
     Tool,
     _extract_tar,
@@ -2131,6 +2132,205 @@ class PayloadDigestTests(unittest.TestCase):
             payload_digest(self.root)
         self.assertIn("pipe", str(raised.exception))
         self.assertIn("regular file, directory or symlink", str(raised.exception))
+
+
+class ToolHelperContractTests(unittest.TestCase):
+    def test_conda_member_name_accepts_regular_members_and_reports_unsafe_entries(self) -> None:
+        info = zipfile.ZipInfo("metadata.json")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFREG | 0o644) << 16
+        self.assertEqual(gate_tools._conda_member_name(info), "metadata.json")
+        renamed = zipfile.ZipInfo("info.json")
+        renamed.filename = "other.json"
+        with self.assertRaisesRegex(ValueError, "invalid ZIP member name 'info.json'"):
+            gate_tools._conda_member_name(renamed)
+        for marker in (0x08, 0x10):
+            marked = zipfile.ZipInfo("marked")
+            marked.create_system = 3
+            marked.external_attr = marker
+            with self.subTest(marker=marker), self.assertRaisesRegex(
+                ValueError, "ZIP member 'marked' is not a regular file",
+            ):
+                gate_tools._conda_member_name(marked)
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        with self.assertRaisesRegex(ValueError, "ZIP member 'link' is not a regular file"):
+            gate_tools._conda_member_name(link)
+        folder = zipfile.ZipInfo("folder/")
+        folder.create_system = 3
+        folder.external_attr = (stat.S_IFDIR | 0o755) << 16
+        with self.assertRaisesRegex(ValueError, "ZIP member 'folder/' is not a regular file"):
+            gate_tools._conda_member_name(folder)
+
+    def test_create_tools_root_creates_directories_and_reports_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "nested" / "tools"
+            gate_tools._create_tools_root(root)
+            self.assertTrue(root.is_dir())
+            blocked = Path(directory) / "blocked"
+            blocked.write_text("file\n", encoding="utf-8")
+            with self.assertRaisesRegex(GateError, "tools: cannot create"):
+                gate_tools._create_tools_root(blocked / "tools")
+
+    def test_download_writes_response_bytes_and_reports_url_errors(self) -> None:
+        tool = Tool(
+            name="jscpd",
+            version=VERSION,
+            url="https://example.invalid/tool.tar.gz",
+            sha256="0" * 64,
+            payload_sha256="0" * 64,
+            binary="jscpd",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "archive"
+            with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"payload")):
+                gate_tools._download(tool, target)
+            self.assertEqual(target.read_bytes(), b"payload")
+            refused = target.with_name("refused")
+            with mock.patch(
+                "urllib.request.urlopen",
+                side_effect=urllib.error.URLError("denied"),
+            ):
+                with self.assertRaisesRegex(
+                    GateError, r"download from .* failed: .*denied",
+                ):
+                    gate_tools._download(tool, refused)
+            self.assertFalse(refused.exists())
+
+    def test_verify_tool_payload_accepts_matching_tree_and_reports_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "bin" / "jscpd"
+            binary.parent.mkdir()
+            binary.write_bytes(b"#!/bin/sh\necho fake\n")
+            tool = Tool(
+                name="jscpd",
+                version=VERSION,
+                url="https://example.invalid/tool.tar.gz",
+                sha256="0" * 64,
+                payload_sha256="0" * 64,
+                binary="bin/jscpd",
+            )
+            digest = gate_tools.tool_payload_digest(tool, root)
+            verified = Tool(
+                tool.name, tool.version, tool.url, tool.sha256, digest, tool.binary,
+            )
+            self.assertEqual(gate_tools._verify_tool_payload(verified, root), digest)
+            with self.assertRaisesRegex(UnsupportedError, "payload digest mismatch"):
+                gate_tools._verify_tool_payload(tool, root)
+
+    def test_verify_tool_payload_reports_missing_or_unreadable_payload_trees(self) -> None:
+        tool = Tool(
+            name="jscpd",
+            version=VERSION,
+            url="https://example.invalid/tool.tar.gz",
+            sha256="0" * 64,
+            payload_sha256="0" * 64,
+            binary="bin/jscpd",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            absent = root / "absent"
+            with mock.patch.object(gate_tools, "record_missing_tool") as record:
+                with self.assertRaisesRegex(UnsupportedError, "is not installed at"):
+                    gate_tools._verify_tool_payload(tool, absent)
+            record.assert_called_once_with("jscpd", None)
+            empty = root / "empty"
+            empty.mkdir()
+            with mock.patch.object(gate_tools, "record_missing_tool") as record:
+                with self.assertRaisesRegex(UnsupportedError, "is not installed at"):
+                    gate_tools._verify_tool_payload(tool, empty)
+            record.assert_not_called()
+            binary = empty / "bin" / "jscpd"
+            binary.parent.mkdir()
+            binary.write_bytes(b"#!/bin/sh\n")
+            with mock.patch.object(
+                gate_tools, "tool_payload_digest", side_effect=OSError("denied"),
+            ):
+                with self.assertRaisesRegex(
+                    UnsupportedError,
+                    rf"payload tree at {empty} is invalid: denied; expected 0000",
+                ):
+                    gate_tools._verify_tool_payload(tool, empty)
+
+    def test_command_tools_fetch_installs_or_checks_sorted_tools_and_reports_errors(self) -> None:
+        alpha = Tool(
+            "alpha", VERSION, "https://example.invalid/a", "0" * 64, "0" * 64, "bin/alpha",
+        )
+        beta = Tool(
+            "beta", VERSION, "https://example.invalid/b", "0" * 64, "0" * 64, "bin/beta",
+        )
+        lock = Path("/lock.toml")
+        cache = Path("/cache")
+        tools = {"beta": beta, "alpha": alpha}
+        with (
+            mock.patch.object(gate_tools, "load_tools", return_value=tools),
+            mock.patch.object(gate_tools, "tool_cache_dir", return_value=cache),
+            mock.patch.object(gate_tools, "_create_tools_root") as create_root,
+            mock.patch.object(gate_tools, "_fetch_tool") as fetch_tool,
+        ):
+            self.assertEqual(gate_tools.command_tools_fetch(lock), 0)
+            create_root.assert_called_once_with(cache)
+            self.assertEqual(
+                fetch_tool.call_args_list,
+                [mock.call(alpha, cache), mock.call(beta, cache)],
+            )
+        with (
+            mock.patch.object(gate_tools, "load_tools", return_value=tools),
+            mock.patch.object(gate_tools, "tool_cache_dir", return_value=cache),
+            mock.patch.object(gate_tools, "_create_tools_root") as create_root,
+            mock.patch.object(gate_tools, "_check_tool") as check_tool,
+        ):
+            self.assertEqual(gate_tools.command_tools_fetch(lock, check=True), 0)
+            create_root.assert_not_called()
+            self.assertEqual(
+                check_tool.call_args_list,
+                [mock.call(alpha, cache), mock.call(beta, cache)],
+            )
+        printed = io.StringIO()
+        with (
+            mock.patch.object(
+                gate_tools, "load_tools", side_effect=UsageError("tools: bad lock"),
+            ),
+            contextlib.redirect_stderr(printed),
+        ):
+            self.assertEqual(gate_tools.command_tools_fetch(lock), 2)
+        self.assertEqual(printed.getvalue(), "tools: bad lock\n")
+
+    def test_command_tools_path_prints_binary_and_reports_unknown_or_invalid_lock(self) -> None:
+        tool = Tool(
+            "jscpd", VERSION, "https://example.invalid/a", "0" * 64, "0" * 64, "bin/jscpd",
+        )
+        cache = Path("/cache")
+        lock = Path("/lock.toml")
+        printed = io.StringIO()
+        with (
+            mock.patch.object(gate_tools, "load_tools", return_value={"jscpd": tool}),
+            mock.patch.object(gate_tools, "tool_cache_dir", return_value=cache),
+            contextlib.redirect_stdout(printed),
+        ):
+            self.assertEqual(gate_tools.command_tools_path(lock, "jscpd"), 0)
+        self.assertEqual(printed.getvalue(), f"/cache/jscpd-{VERSION}/bin/jscpd\n")
+        errors = io.StringIO()
+        with (
+            mock.patch.object(gate_tools, "load_tools", return_value={"jscpd": tool}),
+            mock.patch.object(gate_tools, "tool_cache_dir", return_value=cache),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(gate_tools.command_tools_path(lock, "missing"), 2)
+        self.assertEqual(
+            errors.getvalue(), "tools: unknown tool 'missing'; pinned tools: jscpd\n",
+        )
+        errors = io.StringIO()
+        with (
+            mock.patch.object(
+                gate_tools, "load_tools", side_effect=UsageError("tools: bad lock"),
+            ),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(gate_tools.command_tools_path(lock, "jscpd"), 2)
+        self.assertEqual(errors.getvalue(), "tools: bad lock\n")
 
 
 if __name__ == "__main__":

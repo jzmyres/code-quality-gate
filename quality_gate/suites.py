@@ -36,16 +36,12 @@ def _parse(
     )
 
 
-def _driver(context: AdapterContext) -> SuiteDriver:
+def _run(context: AdapterContext) -> CheckResult:
     language = policy.suite_language(context.check)
     driver = suite_driver(context.language_drivers, language)
     if driver is None:
         raise policy.GateError(f"check {context.check.id}: no suite driver for {language}")
-    return driver
-
-
-def _run(context: AdapterContext) -> CheckResult:
-    return _driver(context).run(context)
+    return driver.run(context)
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:

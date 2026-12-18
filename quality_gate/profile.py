@@ -35,13 +35,6 @@ def _validate_thresholds(config: Config, check: CheckDef, rule: ProfileRule) -> 
         raise _threshold_error(config, check, "threshold", threshold, rule.threshold)
 
 
-def _validate_measurement_cutoffs(config: Config, check: CheckDef, rule: ProfileRule) -> None:
-    for key, standard in rule.limits:
-        value = getattr(check.spec, key)
-        if value > standard:
-            raise _threshold_error(config, check, key, value, standard)
-
-
 def _configured_coverage(
     config: Config, inventory: InventoryClasses,
 ) -> dict[str, dict[str | None, set[str]]]:
@@ -213,15 +206,16 @@ def _ruff_selection(settings: RawTable) -> tuple[str, ...] | None:
     )
 
 
-def _ruff_covers(codes: tuple[str, ...], required: str) -> bool:
-    target = required.upper()
-    return any(code.upper() == "ALL" or target.startswith(code.upper()) for code in codes)
-
-
 def _validate_ruff_selection(
     config: Config, check: CheckDef, name: str, selection: tuple[str, ...],
 ) -> None:
-    missing = [rule for rule in lint.RUFF_FLOOR_RULES if not _ruff_covers(selection, rule)]
+    missing = [
+        rule for rule in lint.RUFF_FLOOR_RULES
+        if not any(
+            code.upper() == "ALL" or rule.upper().startswith(code.upper())
+            for code in selection
+        )
+    ]
     if missing:
         raise ConfigError(
             f"{config.path}: checks.{check.id}.ruff_config: {name}: select omits "
@@ -284,7 +278,10 @@ def _validate_required_checks(config: Config, root: Path | None) -> None:
         rule = descriptor.profile_rule
         if rule.threshold is not None:
             _validate_thresholds(config, check, rule)
-            _validate_measurement_cutoffs(config, check, rule)
+            for key, standard in rule.limits:
+                value = getattr(check.spec, key)
+                if value > standard:
+                    raise _threshold_error(config, check, key, value, standard)
         _validate_ruff_standard(config, check, root)
 
 

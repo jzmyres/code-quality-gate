@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import subprocess
+import unittest
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
 
-from quality_gate import adapters, languages
+from quality_gate import adapters, languages, names
 
 __all__ = ()
 
@@ -177,3 +178,17 @@ class NamesTests(FixtureCase):
         failure, = errors
         self.assertEqual(failure.path, "broken.el")
         self.assertIn("Emacs Lisp source with a reader error", failure.text)
+
+
+class NameHelperContractTests(unittest.TestCase):
+    def test_elisp_prefix_chooses_file_or_private_prefix(self) -> None:
+        self.assertEqual(names._elisp_prefix("sample", "sample-run"), ("file_prefix", "sample-"))
+        self.assertEqual(
+            names._elisp_prefix("sample", "sample-internal-run"), ("private_prefix", "sample--"),
+        )
+        self.assertEqual(
+            names._elisp_prefix("sample", "sample-_run"), ("private_prefix", "sample--"),
+        )
+        self.assertEqual(
+            names._elisp_prefix("sample", "sample--run"), ("private_prefix", "sample--"),
+        )

@@ -1,9 +1,16 @@
 """Command-line interface tests."""
 from __future__ import annotations
 
+import contextlib
 import json
+import unittest
+from pathlib import Path
+from unittest import mock
 
 from support import BASE_CONFIG, FixtureCase, output
+
+from quality_gate import checks, cli
+from quality_gate.files import CheckScope
 
 __all__ = ()
 
@@ -78,3 +85,33 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("argument command: invalid choice: 'map'", result.stderr)
         self.assertEqual(result.stdout, "")
+
+
+class CliHelperContractTests(unittest.TestCase):
+    def test_resolve_check_scope_resolves_only_a_selected_scope(self) -> None:
+        root = Path("/fixture")
+        args = cli._Options(command="check", base="main", diff_base="origin/main")
+        invocation = cli._Invocation()
+        with mock.patch.object(cli, "resolve_scope") as resolve:
+            cli._resolve_check_scope(root, args, invocation)
+            resolve.assert_not_called()
+            invocation.scope = CheckScope("partial", "main")
+            cli._resolve_check_scope(root, args, invocation)
+            resolve.assert_called_once_with(root, invocation.scope, "main", "origin/main")
+
+    def test_run_without_repository_dispatches_tools_and_catalog(self) -> None:
+        tools_args = cli._Options(
+            command="tools", tools_command="path", lock="/lock.toml", name="ruff",
+        )
+        with mock.patch.object(cli, "_run_tools", return_value=7) as run_tools:
+            self.assertEqual(cli._run_without_repository(tools_args), 7)
+            run_tools.assert_called_once_with(tools_args)
+        catalog_args = cli._Options(
+            command="catalog", fixtures="fixtures", gate="/gate", complete=True,
+        )
+        with (
+            mock.patch.object(cli, "scratch_run", return_value=contextlib.nullcontext()),
+            mock.patch.object(checks, "command_catalog", return_value=8) as command_catalog,
+        ):
+            self.assertEqual(cli._run_without_repository(catalog_args), 8)
+            command_catalog.assert_called_once_with("fixtures", "/gate", complete=True)

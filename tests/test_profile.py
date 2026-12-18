@@ -555,6 +555,20 @@ reason = "Configuration"
                 with self.assertRaisesRegex(ConfigError, error):
                     load_config(self.repo)
 
+    def test_required_check_validation_skips_unknown_adapter_and_rejects_loosened_threshold(self) -> None:
+        config = load_config(self.repo)
+        orphan = replace(
+            config.checks["crap"], id="orphan", adapter="missing", descriptor=None, threshold=None,
+        )
+        profile._validate_required_checks(
+            replace(config, checks={**config.checks, "orphan": orphan}), None,
+        )
+        loosened = replace(config.checks["crap"], threshold=7)
+        with self.assertRaisesRegex(ConfigError, r"checks\.crap\.threshold: 7, standard is 6"):
+            profile._validate_required_checks(
+                replace(config, checks={**config.checks, "crap": loosened}), None,
+            )
+
     def test_ruff_floor_refuses_narrowed_rules_and_limits(self) -> None:
         selection = (
             '["E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", '

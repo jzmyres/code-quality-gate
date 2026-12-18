@@ -7,7 +7,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple, TypedDict, TypeGuard
+from typing import NamedTuple, TypeGuard
 
 from . import (
     adapter_core,
@@ -126,16 +126,6 @@ def _python_declared_path_loads(
                 raise ValueError(f"line {reference.node.lineno}: path-load target is computed")
             yield path, "path-load", target
 
-class _ElispLookup(TypedDict, total=False):
-    kind: str
-    form: str
-    name: str
-    exact: bool
-    append: bool
-    message: str
-    deferred: JsonValue
-
-
 class _ElispFeatureEdge(NamedTuple):
     path: str
     form: str
@@ -172,14 +162,11 @@ def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
     yield from _elisp_edge_lookups(path, rows)
 
 
-def _is_elisp_lookup[Value](row: Mapping[str, Value]) -> TypeGuard[_ElispLookup]:
-    return isinstance(row.get("deferred"), (str, int, float, type(None), list, dict))
-
-
 def _elisp_edge_lookups(path: str, rows: ElispGraphRows) -> Iterator[_ElispEdge]:
     for row in rows[path]:
-        assert _is_elisp_lookup(row)
-        deferred = row.get("deferred", False)
+        deferred_value = row.get("deferred", False)
+        assert isinstance(deferred_value, (str, int, float, type(None), list, dict))
+        deferred: JsonValue = deferred_value
         match row:
             case {elisp_lang.GraphField.KIND: "feature-lookup"}:
                 yield _ElispFeatureEdge(path, "require", elisp_lang.feature_key(row), deferred)
@@ -248,20 +235,21 @@ def _python_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, la
 _NOT_IMPLEMENTED = 'def {name}(*args, **kwargs):\n    raise NotImplementedError("not implemented")\n'
 
 
-def _python_stub(name: str, scope: str) -> str:
-    if not scope:
-        return _NOT_IMPLEMENTED.format(name=name)
-    stub = "_qg_not_implemented"
-    return f"{_NOT_IMPLEMENTED.format(name=stub)}{scope}.{name} = {stub}\ndel {stub}\n"
-
-
 def _python_suite_definitions(
     _spec: policy.AdapterSpec, root: Path, files: list[str],
 ) -> Iterator[test_results.Definition]:
     for path in files:
         if path.endswith(".py"):
             for name, scope in python_syntax.definition_names(root, path):
-                yield test_results.Definition(name, f"{path}:{scope}", path, _python_stub(name, scope))
+                if not scope:
+                    stub = _NOT_IMPLEMENTED.format(name=name)
+                else:
+                    placeholder = "_qg_not_implemented"
+                    stub = (
+                        f"{_NOT_IMPLEMENTED.format(name=placeholder)}"
+                        f"{scope}.{name} = {placeholder}\ndel {placeholder}\n"
+                    )
+                yield test_results.Definition(name, f"{path}:{scope}", path, stub)
 
 
 def _elisp_suite_definitions(

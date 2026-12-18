@@ -171,12 +171,6 @@ def _is_programming_language(language: str | None) -> bool:
     return language is not None and language not in DATA_LANGUAGES
 
 
-def _path_language(path: PurePosixPath | Path) -> str | None:
-    """Return the language a path's basename or suffix names, without reading the file."""
-    name = path.name.lower()
-    return SOURCE_LANGUAGE_BY_NAME.get(name, SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()))
-
-
 BUILTIN_RESULT_KINDS = STANDALONE_BUILTINS
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
@@ -523,7 +517,10 @@ def _live_comparison(
 
 
 def _worktree_digest(content: bytes | None, expected: str | None) -> str | None:
-    return _git_blob_id(content, expected) if content is not None and expected is not None else None
+    if content is None or expected is None:
+        return None
+    algorithm = "sha1" if len(expected) == 40 else "sha256"
+    return hashlib.new(algorithm, f"blob {len(content)}\0".encode() + content).hexdigest()
 
 
 def compare_hidden_paths(root: Path, commit: str, operation: str) -> dict[str, _LiveComparison]:
@@ -625,19 +622,6 @@ def selection_classes(
     )
 
 
-def _inventory_code_selection(files: list[str], classes: dict[str, str]) -> tuple[list[str], list[str]]:
-    """Return every inventory code file among FILES, and the classes holding them."""
-    assert isinstance(classes, InventoryClasses)
-    selected = sorted(classes.code_paths.intersection(files))
-    return selected, sorted({classes[path] for path in selected})
-
-
-def _bound_language_selected(config: Config, check: CheckDef, language: str | None) -> bool:
-    """Report whether a file's language is one the check's evidence is bound to."""
-    bound = evidence_languages(config, check)
-    return not bound or language in bound
-
-
 def _driver_supported(check: CheckDef, language: str | None, drivers: DriverRegistry | None) -> bool:
     """Report whether a known language provides the driver a check's profile rule requires."""
     descriptor = check.descriptor
@@ -656,7 +640,8 @@ def _language_selected(
     if not isinstance(classes, InventoryClasses) or path not in classes.languages:
         return True
     language = classes.languages[path]
-    return _bound_language_selected(config, check, language) and _driver_supported(check, language, drivers)
+    bound = evidence_languages(config, check)
+    return (not bound or language in bound) and _driver_supported(check, language, drivers)
 
 
 def _file_selected(
@@ -685,7 +670,9 @@ def select_files(
     """Return the inventoried paths and selected class names for a check definition."""
     descriptor = check.descriptor
     if descriptor is not None and descriptor.selects_inventory_code:
-        return _inventory_code_selection(files, classes)
+        assert isinstance(classes, InventoryClasses)
+        selected = sorted(classes.code_paths.intersection(files))
+        return selected, sorted({classes[path] for path in selected})
     names = selection_classes(config, check, classes)
     selected = sorted(
         path for path in files if _file_selected(config, check, path, classes, drivers)
@@ -801,13 +788,6 @@ def untracked_files(
     )
 
 
-def _untracked_entries(root: Path) -> list[_GitFile]:
-    return [
-        _GitFile(name, None)
-        for name in untracked_files(root, "file enumeration")
-    ]
-
-
 def _deleted_paths(root: Path) -> set[str]:
     raw = git(
         root,
@@ -832,7 +812,10 @@ def enumerate_entries(root: Path) -> list[_GitFile]:
         entry for entry in entries
         if entry.gitlink or entry.path not in deleted
     ]
-    entries.extend(_untracked_entries(root))
+    entries.extend(
+        _GitFile(name, None)
+        for name in untracked_files(root, "file enumeration")
+    )
     return sorted(entries, key=lambda entry: entry.path)
 
 
@@ -903,10 +886,6 @@ def _shebang_interpreter(first_line: str, path: PurePath | str = "<shebang>") ->
 def type_name(mode: int) -> str | None:
     """Describe a filesystem mode in a diagnostic for unsupported entries."""
     return _TYPE_NAMES.get(stat.S_IFMT(mode))
-
-
-def _entry_type(path: Path) -> str | None:
-    return type_name(path.lstat().st_mode)
 
 
 def _shebang_line(path: Path) -> str:
@@ -1072,16 +1051,6 @@ def ruff_exemptions(root: Path, check: CheckDef) -> Iterator[tuple[str, str, str
             yield name, setting, entry
 
 
-def _ruff_check_allowances(root: Path, check: CheckDef) -> tuple[Allowance, ...]:
-    return tuple(
-        Allowance(
-            "ruff-exemption", f"checks.{check.id}.ruff_config", f"{name}:{setting}:{entry}",
-            check.id, (name,),
-        )
-        for name, setting, entry in ruff_exemptions(root, check)
-    )
-
-
 def _inventory_allowances(config: Config) -> tuple[Allowance, ...]:
     rows = [
         Allowance(
@@ -1098,20 +1067,16 @@ def _inventory_allowances(config: Config) -> tuple[Allowance, ...]:
     return tuple(rows)
 
 
-def _all_allowances(root: Path, config: Config) -> tuple[Allowance, ...]:
-    """List every policy and Ruff configuration allowance entry."""
-    rows = [*config.owner_allowances(HYGIENE), *_inventory_allowances(config)]
-    for check in config.checks.values():
-        rows.extend(check_allowances(root, config, check))
-    return ordered_allowances(rows)
-
-
 def check_allowances(root: Path, config: Config, check: CheckDef) -> tuple[Allowance, ...]:
     """List the allowances owned by one configured check or built-in."""
-    return ordered_allowances((
-        *config.owner_allowances(check.id),
-        *_ruff_check_allowances(root, check),
-    ))
+    ruff_allowances = tuple(
+        Allowance(
+            "ruff-exemption", f"checks.{check.id}.ruff_config", f"{name}:{setting}:{entry}",
+            check.id, (name,),
+        )
+        for name, setting, entry in ruff_exemptions(root, check)
+    )
+    return ordered_allowances((*config.owner_allowances(check.id), *ruff_allowances))
 
 
 def input_sha256(content: bytes | None) -> str | None:
@@ -1119,10 +1084,6 @@ def input_sha256(content: bytes | None) -> str | None:
     if content is None:
         return None
     return hashlib.sha256(content).hexdigest()
-
-
-def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def path_stamp(root: Path, relative: str) -> tuple[int, ...] | None:
@@ -1135,7 +1096,7 @@ def path_stamp(root: Path, relative: str) -> tuple[int, ...] | None:
             os.close(parent)
     except (FileNotFoundError, NotADirectoryError):
         return None
-    return _stat_stamp(info)
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _read_link(root: Path, relative: str) -> bytes:
@@ -1154,11 +1115,6 @@ def worktree_blob(root: Path, path: str, mode: int) -> tuple[str | None, bytes |
         return None, None
     git_mode = "100755" if mode & stat.S_IXUSR else "100644"
     return git_mode, read_regular(root, path)
-
-
-def _git_blob_id(content: bytes, expected: str) -> str:
-    algorithm = "sha1" if len(expected) == 40 else "sha256"
-    return hashlib.new(algorithm, f"blob {len(content)}\0".encode() + content).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -1184,7 +1140,8 @@ def interpreter_language(command: str) -> str | None:
 
 
 def _path_source(path: PurePosixPath | Path) -> _SourceClassification:
-    language = _path_language(path)
+    name = path.name.lower()
+    language = SOURCE_LANGUAGE_BY_NAME.get(name, SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()))
     return _SourceClassification(language, code=_is_programming_language(language))
 
 
@@ -1305,7 +1262,7 @@ def _reject_special_files(
             kept.append(entry)
             continue
         try:
-            kind = _entry_type(root / entry.path)
+            kind = type_name((root / entry.path).lstat().st_mode)
         except OSError as error:
             violations.append(inventory_violation(
                 UNREADABLE_FILE, entry.path, f"{entry.path}: cannot inspect: {error}",
@@ -1565,8 +1522,11 @@ def _inventory_kind(
 def _allowance_lines(root: Path, config: Config, list_class: str | None) -> tuple[str, ...]:
     if list_class is not None:
         return ()
+    rows = [*config.owner_allowances(HYGIENE), *_inventory_allowances(config)]
+    for check in config.checks.values():
+        rows.extend(check_allowances(root, config, check))
     return tuple(
-        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in _all_allowances(root, config)
+        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in ordered_allowances(rows)
     )
 
 
@@ -1602,13 +1562,6 @@ def _inventory_outcome(
     )
 
 
-def _listing_outcome(root: Path, config: Config) -> tuple[int, str, tuple[str, ...]]:
-    try:
-        return 0, "stdout", _allowance_lines(root, config, None)
-    except GateError as error:
-        return _inventory_lines("error", {"value": error})
-
-
 def _inventory_result(
     root: Path, config: Config, list_class: str | None,
 ) -> tuple[int, str, tuple[str, ...]]:
@@ -1627,9 +1580,13 @@ def command_inventory(
     root: Path, config: Config, list_class: str | None = None, *, listing: bool = False
 ) -> int:
     """Print inventory results or the selected class's paths and return the CLI status."""
-    status, stream, lines = (
-        _listing_outcome(root, config) if listing else _inventory_result(root, config, list_class)
-    )
+    if listing:
+        try:
+            status, stream, lines = 0, "stdout", _allowance_lines(root, config, None)
+        except GateError as error:
+            status, stream, lines = _inventory_lines("error", {"value": error})
+    else:
+        status, stream, lines = _inventory_result(root, config, list_class)
     for line in lines:
         print(line, file=getattr(sys, stream))
     return status
@@ -1684,13 +1641,6 @@ def _publication_violations(ignored: list[str], config: Config) -> list[Violatio
     ]
 
 
-def _forbidden_path_violations(entries: list[_GitFile], patterns: tuple[str, ...]) -> list[Violation]:
-    return [
-        _hygiene_violation(_FORBIDDEN_PATH, entry.path, f"forbidden artifact path: {entry.path}")
-        for entry in entries if _matches_patterns(entry.path, patterns)
-    ]
-
-
 def hygiene_result(root: Path, config: Config) -> _HygieneResult:
     """Check path types, publication allowances and file sizes against repository policy."""
     try:
@@ -1702,7 +1652,10 @@ def hygiene_result(root: Path, config: Config) -> _HygieneResult:
     if unexpected:
         return _HygieneResult(unexpected, "")
     violations = _size_violations(root, entries, config.max_bytes)
-    violations.extend(_forbidden_path_violations(entries, config.forbidden_paths))
+    violations.extend(
+        _hygiene_violation(_FORBIDDEN_PATH, entry.path, f"forbidden artifact path: {entry.path}")
+        for entry in entries if _matches_patterns(entry.path, config.forbidden_paths)
+    )
     return _HygieneResult(violations, f"hygiene: {len(entries)} files within {config.max_bytes} bytes")
 
 

@@ -1,7 +1,9 @@
 """Tests for the hygiene command."""
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import os
 import stat
 import sys
@@ -9,6 +11,7 @@ import unittest
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
+from quality_gate.adapters import load_config
 
 __all__ = ()
 
@@ -207,6 +210,41 @@ class HygieneTests(FixtureCase):
                 with mock.patch.object(files, "run", return_value=outcome):
                     with self.assertRaisesRegex(files.UsageError, message):
                         files.resolve_repo(str(self.repo))
+
+
+class CommandHygieneTests(FixtureCase):
+    def test_command_hygiene_prints_summary_and_reports_violations_or_errors(self) -> None:
+        config = load_config(self.repo)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = files.command_hygiene(self.repo, config)
+        self.assertEqual(status, 0)
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertIn("hygiene: 4 files within 10485760 bytes", stdout.getvalue())
+        self.add_file(".gitignore", "secret.log\n")
+        self.add_file("secret.log", "secret\n")
+        self.git("add", "-f", "secret.log")
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = files.command_hygiene(self.repo, config)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("tracked file matches ignore rules: secret.log", stderr.getvalue())
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                files, "_ignored_tracked_files", side_effect=files.GateError("enumeration failed"),
+            ),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            status = files.command_hygiene(self.repo, config)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("hygiene: enumeration failed", stderr.getvalue())
 
 
 class FileTypeTests(unittest.TestCase):

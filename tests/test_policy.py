@@ -922,5 +922,85 @@ error_root = "app.errors.AppError"
         )
 
 
+class PolicyValueHelperTests(unittest.TestCase):
+    def test_number_value_accepts_finite_numbers_and_rejects_invalid_values(self) -> None:
+        path = Path("/policy.toml")
+        converted = policy._number_value(path, "value", 3, 1.0)
+        self.assertEqual(converted, 3.0)
+        self.assertIs(type(converted), float)
+        self.assertEqual(policy._number_value(path, "value", 2.5, 2.5), 2.5)
+        for invalid in (True, "3", float("inf"), float("nan")):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(
+                    policy.ConfigError,
+                    r"/policy\.toml: value: expected a finite number, got ",
+                ):
+                    policy._number_value(path, "value", invalid, 0.0)
+        with self.assertRaisesRegex(
+            policy.ConfigError,
+            r"/policy\.toml: value: expected a finite number >= 1\.0, got 0\.0",
+        ):
+            policy._number_value(path, "value", 0.0, 1.0)
+
+    def test_qualified_error_root_accepts_identifier_and_rejects_bad_roots(self) -> None:
+        path = Path("/policy.toml")
+        self.assertEqual(
+            policy._qualified_error_root({"error_root": "pkg.errors.GateError"}, path),
+            "pkg.errors.GateError",
+        )
+        for root in ("GateError", "pkg.9errors.GateError", "pkg..GateError"):
+            with self.subTest(root=root):
+                with self.assertRaisesRegex(
+                    policy.ConfigError,
+                    r"/policy\.toml: api_shape\.error_root: expected a fully qualified Python "
+                    r"class name, got ",
+                ):
+                    policy._qualified_error_root({"error_root": root}, path)
+        with self.assertRaisesRegex(
+            policy.ConfigError,
+            r"api_shape\.error_root: expected a non-empty string, got missing",
+        ):
+            policy._qualified_error_root({}, path)
+
+    def test_module_values_rejects_unknown_allowed_dependency(self) -> None:
+        path = Path("/policy.toml")
+        self.assertEqual(
+            policy._module_values(
+                {"allowed_dependencies": []}, "fixture", "allowed_dependencies", path, {},
+            ),
+            (),
+        )
+        with self.assertRaisesRegex(
+            policy.ConfigError,
+            r"modules\.fixture\.allowed_dependencies\[0\]: expected a declared module, "
+            r"got unknown module 'missing'",
+        ):
+            policy._module_values(
+                {"allowed_dependencies": ["missing"]}, "fixture", "allowed_dependencies", path, {},
+            )
+
+    def test_refuse_inventory_selection_rejects_classes_for_inventory_code_check(self) -> None:
+        path = Path("/policy.toml")
+        clones = policy.CheckDef(
+            id="clones", adapter="clones", metric_version="", evidence=(), spec=None,
+            threshold=None, descriptor=adapters.ADAPTERS["clones"], classes=("python",),
+        )
+        with self.assertRaisesRegex(
+            policy.ConfigError,
+            r"/policy\.toml: checks\.clones\.classes: check 'clones' selects every inventory "
+            r"code file itself and does not accept a 'classes' key",
+        ):
+            policy._refuse_inventory_selection(path, {"clones": clones})
+        command = policy.CheckDef(
+            id="command", adapter="command", metric_version="", evidence=(), spec=None,
+            threshold=None, descriptor=adapters.ADAPTERS["command"], classes=("python",),
+        )
+        orphan = policy.CheckDef(
+            id="orphan", adapter="missing", metric_version="", evidence=(), spec=None,
+            threshold=None, descriptor=None, classes=("python",),
+        )
+        policy._refuse_inventory_selection(path, {"command": command, "orphan": orphan})
+
+
 if __name__ == "__main__":
     unittest.main()

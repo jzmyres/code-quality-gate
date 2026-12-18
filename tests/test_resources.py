@@ -293,3 +293,22 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(sampler.test_memory(worker.pid, start, end), {
             "peak_rss_mib": None, "samples": 0, "memory_reason": run["memory_reason"],
         })
+
+    def test_lost_address_space_classifies_vanished_and_permission_errors(self) -> None:
+        directory = Path("/proc/123")
+        process = resources._Process(1, 1, 5)
+        self.assertTrue(resources._lost_address_space(
+            ProcessLookupError(errno.ESRCH, "gone"), directory, process,
+        ))
+        self.assertTrue(resources._lost_address_space(
+            OSError(errno.ENODATA, "gone"), directory, process,
+        ))
+        denied = PermissionError(errno.EACCES, "denied")
+        self.assertFalse(resources._lost_address_space(denied, directory, process))
+        vanished = OSError(None, "vanished")
+        with mock.patch.object(resources, "_process", return_value=None):
+            self.assertTrue(resources._lost_address_space(vanished, directory, process))
+        with mock.patch.object(resources, "_process", return_value=process):
+            self.assertFalse(resources._lost_address_space(vanished, directory, process))
+        with mock.patch.object(resources, "_process", return_value=resources._Process(1, 1, 6)):
+            self.assertTrue(resources._lost_address_space(vanished, directory, process))

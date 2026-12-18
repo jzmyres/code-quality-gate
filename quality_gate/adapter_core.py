@@ -512,12 +512,6 @@ def occurrence_spec(
     return ParsedSpec(None, metric_version, ("static",), threshold=0)
 
 
-def _unavailable_measurement(kind: str, language: str | None) -> MeasurementUnavailableError:
-    """Explain why a language cannot produce evidence for a requested measurement."""
-    name = language or "unknown language"
-    return MeasurementUnavailableError(f"{name}: {kind.replace('_', ' ')} not measured")
-
-
 def declared_reader[Reader](
     registry: LanguageRegistry, kind: str, language: str | None,
 ) -> Reader | None:
@@ -532,7 +526,8 @@ def language_measurement[**Args, Result](
     """Resolve a callable measurement, raising when the language declares none."""
     reader: Callable[Args, Result] | None = declared_reader(registry, kind, language)
     if reader is None:
-        raise _unavailable_measurement(kind, language)
+        name = language or "unknown language"
+        raise MeasurementUnavailableError(f"{name}: {kind.replace('_', ' ')} not measured")
     return reader
 
 
