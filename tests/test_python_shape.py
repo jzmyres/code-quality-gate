@@ -1888,10 +1888,11 @@ class ProductionCallerTests(unittest.TestCase):
         uses = _uses(indexes, {"step"})
         shape = _ShapeInput(
             functions, {}, (functions[-1],), (functions[-1],), (), uses, SHAPE_SPEC, 6,
+            production_functions=functions,
         )
         return _cpf_findings(shape)
 
-    def test_same_file_helper_is_flagged_only_when_inlining_stays_within_the_limit(self) -> None:
+    def test_same_file_helper_is_flagged_when_inlining_stays_within_the_limit(self) -> None:
         flagged = self.same_file_findings(caller_cc=3, helper_cc=2, callers=1, direct=False)
         self.assertEqual(len(flagged), 1)
         finding = flagged[0]
@@ -1910,15 +1911,20 @@ class ProductionCallerTests(unittest.TestCase):
         self.assertEqual(measurement["helper_cc"], 2)
         self.assertEqual(measurement["limit"], 6)
         self.assertEqual(len(finding.locations or ()), 2)
-        self.assertEqual(
-            self.same_file_findings(caller_cc=5, helper_cc=3, callers=1, direct=False), []
-        )
-        self.assertEqual(
-            self.same_file_findings(caller_cc=3, helper_cc=2, callers=1, direct=True), []
-        )
-        self.assertEqual(
-            self.same_file_findings(caller_cc=3, helper_cc=2, callers=2, direct=False), []
-        )
+
+    def test_same_file_helper_whose_inlining_breaks_the_limit_is_not_flagged(self) -> None:
+        for caller_cc, expected in ((5, 1), (6, 0)):
+            with self.subTest(caller_cc=caller_cc):
+                self.assertEqual(len(self.same_file_findings(
+                    caller_cc=caller_cc, helper_cc=2, callers=1, direct=False,
+                )), expected)
+
+    def test_tested_or_reused_same_file_helper_is_not_flagged(self) -> None:
+        for callers, direct, expected in ((1, False, 1), (1, True, 0), (2, False, 0)):
+            with self.subTest(callers=callers, direct=direct):
+                self.assertEqual(len(self.same_file_findings(
+                    caller_cc=3, helper_cc=2, callers=callers, direct=direct,
+                )), expected)
 
 
 class HelperTests(unittest.TestCase):
@@ -2133,30 +2139,23 @@ class HelperTests(unittest.TestCase):
         heavy = shape_function("def caller(value):\n    return step(value)\n", cc=6)
         site = CallSite("step", "step", "pkg/app.py", 3, caller.identity)
         both = _ShapeInput(
-            (caller, helper), {}, (helper,), (helper,), (),
+            (helper,), {}, (helper,), (helper,), (),
             shape._ShapeUses(calls={"step": (site,)}), SHAPE_SPEC, 6,
+            production_functions=(caller, helper),
         )
         self.assertEqual(len(_cpf_findings(both)), 1)
-        facts = _ShapeInput(
-            (helper,), {}, (helper,), (helper,), (), shape._ShapeUses(), SHAPE_SPEC, 6,
-            production_functions=(caller,),
-        )
-        self.assertIs(shape._same_file_caller(facts, helper, site), caller)
-        listed = _ShapeInput(
-            (caller, helper), {}, (helper,), (helper,), (), shape._ShapeUses(), SHAPE_SPEC, 6,
-        )
-        self.assertIs(shape._same_file_caller(listed, helper, site), caller)
+        self.assertIs(shape._same_file_caller(both, helper, site), caller)
+        changed_only = replace(both, functions=(caller, helper), production_functions=())
+        self.assertIsNone(shape._same_file_caller(changed_only, helper, site))
         self.assertIsNone(shape._same_file_caller(
-            facts, helper, CallSite("step", "step", "pkg/app.py", 1, None),
+            both, helper, CallSite("step", "step", "pkg/app.py", 1, None),
         ))
         self.assertIsNone(shape._same_file_caller(
-            facts, helper, CallSite("step", "step", "pkg/app.py", 1, "pkg/app.py:missing"),
+            both, helper, CallSite("step", "step", "pkg/app.py", 1, "pkg/app.py:missing"),
         ))
-        over = _ShapeInput(
-            (helper,), {}, (helper,), (helper,), (), shape._ShapeUses(), SHAPE_SPEC, 6,
-            production_functions=(heavy,),
-        )
+        over = replace(both, production_functions=(heavy, helper))
         self.assertIsNone(shape._same_file_caller(over, helper, site))
+        self.assertIsNone(shape._cpf_helper_finding(over, helper, site))
         same_file = shape._cpf_helper_finding(both, helper, site)
         assert same_file is not None
         self.assertIn("caller CC 3, helper CC 2, limit 6 CC", same_file.subject)
@@ -2168,16 +2167,6 @@ class HelperTests(unittest.TestCase):
         method = shape._cpf_helper_finding(both, replace(helper, is_method=True), site)
         assert method is not None
         self.assertIn("stay with its caller", method.subject)
-        heavy_both = _ShapeInput(
-            (heavy, helper), {}, (helper,), (helper,), (), shape._ShapeUses(), SHAPE_SPEC, 6,
-        )
-        self.assertIsNone(shape._cpf_helper_finding(heavy_both, helper, site))
-        self.assertIsNone(shape._cpf_helper_finding(
-            both, helper, CallSite("step", "step", "pkg/app.py", 1, None),
-        ))
-        self.assertIsNone(shape._cpf_helper_finding(
-            both, helper, CallSite("step", "step", "pkg/app.py", 1, "pkg/app.py:missing"),
-        ))
 
     def test_chain_edges_ignore_callers_outside_the_candidates(self) -> None:
         head = shape_function("def head():\n    return 1\n")

@@ -1127,14 +1127,10 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
 def _same_file_caller(
     shape: _ShapeInput, helper: FunctionShape, site: CallSite,
 ) -> FunctionShape | None:
-    callers: dict[str | None, FunctionShape] = {
-        function.identity: function
-        for function in (*shape.functions, *shape.production_functions)
-    }
-    caller = callers.get(site.caller)
-    if caller is None or caller.cc + helper.cc - 1 > shape.limit:
-        return None
-    return caller
+    for caller in shape.production_functions:
+        if caller.identity == site.caller:
+            return caller if caller.cc + helper.cc - 1 <= shape.limit else None
+    return None
 
 
 def _cpf_helper_finding(
