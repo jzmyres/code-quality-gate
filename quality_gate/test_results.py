@@ -90,27 +90,16 @@ def _temporary_count(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
-def _temporary_entries(paths: list[str]) -> list[tuple[str, int]]:
-    """The entries PATHS left in the suite's TMPDIR, with their path counts."""
-    counts: dict[str, int] = {}
-    for relative in paths:
-        entry = relative.split(os.sep, 1)[0]
-        counts[entry] = counts.get(entry, 0) + 1
-    return sorted(counts.items())
-
-
-def _temporary_entry_text(name: str, count: int) -> str:
-    if count == 1:
-        return name
-    return f"{name} ({_temporary_count(count, 'path', 'paths')})"
-
-
 def read_cleanup_errors(paths: list[str]) -> str | None:
     """Collect error text from cleanup reports left by test workers."""
     if len(paths) > 0:
-        entries = _temporary_entries(paths)
+        counts: dict[str, int] = {}
+        for relative in paths:
+            entry = relative.split(os.sep, 1)[0]
+            counts[entry] = counts.get(entry, 0) + 1
+        entries = sorted(counts.items())
         shown = ", ".join(
-            _temporary_entry_text(name, count)
+            name if count == 1 else f"{name} ({_temporary_count(count, 'path', 'paths')})"
             for name, count in entries[:TEMPORARY_PATH_LIMIT]
         )
         more = len(entries) - TEMPORARY_PATH_LIMIT
@@ -196,30 +185,27 @@ def _suite_text_fields(value: JsonValue, field: str) -> dict[str, str]:
 def _suite_failure(row: JsonValue) -> Failure:
     match row:
         case ["missing_definition", str() as name, owners] if name:
-            return Failure(FailureKind.MISSING_DEFINITION, name, _failure_owners(owners))
+            if owners is None:
+                failure_owners = None
+            else:
+                label = "invalid suite failure"
+                failure_owners = tuple(json_field(owner, str, label) for owner in array(owners, label))
+            return Failure(FailureKind.MISSING_DEFINITION, name, failure_owners)
         case ["assertion" | "other" as kind, None, None]:
             return Failure(FailureKind(kind))
     raise ValueError("invalid suite failure")
-
-
-def _failure_owners(owners: JsonValue) -> tuple[str, ...] | None:
-    if owners is None:
-        return None
-    label = "invalid suite failure"
-    return tuple(json_field(owner, str, label) for owner in array(owners, label))
-
-
-def _failure_rows(rows: JsonValue, field: str, name: str) -> tuple[Failure, ...]:
-    if not isinstance(rows, list) or not rows:
-        raise ValueError(f"{field}: expected failures for {name}")
-    return tuple(_suite_failure(row) for row in rows)
 
 
 def _suite_failures(document: dict[str, JsonValue], field: str) -> dict[str, tuple[Failure, ...]]:
     failures = document[field]
     if not isinstance(failures, dict):
         raise ValueError(f"{field}: expected an object keyed by test ID or source")
-    return {name: _failure_rows(rows, field, name) for name, rows in failures.items()}
+    parsed: dict[str, tuple[Failure, ...]] = {}
+    for name, rows in failures.items():
+        if not isinstance(rows, list) or not rows:
+            raise ValueError(f"{field}: expected failures for {name}")
+        parsed[name] = tuple(_suite_failure(row) for row in rows)
+    return parsed
 
 
 def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
@@ -367,11 +353,6 @@ def _assertions_unmeasured(records: Sequence[TestRecord] | None, result: CheckRe
     return any(record.outcome is Outcome.PASSED and record.assertions is None for record in records)
 
 
-def _no_assertion_reason(findings: Sequence[FindingResult]) -> str:
-    """Name the passed tests that executed no assertion."""
-    return "test executed no assertion: " + ", ".join(finding.subject for finding in findings)
-
-
 def _apply_assertion_evidence(
     language: str, records: Sequence[TestRecord] | None, location: str, result: CheckResult,
 ) -> None:
@@ -382,7 +363,9 @@ def _apply_assertion_evidence(
         result.reader_gaps = (*result.reader_gaps, ReaderGap(language, "test assertions"))
     if result.outcome == "pass" and findings:
         result.outcome = "fail"
-        result.reason = _no_assertion_reason(findings)
+        result.reason = "test executed no assertion: " + ", ".join(
+            finding.subject for finding in findings
+        )
 
 
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
@@ -421,12 +404,6 @@ def _top_tests(rows: list[TestResultRow], field: _ResourceField) -> list[TestRes
 def _resource_line(label: str, rows: list[TestResultRow], field: _ResourceField, unit: str) -> str:
     values = ", ".join(f"{json.dumps(row['id'])} ({row[field]:.3f}{unit})" for row in rows[:3])
     return f"{label}: {values or 'not measured'}"
-
-
-def _peak_memory_text(summary: TestResourceReport) -> str:
-    if summary["peak_pss_mib"] is None:
-        return f"peak memory not measured ({summary['memory_reason']})"
-    return f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
 
 
 def _suite_summary_text(result: CheckResult) -> str:
@@ -468,8 +445,12 @@ def _finding_lines(result: CheckResult) -> list[str]:
 def _print_resources(prefix: str, result: CheckResult, summary: TestResourceReport) -> None:
     stream = sys.stdout if result.outcome == "pass" else sys.stderr
     outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
+    if summary["peak_pss_mib"] is None:
+        memory = f"peak memory not measured ({summary['memory_reason']})"
+    else:
+        memory = f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
     print(
-        f"{prefix}: {outcome} ({_suite_summary_text(result)}, {_peak_memory_text(summary)})",
+        f"{prefix}: {outcome} ({_suite_summary_text(result)}, {memory})",
         file=stream, flush=True,
     )
     slowest = _resource_line("slowest tests", summary["slowest_tests"], "duration_seconds", "s")
@@ -544,16 +525,12 @@ def _selection_collected_no_test(
     return report_files.file_selection and clean and child.returncode == 5 and records == []
 
 
-def _unexpected_reason(failures: Sequence[TestRecord]) -> str:
-    details = "; ".join(
-        f"{record.name}: {record.failure_text or record.native_outcome}" for record in failures
-    )
-    return f"unexpected test results: {details}"
-
-
 def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
     if failures:
-        return _unexpected_reason(failures)
+        details = "; ".join(
+            f"{record.name}: {record.failure_text or record.native_outcome}" for record in failures
+        )
+        return f"unexpected test results: {details}"
     zero_reason = _zero_tests_reason(counts)
     if zero_reason is not None:
         return zero_reason

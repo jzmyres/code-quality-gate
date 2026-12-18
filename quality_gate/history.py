@@ -25,7 +25,7 @@ from .gate_result import (
     HistoryStop,
     HistoryUnavailable,
 )
-from .json_input import JsonValue, array, mapping
+from .json_input import array, mapping
 from .json_input import field as json_field
 from .policy import HistorySpec
 from .runner import mark_step
@@ -99,12 +99,8 @@ def _parse_log(log_bytes: bytes, limit: int) -> list[_Commit]:
     return commits
 
 
-def _file_churn(commits: list[_Commit]) -> dict[str, FileChurn]:
-    files: dict[str, _Churn] = {}
-    for commit in commits:
-        for path, counts in commit.files.items():
-            files.setdefault(path, _Churn()).record(*(counts or (0, 0)))
-    return {path: files[path].report() for path in sorted(files)}
+def _eligible_commits(commits: list[_Commit], maximum: int) -> list[_Commit]:
+    return [commit for commit in commits if len(commit.files) <= maximum]
 
 
 def _shared_revisions(
@@ -114,10 +110,6 @@ def _shared_revisions(
     return Counter(
         pair for commit in commits for pair in combinations(sorted(commit.files.keys() & candidates), 2)
     )
-
-
-def _eligible_commits(commits: list[_Commit], maximum: int) -> list[_Commit]:
-    return [commit for commit in commits if len(commit.files) <= maximum]
 
 
 def _coupling(eligible: list[_Commit], spec: HistorySpec) -> list[HistoryCoupling]:
@@ -154,16 +146,6 @@ class _Patch:
     type_changed: bool = field(default=False, kw_only=True)
 
 
-def _patch_path(header: bytes) -> str:
-    """Decode a patch path, including Git's trailing tab on paths with spaces."""
-    path = header.removesuffix(b"\t")
-    if path.startswith(b'"'):
-        path = ast.literal_eval("b" + path.decode("ascii"))
-    if not path.startswith((b"a/", b"b/")):
-        raise ValueError("invalid diff path")
-    return path[2:].decode("utf-8", "surrogateescape")
-
-
 def _hunk_lines(lines: list[bytes], prefix: bytes) -> tuple[bytes, ...]:
     return tuple(line[1:] for line in lines if line.startswith(prefix))
 
@@ -191,8 +173,13 @@ def _parse_file_patch(block: bytes) -> tuple[str, _Patch]:
     if not new.startswith(b"+++ "):
         raise ValueError("missing unified diff header")
     deleted = new == b"+++ /dev/null"
-    path = _patch_path(old if deleted else new[4:])
-    return path, _Patch(_parse_hunks(diff), deleted=deleted)
+    header = old if deleted else new[4:]
+    path_bytes = header.removesuffix(b"\t")
+    if path_bytes.startswith(b'"'):
+        path_bytes = ast.literal_eval("b" + path_bytes.decode("ascii"))
+    if not path_bytes.startswith((b"a/", b"b/")):
+        raise ValueError("invalid diff path")
+    return path_bytes[2:].decode("utf-8", "surrogateescape"), _Patch(_parse_hunks(diff), deleted=deleted)
 
 
 def _file_type_change(previous: _Patch, replacement: _Patch) -> _Patch:
@@ -271,23 +258,19 @@ class _FunctionHistory:
         )
 
 
-def _read_subject(value: JsonValue) -> _FunctionHistory:
-    row = mapping(value, "function measurement")
-    path = json_field(row[PATH_FIELD], str, PATH_FIELD)
-    subject = json_field(row[SUBJECT_FIELD], str, SUBJECT_FIELD)
-    start = json_field(row["start_line"], int, "start_line")
-    end = json_field(row["end_line"], int, "end_line")
-    return _FunctionHistory(path, subject, start, end, start, end)
-
-
 def _subjects(results: Iterable[CheckResult]) -> dict[str, list[_FunctionHistory]]:
     subjects = {}
     for check in results:
         if not check.coverage_scored_functions or check.measurement is None:
             continue
         for value in array(check.measurement.get("function_measurements", []), "function measurements"):
-            row = _read_subject(value)
-            subjects[row.path, row.start_line, row.end_line, row.subject] = row
+            row = mapping(value, "function measurement")
+            path = json_field(row[PATH_FIELD], str, PATH_FIELD)
+            subject = json_field(row[SUBJECT_FIELD], str, SUBJECT_FIELD)
+            start = json_field(row["start_line"], int, "start_line")
+            end = json_field(row["end_line"], int, "end_line")
+            entry = _FunctionHistory(path, subject, start, end, start, end)
+            subjects[entry.path, entry.start_line, entry.end_line, entry.subject] = entry
     files: dict[str, list[_FunctionHistory]] = {}
     for key in sorted(subjects):
         entry = subjects[key]
@@ -328,14 +311,6 @@ def _touched_lines(hunks: list[_Hunk], start: int, end: int) -> tuple[int, int] 
     return added, deleted
 
 
-def _added_span(hunks: list[_Hunk], start: int, end: int) -> tuple[bytes, ...]:
-    for hunk in hunks:
-        offset = start - hunk.new_start
-        if 0 <= offset and end < hunk.new_start + len(hunk.added):
-            return hunk.added[offset:offset + end - start + 1]
-    return ()
-
-
 def _removed_spans(hunks: list[_Hunk], span: tuple[bytes, ...]) -> list[int]:
     return [
         hunk.old_start + index
@@ -346,7 +321,13 @@ def _removed_spans(hunks: list[_Hunk], span: tuple[bytes, ...]) -> list[int]:
 
 
 def _moved_span(hunks: list[_Hunk], start: int, end: int) -> int | None:
-    span = _added_span(hunks, start, end)
+    for hunk in hunks:
+        offset = start - hunk.new_start
+        if 0 <= offset and end < hunk.new_start + len(hunk.added):
+            span = hunk.added[offset:offset + end - start + 1]
+            break
+    else:
+        span = ()
     matches = _removed_spans(hunks, span) if span else []
     return matches[0] if len(matches) == 1 else None
 
@@ -388,15 +369,6 @@ def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, _P
     return _git_output(root, args, lambda log_bytes: _parse_patches(b"\n" + log_bytes))
 
 
-def _historical_patches(root: Path, commits: list[_Commit], paths: set[str]) -> list[dict[str, _Patch]]:
-    args = [
-        "log", *PATCH, "--no-walk=unsorted", "--full-history", "--root",
-        "--diff-merges=first-parent", "--no-notes", "--no-show-signature", "--format=%x00%H",
-        *(commit.sha for commit in commits), *_pathspecs(paths),
-    ]
-    return _git_output(root, args, lambda log_bytes: _parse_patch_log(log_bytes, commits, paths))
-
-
 def _walk_commit(
     commit: _Commit, patches: dict[str, _Patch], subjects: dict[str, list[_FunctionHistory]],
 ) -> None:
@@ -404,21 +376,10 @@ def _walk_commit(
         patch = patches.get(path)
         for row in subjects[path]:
             if row.stopped is None:
-                _walk_function(row, commit, patch)
-
-
-def _walk_function(row: _FunctionHistory, commit: _Commit, patch: _Patch | None) -> None:
-    if commit.files[row.path] is None:
-        row.stopped = HistoryStop(commit=commit.sha, reason="binary change has no line mapping")
-    elif patch is not None:
-        _walk_patch(row, patch, commit.sha)
-
-
-def _align_worktree(root: Path, revision: str, subjects: dict[str, list[_FunctionHistory]]) -> None:
-    working = _working_patches(root, revision, set(subjects))
-    for path in working.keys() & subjects.keys():
-        for row in subjects[path]:
-            _walk_patch(row, working[path], None)
+                if commit.files[row.path] is None:
+                    row.stopped = HistoryStop(commit=commit.sha, reason="binary change has no line mapping")
+                elif patch is not None:
+                    _walk_patch(row, patch, commit.sha)
 
 
 def _walk_history(root: Path, commits: list[_Commit], subjects: dict[str, list[_FunctionHistory]]) -> None:
@@ -426,7 +387,12 @@ def _walk_history(root: Path, commits: list[_Commit], subjects: dict[str, list[_
     relevant = [commit for commit in commits if not commit.files.keys().isdisjoint(paths)]
     if not relevant:
         return
-    patches = _historical_patches(root, relevant, paths)
+    args = [
+        "log", *PATCH, "--no-walk=unsorted", "--full-history", "--root",
+        "--diff-merges=first-parent", "--no-notes", "--no-show-signature", "--format=%x00%H",
+        *(commit.sha for commit in relevant), *_pathspecs(paths),
+    ]
+    patches = _git_output(root, args, lambda log_bytes: _parse_patch_log(log_bytes, relevant, paths))
     for commit, patch in zip(relevant, patches, strict=True):
         _walk_commit(commit, patch, subjects)
 
@@ -437,7 +403,10 @@ def _function_churn(
     subjects = _subjects(results)
     if not subjects:
         return []
-    _align_worktree(root, commits[0].sha, subjects)
+    working = _working_patches(root, commits[0].sha, set(subjects))
+    for path in working.keys() & subjects.keys():
+        for row in subjects[path]:
+            _walk_patch(row, working[path], None)
     _walk_history(root, commits, subjects)
     return [row.report() for rows in subjects.values() for row in rows]
 
@@ -448,11 +417,16 @@ def _measure(
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
     commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     eligible = _eligible_commits(commits, spec.max_changeset_size)
+    files: dict[str, _Churn] = {}
+    for commit in commits:
+        for path, counts in commit.files.items():
+            files.setdefault(path, _Churn()).record(*(counts or (0, 0)))
+    file_churn = {path: files[path].report() for path in sorted(files)}
     return HistoryMeasurement(
         status="measured",
         range=HistoryRange(newest=commits[0].sha, oldest=commits[-1].sha, commits=len(commits)),
         follow_renames=False,
-        files=_file_churn(commits),
+        files=file_churn,
         functions=_function_churn(root, commits, results),
         coupling=_coupling(eligible, spec),
         skipped_large_changesets=len(commits) - len(eligible),

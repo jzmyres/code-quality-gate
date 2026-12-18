@@ -358,7 +358,21 @@ class _CostEvidence:
     def costs(self) -> list[_Cost]:
         if not self.median_cpu:
             return []
-        return _cost_rows(self.suites, self.scope, self.median_cpu)
+        rows = []
+        for suite in self.suites:
+            changed, new = set(), set()
+            if suite.language is not None:
+                key = (suite.name, suite.language)
+                changed = self.scope.ids.get(key, set())
+                new = self.scope.new_ids.get(key, set())
+            for row in suite.costs(self.median_cpu):
+                if row["id"] in changed:
+                    row["in_run_cost_medians"] = row["cost_medians"]
+                    row["in_run_cpu_seconds"] = row["cpu_seconds"]
+                    row["confirmed"] = False
+                    row["new"] = row["id"] in new
+                rows.append(row)
+        return rows
 
     def measurement(self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation) -> _Measurement:
         ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
@@ -385,24 +399,6 @@ def _report_unmeasured(
         if ratchet is not None:
             result.findings = ratchet.findings
     return result
-
-
-def _cost_rows(suites: list[_SuiteCosts], scope: _ChangedScope, median_cpu: float) -> list[_Cost]:
-    rows = []
-    for suite in suites:
-        changed, new = set(), set()
-        if suite.language is not None:
-            key = (suite.name, suite.language)
-            changed = scope.ids.get(key, set())
-            new = scope.new_ids.get(key, set())
-        for row in suite.costs(median_cpu):
-            if row["id"] in changed:
-                row["in_run_cost_medians"] = row["cost_medians"]
-                row["in_run_cpu_seconds"] = row["cpu_seconds"]
-                row["confirmed"] = False
-                row["new"] = row["id"] in new
-            rows.append(row)
-    return rows
 
 
 def _confirmed_record(

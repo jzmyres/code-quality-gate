@@ -175,10 +175,6 @@ def _lines(root: Path, base: str, head: str) -> Counts:
     return added, removed
 
 
-def _files(paths: list[_ChangedPath]) -> Counts:
-    return sum(row.old_mode == "000000" for row in paths), sum(row.new_mode == "000000" for row in paths)
-
-
 def _modules(before: _Endpoint, after: _Endpoint, paths: list[_ChangedPath]) -> Counts:
     changed_membership = any(
         row.old_mode.startswith("100") != row.new_mode.startswith("100") for row in paths
@@ -252,7 +248,10 @@ def _measure_diff(
     paths = _changed_paths(root, base, head)
     before = _Endpoint(root, base, stage / "before", {row.path: row.old_mode for row in paths})
     after = _Endpoint(root, head, stage / "after", {row.path: row.new_mode for row in paths})
-    files = _files(paths)
+    files = (
+        sum(row.old_mode == "000000" for row in paths),
+        sum(row.new_mode == "000000" for row in paths),
+    )
     measures: dict[str, Callable[[], Counts]] = {
         _LINES: lambda: _lines(root, base, head),
         DEFINITIONS: lambda: _source_change(before, after, DEFINITIONS, driver_for),

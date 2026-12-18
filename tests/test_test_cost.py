@@ -18,7 +18,7 @@ from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_pytest import PYTEST_RUN, create_pytest_venv
 from support_python_tests import tests_config
 
-from quality_gate import coverage_tool, elisp_tests, pytest_cost, tools
+from quality_gate import coverage_tool, elisp_tests, pytest_cost, test_cost, tools
 
 
 _SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"])
@@ -535,6 +535,21 @@ class TestCostTests(FixtureCase):
         self.assertEqual(finding["subject"], "tests:tests/test_sample.py::test_expensive")
         self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
         self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
+
+
+class TestCostHelperTests(unittest.TestCase):
+    """Exercise the per-suite timing accumulator directly."""
+
+    def test_observe_keeps_slowest_timing_and_records_unmeasured_cases(self) -> None:
+        """Keep the slowest timing per case and record cases without one."""
+        costs = test_cost._SuiteCosts("sample", "python")
+        costs._observe("empty", None)
+        costs._observe("case", test_cost._Timing(1.0, 2.0))
+        costs._observe("case", test_cost._Timing(0.5, 1.0))
+        self.assertEqual(costs.measured, {"case": test_cost._Timing(1.0, 2.0)})
+        costs._observe("case", test_cost._Timing(1.5, 3.0))
+        self.assertEqual(costs.measured["case"], test_cost._Timing(1.5, 3.0))
+        self.assertEqual(costs.unmeasured, {"empty"})
 
 
 class PytestWorkerNodeTests(unittest.TestCase):

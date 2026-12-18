@@ -11,7 +11,9 @@ from support import GATE, fixture_context
 
 from quality_gate import adapters, elisp_tests, resources, runner, test_results
 from quality_gate.gate_result import CheckResult, ReaderGap, check_result
+from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
+from quality_gate.run_state import Failure, FailureKind
 from quality_gate.runner import RunResult
 from quality_gate.ratchet import FindingResult
 from quality_gate.test_results import Outcome, TestRecord
@@ -224,3 +226,54 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertTrue(lines[1].startswith("check: tests: slowest tests: "), stdout)
         self.assertTrue(lines[2].startswith("check: tests: highest-memory tests: "), stdout)
         self.assertEqual(stderr, "")
+
+    def test_finish_python_reports_passing_and_failing_suites(self) -> None:
+        check = adapters.load_config(GATE).checks["tests"]
+        context = SimpleNamespace(check=check, prefix="check: tests")
+        record = TestRecord(
+            "test_case", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True,
+            assertions=1, source=("tests/test_sample.py", 1),
+        )
+        tools = test_results.PythonReportTools(
+            translator=lambda _report: ([record], None),
+            read_summary=lambda: (1, 0, None, None),
+            collect_coverage=None,
+        )
+        files = test_results.PythonReportFiles(report=None, temporary_reason=None, driver="unittest")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            passed = test_results.finish_python(
+                context, time.monotonic(), RunResult(argv=(), execution="completed", returncode=0),
+                report_tools=tools, report_files=files,
+            )
+        self.assertEqual(passed.outcome, "pass")
+        self.assertEqual(passed.test_sources, frozenset({"tests/test_sample.py"}))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            failed = test_results.finish_python(
+                context, time.monotonic(), RunResult(argv=(), execution="completed", returncode=1),
+                report_tools=tools, report_files=files,
+            )
+        self.assertEqual(failed.outcome, "fail")
+        self.assertIn("command exited 1", failed.reason or "")
+
+    def test_suite_failures_parses_rows_and_refuses_malformed_evidence(self) -> None:
+        document: dict[str, JsonValue] = {"failures": {"case": [
+            ["assertion", None, None],
+            ["other", None, None],
+            ["missing_definition", "helper", ["pkg/a.py"]],
+            ["missing_definition", "gone", None],
+        ]}}
+        self.assertEqual(
+            test_results._suite_failures(document, "failures"),
+            {"case": (
+                Failure(FailureKind.ASSERTION),
+                Failure(FailureKind.OTHER),
+                Failure(FailureKind.MISSING_DEFINITION, "helper", ("pkg/a.py",)),
+                Failure(FailureKind.MISSING_DEFINITION, "gone"),
+            )},
+        )
+        with self.assertRaisesRegex(ValueError, "failures: expected an object keyed by test ID or source"):
+            test_results._suite_failures({"failures": []}, "failures")
+        with self.assertRaisesRegex(ValueError, "failures: expected failures for case"):
+            test_results._suite_failures({"failures": {"case": []}}, "failures")
+        with self.assertRaisesRegex(ValueError, "invalid suite failure"):
+            test_results._suite_failures({"failures": {"case": [["bad"]]}}, "failures")

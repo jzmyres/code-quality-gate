@@ -4,6 +4,7 @@ import contextlib
 import doctest
 import json
 import sys
+import tempfile
 from collections.abc import Generator
 from pathlib import Path
 import tomllib
@@ -1926,6 +1927,91 @@ literal""", str(value))
         self.assertEqual(result["outcome"], "pass", result)
         self.assertEqual(report_value(result, "measurement", "red_tests"), [PYTEST_NEW_ID])
         self.assertNotIn("startup_proofs", report_object(result, "measurement"))
+
+
+class FailsFirstHelperTests(unittest.TestCase):
+    def test_test_destination_accepts_relative_and_refuses_escape_or_symlinked_parent(self) -> None:
+        from quality_gate import fails_first
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / "base"
+            base.mkdir()
+            relative = "tests/test_feature.py"
+            self.assertEqual(fails_first._test_destination(base, relative), base / relative)
+            for invalid in ("/absolute.py", "", "../escape.py", ".git/config"):
+                with (
+                    self.subTest(relative=invalid),
+                    self.assertRaisesRegex(MeasurementUnavailableError, "invalid test-side file"),
+                ):
+                    fails_first._test_destination(base, invalid)
+            real = root / "real"
+            real.mkdir()
+            link = root / "link"
+            link.symlink_to(real)
+            with self.assertRaisesRegex(MeasurementUnavailableError, "symlinked base parent"):
+                fails_first._test_destination(link, relative)
+
+    def test_install_test_file_preserves_file_mode_link_and_replaces_destination(self) -> None:
+        from quality_gate import fails_first
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            (source / "tests").mkdir(parents=True)
+            (target / "tests").mkdir(parents=True)
+            regular = source / "tests" / "sample.py"
+            regular.write_bytes(b"value = 1\n")
+            regular.chmod(0o644)
+            fails_first._install_test_file(source, target, "tests/sample.py")
+            installed = target / "tests" / "sample.py"
+            self.assertEqual(installed.read_bytes(), b"value = 1\n")
+            self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
+            script = source / "tests" / "script.py"
+            script.write_bytes(b"#!/bin/sh\n")
+            script.chmod(0o755)
+            fails_first._install_test_file(source, target, "tests/script.py")
+            self.assertEqual((target / "tests" / "script.py").stat().st_mode & 0o777, 0o755)
+            link = source / "tests" / "link.py"
+            link.symlink_to("sample.py")
+            fails_first._install_test_file(source, target, "tests/link.py")
+            installed_link = target / "tests" / "link.py"
+            self.assertTrue(installed_link.is_symlink())
+            self.assertEqual(installed_link.readlink(), Path("sample.py"))
+            stale = target / "tests" / "stale.py"
+            (stale / "nested").mkdir(parents=True)
+            (source / "tests" / "stale.py").write_bytes(b"new = 2\n")
+            fails_first._install_test_file(source, target, "tests/stale.py")
+            self.assertEqual((target / "tests" / "stale.py").read_bytes(), b"new = 2\n")
+            with self.assertRaisesRegex(MeasurementUnavailableError, "test-side file is missing"):
+                fails_first._install_test_file(source, target, "tests/missing.py")
+
+    def test_discover_changed_translates_candidate_probe_failures(self) -> None:
+        from quality_gate import fails_first
+        from quality_gate.adapters import language_drivers, load_config
+        from quality_gate.languages import suite_drivers
+        from quality_gate.policy import suite_language
+        from quality_gate.test_results import SuiteEvidence
+
+        config = load_config(GATE)
+        check = config.checks["tests"]
+        language = suite_language(check)
+        assert language is not None
+        drivers = suite_drivers(language_drivers())
+        suite = fails_first._Suite("tests", language, check.spec, drivers[language])
+        root = Path("/fixture")
+        historic = fails_first._HistoricDiscovery()
+        with mock.patch.object(fails_first, "_probe_suite", side_effect=OSError("probe failed")):
+            with self.assertRaisesRegex(MeasurementUnavailableError, "suite tests on the candidate"):
+                fails_first._discover_changed(root, [suite], historic, fails_first._Evidence())
+        malformed = SuiteEvidence({}, {}, {"tests/test_feature.py": "bad receipt"}, {})
+        with mock.patch.object(fails_first, "_probe_suite", return_value=malformed):
+            with self.assertRaisesRegex(MeasurementUnavailableError, "could not collect"):
+                fails_first._discover_changed(root, [suite], historic, fails_first._Evidence())
+        with mock.patch.object(fails_first, "_probe_suite", return_value=SuiteEvidence({}, {}, {}, {})):
+            changes = fails_first._discover_changed(root, [suite], historic, fails_first._Evidence())
+        self.assertEqual(changes.groups[0].tests, {})
 
 
 if __name__ == "__main__":

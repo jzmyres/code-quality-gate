@@ -157,13 +157,6 @@ def _is_preserving(root: Path, base: str, prefixes: tuple[str, ...]) -> bool:
     )
 
 
-def _test_path(relative: str) -> PurePosixPath:
-    path = PurePosixPath(relative)
-    if path.is_absolute() or not path.parts or ".." in path.parts or path.parts[0] == ".git":
-        raise MeasurementUnavailableError(f"invalid test-side file: {relative!r}")
-    return path
-
-
 def _test_blob(root: Path, name: str) -> tuple[bytes, str]:
     stamp = path_stamp(root, name)
     if stamp is None:
@@ -177,7 +170,10 @@ def _test_blob(root: Path, name: str) -> tuple[bytes, str]:
 
 
 def _test_destination(target: Path, relative: str) -> Path:
-    destination = target / _test_path(relative)
+    path = PurePosixPath(relative)
+    if path.is_absolute() or not path.parts or ".." in path.parts or path.parts[0] == ".git":
+        raise MeasurementUnavailableError(f"invalid test-side file: {relative!r}")
+    destination = target / path
     if destination.parent.resolve() != destination.parent:
         raise MeasurementUnavailableError(f"test-side file has a symlinked base parent: {relative!r}")
     return destination
@@ -187,27 +183,16 @@ def _install_test_file(source: Path, target: Path, relative: str) -> None:
     test_bytes, mode = _test_blob(source, relative)
     destination = _test_destination(target, relative)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    _remove_test_destination(destination)
+    if destination.is_symlink() or not destination.is_dir():
+        destination.unlink(missing_ok=True)
+    else:
+        for directory, _, _ in os.walk(destination, topdown=False):
+            Path(directory).rmdir()
     if mode == "120000":
         destination.symlink_to(os.fsdecode(test_bytes))
     else:
         destination.write_bytes(test_bytes)
         destination.chmod(0o755 if mode == "100755" else 0o644)
-
-
-def _remove_test_destination(destination: Path) -> None:
-    if destination.is_symlink() or not destination.is_dir():
-        destination.unlink(missing_ok=True)
-        return
-    for directory, _, _ in os.walk(destination, topdown=False):
-        Path(directory).rmdir()
-
-
-def _classified_as_test(
-    path: str, current: tuple[Rule, ...], historic: tuple[Rule, ...], test_classes: frozenset[str],
-) -> bool:
-    matches = matching_rules(path, current) or matching_rules(path, historic)
-    return len(matches) == 1 and matches[0][1].class_name in test_classes
 
 
 def _classified_test_paths(
@@ -216,23 +201,19 @@ def _classified_test_paths(
 ) -> set[str]:
     return {
         path for path in paths
-        if _classified_as_test(path, context.config.rules, historic_rules, test_classes)
+        if (
+            (matches := matching_rules(path, context.config.rules) or matching_rules(path, historic_rules))
+            and len(matches) == 1 and matches[0][1].class_name in test_classes
+        )
     }
-
-
-def _deleted_tests(
-    context: AdapterContext, base: Path, historic_rules: tuple[Rule, ...],
-    test_classes: frozenset[str],
-) -> list[str]:
-    base_files = {entry.path for entry in enumerate_entries(base) if not entry.gitlink}
-    removed = base_files.difference(context.inventory_files)
-    return sorted(_classified_test_paths(context, removed, historic_rules, test_classes))
 
 
 def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
     test_classes = test_class_names(context.config)
     historic_rules = parse_rules(_base_policy(policy_path), policy_path)
-    for path in _deleted_tests(context, base, historic_rules, test_classes):
+    base_files = {entry.path for entry in enumerate_entries(base) if not entry.gitlink}
+    removed = base_files.difference(context.inventory_files)
+    for path in sorted(_classified_test_paths(context, removed, historic_rules, test_classes)):
         _test_destination(base, path).unlink()
     for path, name in sorted(context.classes.items()):
         if name in test_classes:
@@ -253,18 +234,15 @@ def _test_only_change(
 type _Definitions = dict[str, set[str]]
 
 
-def _source_files(root: Path, paths: set[str]) -> list[str]:
-    return [
-        name for name in sorted(paths)
-        if (root / name).is_file() and (root / name).resolve() == root / name
-    ]
-
-
 def _source_definitions(root: Path, paths: set[str], suite: _Suite) -> list[Definition]:
     read_definitions = suite.driver.definitions
     if read_definitions is None:
         return []
-    return list(read_definitions(suite.spec, root, _source_files(root, paths)))
+    sources = [
+        name for name in sorted(paths)
+        if (root / name).is_file() and (root / name).resolve() == root / name
+    ]
+    return list(read_definitions(suite.spec, root, sources))
 
 
 def _owners(rows: list[Definition]) -> _Definitions:
@@ -453,10 +431,13 @@ class _Evidence:
         return [dict(row) for row in rows]
 
     def lines(self, prefix: str) -> list[str]:
-        lines = [
-            f"{prefix}: {_finding_line(row)}"
-            for row in self.ordered_findings()
-        ]
+        lines = []
+        for row in self.ordered_findings():
+            status = str(row["status"])
+            kind = "" if status == _SETUP_CHANGED else f"{row[KIND_FIELD]} "
+            lines.append(
+                f"{prefix}: {row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
+            )
         if self.errors:
             lines.append(f"{prefix}: not measured ({'; '.join(self.errors)})")
         for test in sorted(self.red, key=lambda item: (item.name, item.file)):
@@ -499,12 +480,6 @@ class _TestFinding(TypedDict):
     rule: str
     commit: NotRequired[str]
     missing_definitions: NotRequired[list[str]]
-
-
-def _finding_line(row: FindingDocument) -> str:
-    status = str(row["status"])
-    kind = "" if status == _SETUP_CHANGED else f"{row[KIND_FIELD]} "
-    return f"{row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
 
 
 def _finding(
@@ -625,17 +600,6 @@ class _DiscoveredChanges:
         return ids
 
 
-def _candidate_evidence(suite: _Suite, root: Path) -> SuiteEvidence:
-    try:
-        evidence = _probe_suite(suite, root, None, historical=False)
-    except (OSError, GateError, ValueError) as error:
-        raise MeasurementUnavailableError(f"suite {suite.name} on the candidate: {error}") from error
-    if evidence.collection_errors:
-        detail = _collection_failure(evidence.collection_errors)
-        raise MeasurementUnavailableError(f"suite {suite.name} on the candidate could not collect {detail}")
-    return evidence
-
-
 def _discover_changed(
     root: Path, candidate: Iterable[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
 ) -> _DiscoveredChanges:
@@ -643,7 +607,15 @@ def _discover_changed(
     changed: dict[tuple[str, str], set[str]] = {}
     counts: Counter[_TestKind] = Counter()
     for suite in candidate:
-        candidate_evidence = _candidate_evidence(suite, root)
+        try:
+            candidate_evidence = _probe_suite(suite, root, None, historical=False)
+        except (OSError, GateError, ValueError) as error:
+            raise MeasurementUnavailableError(f"suite {suite.name} on the candidate: {error}") from error
+        if candidate_evidence.collection_errors:
+            detail = _collection_failure(candidate_evidence.collection_errors)
+            raise MeasurementUnavailableError(
+                f"suite {suite.name} on the candidate could not collect {detail}"
+            )
         tests, setup = _changed_tests(candidate_evidence, historic.seen.get(suite.key, {}))
         changed_ids = changed.setdefault(suite.key, set())
         changed_ids.update(tests)

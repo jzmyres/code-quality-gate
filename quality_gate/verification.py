@@ -66,17 +66,15 @@ def _location(relative: str, lines: list[int]) -> str:
     return f"{relative}:{lines[0]}"
 
 
-def _file_suppression_location(relative: str, directives: list[tuple[int, str]]) -> str:
-    if not directives:
-        return relative
-    line, directive = directives[0]
-    return f"{relative}:{line} ({directive})"
-
-
 def _measure_exclusions(
     relative: str, suppressions: Suppressions
 ) -> list[Finding]:
     lines, file_suppressions = suppressions
+    if file_suppressions:
+        line, directive = file_suppressions[0]
+        suppression_location = f"{relative}:{line} ({directive})"
+    else:
+        suppression_location = relative
     return [
         Finding(
             f"exclusions:{relative}:noqa",
@@ -89,7 +87,7 @@ def _measure_exclusions(
         Finding(
             f"exclusions:{relative}:file-suppression",
             len(file_suppressions),
-            _file_suppression_location(relative, file_suppressions),
+            suppression_location,
             locations=tuple(
                 Location(relative, line, line) for line, _ in file_suppressions
             ),
@@ -97,17 +95,6 @@ def _measure_exclusions(
             rule=f"{ADAPTER.name}/file-suppression",
         ),
     ]
-
-
-def _skipped_finding(check_id: str, ran: int, skipped: int) -> Finding:
-    return Finding(
-        f"tests:{check_id}:skipped",
-        skipped,
-        f"test summary {check_id}",
-        measurement={"ran": ran, "skipped": skipped},
-        kind="skipped",
-        rule=f"{ADAPTER.name}/skipped",
-    )
 
 
 @runtime_checkable
@@ -269,7 +256,14 @@ def _measure_verification(
 ) -> list[Finding]:
     findings: list[Finding] = no_cover.findings()
     for check_id, ran, skipped in test_counts:
-        findings.append(_skipped_finding(check_id, ran, skipped))
+        findings.append(Finding(
+            f"tests:{check_id}:skipped",
+            skipped,
+            f"test summary {check_id}",
+            measurement={"ran": ran, "skipped": skipped},
+            kind="skipped",
+            rule=f"{ADAPTER.name}/skipped",
+        ))
     for relative, directives in suppressions:
         findings.extend(_measure_exclusions(relative, directives))
     findings.sort(key=lambda item: item.subject)
@@ -284,17 +278,6 @@ def _recorded_test_counts(
     return result.tests_ran, result.tests_skipped
 
 
-def _missing_test_count(
-    identifier: str, result: CheckResult
-) -> str | None:
-    if _recorded_test_counts(result) is None:
-        return (
-            f"test counts unreliable: {identifier} recorded no "
-            "ran/skipped counts"
-        )
-    return None
-
-
 def _count_problem(
     identifier: str, result: CheckResult | None
 ) -> str | None:
@@ -302,7 +285,12 @@ def _count_problem(
         return f"test counts unreliable: {identifier} did not run"
     if result.outcome != "pass":
         return f"test counts unreliable: {identifier} did not pass"
-    return _missing_test_count(identifier, result)
+    if _recorded_test_counts(result) is None:
+        return (
+            f"test counts unreliable: {identifier} recorded no "
+            "ran/skipped counts"
+        )
+    return None
 
 
 def _verification_counts(
@@ -365,23 +353,6 @@ def _verification_findings(
     return findings
 
 
-def _verification_ratchet(
-    context: AdapterContext,
-    findings: list[Finding],
-    start: float,
-) -> CheckResult:
-    check, prefix = context.check, context.prefix
-    return finish_ratchet(
-        check,
-        prefix,
-        start,
-        f"{len(findings)} subjects measured",
-        record=RatchetRecord(
-            findings=findings,
-        ),
-    )
-
-
 def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare skipped tests, unrun test files and measured source exemptions with their accepted bounds."""
     check = context.check
@@ -394,7 +365,15 @@ def _run_verification(context: AdapterContext) -> CheckResult:
         findings = _verification_findings(context, selected, start)
         if isinstance(findings, CheckResult):
             return findings
-        return _verification_ratchet(context, findings, start)
+        return finish_ratchet(
+            check,
+            context.prefix,
+            start,
+            f"{len(findings)} subjects measured",
+            record=RatchetRecord(
+                findings=findings,
+            ),
+        )
     except (GateError, OSError, ValueError) as error:
         return ratchet_error(check, start, context.prefix, error)
 

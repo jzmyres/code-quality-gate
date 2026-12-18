@@ -19,6 +19,7 @@ from support import (
     FixtureCase,
     _FixtureSources,
     cycle_traversal,
+    fixture_check,
     fixture_context,
     output,
 )
@@ -29,6 +30,7 @@ from support_verification import (
 from quality_gate import checks, verification
 from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import _shebang_line
+from quality_gate.gate_result import NOT_APPLICABLE, check_result
 from quality_gate.languages import BASH
 from quality_gate.policy import GateError
 from quality_gate.verification import _measure_exclusions
@@ -997,6 +999,21 @@ reason = "source"
 
 
 
+
+
+class CrapExclusionUnitTests(unittest.TestCase):
+    def test_add_merges_measured_exclusions_and_refuses_incomplete_evidence(self) -> None:
+        check = fixture_check("crap", "crap")
+        exclusions = verification._CrapExclusions()
+        exclusions._add("crap", check_result(check, None, NOT_APPLICABLE))
+        self.assertEqual(exclusions.files, {})
+        with self.assertRaisesRegex(GateError, "crap reported no measurement"):
+            exclusions._add("crap", check_result(check, None, "pass"))
+        exclusions._add("crap", check_result(check, None, "pass", excluded_lines={"a.py": (1, 3)}))
+        exclusions._add(
+            "crap2", check_result(check, None, "pass", excluded_lines={"a.py": (3, 5), "b.py": (2,)}),
+        )
+        self.assertEqual(exclusions.files, {"a.py": {1, 3, 5}, "b.py": {2}})
 
 
 if __name__ == "__main__":

@@ -218,20 +218,6 @@ class _MutationSummary:
     findings: list[Finding]
 
 
-def _required_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
-    return tuple(context.config.checks[name] for name in context.check.required)
-
-
-def _source_groups(
-    context: AdapterContext, spec: _MutationSpec, diff: shape.Diff,
-) -> dict[str | None, list[str]]:
-    selected, _classes = select_files(
-        context.config, context.check, context.files, context.classes, context.language_drivers,
-    )
-    paths = shape.scoped_paths(selected, spec, diff)
-    return partition_languages(source_languages(context.root, paths, context.classes))
-
-
 def _changed_functions(
     context: AdapterContext, spec: _MutationSpec, base: DiffBase, *,
     drivers: Mapping[str, Language], selected: _SelectedSources,
@@ -239,10 +225,24 @@ def _changed_functions(
     diff = shape.diff_lines(context.root, base.commit)
     historical = shape.BaseSources(context.root, base.commit)
     changed = _ChangedFunctions([], {}, {}, set())
-    for language, paths in _source_groups(context, spec, diff).items():
+    selected_paths, _classes = select_files(
+        context.config, context.check, context.files, context.classes, context.language_drivers,
+    )
+    scoped = shape.scoped_paths(selected_paths, spec, diff)
+    groups = partition_languages(source_languages(context.root, scoped, context.classes))
+    for language, paths in groups.items():
         if language is not None:
             sources = _LanguageSources(context, language, frozenset(test_files(context, language)))
-            _collect_changed(sources, paths, historical, drivers=drivers, selection=(selected, changed))
+            generate: MutantDriver = language_measurement(drivers, "mutants", language)
+            read: ShapeDriver = language_measurement(drivers, "shape_facts", language)
+            definitions = _read_changed(sources, paths, historical, read=read, selected=selected)
+            changed.functions.extend(definitions)
+            changed.drivers.update(dict.fromkeys(paths, generate))
+            changed.languages.update(dict.fromkeys(paths, language))
+            test_names = _read_test_names(sources, read, selected)
+            changed.referenced.update(
+                function.identity for function in definitions if function.final_name in test_names
+            )
     changed.functions.sort(key=lambda function: (function.path, function.start_line))
     return changed
 
@@ -252,27 +252,6 @@ class _LanguageSources:
     context: AdapterContext
     language: str
     suites: frozenset[str]
-
-
-def _collect_changed(
-    sources: _LanguageSources,
-    paths: list[str],
-    historical: shape.BaseSources,
-    *,
-    drivers: Mapping[str, Language],
-    selection: tuple[_SelectedSources, _ChangedFunctions],
-) -> None:
-    selected, changed = selection
-    generate: MutantDriver = language_measurement(drivers, "mutants", sources.language)
-    read: ShapeDriver = language_measurement(drivers, "shape_facts", sources.language)
-    definitions = _read_changed(sources, paths, historical, read=read, selected=selected)
-    changed.functions.extend(definitions)
-    changed.drivers.update(dict.fromkeys(paths, generate))
-    changed.languages.update(dict.fromkeys(paths, sources.language))
-    test_names = _read_test_names(sources, read, selected)
-    changed.referenced.update(
-        function.identity for function in definitions if function.final_name in test_names
-    )
 
 
 def _read_changed(
@@ -1057,7 +1036,10 @@ def _measure(
             start,
             selection=_MutationSelection(
                 tests=selection.tests, selected=selection.selected,
-                freeze=_freeze(selection),
+                freeze=bool(selection.suites) or any(
+                    runner.freeze is not None and runner.freeze(selection.mode)
+                    for runner in selection.runners.values()
+                ),
             ),
         )
         records, findings, unfinished = _measure_functions(
@@ -1066,15 +1048,6 @@ def _measure(
             ),
         )
     return records, findings, _unfinished_after_cleanup(selection.functions, unfinished, start, spec)
-
-
-def _freeze(selection: _MutationInputs) -> bool:
-    if selection.suites:
-        return True
-    return any(
-        runner.freeze is not None and runner.freeze(selection.mode)
-        for runner in selection.runners.values()
-    )
 
 
 def _measure_functions(
@@ -1265,7 +1238,7 @@ def _select_mutations(
     context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: Mapping[str, Language],
 ) -> tuple[_MutationInputs, list[str]]:
     mark_step("mutation selection")
-    required = _required_checks(context)
+    required = tuple(context.config.checks[name] for name in context.check.required)
     _validate_mode(context, spec, required, drivers=drivers)
     selected = _SelectedSources()
     changed = _changed_functions(context, spec, base, drivers=drivers, selected=selected)

@@ -2502,6 +2502,20 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(result.budget_seconds, spec.run_seconds)
 
 
+class SnapshotVerificationTests(unittest.TestCase):
+    def test_verify_snapshot_accepts_matching_bytes_and_refuses_changed_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pkg").mkdir()
+            source = root / "pkg" / "app.py"
+            source.write_bytes(b"original\n")
+            engine._verify_snapshot(root, {"pkg/app.py": b"original\n"})
+            with self.assertRaisesRegex(
+                engine.GateError, "selected source differs from snapshot: pkg/app.py",
+            ):
+                engine._verify_snapshot(root, {"pkg/app.py": b"changed\n"})
+
+
 class AdapterUnitTests(FixtureCase):
     def test_a_driver_declared_mode_gets_the_documented_default_budgets(self) -> None:
         registry = {

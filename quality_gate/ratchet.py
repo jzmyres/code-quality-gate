@@ -128,12 +128,6 @@ def baseline_number(value: float | int) -> str:
     return repr(value)
 
 
-def _subject_label(subject: str, descriptor: _RatchetDescriptor | None) -> str:
-    if descriptor is None or not descriptor.subject_noun:
-        return subject
-    return f"new {descriptor.subject_noun} {subject}"
-
-
 def _display_number(value: float, descriptor: _RatchetDescriptor | None) -> str:
     if descriptor is not None:
         return descriptor.display(value)
@@ -148,49 +142,30 @@ def _occurrence_detail(finding: Finding, threshold: float) -> str:
     )
 
 
-def _metric_detail(
-    finding: Finding, threshold: float, descriptor: _RatchetDescriptor | None,
-) -> str:
-    value = _display_number(finding.value, descriptor)
-    limit = _display_number(threshold, descriptor)
-    if value == limit:
-        value = repr(float(finding.value))
-    return f"value {value} exceeds threshold {limit}"
-
-
 def _format_failure(
     prefix: str,
     finding: Finding,
     threshold: float,
     descriptor: _RatchetDescriptor | None,
 ) -> str:
-    label = _subject_label(finding.subject, descriptor)
+    if descriptor is None or not descriptor.subject_noun:
+        label = finding.subject
+    else:
+        label = f"new {descriptor.subject_noun} {finding.subject}"
     if descriptor is not None and descriptor.failure_wording == "occurrences":
         detail = _occurrence_detail(finding, threshold)
     else:
-        detail = _metric_detail(finding, threshold, descriptor)
+        value = _display_number(finding.value, descriptor)
+        limit = _display_number(threshold, descriptor)
+        if value == limit:
+            value = repr(float(finding.value))
+        detail = f"value {value} exceeds threshold {limit}"
     return f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
 
 
 def _require_finite(value: float, message: str) -> None:
     if not math.isfinite(value):
         raise UnsupportedError(message)
-
-
-def _validate_inputs(
-    findings: list[Finding], threshold: float, prefix: str,
-) -> None:
-    _require_finite(threshold, f"{prefix}: non-finite threshold {threshold!r}")
-    for finding in findings:
-        if finding.threshold is not None:
-            _require_finite(finding.threshold, f"{prefix}: {finding.subject}: non-finite threshold")
-        if isinstance(finding.value, bool) or not isinstance(finding.value, (int, float)):
-            raise UnsupportedError(f"{prefix}: {finding.subject}: expected a measured number for bound")
-        _require_finite(
-            finding.value,
-            f"{prefix}: {finding.subject}: non-finite measured value "
-            f"{finding.value!r}",
-        )
 
 
 @dataclass
@@ -277,9 +252,20 @@ def evaluate(
 ) -> RatchetResult:
     """Compare measured subjects with their thresholds."""
     threshold = criteria.threshold
-    _validate_inputs(findings, threshold, criteria.prefix)
+    prefix = criteria.prefix
+    _require_finite(threshold, f"{prefix}: non-finite threshold {threshold!r}")
+    for finding in findings:
+        if finding.threshold is not None:
+            _require_finite(finding.threshold, f"{prefix}: {finding.subject}: non-finite threshold")
+        if isinstance(finding.value, bool) or not isinstance(finding.value, (int, float)):
+            raise UnsupportedError(f"{prefix}: {finding.subject}: expected a measured number for bound")
+        _require_finite(
+            finding.value,
+            f"{prefix}: {finding.subject}: non-finite measured value "
+            f"{finding.value!r}",
+        )
     evaluation = _evaluate_all(
-        findings, threshold, criteria.prefix, criteria.descriptor,
+        findings, threshold, prefix, criteria.descriptor,
     )
     _report(criteria, evaluation.failures)
     return RatchetResult(
