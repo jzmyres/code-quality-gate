@@ -975,18 +975,18 @@ gate's instrumentation."
       (delete-file manifest))))
 
 (ert-deftest qg-elisp-tests-child-timed-test ()
-  "Record CPU seconds for a test and return its result."
-  (let ((qg-elisp-child--cpu-times (make-hash-table :test 'eq))
-        (test (make-ert-test :name 'qg-elisp-tests-sample :body #'ignore))
-        (times (list (cons 10 0) (cons 10 1000000000))))
-    (cl-letf (((symbol-function 'process-attributes)
-               (lambda (_pid) '((ctime . (10 . 0)))))
-              ((symbol-function 'current-cpu-time)
-               (lambda () (pop times))))
-      (should (eq (qg-elisp-child--timed-test
-                   (lambda (item) (if (eq item test) :ran :miss)) test)
-                  :ran))
-      (should (= (gethash test qg-elisp-child--cpu-times) 0.0)))))
+  "Return the test's result and record its own and its children's CPU seconds.
+Record nil when the counter for children is unavailable."
+  (let ((test (make-ert-test :name 'qg-elisp-tests-sample :body #'ignore)))
+    (pcase-dolist (`(,children ,seconds) '(((((ctime . 3)) ((ctime . 5))) 2.25)
+                                           ((nil nil) nil)))
+      (let ((qg-elisp-child--cpu-times (make-hash-table :test 'eq))
+            (times (list '(100 . 1000) '(350 . 1000))))
+        (cl-letf (((symbol-function 'process-attributes) (lambda (_pid) (pop children)))
+                  ((symbol-function 'current-cpu-time) (lambda () (pop times))))
+          (should (equal (qg-elisp-child--timed-test (lambda (item) (list :ran item)) test)
+                         (list :ran test)))
+          (should (equal (gethash test qg-elisp-child--cpu-times :missing) seconds)))))))
 
 (ert-deftest qg-elisp-tests-generality-local-table ()
   "Report a local binding table only for its matching kind."
@@ -1002,14 +1002,15 @@ gate's instrumentation."
       (should-not (qg-elisp-generality--local-table binding "plist")))))
 
 (ert-deftest qg-elisp-tests-mutation-boolean ()
-  "Flip literal booleans and leave quoted forms alone."
+  "Flip literal booleans and leave an empty list and a quoted form alone."
   (with-temp-buffer
-    (insert "t nil (quote t)")
+    (insert "t nil () (quote t)")
     (should (equal (qg-elisp-mutation--boolean '(t 1 2))
                    '([1 0 1 1 "nil" "nil"])))
     (should (equal (qg-elisp-mutation--boolean '(nil 3 6))
                    '([1 2 1 5 "t" "t"])))
-    (should-not (qg-elisp-mutation--boolean '((quote t) 8 15)))))
+    (should-not (qg-elisp-mutation--boolean '(nil 7 9)))
+    (should-not (qg-elisp-mutation--boolean '((quote t) 10 19)))))
 
 (ert-deftest qg-elisp-tests-surface-owner-lists ()
   "Return each list in a nested form in source order."
