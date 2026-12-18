@@ -133,17 +133,6 @@ arguments.  A program the source does not spell out is null."
     (mapcar (lambda (name) (vector line "command" name (and name vector)))
             (delete-dups names))))
 
-(defun qg-elisp-surface-owner--argv (command)
-  "Return the first element and the literal strings of the positioned COMMAND list."
-  (let ((parts (qg-elisp-list-positioned-parts command)))
-    (qg-elisp-list-read (car command)
-                        (lambda (literal)
-                          (when (proper-list-p literal)
-                            (let ((elements (qg-elisp-list-positioned-parts (cadr parts))))
-                              (list (car elements) (qg-elisp-surface-owner--strings elements)))))
-                        (lambda (_) (list (cadr parts) (qg-elisp-surface-owner--strings (cdr parts))))
-                        #'ignore)))
-
 (defun qg-elisp-surface-owner--option (arguments key)
   "Return the source that follows KEY in the positioned property list ARGUMENTS."
   (while (and arguments (not (eq (caar arguments) key)))
@@ -154,7 +143,19 @@ arguments.  A program the source does not spell out is null."
   "Report the first element of the positioned list COMMAND for the call at SOURCE."
   (let ((form (car command)))
     (unless (or (null form) (stringp form))
-      (let ((argv (when (consp form) (qg-elisp-surface-owner--argv command))))
+      (let ((argv
+             (when (consp form)
+               (let ((parts (qg-elisp-list-positioned-parts command)))
+                 (qg-elisp-list-read
+                  (car command)
+                  (lambda (literal)
+                    (when (proper-list-p literal)
+                      (let ((elements (qg-elisp-list-positioned-parts (cadr parts))))
+                        (list (car elements)
+                              (qg-elisp-surface-owner--strings elements)))))
+                  (lambda (_)
+                    (list (cadr parts) (qg-elisp-surface-owner--strings (cdr parts))))
+                  #'ignore)))))
         (qg-elisp-surface-owner--launch source (car argv) form #'car-safe (cadr argv))))))
 
 (defun qg-elisp-surface-owner--make-process (source arguments spread)
@@ -294,15 +295,6 @@ SPREAD means that the last argument is a list of further arguments."
          (list (cons (car-safe (caar arguments))
                      (qg-elisp-surface-owner--any-element (car-safe (cdr-safe (caar arguments)))))))))
 
-(defun qg-elisp-surface-owner--operands (head parts)
-  "Find rows in the evaluated PARTS of the form headed by HEAD."
-  (let ((qg-elisp-surface-owner--variables
-         (qg-elisp-surface-owner--bind (qg-elisp-surface-owner--scope head (cdr parts))))
-        (qg-elisp-surface-owner--element
-         (when (memq head '(mapc mapcar mapcan seq-do seq-map))
-           (qg-elisp-surface-owner--any-element (car (nth 2 parts))))))
-    (seq-mapcat #'qg-elisp-surface-owner--walk (if (consp head) parts (cdr parts)))))
-
 (defun qg-elisp-surface-owner--walk (source)
   "Find surface rows at SOURCE and in its executable forms."
   (let* ((parts (qg-elisp-list-positioned-parts source))
@@ -314,8 +306,16 @@ SPREAD means that the last argument is a list of further arguments."
        (qg-elisp-surface-owner--bindings arguments (eq binding-order 'sequential)))
       ((or (qg-elisp-list-quoted-p head) (eq head '\`))
        (qg-elisp-surface-owner--pairs (qg-elisp-list-positioned-parts (car arguments))))
-      (t (nconc (qg-elisp-surface-owner--call source head arguments)
-                (qg-elisp-surface-owner--operands head parts))))))
+      (t (nconc
+          (qg-elisp-surface-owner--call source head arguments)
+          (let ((qg-elisp-surface-owner--variables
+                 (qg-elisp-surface-owner--bind
+                  (qg-elisp-surface-owner--scope head (cdr parts))))
+                (qg-elisp-surface-owner--element
+                 (when (memq head '(mapc mapcar mapcan seq-do seq-map))
+                   (qg-elisp-surface-owner--any-element (car (nth 2 parts))))))
+            (seq-mapcat #'qg-elisp-surface-owner--walk
+                        (if (consp head) parts (cdr parts)))))))))
 
 (defun qg-elisp-surface-owner--places (form)
   "Return the symbols in each place FORM may assign or change."

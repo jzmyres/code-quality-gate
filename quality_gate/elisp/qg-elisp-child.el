@@ -42,16 +42,6 @@
              '(qg-elisp-child qg-elisp-child--enter
                               qg-elisp-child--before qg-elisp-child--after))
 
-(defun qg-elisp-child--instrument-file (root file)
-  "Evaluate FILE under ROOT with the context supplied by `load'."
-  (condition-case failure
-      (let ((absolute (expand-file-name file root)))
-        (with-current-buffer (find-file-noselect absolute)
-          (let ((load-file-name absolute)
-                (load-true-file-name (file-truename absolute)))
-            (eval-buffer nil nil absolute))))
-    (error (error "Instrumenting %s: %s" file (error-message-string failure)))))
-
 (defun qg-elisp-child--instrument (root files)
   "Instrument FILES under ROOT and return all definition names, including lambdas."
   (let ((names nil)
@@ -64,7 +54,13 @@
                            (get name 'edebug-freq-count) entry) names))
              (put name 'edebug-behavior 'qg-elisp-child))))
       (dolist (file files)
-        (qg-elisp-child--instrument-file root file)))
+        (condition-case failure
+            (let ((absolute (expand-file-name file root)))
+              (with-current-buffer (find-file-noselect absolute)
+                (let ((load-file-name absolute)
+                      (load-true-file-name (file-truename absolute)))
+                  (eval-buffer nil nil absolute))))
+          (error (error "Instrumenting %s: %s" file (error-message-string failure))))))
     names))
 
 (defun qg-elisp-child--run-tests (root suite &optional run)
@@ -84,28 +80,6 @@
              suite calls))
     stats))
 
-(defun qg-elisp-child--condition (result)
-  "Print RESULT's condition as ERT's batch reporter does."
-  (if (ert-test-result-with-condition-p result)
-      (with-temp-buffer
-        (insert "    ")
-        (let ((print-escape-newlines t)
-              (print-level ert-batch-print-level)
-              (print-length ert-batch-print-length))
-          (ert--pp-with-indentation-and-newline
-           (ert-test-result-with-condition-condition result)))
-        (string-trim-right (buffer-string)))
-    (ert-string-for-test-result result nil)))
-
-(defun qg-elisp-child--result-position (test position positions)
-  "Return TEST's original POSITION from POSITIONS when sharding."
-  (if positions (gethash test positions -1) position))
-
-(defun qg-elisp-child--result-ids (tests ids)
-  "Return the full selection IDS.
-When IDS is nil, derive it from TESTS."
-  (or ids (vconcat (mapcar #'qg-elisp-child--test-id tests))))
-
 (defun qg-elisp-child--result-rows (stats positions)
   "Return a vector of ERT result rows from STATS using original POSITIONS."
   (let ((tests (ert--stats-tests stats))
@@ -119,8 +93,7 @@ When IDS is nil, derive it from TESTS."
                       for position from 0
                       when (ert-test-result-p result)
                       collect (qg-elisp-child--test-result
-                               test result (qg-elisp-child--result-position
-                                            test position positions)
+                               test result (if positions (gethash test positions -1) position)
                                start end)))))
 
 (defun qg-elisp-child--test-results (stats &optional ids positions)
@@ -130,7 +103,7 @@ When IDS is nil, derive it from TESTS."
     (unless (and (vectorp tests) (vectorp results)
                  (= (length tests) (length results) (ert-stats-total stats)))
       (error "ERT selected-test and result vectors disagree with the selection total"))
-    `((selected_ids . ,(qg-elisp-child--result-ids tests ids))
+    `((selected_ids . ,(or ids (vconcat (mapcar #'qg-elisp-child--test-id tests))))
       (test_results . ,(qg-elisp-child--result-rows stats positions)))))
 
 (defun qg-elisp-child--test-id (test)
@@ -187,7 +160,16 @@ When IDS is nil, derive it from TESTS."
         (started_at . ,(float-time start))
         (ended_at . ,(float-time end))
         ,@(unless expected
-            `((condition . ,(qg-elisp-child--condition result))))))))
+            `((condition . ,(if (ert-test-result-with-condition-p result)
+                                (with-temp-buffer
+                                  (insert "    ")
+                                  (let ((print-escape-newlines t)
+                                        (print-level ert-batch-print-level)
+                                        (print-length ert-batch-print-length))
+                                    (ert--pp-with-indentation-and-newline
+                                     (ert-test-result-with-condition-condition result)))
+                                  (string-trim-right (buffer-string)))
+                              (ert-string-for-test-result result nil)))))))))
 
 (defun qg-elisp-child--definition (root definition &optional sharded)
   "Return DEFINITION's coverage relative to ROOT, with visit counts if SHARDED."
@@ -235,18 +217,6 @@ When IDS is nil, derive it from TESTS."
       `(member ,@selection)
     (list 'and selector '(satisfies qg-elisp-child--assigned-p))))
 
-(defun qg-elisp-child--run-shard (selector report)
-  "Run this shard of SELECTOR and record its selection details in REPORT."
-  (pcase-let* ((`(,index ,limit ,ready) qg-elisp-child--shard)
-               (selection (ert-select-tests selector t))
-               (positions (qg-elisp-child--positions selection))
-               (workers (qg-elisp-child--worker-count index limit selection ready))
-               (qg-elisp-child--assignment (list positions index workers)))
-    (aset report 0 (vconcat (mapcar #'qg-elisp-child--test-id selection)))
-    (aset report 1 positions)
-    (aset report 2 (> workers 1))
-    (ert-run-tests-batch (qg-elisp-child--execution-selector selector selection workers))))
-
 (defun qg-elisp-child--run-alone (selector)
   "Run the staged test alone if it belongs to SELECTOR."
   (let ((test (cl-find qg-elisp-child--only (ert-select-tests selector t)
@@ -261,7 +231,20 @@ When IDS is nil, derive it from TESTS."
          (run (cond (qg-elisp-child--only #'qg-elisp-child--run-alone)
                     (qg-elisp-child--shard
                      (lambda (selector)
-                       (qg-elisp-child--run-shard selector report)))
+                       (pcase-let* ((`(,index ,limit ,ready) qg-elisp-child--shard)
+                                    (selection (ert-select-tests selector t))
+                                    (positions (qg-elisp-child--positions selection))
+                                    (workers (qg-elisp-child--worker-count
+                                              index limit selection ready))
+                                    (qg-elisp-child--assignment
+                                     (list positions index workers)))
+                         (aset report 0
+                               (vconcat (mapcar #'qg-elisp-child--test-id selection)))
+                         (aset report 1 positions)
+                         (aset report 2 (> workers 1))
+                         (ert-run-tests-batch
+                          (qg-elisp-child--execution-selector
+                           selector selection workers)))))
                     (t #'ert-run-tests-batch))))
     (let ((run-test (symbol-function 'ert-run-test)))
       (cl-letf (((symbol-function 'ert-run-test)

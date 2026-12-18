@@ -167,19 +167,6 @@ whose read syntax strips symbol positions."
     (insert-file-contents (pop command-line-args-left))
     (apply #'json-parse-buffer :array-type 'list options)))
 
-(defun qg-elisp-list--error-line (caller-buffer shorthand-source-buffer)
-  "Return the source line for an error in the current buffer.
-CALLER-BUFFER started the read and SHORTHAND-SOURCE-BUFFER holds the
-buffer whose symbol shorthands were being read, when applicable."
-  (cond
-   ((eq (current-buffer) caller-buffer) 1)
-   ((and shorthand-source-buffer
-         (not (eq (current-buffer) shorthand-source-buffer)))
-    (+ (line-number-at-pos)
-       (with-current-buffer shorthand-source-buffer
-         (1- (line-number-at-pos)))))
-   (t (line-number-at-pos))))
-
 (defun qg-elisp-list-read-file (path)
   "Read PATH without evaluating it and return its decoded text and forms."
   (let ((read-circle nil)
@@ -194,8 +181,14 @@ buffer whose symbol shorthands were being read, when applicable."
             ((error
               (lambda (_failure)
                 (setq error-line
-                      (qg-elisp-list--error-line
-                       caller-buffer shorthand-source-buffer)))))
+                      (cond
+                       ((eq (current-buffer) caller-buffer) 1)
+                       ((and shorthand-source-buffer
+                             (not (eq (current-buffer) shorthand-source-buffer)))
+                        (+ (line-number-at-pos)
+                           (with-current-buffer shorthand-source-buffer
+                             (1- (line-number-at-pos)))))
+                       (t (line-number-at-pos)))))))
           (let ((hack-read-symbol-shorthands-function
                  (when read-shorthands
                    (lambda ()

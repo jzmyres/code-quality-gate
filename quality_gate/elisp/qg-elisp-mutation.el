@@ -154,16 +154,6 @@
   (and (eq head 'not) (= (length operands) 1)
        (eq (car-safe (caar operands)) 'eq)))
 
-(defun qg-elisp-mutation--list (entry items returned)
-  "Generate edits for the list ENTRY with ITEMS and return context RETURNED."
-  (let* ((head (car items))
-         (operands (cdr items))
-         (name (car head)))
-    (nconc (qg-elisp-mutation--operator entry head operands)
-           (if (qg-elisp-mutation--negated-equality-p name operands)
-               (qg-elisp-mutation--body (cdr (qg-elisp-mutation--children (car operands))) nil)
-             (qg-elisp-mutation--operands name operands returned)))))
-
 (defun qg-elisp-mutation--boolean (entry)
   "Flip literal boolean ENTRY, leaving quoted forms alone."
   (when (memq (char-after (nth 1 entry)) '(?t ?n))
@@ -184,20 +174,15 @@
   (when entry
     (if (consp (car entry))
         (when-let* ((items (qg-elisp-mutation--children entry)))
-          (qg-elisp-mutation--list entry items returned))
+          (let* ((head (car items))
+                 (operands (cdr items))
+                 (name (car head)))
+            (nconc (qg-elisp-mutation--operator entry head operands)
+                   (if (qg-elisp-mutation--negated-equality-p name operands)
+                       (qg-elisp-mutation--body
+                        (cdr (qg-elisp-mutation--children (car operands))) nil)
+                     (qg-elisp-mutation--operands name operands returned)))))
       (qg-elisp-mutation--atom entry returned))))
-
-(defun qg-elisp-mutation--entry (definition body)
-  "Mark the entry point of a call into the BODY of DEFINITION.
-It is the first form after the documentation and the declarations.
-Without such a form, mark the closing parenthesis of DEFINITION."
-  (when (and (stringp (caar body)) (cdr body))
-    (pop body))
-  (while (memq (car-safe (caar body)) '(declare interactive))
-    (pop body))
-  (let* ((end (nth 2 definition))
-         (entry (or (car body) (list nil (1- end) end))))
-    (qg-elisp-mutation--edit entry "reach" (qg-elisp-mutation--text entry))))
 
 (defun qg-elisp-mutation--definition (head)
   "Read a selected definition at HEAD and generate edits for its body.
@@ -206,9 +191,16 @@ The first edit marks where a call enters the body and changes nothing."
     (goto-char (symbol-with-pos-pos head))
     (backward-up-list)
     (let* ((definition (qg-elisp-mutation--read))
-           (body (nthcdr 3 (qg-elisp-mutation--children definition))))
-      (cons (qg-elisp-mutation--entry definition body)
-            (qg-elisp-mutation--body body t)))))
+           (body (nthcdr 3 (qg-elisp-mutation--children definition)))
+           (entry-body body))
+      (when (and (stringp (caar entry-body)) (cdr entry-body))
+        (pop entry-body))
+      (while (memq (car-safe (caar entry-body)) '(declare interactive))
+        (pop entry-body))
+      (let* ((end (nth 2 definition))
+             (entry (or (car entry-body) (list nil (1- end) end))))
+        (cons (qg-elisp-mutation--edit entry "reach" (qg-elisp-mutation--text entry))
+              (qg-elisp-mutation--body body t))))))
 
 (provide 'qg-elisp-mutation)
 ;;; qg-elisp-mutation.el ends here

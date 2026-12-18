@@ -18,12 +18,6 @@
                              (failed . ,(vconcat failed))
                              (issues . ,(vconcat issues))))))))
 
-(defun qg-elisp-lint--compile-file (file)
-  "Compile FILE and return non-nil only for a successful compilation."
-  (condition-case failure
-      (eq (byte-compile-file file) t)
-    (error (message "%s: %s" file (error-message-string failure)) nil)))
-
 (defun qg-elisp-lint--compile (files output result)
   "Compile FILES into OUTPUT and write RESULT.
 The gate normally calls this once per file in a fresh batch Emacs.
@@ -36,15 +30,11 @@ It owns the OUTPUT directory and reads RESULT as JSON."
            (expand-file-name (concat (file-name-nondirectory file) "c") output)))
         failed)
     (dolist (file files)
-      (unless (qg-elisp-lint--compile-file file)
+      (unless (condition-case failure
+                  (eq (byte-compile-file file) t)
+                (error (message "%s: %s" file (error-message-string failure)) nil))
         (push file failed)))
     (qg-elisp-lint--write result "compile" files (nreverse failed) nil)))
-
-(defun qg-elisp-lint--issue (file position text)
-  "Describe a checkdoc issue in FILE at POSITION with TEXT."
-  `((file . ,file)
-    (line . ,(line-number-at-pos (or position (point-min))))
-    (message . ,text)))
 
 (defun qg-elisp-lint--checkdoc (files result)
   "Run checkdoc on FILES and write RESULT with every issue.
@@ -54,7 +44,10 @@ The gate calls this in batch Emacs and reads RESULT as JSON."
         (issues nil)
         (current-file nil))
     (let ((collect (lambda (position text)
-                     (push (qg-elisp-lint--issue current-file position text) issues))))
+                     (push `((file . ,current-file)
+                             (line . ,(line-number-at-pos (or position (point-min))))
+                             (message . ,text))
+                           issues))))
       (advice-add 'checkdoc-error :before collect)
       (unwind-protect
           (dolist (file files)

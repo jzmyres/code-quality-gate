@@ -91,12 +91,8 @@
   "Return environment assignment names outside a literal list VALUE."
   (if (memq (car-safe value) '(cons append))
       (qg-env-surface--list-names (cdr value))
-    (qg-env-surface--unexpanded-names value)))
-
-(defun qg-env-surface--unexpanded-names (value)
-  "Return names for a VALUE outside a recognized list constructor."
-  (unless (memq value '(nil process-environment))
-    (or (and (stringp value) (qg-env-surface--assignments value)) '(nil))))
+    (unless (memq value '(nil process-environment))
+      (or (and (stringp value) (qg-env-surface--assignments value)) '(nil)))))
 
 (defun qg-env-surface--writes (values path position)
   "Report each assignment in VALUES in PATH at POSITION."
@@ -173,25 +169,12 @@ Use VALUES and SUPPRESS to avoid recounting operands."
               (qg-env-surface--reference-p form))))
     ('operand (eq form 'process-environment))))
 
-(defun qg-env-surface--coverage (form suppress)
-  "Return the coverage to pass to children of FORM given SUPPRESS."
-  (if (eq suppress 'covered)
-      suppress
-    (when (qg-env-surface--reference-p form)
-      'operand)))
-
 (defun qg-env-surface--rows (form path position values suppress)
   "Report FORM at POSITION in PATH using write VALUES and inherited SUPPRESS."
   (cond
    (values (qg-env-surface--writes values path position))
    ((not (qg-env-surface--covered-p form suppress))
     (qg-env-surface--direct form path position))))
-
-(defun qg-env-surface--signed-rows (form rows)
-  "Bind each row in ROWS to the parsed access FORM."
-  (when rows
-    (let ((signature (secure-hash 'sha256 (prin1-to-string form))))
-      (mapcar (lambda (row) (cons (cons 'signature signature) row)) rows))))
 
 (defun qg-env-surface--read (path context suppress)
   "Read one form in PATH with CONTEXT and inherited SUPPRESS."
@@ -202,35 +185,39 @@ Use VALUES and SUPPRESS to avoid recounting operands."
     (prog1
         (unless (eq (car-safe form) 'quote)
           (goto-char position)
-          (nconc (qg-env-surface--signed-rows
-                  form (qg-env-surface--rows form path position values suppress))
-                 (qg-env-surface--nested form path end context values
-                                         (qg-env-surface--coverage form suppress))))
+          (let ((rows (qg-env-surface--rows form path position values suppress)))
+            (nconc
+             (when rows
+               (let ((signature (secure-hash 'sha256 (prin1-to-string form))))
+                 (mapcar (lambda (row) (cons (cons 'signature signature) row)) rows)))
+             (qg-env-surface--nested
+              form path end context values
+              (if (eq suppress 'covered)
+                  suppress
+                (when (qg-env-surface--reference-p form) 'operand))))))
       (goto-char end))))
-
-(defun qg-env-surface--file (path)
-  "Read PATH and return its environment rows."
-  (let ((input (qg-elisp-list-read-file path)))
-    (if (stringp (car input))
-        (qg-elisp-list-at-source
-         (car input)
-         (lambda ()
-           (set-syntax-table emacs-lisp-mode-syntax-table)
-           (goto-char (point-min))
-           (forward-comment (point-max))
-           (let ((read-circle nil) rows)
-             (while (not (eobp))
-               (setq rows (nconc rows (qg-env-surface--read path nil nil)))
-               (forward-comment (point-max)))
-             rows)))
-      (error "%s" (qg-elisp-list-error path input)))))
 
 (defun qg-env-surface--run (paths report)
   "Read PATHS and write environment rows and reader errors to REPORT."
   (let (findings errors)
     (dolist (path paths)
       (condition-case failure
-          (setq findings (nconc findings (qg-env-surface--file path)))
+          (let ((input (qg-elisp-list-read-file path)))
+            (setq findings
+                  (nconc findings
+                         (if (stringp (car input))
+                             (qg-elisp-list-at-source
+                              (car input)
+                              (lambda ()
+                                (set-syntax-table emacs-lisp-mode-syntax-table)
+                                (goto-char (point-min))
+                                (forward-comment (point-max))
+                                (let ((read-circle nil) rows)
+                                  (while (not (eobp))
+                                    (setq rows (nconc rows (qg-env-surface--read path nil nil)))
+                                    (forward-comment (point-max)))
+                                  rows)))
+                           (error "%s" (qg-elisp-list-error path input))))))
         (error (push (format "cannot read %s: %s" path (error-message-string failure)) errors))))
     (with-temp-file report
       (insert (json-encode `((findings . ,(vconcat findings))

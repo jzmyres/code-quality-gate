@@ -61,37 +61,34 @@ Return nil for a `:success' clause, which handles no error."
   (when (memq head '(with-suppressed-warnings with-no-warnings))
     (list (qg-elisp-swallowed--row head (symbol-name head) form))))
 
-(defun qg-elisp-swallowed--evaluator (form head)
-  "Return the function symbol in FORM, headed by HEAD.
-A quoted first argument counts, where `funcall' and the mapping
-functions take their function."
-  (let ((operand (car-safe (cdr-safe form))))
-    (cond ((eq head 'function) operand)
-          ((qg-elisp-list-quoted-p (car-safe operand)) (car-safe (cdr-safe operand)))
-          (t head))))
-
 (defun qg-elisp-swallowed--evaluations (form head)
   "Find the evaluation of data as code in FORM, headed by HEAD."
-  (let ((evaluator (if (memq head '(eval)) head (qg-elisp-swallowed--evaluator form head))))
+  (let ((evaluator
+         (if (memq head '(eval))
+             head
+           (let ((operand (car-safe (cdr-safe form))))
+             (cond ((eq head 'function) operand)
+                   ((qg-elisp-list-quoted-p (car-safe operand))
+                    (car-safe (cdr-safe operand)))
+                   (t head))))))
     (when (memq evaluator '(eval))
       (list (qg-elisp-swallowed--row evaluator "eval" form)))))
-
-(defun qg-elisp-swallowed--forms (form findings)
-  "Collect what FINDINGS reports for each evaluated form in the reader FORM."
-  (let (rows (pending (list form)))
-    (while pending
-      (let* ((current (pop pending))
-             (head (car-safe current)))
-        (setq rows (nconc (funcall findings current head) rows)
-              pending (nconc (qg-elisp-list-children current head) pending))))
-    rows))
 
 (defun qg-elisp-swallowed--report (findings)
   "Write what FINDINGS reports for each path in the batch manifest."
   (qg-elisp-list-report
    (lambda (forms)
-     (vconcat (mapcan (lambda (form) (nreverse (qg-elisp-swallowed--forms form findings)))
-                      forms)))))
+     (vconcat
+      (mapcan
+       (lambda (form)
+         (let (rows (pending (list form)))
+           (while pending
+             (let* ((current (pop pending))
+                    (head (car-safe current)))
+               (setq rows (nconc (funcall findings current head) rows)
+                     pending (nconc (qg-elisp-list-children current head) pending))))
+           (nreverse rows)))
+       forms)))))
 
 (defun qg-elisp-swallowed--main ()
   "Write swallowed error findings for each path in the batch manifest."

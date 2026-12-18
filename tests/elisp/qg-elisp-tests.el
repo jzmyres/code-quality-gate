@@ -17,6 +17,7 @@
 (require 'qg-env-surface)
 
 (declare-function qg-elisp-surface-owner--main "qg-elisp-surface-owner" ())
+(declare-function qg-elisp-surface-owner--lists "qg-elisp-surface-owner" (form))
 (declare-function qg-elisp-lint--compile "qg-elisp-lint" (files output result))
 (declare-function qg-elisp-lint--checkdoc "qg-elisp-lint" (files result))
 
@@ -971,6 +972,168 @@ gate's instrumentation."
             (should (string-match-p "preparation error" failure))))
       (delete-file short)
       (delete-file broken)
+      (delete-file manifest))))
+
+(ert-deftest qg-elisp-tests-child-timed-test ()
+  "Record CPU seconds for a test and return its result."
+  (let ((qg-elisp-child--cpu-times (make-hash-table :test 'eq))
+        (test (make-ert-test :name 'qg-elisp-tests-sample :body #'ignore))
+        (times (list (cons 10 0) (cons 10 1000000000))))
+    (cl-letf (((symbol-function 'process-attributes)
+               (lambda (_pid) '((ctime . (10 . 0)))))
+              ((symbol-function 'current-cpu-time)
+               (lambda () (pop times))))
+      (should (eq (qg-elisp-child--timed-test
+                   (lambda (item) (if (eq item test) :ran :miss)) test)
+                  :ran))
+      (should (= (gethash test qg-elisp-child--cpu-times) 0.0)))))
+
+(ert-deftest qg-elisp-tests-generality-local-table ()
+  "Report a local binding table only for its matching kind."
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "table")
+    (goto-char (point-min))
+    (let* ((symbols-with-pos-enabled t)
+           (name (read-positioning-symbols (current-buffer)))
+           (binding (list 'table '(quote ((key . 1))) name)))
+      (should (equal (qg-elisp-generality--local-table binding "alist")
+                     (list (vector 1 "literal_lookup" "table"))))
+      (should-not (qg-elisp-generality--local-table binding "plist")))))
+
+(ert-deftest qg-elisp-tests-mutation-boolean ()
+  "Flip literal booleans and leave quoted forms alone."
+  (with-temp-buffer
+    (insert "t nil (quote t)")
+    (should (equal (qg-elisp-mutation--boolean '(t 1 2))
+                   '([1 0 1 1 "nil" "nil"])))
+    (should (equal (qg-elisp-mutation--boolean '(nil 3 6))
+                   '([1 2 1 5 "t" "t"])))
+    (should-not (qg-elisp-mutation--boolean '((quote t) 8 15)))))
+
+(ert-deftest qg-elisp-tests-surface-owner-lists ()
+  "Return each list in a nested form in source order."
+  (require 'qg-elisp-surface-owner)
+  (should (equal (qg-elisp-surface-owner--lists '((a) b (c (d))))
+                 '(((a) b (c (d))) (a) (c (d)) (d))))
+  (should (equal (qg-elisp-surface-owner--lists '(a (b c) ((d))))
+                 '((a (b c) ((d))) (b c) ((d)) (d))))
+  (should-not (qg-elisp-surface-owner--lists 'atom)))
+
+(ert-deftest qg-elisp-tests-swallowed-uses-condition ()
+  "Find a caught variable in nested evaluated forms."
+  (should (eq (qg-elisp-swallowed--uses-condition
+               '((work) (log failure)) 'failure)
+              t))
+  (should-not (qg-elisp-swallowed--uses-condition
+               '((work) (log other)) 'failure))
+  (should (eq (qg-elisp-swallowed--uses-condition
+               '((let ((binding failure)) binding)) 'failure)
+              t)))
+
+(ert-deftest qg-elisp-tests-variant-fixed-operand-p ()
+  "Recognize operand positions and keyword-bounded fixed operands."
+  (let ((qg-elisp-variant--fixed-positions
+         '((arg0 provider) (arg1 target) (keywords process))))
+    (should (qg-elisp-variant--fixed-operand-p 'provider 0 nil))
+    (should-not (qg-elisp-variant--fixed-operand-p 'provider 1 nil))
+    (should (qg-elisp-variant--fixed-operand-p 'process 0 :command))
+    (should-not (qg-elisp-variant--fixed-operand-p 'process 0 'plain))))
+
+(defmacro qg-elisp-tests--with-positioned (contents &rest body)
+  "Run BODY with SOURCE bound to the positioned form read from CONTENTS."
+  `(with-temp-buffer
+     (set-syntax-table emacs-lisp-mode-syntax-table)
+     (insert ,contents)
+     (goto-char (point-min))
+     (let ((form (read (current-buffer))))
+       (goto-char (point-min))
+       (let ((source (qg-elisp-list-positioned-form form)))
+         ,@body))))
+
+(ert-deftest qg-elisp-tests-variant-pattern ()
+  "Read literal patterns for pattern styles and predicates."
+  (should (require 'qg-elisp-variant nil t))
+  (qg-elisp-tests--with-positioned
+   "(or \"alpha\" \"beta\")"
+   (qg-elisp-tests--variant-stubs
+     (should (equal (qg-elisp-variant--pattern source 'pcase)
+                    '([1 "alpha" nil] [1 "beta" nil])))))
+  (qg-elisp-tests--with-positioned
+   "(ready \"alpha\" (find))"
+   (qg-elisp-tests--variant-stubs
+     (should (equal (qg-elisp-variant--pattern source nil)
+                    '([1 "alpha" nil]))))))
+
+(ert-deftest qg-elisp-tests-variant-top ()
+  "Filter declared table keys from top-level rows and keep other literals."
+  (should (require 'qg-elisp-variant nil t))
+  (qg-elisp-tests--with-positioned
+   "(defconst table (quote ((\"alpha\" . 1) (\"x\" . 2) (\"beta\" . 3))))"
+   (qg-elisp-tests--variant-stubs
+     (should (equal (qg-elisp-variant--top source)
+                    '([1 "x" nil])))))
+  (qg-elisp-tests--with-positioned
+   "(send \"alpha\")"
+   (qg-elisp-tests--variant-stubs
+     (should (equal (qg-elisp-variant--top source)
+                    '([1 "alpha" "send"]))))))
+
+(ert-deftest qg-elisp-tests-env-surface-reference ()
+  "Report each environment read from assignment names or an unknown access."
+  (with-temp-buffer
+    (insert "\n")
+    (should (equal (qg-env-surface--reference
+                    '(list "MODE=checked" "OTHER=value" process-environment)
+                    "fixture.el" 1)
+                   '(((name . "MODE") (path . "fixture.el") (line . 1) (access . "read"))
+                     ((name . "OTHER") (path . "fixture.el") (line . 1)
+                      (access . "read")))))
+    (should (equal (qg-env-surface--reference 'process-environment "fixture.el" 1)
+                   '(((name) (path . "fixture.el") (line . 1)
+                      (access . "computed")))))))
+
+(ert-deftest qg-elisp-tests-env-surface-setq-values ()
+  "Return process environment values assigned by a setq."
+  (should (equal (qg-env-surface--setq-values
+                  '(first 1 process-environment "ONE=1"
+                    other 2 process-environment "TWO=2"))
+                 '("ONE=1" "TWO=2")))
+  (should-not (qg-env-surface--setq-values '(first 1 other 2)))
+  (should-not (qg-env-surface--setq-values nil)))
+
+(ert-deftest qg-elisp-tests-env-surface-writes ()
+  "Report each literal assignment and unknown environment write."
+  (with-temp-buffer
+    (insert "\n")
+    (should (equal (qg-env-surface--writes
+                    '("MODE=checked" (cons "OTHER=value" process-environment) unknown)
+                    "fixture.el" 1)
+                   '(((name . "MODE") (path . "fixture.el") (line . 1) (access . "write"))
+                     ((name . "OTHER") (path . "fixture.el") (line . 1)
+                      (access . "write"))
+                     ((name) (path . "fixture.el") (line . 1)
+                      (access . "computed")))))))
+
+(ert-deftest qg-elisp-tests-surface-owner-computed-head ()
+  "Walk the body of a form whose head is a lambda expression."
+  (require 'qg-elisp-surface-owner)
+  (let ((source (make-temp-file "qg-surfaces-computed-"))
+        (manifest (make-temp-file "qg-surfaces-computed-manifest-")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "((lambda (value) (call-process value)) \"argument\")\n"))
+          (with-temp-file manifest
+            (insert (json-encode (vector source))))
+          (let* ((command-line-args-left (list manifest))
+                 (report (json-parse-string (with-output-to-string (qg-elisp-surface-owner--main))
+                                            :null-object nil)))
+            (should-not (aref (aref report 0) 2))
+            (should (equal (mapcar (lambda (row) (list (aref row 1) (aref row 2)))
+                                   (append (aref (aref report 0) 1) nil))
+                           '(("command" nil))))))
+      (delete-file source)
       (delete-file manifest))))
 
 (provide 'qg-elisp-tests)

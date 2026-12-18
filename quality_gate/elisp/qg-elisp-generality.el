@@ -50,18 +50,6 @@
       (vector (symbol-name (cadr name)) "&key" (symbol-name (car name))))
      ((qg-elisp-generality--symbol name) (vector (symbol-name name) (symbol-name mode))))))
 
-(defun qg-elisp-generality--parameters (arguments)
-  "Describe positional and keyword parameters in ARGUMENTS."
-  (let ((mode 'required) rows)
-    (dolist (arg (nreverse (qg-elisp-list-elements arguments)))
-      (let ((symbol (qg-elisp-generality--symbol arg)))
-        (if (and symbol (string-prefix-p "&" (symbol-name symbol)))
-            (setq mode symbol)
-          (push (qg-elisp-generality--parameter arg mode) rows)
-          (when (memq mode '(&rest &body))
-            (setq mode '&aux)))))
-    (vconcat (nreverse rows))))
-
 (defun qg-elisp-generality--table (form)
   "Classify a single-entry alist or plist literal in FORM."
   (when (eq (car-safe form) 'quote)
@@ -80,33 +68,12 @@
     (cons (qg-elisp-generality--row head "write" (symbol-name name) (qg-elisp-generality--literal value))
           (qg-elisp-generality--binding head name value))))
 
-(defun qg-elisp-generality--write-pairs (head pairs)
-  "Record assignment PAIRS written by HEAD."
-  (let (rows)
-    (while (consp pairs)
-      (let ((name (pop pairs)) (value (pop pairs)))
-        (setq rows (nconc (qg-elisp-generality--write head name value) rows))))
-    rows))
-
-(defun qg-elisp-generality--custom-writes (head settings)
-  "Record custom SETTINGS applied by HEAD."
-  (cl-loop for setting in settings
-           for spec = (and (eq (car-safe setting) 'quote) (cadr setting))
-           when (consp spec)
-           append (qg-elisp-generality--write head (car spec) (cadr spec))))
-
 (defun qg-elisp-generality--references (form)
   "Find literal function references nested in a computed FORM."
   (cond
    ((qg-elisp-generality--target form) (list (symbol-name (qg-elisp-generality--target form))))
    ((consp form)
     (nconc (qg-elisp-generality--references (car form)) (qg-elisp-generality--references (cdr form))))))
-
-(defun qg-elisp-generality--computed (head target)
-  "Record the computed TARGET of the call at HEAD."
-  (let* ((binding (assq (qg-elisp-generality--symbol target) qg-elisp-generality--locals))
-         (references (qg-elisp-generality--references (if binding (cadr binding) target))))
-    (qg-elisp-generality--row head "computed" (vconcat references))))
 
 (defun qg-elisp-generality--apply-arguments (operands)
   "Return OPERANDS with their final literal list spliced, or `:dynamic'."
@@ -130,7 +97,12 @@
                         (qg-elisp-generality--apply-arguments operands)
                       operands)))
     (list (cond
-           ((not name) (qg-elisp-generality--computed head target))
+           ((not name)
+            (let* ((binding (assq (qg-elisp-generality--symbol target)
+                                  qg-elisp-generality--locals))
+                   (references (qg-elisp-generality--references
+                                (if binding (cadr binding) target))))
+              (qg-elisp-generality--row head "computed" (vconcat references))))
            ((eq arguments :dynamic) (qg-elisp-generality--row head "unpacked" (symbol-name name)))
            (t (qg-elisp-generality--call head name arguments))))))
 
@@ -143,17 +115,6 @@
                       (let ((symbol (qg-elisp-generality--symbol operand)))
                         (and (keywordp symbol) (symbol-name symbol))))
                     operands))))
-
-(defun qg-elisp-generality--lookup (head form index kind)
-  "Record lookup of an INDEX operand in FORM at HEAD with table KIND."
-  (let* ((operand (nth index form))
-         (name (qg-elisp-generality--symbol operand))
-         (binding (assq name qg-elisp-generality--locals)))
-    (cond
-     (binding (qg-elisp-generality--local-table binding kind))
-     (name (list (qg-elisp-generality--row head "lookup" (symbol-name name) kind)))
-     ((equal kind (qg-elisp-generality--table operand))
-      (list (qg-elisp-generality--row head "literal_lookup" "<table literal>"))))))
 
 (defun qg-elisp-generality--local-table (binding kind)
   "Record a local BINDING holding a one-entry table of KIND."
@@ -174,7 +135,16 @@
   "Record the signature of function FORM at HEAD."
   (list (qg-elisp-generality--row
          head (symbol-name qg-elisp-generality--function-kind)
-         (symbol-name (cadr form)) (qg-elisp-generality--parameters (nth 2 form)))))
+         (symbol-name (cadr form))
+         (let ((mode 'required) rows)
+           (dolist (arg (nreverse (qg-elisp-list-elements (nth 2 form))))
+             (let ((symbol (qg-elisp-generality--symbol arg)))
+               (if (and symbol (string-prefix-p "&" (symbol-name symbol)))
+                   (setq mode symbol)
+                 (push (qg-elisp-generality--parameter arg mode) rows)
+                 (when (memq mode '(&rest &body))
+                   (setq mode '&aux)))))
+           (vconcat (nreverse rows))))))
 
 (defun qg-elisp-generality-custom (head form)
   "Record the customization variable in FORM at HEAD."
@@ -187,7 +157,11 @@
 
 (defun qg-elisp-generality--assign (head form)
   "Record assignments in FORM at HEAD."
-  (qg-elisp-generality--write-pairs head (cdr form)))
+  (let ((pairs (cdr form)) rows)
+    (while (consp pairs)
+      (let ((name (pop pairs)) (value (pop pairs)))
+        (setq rows (nconc (qg-elisp-generality--write head name value) rows))))
+    rows))
 
 (defun qg-elisp-generality--set (head form)
   "Record a quoted variable assignment in FORM at HEAD."
@@ -195,7 +169,10 @@
 
 (defun qg-elisp-generality--settings (head form)
   "Record Custom settings in FORM at HEAD."
-  (qg-elisp-generality--custom-writes head (cdr form)))
+  (cl-loop for setting in (cdr form)
+           for spec = (and (eq (car-safe setting) 'quote) (cadr setting))
+           when (consp spec)
+           append (qg-elisp-generality--write head (car spec) (cadr spec))))
 
 (defun qg-elisp-generality-class (head form)
   "Record the class and its declared bases in FORM at HEAD."
@@ -244,7 +221,17 @@
   (let ((lookup (assq head qg-elisp-generality--lookups)))
     (cons (qg-elisp-generality--call head (bare-symbol head) (cdr form))
           (when lookup
-            (qg-elisp-generality--lookup head form (nth 1 lookup) (nth 2 lookup))))))
+            (let* ((index (nth 1 lookup))
+                   (kind (nth 2 lookup))
+                   (operand (nth index form))
+                   (name (qg-elisp-generality--symbol operand))
+                   (binding (assq name qg-elisp-generality--locals)))
+              (cond
+               (binding (qg-elisp-generality--local-table binding kind))
+               (name (list (qg-elisp-generality--row
+                            head "lookup" (symbol-name name) kind)))
+               ((equal kind (qg-elisp-generality--table operand))
+                (list (qg-elisp-generality--row head "literal_lookup" "<table literal>")))))))))
 
 (defun qg-elisp-generality--events (form head)
   "Return definition and use events in FORM headed by HEAD."

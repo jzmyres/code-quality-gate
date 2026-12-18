@@ -110,10 +110,6 @@
 A form marked `expression' also accepts (FUNC EXP), binding FUNC to
 the value of EXP.")
 
-(defun qg-elisp-complexity--named-p (head)
-  "Check whether HEAD can define a named function or macro."
-  (eq (qg-elisp-list-body-reader head) 'cdddr))
-
 (defun qg-elisp-complexity--local (form name body)
   "Return FORM's source span, NAME and BODY."
   (save-excursion
@@ -171,30 +167,6 @@ enclosing body, so only the definitions inside EXP are returned."
                 append (qg-elisp-complexity--entries
                         file child (append identity (list (vector child-name occurrence)))))))))
 
-(defun qg-elisp-complexity--read-file (root file)
-  "Read FILE under ROOT and return its top-level and nested definitions."
-  (let ((input (qg-elisp-list-read-file (expand-file-name file root))))
-    (if (stringp (car input))
-        (qg-elisp-list-at-source
-         (car input)
-         (lambda ()
-           (delay-mode-hooks (emacs-lisp-mode))
-           (goto-char (point-min))
-           (let ((forms (cadr input))
-                 definitions)
-             (while forms
-               (let* ((source (qg-elisp-list-positioned-form (pop forms)))
-                      (form (car source))
-                      (end (point)))
-                 (when (qg-elisp-complexity--named-p (car-safe form))
-                   (let* ((record (qg-elisp-complexity--definition file form end))
-                          (name (alist-get 'name record))
-                          (definition (list name (alist-get 'start record) end (cdddr form))))
-                     (push (qg-elisp-complexity--entries file definition (list name))
-                           definitions)))))
-             (apply #'append (nreverse definitions)))))
-      (error "Cannot read %s: %s" file (qg-elisp-list-error file input)))))
-
 (defun qg-elisp-complexity--run (root files result-file)
   "Read FILES under ROOT and write complexity JSON to RESULT-FILE.
 Count decisions in top-level definitions using the default or policy
@@ -203,8 +175,31 @@ Read the source without evaluating or instrumenting it."
   (let ((default-directory root)
         (create-lockfiles nil))
     (condition-case failure
-        (let ((definitions (cl-mapcan (lambda (file) (qg-elisp-complexity--read-file root file))
-                                      files)))
+        (let ((definitions
+               (cl-mapcan
+                (lambda (file)
+                  (let ((input (qg-elisp-list-read-file (expand-file-name file root))))
+                    (if (stringp (car input))
+                        (qg-elisp-list-at-source
+                         (car input)
+                         (lambda ()
+                           (delay-mode-hooks (emacs-lisp-mode))
+                           (goto-char (point-min))
+                           (let ((forms (cadr input))
+                                 definitions)
+                             (while forms
+                               (let* ((source (qg-elisp-list-positioned-form (pop forms)))
+                                      (form (car source))
+                                      (end (point)))
+                                 (when (eq (qg-elisp-list-body-reader (car-safe form)) 'cdddr)
+                                   (let* ((record (qg-elisp-complexity--definition file form end))
+                                          (name (alist-get 'name record))
+                                          (definition (list name (alist-get 'start record) end (cdddr form))))
+                                     (push (qg-elisp-complexity--entries file definition (list name))
+                                           definitions)))))
+                             (apply #'append (nreverse definitions)))))
+                      (error "Cannot read %s: %s" file (qg-elisp-list-error file input)))))
+                files)))
           (with-temp-file result-file
             (insert (json-encode `((definitions . ,(vconcat definitions)))))))
       (error

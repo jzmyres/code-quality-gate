@@ -68,10 +68,6 @@
   "Read the vocabulary literals used within the body PARTS."
   (seq-mapcat #'qg-elisp-variant--uses parts))
 
-(defun qg-elisp-variant--body (parts)
-  "Read a function's body PARTS after its optional docstring."
-  (qg-elisp-variant--sequence (if (stringp (caar parts)) (cdr parts) parts)))
-
 (defun qg-elisp-variant--clauses (parts style)
   "Read clauses in PARTS with pattern STYLE, or predicates when STYLE is nil."
   (seq-mapcat
@@ -88,23 +84,21 @@
   (let* ((qg-elisp-variant--reads nil)
          (defaults (qg-elisp-variant--initializers (car parts) 'argument))
          (qg-elisp-variant--reads (when name (make-hash-table :test #'eq)))
-         (body (qg-elisp-variant--body (cdr parts))))
+         (body (let ((body-parts (cdr parts)))
+                 (qg-elisp-variant--sequence
+                  (if (stringp (caar body-parts)) (cdr body-parts) body-parts)))))
     (append defaults body
             (when name
               (list (vector (symbol-name name)
                             (vconcat (sort (mapcar #'symbol-name (hash-table-keys qg-elisp-variant--reads))
                                            #'string<))))))))
 
-(defun qg-elisp-variant--computed-use (source)
-  "Read executable expressions in SOURCE, including unquotes."
-  (if (eq (car-safe (car source)) '\`)
-      (qg-elisp-variant--unquotes (cadr (qg-elisp-list-positioned-parts source)) 1)
-    (qg-elisp-variant--uses source)))
-
 (defun qg-elisp-variant--fixed-use (source)
   "Read computed SOURCE while skipping its fixed literal."
   (unless (eq (car-safe (car source)) 'quote)
-    (qg-elisp-variant--computed-use source)))
+    (if (eq (car-safe (car source)) '\`)
+        (qg-elisp-variant--unquotes (cadr (qg-elisp-list-positioned-parts source)) 1)
+      (qg-elisp-variant--uses source))))
 
 (defun qg-elisp-variant--message-use (source)
   "Read computed message parts in SOURCE, skipping literal items."
@@ -121,38 +115,16 @@
                (seq-mapcat (lambda (field) (qg-elisp-variant--uses field (caar source))) (cdr fields)))))
     (_ (qg-elisp-variant--fixed-use source))))
 
-(defun qg-elisp-variant--column-uses (source)
-  "Read SOURCE while skipping each column's label."
-  (if (memq (car-safe (car source)) '(vector list))
-      (seq-mapcat #'qg-elisp-variant--label-value (cdr (qg-elisp-list-positioned-parts source)))
-    (qg-elisp-variant--fixed-use source)))
-
 (defun qg-elisp-variant--initializer (name source context)
   "Read SOURCE for NAME, using CONTEXT for ordinary initializers."
   (cond
    ((qg-elisp-variant--fixed-p name 'sort-key) (qg-elisp-variant--label-value source))
-   ((qg-elisp-variant--fixed-p name 'columns) (qg-elisp-variant--column-uses source))
+   ((qg-elisp-variant--fixed-p name 'columns)
+    (if (memq (car-safe (car source)) '(vector list))
+        (seq-mapcat #'qg-elisp-variant--label-value
+                    (cdr (qg-elisp-list-positioned-parts source)))
+      (qg-elisp-variant--fixed-use source)))
    (t (qg-elisp-variant--uses source context))))
-
-(defun qg-elisp-variant--assignments (arguments context)
-  "Read name and value pairs in ARGUMENTS with ordinary CONTEXT."
-  (let (rows)
-    (while arguments
-      (let ((name (pop arguments)))
-        (setq rows (nconc rows (qg-elisp-variant--uses name context)
-                          (qg-elisp-variant--initializer (car name) (pop arguments) context)))))
-    rows))
-
-(defun qg-elisp-variant--member-list-p (argument index)
-  "Return non-nil for the quoted list ARGUMENT at INDEX of `member'."
-  (and (= index 1) (eq (car-safe (car argument)) 'quote)))
-
-(defun qg-elisp-variant--member-uses (argument context)
-  "Read quoted `member' items in ARGUMENT with ordinary CONTEXT."
-  (let ((items (cadr (qg-elisp-list-positioned-parts argument))))
-    (append (qg-elisp-variant--uses argument context)
-            (seq-mapcat (lambda (item) (qg-elisp-variant--row item (qg-variant-atom (car item))))
-                        (qg-elisp-list-positioned-parts items)))))
 
 (defun qg-elisp-variant--message-operand-p (head index)
   "Return non-nil for message data at INDEX of HEAD."
@@ -175,52 +147,53 @@
 
 (defun qg-elisp-variant--member-operand-p (head argument index)
   "Return non-nil for HEAD's quoted membership list at ARGUMENT and INDEX."
-  (and (eq head 'member) (qg-elisp-variant--member-list-p argument index)))
-
-(defun qg-elisp-variant--operand (head argument index previous context)
-  "Read ARGUMENT at INDEX of HEAD after PREVIOUS with ordinary CONTEXT."
-  (cond
-   ((qg-elisp-variant--member-operand-p head argument index)
-    (qg-elisp-variant--member-uses argument context))
-   ((qg-elisp-variant--message-operand-p head index)
-    (qg-elisp-variant--message-use argument))
-   (t (qg-elisp-variant--call-value head argument index previous context))))
-
-(defun qg-elisp-variant--call-operands (head arguments context)
-  "Read each of HEAD's ARGUMENTS with ordinary CONTEXT."
-  (let ((index 0)
-        previous
-        rows)
-    (dolist (argument arguments)
-      (setq rows (nconc rows (qg-elisp-variant--operand head argument index previous context))
-            index (1+ index)
-            previous (car argument)))
-    rows))
+  (and (eq head 'member) (= index 1) (eq (car-safe (car argument)) 'quote)))
 
 (defun qg-elisp-variant--direct-call (head arguments context &optional leading)
   "Read ARGUMENTS for HEAD in CONTEXT and append them to LEADING rows."
   (if (memq head '(setq setq-local setq-default))
-      (qg-elisp-variant--assignments arguments context)
-    (nconc leading (qg-elisp-variant--call-operands head arguments context))))
-
-(defun qg-elisp-variant--quoted-target (target)
-  "Read a named callee from a quoted TARGET."
-  (when (memq (car-safe target) '(function quote))
-    (let ((name (cadr target)))
-      (when (symbolp name) name))))
+      (let ((pairs arguments) rows)
+        (while pairs
+          (let ((name (pop pairs)))
+            (setq rows (nconc rows
+                              (qg-elisp-variant--uses name context)
+                              (qg-elisp-variant--initializer
+                               (car name) (pop pairs) context)))))
+        rows)
+    (nconc
+     leading
+     (let ((index 0)
+           previous
+           rows)
+       (dolist (argument arguments)
+         (setq
+          rows
+          (nconc
+           rows
+           (cond
+            ((qg-elisp-variant--member-operand-p head argument index)
+             (let ((items (cadr (qg-elisp-list-positioned-parts argument))))
+               (append
+                (qg-elisp-variant--uses argument context)
+                (seq-mapcat
+                 (lambda (item)
+                   (qg-elisp-variant--row item (qg-variant-atom (car item))))
+                 (qg-elisp-list-positioned-parts items)))))
+            ((qg-elisp-variant--message-operand-p head index)
+             (qg-elisp-variant--message-use argument))
+            (t
+             (qg-elisp-variant--call-value head argument index previous context))))
+          index (1+ index)
+          previous (car argument)))
+       rows))))
 
 (defun qg-elisp-variant--indirect-target (head arguments)
   "Resolve the named target in ARGUMENTS of an indirect call to HEAD."
   (when (memq head '(apply funcall))
-    (qg-elisp-variant--quoted-target (caar arguments))))
-
-(defun qg-elisp-variant--call (head arguments context)
-  "Read HEAD's ARGUMENTS, normally recording CONTEXT as their callee."
-  (let ((target (qg-elisp-variant--indirect-target head arguments)))
-    (if target
-        (qg-elisp-variant--direct-call target (cdr arguments) context
-                                       (qg-elisp-variant--uses (car arguments) context))
-      (qg-elisp-variant--direct-call head arguments context))))
+    (let ((target (caar arguments)))
+      (when (memq (car-safe target) '(function quote))
+        (let ((name (cadr target)))
+          (when (symbolp name) name))))))
 
 (defun qg-elisp-variant--arguments (head arguments)
   "Read evaluated ARGUMENTS with the syntax of HEAD."
@@ -238,7 +211,12 @@
                           (cddr arguments))))
      (t
       (let ((context (qg-elisp-variant--call-context head reader)))
-        (qg-elisp-variant--call head arguments context))))))
+        (let ((target (qg-elisp-variant--indirect-target head arguments)))
+          (if target
+              (qg-elisp-variant--direct-call
+               target (cdr arguments) context
+               (qg-elisp-variant--uses (car arguments) context))
+            (qg-elisp-variant--direct-call head arguments context))))))))
 
 (defun qg-elisp-variant--call-context (head reader)
   "Identify an argument to HEAD when READER and HEAD do not describe a body."
@@ -272,12 +250,6 @@
         (qg-elisp-variant--function (cdr arguments) (car-safe (car arguments)))))
      (t (qg-elisp-variant--eval head arguments)))))
 
-(defun qg-elisp-variant--direct-use (source context)
-  "Read a direct literal at SOURCE when CONTEXT permits it."
-  (when context
-    (qg-elisp-variant--row source (qg-variant-literal (car source))
-                          (unless (eq context 'argument) (symbol-name context)))))
-
 (defun qg-elisp-variant--compound-uses (source)
   "Read vocabulary literals in the list expression at SOURCE."
   (pcase (caar source)
@@ -295,7 +267,9 @@
 
 (defun qg-elisp-variant--uses (source &optional context)
   "Read literals at SOURCE, including direct literals in CONTEXT."
-  (or (qg-elisp-variant--direct-use source context)
+  (or (when context
+        (qg-elisp-variant--row source (qg-variant-literal (car source))
+                              (unless (eq context 'argument) (symbol-name context))))
       (if (consp (car source))
           (qg-elisp-variant--compound-uses source)
         (qg-elisp-variant--record-read (car source)))))

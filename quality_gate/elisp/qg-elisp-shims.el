@@ -59,15 +59,6 @@
         (setq pending (nconc (qg-elisp-list-children current head) pending))))
     (nreverse rows)))
 
-(defun qg-elisp-shims--read (forms definitions)
-  "Read FORMS as data and collect its DEFINITIONS and aliases."
-  (let ((local (make-hash-table :test #'equal))
-        rows)
-    (dolist (form forms)
-      (setq rows (nconc (qg-elisp-shims--forms form local) rows)))
-    (maphash (lambda (key value) (puthash key value definitions)) local)
-    (nreverse rows)))
-
 (defun qg-elisp-shims--status (alias target kind definitions)
   "Resolve ALIAS and TARGET in namespace KIND using DEFINITIONS."
   (cond
@@ -77,31 +68,38 @@
    ((funcall (if (eq kind 'function) #'fboundp #'boundp) target) "external")
    (t "unresolved")))
 
-(defun qg-elisp-shims--report (report definitions)
-  "Resolve the aliases in REPORT using the collected DEFINITIONS."
-  (pcase-let ((`(,path ,rows ,error) report))
-    (if error
-        (vector path nil error)
-      (vector path
-              (vconcat
-               (mapcar (lambda (row)
-                         (pcase-let ((`(,line ,alias ,target ,kind) row))
-                           (vector line (qg-elisp-shims--name alias) (qg-elisp-shims--name target)
-                                   (qg-elisp-shims--status alias target kind definitions))))
-                       rows))
-              nil))))
-
 (defun qg-elisp-shims--main ()
   "Write one alias report for each path in the batch manifest."
   (let* ((definitions (make-hash-table :test #'equal))
          (reports (mapcar
                    (lambda (path)
                      (qg-elisp-list-file
-                      path (lambda (forms) (qg-elisp-shims--read forms definitions))))
+                      path
+                      (lambda (forms)
+                        (let ((local (make-hash-table :test #'equal))
+                              rows)
+                          (dolist (form forms)
+                            (setq rows (nconc (qg-elisp-shims--forms form local) rows)))
+                          (maphash (lambda (key value) (puthash key value definitions)) local)
+                          (nreverse rows)))))
                    (qg-elisp-list-manifest))))
-    (princ (json-encode (vconcat (mapcar (lambda (report)
-                                         (qg-elisp-shims--report report definitions))
-                                       reports))))))
+    (princ (json-encode
+            (vconcat
+             (mapcar
+              (lambda (report)
+                (pcase-let ((`(,path ,rows ,error) report))
+                  (if error
+                      (vector path nil error)
+                    (vector path
+                            (vconcat
+                             (mapcar (lambda (row)
+                                       (pcase-let ((`(,line ,alias ,target ,kind) row))
+                                         (vector line (qg-elisp-shims--name alias)
+                                                 (qg-elisp-shims--name target)
+                                                 (qg-elisp-shims--status alias target kind definitions))))
+                                     rows))
+                            nil))))
+              reports))))))
 
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 
