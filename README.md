@@ -747,7 +747,13 @@ The gate uses the same order for every repository.
    whose production callers are also test-only. [Test-only definitions](docs/checks/test_only.md)
 2. **Architecture** (`module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`module_depth`, `variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
-   [Module depth](docs/checks/module_depth.md) measures how many distinct names callers use from each production file, with a gate-owned standard bound of 32 names per file derived as the floored 90th percentile over the gate repository's 97 production files at base a8c2d962 (p50 4, p75 17, p90 32.4, max 152 in `quality_gate/policy.py`; the harness checkout was not available in this workspace, so the harness, editor and scratch/measure-pipeline finding counts could not be measured and those repositories must meet the bound at their pin bumps); a consumer may lower the bound but may not raise it. When a change moves definitions from a base file into other files, matching definitions keep counting toward the base file's unit for that change; the move rule is judged per change, so a split landed in one change and grown in a later change is not caught by the diff-judged move rule, while cross-file CPF still flags moved single-use helpers and GMDSPLIT still flags modules with separable groups. Until GDEPTHFIX clears the gate's over-bound files, the gate's own check runs in an explicit gate-owned measuring stage named in the summary line and removed by GDEPTHFIX; the stage is not a baseline or a per-file allowance. The check also reports each declared module's interface width, size and parts.
+   [Module depth](docs/checks/module_depth.md) allows a production file at most 31 names that other
+   files use: the 90th percentile over the gate's and the harness's production files, rounded down.
+   A policy may lower the bound and may not raise it. Names that a change moves out of a file still
+   count toward that file. The rule judges one change, so it does not catch a split followed by
+   growth in a later change. The gate's own tree is in a measuring stage, which reports its files
+   over the bound without failing until GDEPTHFIX clears them. The check also reports each declared
+   module's interface width, size and parts.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters and lint). These checks measure the code left after the earlier fixes.
 

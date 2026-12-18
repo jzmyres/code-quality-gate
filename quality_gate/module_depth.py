@@ -1,4 +1,4 @@
-"""Measure the production size, cross-module use and connected parts of declared modules."""
+"""Measure the names each production file gives other files, and the size and parts of declared modules."""
 from __future__ import annotations
 
 import sys
@@ -15,21 +15,21 @@ from typing import NotRequired, TypedDict
 from . import languages, module_graph, policy
 from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules, declared_reader
 from .files import (
-    InventoryClasses, MeasurementUnavailableError, git, live_diff_paths,
-    partition_languages, source_languages, split_nul,
+    InventoryClasses, MeasurementUnavailableError, blob_language, live_diff_paths, matching_rules,
+    partition_languages, source_languages, untracked_files,
 )
 from .gate_result import (
-    FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, ratchet_error,
-    refuse_sources,
+    BLOCKING_FIELD, FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, check_result,
+    measurement_payload, ratchet_error, refuse_sources,
 )
+from .shape import BaseSources
 
-_STANDARD_BOUND = 32
+_STANDARD_BOUND = 31
+_OWN_SOURCE = f"{Path(__file__).parent.name}/{Path(__file__).name}"
 _SHOWN_FILES = 5
 _SPLIT_FIX = "declare each part as its own module, or connect them through a real dependency"
-
-type _Mark = tuple[str, str, str, str, str]
 
 
 class _ModuleDepth(TypedDict):
@@ -46,7 +46,7 @@ class _ModuleDepth(TypedDict):
 class _GapRow(TypedDict):
     file: str
     line: int
-    module: str
+    module: str | None
     kind: str
     operand: str | None
     reason: str
@@ -60,17 +60,11 @@ class _DepthPayload(TypedDict):
     gaps: NotRequired[list[_GapRow]]
 
 
-class _Rule(StrEnum):
-    SPLIT = "split"
-    BOUND = "bound"
-    MOVE = "move"
-
-
 class _Withheld(StrEnum):
     INTERFACE = "interface"
     DEPTH = "depth"
     PARTS = "parts"
-    SPLIT = _Rule.SPLIT.value
+    SPLIT = "split"
 
 
 @dataclass(frozen=True)
@@ -89,10 +83,9 @@ class _Part:
 
 @dataclass(frozen=True)
 class _Dependencies:
-    """Split resolved edges into files reached in other modules and the graph of links within modules."""
+    """Hold the files each file names, the files reached in other modules and the links within modules."""
     reach: Mapping[str, AbstractSet[str]]
     naming: Mapping[str, AbstractSet[str]]
-    file_naming: Mapping[str, AbstractSet[str]]
     links: DependencyGraph
 
     @cached_property
@@ -154,10 +147,7 @@ def _split_finding(name: str, parts: list[_Part]) -> FindingDocument | None:
         return None
     listed = "; ".join(part.text(number) for number, part in enumerate(parts, 1))
     message = f"module {name} has {len(parts)} parts with no dependency between them: {listed}; {_SPLIT_FIX}"
-    return {
-        SUBJECT_FIELD: name, "message": message, "parts": len(parts),
-        "rule": f"{ADAPTER.name}/{_Rule.SPLIT.value}",
-    }
+    return {SUBJECT_FIELD: name, "message": message, "parts": len(parts), "rule": f"{ADAPTER.name}/split"}
 
 
 def _report(graph: _MeasuredGraph) -> tuple[list[_ModuleDepth], list[FindingDocument]]:
@@ -173,24 +163,25 @@ def _report(graph: _MeasuredGraph) -> tuple[list[_ModuleDepth], list[FindingDocu
 
 
 @dataclass(frozen=True)
-class _ModuleDepthSpec:
-    """Keep the gate-owned measuring stage selected by this check."""
-
+class _DepthSpec:
+    """Hold whether files over the bound are reported without failing the check."""
     measuring_stage: bool
 
 
 def _parse_spec(
-    raw: policy.RawTable, _root: Path, path: Path, key: str,
+    raw: policy.RawTable, root: Path, path: Path, key: str,
 ) -> policy.ParsedSpec:
-    """Read the measuring stage and the configured bound, which may only be lowered."""
-    spec = _ModuleDepthSpec(policy.optional_boolean(
-        raw, "measuring_stage", default=False, path=path, full_key=key,
-    ))
+    """Read the bound, and the measuring stage that only the gate's own tree may declare."""
+    measuring = policy.optional_boolean(raw, "measuring_stage", default=False, path=path, full_key=key)
+    if measuring and not (root / _OWN_SOURCE).is_file():
+        raise policy.config_error(
+            path, f"{key}.measuring_stage", f"the gate's own tree, which holds {_OWN_SOURCE}", str(root),
+        )
     threshold = policy.integer(
         raw, "threshold", path, f"{key}.threshold",
         bounds=policy.IntegerBounds(default=_STANDARD_BOUND, minimum=0),
     )
-    return policy.ParsedSpec(spec, "module-depth/1", ("static",), threshold=threshold)
+    return policy.ParsedSpec(_DepthSpec(measuring), "module-depth/1", ("static",), threshold=threshold)
 
 
 type _Binding = tuple[str, str, str]
@@ -203,7 +194,11 @@ class _ProductionFile:
     definitions: set[_Binding]
     value_count: int
     uses: Mapping[str, set[str]]
-    marks: frozenset[_Mark]
+
+    @property
+    def bindings(self) -> set[tuple[str, _Binding]]:
+        """Identify the definitions by language and binding, to match them across files and revisions."""
+        return {(self.language, binding) for binding in self.definitions}
 
     def named_by(self, caller: _ProductionFile) -> set[_Binding]:
         """Find the bindings of this file named in the caller's uses."""
@@ -220,25 +215,15 @@ def _production_file(
     source: bytes, index: languages.FileIndex[languages.FunctionShape], language: str,
 ) -> _ProductionFile:
     call_namespace, value_namespace = languages.language_namespaces(language)
-    values: set[tuple[str, str]] = set()
-    definitions: set[_Binding] = set()
-    marks: set[_Mark] = set()
+    values = {(value_namespace, scope, name) for scope, name in index.values}
+    definitions = values | {
+        (call_namespace, scope, function.final_name) for function in index.functions
+        if (scope := function.binding_scope) is not None
+    }
     uses: dict[str, set[str]] = defaultdict(set)
-    for value_scope, name in index.values:
-        values.add((value_scope, name))
-        definitions.add((value_namespace, value_scope, name))
-        marks.add((language, value_namespace, value_scope, name, ""))
-    for function in index.functions:
-        binding = function.binding_scope
-        if binding is None:
-            continue
-        definitions.add((call_namespace, binding, function.final_name))
-        marks.add((language, call_namespace, binding, function.final_name, function.definition))
     for site in (*index.calls, *index.references):
         uses[site.name].add(site.namespace)
-    return _ProductionFile(
-        language, len(source.splitlines()), definitions, len(values), uses, frozenset(marks),
-    )
+    return _ProductionFile(language, len(source.splitlines()), definitions, len(values), uses)
 
 
 def _owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
@@ -300,43 +285,24 @@ def _read_shapes(
     return reader(replace(request, contents=kept))
 
 
-def _measured_edge(
-    edge: module_graph.Edge, files: Mapping[str, _ProductionFile],
-) -> bool:
-    return edge.source in files and edge.target in files
-
-
-def _file_naming(
-    edges: Iterable[module_graph.Edge], files: Mapping[str, _ProductionFile],
-) -> Mapping[str, AbstractSet[str]]:
-    naming: dict[str, set[str]] = defaultdict(set)
-    for edge in edges:
-        selected = _measured_edge(edge, files) and edge.uses_names and edge.source != edge.target
-        if not selected:
-            continue
-        naming[edge.source].add(edge.target)
-    return naming
-
-
-def _module_links(
+def _resolved_dependencies(
     edges: Iterable[module_graph.Edge], owners: Mapping[str, str], files: Mapping[str, _ProductionFile],
-) -> tuple[Mapping[str, AbstractSet[str]], Mapping[str, AbstractSet[str]], list[module_graph.Edge]]:
+) -> _Dependencies:
+    """Partition the resolved edges between readable production files, whether a module owns them or not."""
     reach: dict[str, set[str]] = defaultdict(set)
     naming: dict[str, set[str]] = defaultdict(set)
     links: list[module_graph.Edge] = []
     for edge in edges:
-        if not _measured_edge(edge, files):
+        if not files.keys() >= {edge.source, edge.target}:
             continue
-        source, target = owners.get(edge.source), owners.get(edge.target)
-        if None in (source, target):
-            continue
-        if source == target:
-            links.append(edge)
-            continue
-        reach[edge.source].add(edge.target)
         if edge.uses_names:
             naming[edge.source].add(edge.target)
-    return reach, naming, links
+        modules = {owners.get(edge.source), owners.get(edge.target)}
+        if len(modules - {None}) == 2:
+            reach[edge.source].add(edge.target)
+        elif len(modules) == 1:
+            links.append(edge)
+    return _Dependencies(reach, naming, DependencyGraph(links))
 
 
 @dataclass(frozen=True)
@@ -359,22 +325,19 @@ class _MeasuredGraph:
         """Collect bindings reached by the resolved cross-module edges."""
         reached: dict[str, set[_Binding]] = defaultdict(set)
         for source, targets in self.resolved.naming.items():
-            for target in targets:
+            for target in targets & self.resolved.reach.get(source, set()):
                 reached[target].update(self.files[target].named_by(self.files[source]))
         return reached
 
     @cached_property
-    def file_names(self) -> Mapping[str, Mapping[str, frozenset[str]]]:
-        """Collect each production file's names used by other files and their using files."""
+    def users(self) -> Mapping[str, Mapping[str, set[str]]]:
+        """Map each file's names that other files use to those files."""
         users: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-        for source, targets in self.resolved.file_naming.items():
-            for target in targets:
-                for binding in self.files[target].named_by(self.files[source]):
-                    users[target][binding[2]].add(source)
-        return {
-            path: {name: frozenset(files) for name, files in by_name.items()}
-            for path, by_name in users.items()
-        }
+        for source, targets in self.resolved.naming.items():
+            for target in targets - {source}:
+                for _namespace, _scope, name in self.files[target].named_by(self.files[source]):
+                    users[target][name].add(source)
+        return users
 
     @cached_property
     def components(self) -> dict[str, list[_Part]]:
@@ -397,12 +360,12 @@ class _MeasuredGraph:
     def possibilities(self, row: UnresolvedDiagnostic) -> tuple[_PossibleEdge, ...]:
         """Turn a reference's possible targets into edges over the measured production files."""
         source = row["file"]
-        if source not in self.files:
+        if source not in self.files.keys() & self.owners.keys():
             return ()
         uses_names = row.get("uses_names", True)
         return tuple(
             _PossibleEdge(
-                source, target, self.owners.get(source) == self.owners.get(target),
+                source, target, self.owners[source] == self.owners[target],
                 frozenset(self.files[target].named_by(self.files[source])) if uses_names else frozenset(),
             )
             for target in row["possible_targets"] if target in self.parts and target != source
@@ -454,11 +417,11 @@ def _withhold(
 
 
 def _collect_shapes(
-    context: AdapterContext, paths: Iterable[str], refusals: dict[str, str],
+    context: AdapterContext, classes: InventoryClasses, refusals: dict[str, str],
     unsupported: dict[str, str],
 ) -> dict[str, _ProductionFile]:
     """Read production shapes, recording refused files apart from those whose language has no reader."""
-    classified = source_languages(context.root, sorted(paths), context.classes)
+    classified = source_languages(context.root, _production_paths(context, classes), classes)
     suites = languages.shape_test_paths(context)
     driver_for: Callable[[str | None], languages.ShapeDriver] = languages.driver_lookup(
         context.language_drivers, "shape_facts",
@@ -495,10 +458,11 @@ def _gap_rows(
     report: list[_GapRow] = []
     for row, fields in zip(gaps, withheld, strict=True):
         labels = sorted(f"{module}.{field}" for module, field in fields)
-        module = owners.get(row["file"], "")
+        module = owners.get(row["file"])
+        owner = "no module" if module is None else f"module {module}"
         detail = f"; withholds {', '.join(labels)}" if labels else ""
         print(
-            f"{prefix}: module {module}: unresolved reference "
+            f"{prefix}: {owner}: unresolved reference "
             f"{row['file']}:{row['line']}: {row['message']}{detail}",
             file=sys.stderr,
         )
@@ -512,153 +476,107 @@ def _gap_rows(
     return report
 
 
-
-def _base_marks(
-    context: AdapterContext, paths: Iterable[str], base: str,
-) -> Mapping[_Mark, set[str]]:
-    """Match each production definition in the base tree to the files that held it."""
-    classes = context.classes
-    assert isinstance(classes, InventoryClasses)
-    root = context.root
-    entries = set(split_nul(git(
-        root, ["ls-tree", "-r", "--name-only", "-z", base, "--"], "module-depth base tree",
-    )))
-    changed = set(live_diff_paths(root, base, "module-depth base diff", include_deleted=True))
-    selected = sorted(set(paths).intersection(entries, changed))
-    blobs = {
-        path: git(root, ["show", f"{base}:{path}"], "module-depth base source")
-        for path in selected
+def _base_blobs(context: AdapterContext, changed: AbstractSet[str], base: str) -> dict[str, bytes]:
+    """Read the changed files that the base tree held, deleted files included, without its test files."""
+    sources = BaseSources(context.root, base)
+    suites = policy.test_class_names(context.config)
+    return {
+        path: sources.blob(path) for path in sorted(changed & sources.regular_paths)
+        if not any(rule.class_name in suites for _, rule in matching_rules(path, context.config.rules))
     }
-    classified = source_languages(root, selected, classes)
-    driver_for = languages.driver_lookup(context.language_drivers, "shape_facts")
-    suites = languages.shape_test_paths(context)
-    marks: dict[_Mark, set[str]] = defaultdict(set)
-    for language, lang_paths in partition_languages(classified).items():
-        assert language is not None
-        reader: languages.ShapeDriver = driver_for(language)
-        request = languages.ShapeSources(
-            root, {path: blobs[path] for path in lang_paths}, suites=suites,
-            python_import_roots=context.config.python_import_roots,
+
+
+def _base_files(context: AdapterContext, blobs: Mapping[str, bytes]) -> dict[str, _ProductionFile]:
+    """Read the shapes of base sources in every language that has a reader."""
+    files: dict[str, _ProductionFile] = {}
+    classified = {path: blob_language(path, blob) for path, blob in blobs.items()}
+    for language, paths in partition_languages(classified).items():
+        reader: languages.ShapeDriver | None = declared_reader(
+            context.language_drivers, "shape_facts", language,
         )
-        for path, index in reader(request).items():
-            for mark in _production_file(blobs[path], index, language).marks:
-                marks[mark].add(path)
-    return marks
+        if reader is None:
+            continue
+        assert language is not None
+        indexes = reader(languages.ShapeSources(
+            context.root, {path: blobs[path] for path in paths},
+            python_import_roots=context.config.python_import_roots,
+        ))
+        files.update({
+            path: _production_file(blobs[path], index, language) for path, index in indexes.items()
+        })
+    return files
 
 
-def _marks_by_path(files: Mapping[str, _ProductionFile]) -> Mapping[_Mark, set[str]]:
-    paths: dict[_Mark, set[str]] = defaultdict(set)
-    for path, fact in files.items():
-        for mark in fact.marks:
-            paths[mark].add(path)
-    return paths
+def _bindings(files: Mapping[str, _ProductionFile], path: str) -> set[tuple[str, _Binding]]:
+    return files[path].bindings if path in files else set()
 
 
-def _moved_names(
-    files: Mapping[str, _ProductionFile],
-    names: Mapping[str, Mapping[str, frozenset[str]]],
-    base_marks: Mapping[_Mark, set[str]],
-) -> dict[str, dict[str, set[str]]]:
-    """Credit candidate uses of definitions removed from a base file back to that file."""
-    candidate_paths = _marks_by_path(files)
+def _moved_users(
+    graph: _MeasuredGraph, before: Mapping[str, _ProductionFile], changed: AbstractSet[str],
+) -> Mapping[str, Mapping[str, set[str]]]:
+    """Map each base file's names that moved into other changed files to the files that use them."""
+    added = {path: _bindings(graph.files, path) - _bindings(before, path) for path in changed}
     moved: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    for mark, old_paths in base_marks.items():
-        present = candidate_paths.get(mark, set())
-        for old_path in old_paths - present:
-            for new_path in present - old_paths:
-                using = names.get(new_path, {}).get(mark[3], ())
-                if using:
-                    moved[old_path][mark[3]].update(using)
+    for source in before:
+        removed = _bindings(before, source) - _bindings(graph.files, source)
+        for target, new in added.items():
+            for _language, (_namespace, _scope, name) in removed & new:
+                if users := graph.users.get(target, {}).get(name, set()) - {source}:
+                    moved[source][name] |= users
     return moved
 
 
-def _file_units(
-    files: Mapping[str, _ProductionFile],
-    names: Mapping[str, Mapping[str, frozenset[str]]],
-    moved: Mapping[str, Mapping[str, set[str]]],
-) -> Mapping[str, dict[str, set[str]]]:
-    units: dict[str, dict[str, set[str]]] = {
-        path: {name: set(using) for name, using in names.get(path, {}).items()}
-        for path in files
-    }
-    for path, moved_names in moved.items():
-        unit = units.setdefault(path, {})
-        for name, using in moved_names.items():
-            unit.setdefault(name, set()).update(using)
-    return units
-
-
-def _file_finding(path: str, by_name: Mapping[str, set[str]], own: int, bound: float) -> FindingDocument:
-    rule = _Rule.BOUND.value if own > bound else _Rule.MOVE.value
-    ordered = sorted(
-        ((name, sorted(using)) for name, using in by_name.items()),
-        key=lambda item: (-len(item[1]), item[0]),
+def _bound_finding(
+    path: str, own: Mapping[str, set[str]], moved: Mapping[str, set[str]], check: policy.CheckDef,
+) -> FindingDocument | None:
+    """Name a file whose names used by other files, with those this change moved out, exceed the bound."""
+    assert check.threshold is not None
+    assert isinstance(check.spec, _DepthSpec)
+    users = {name: own.get(name, set()) | moved.get(name, set()) for name in own.keys() | moved.keys()}
+    if len(users) <= check.threshold:
+        return None
+    widest = sorted(users.items(), key=lambda item: (-len(item[1]), item[0]))
+    listed = "; ".join(f"{name} ({', '.join(sorted(files))})" for name, files in widest)
+    rule, counted = ("bound", "") if len(own) > check.threshold else (
+        "move", f", {len(users) - len(own)} of them moved out by this change",
     )
-    listed = "; ".join(f"{name} ({', '.join(using)})" for name, using in ordered)
     return {
-        SUBJECT_FIELD: path,
-        "file": path,
-        "message": f"file {path} has {len(by_name)} names used by other files, "
-                   f"over the bound {float(bound):g}: {listed}",
-        "count": len(by_name),
-        "bound": bound,
-        "names": [{"name": name, "files": using} for name, using in ordered],
+        SUBJECT_FIELD: path, "file": path, "count": len(users), "bound": check.threshold,
+        "names": [{"name": name, "files": sorted(files)} for name, files in widest],
+        "message": f"file {path} has {len(users)} names used by other files{counted}, "
+                   f"over the bound {check.threshold:g}: {listed}",
         "rule": f"{ADAPTER.name}/{rule}",
+        BLOCKING_FIELD: not check.spec.measuring_stage,
     }
 
 
-def _file_findings(
-    files: Mapping[str, _ProductionFile],
-    names: Mapping[str, Mapping[str, frozenset[str]]],
-    moved: Mapping[str, Mapping[str, set[str]]],
-    bound: float,
-) -> list[FindingDocument]:
-    """Report each file whose used names exceed the bound, widest names first."""
-    units = _file_units(files, names, moved)
-    findings: list[FindingDocument] = []
-    for path, by_name in sorted(units.items()):
-        if len(by_name) <= bound:
-            continue
-        own = len(names.get(path, {}))
-        findings.append(_file_finding(path, by_name, own, bound))
-    return findings
-
-
-def _file_measurement(
-    context: AdapterContext, production: Iterable[str],
-    files: Mapping[str, _ProductionFile], names: Mapping[str, Mapping[str, frozenset[str]]],
-) -> list[FindingDocument]:
-    override = context.base_override
-    assert override is not None
-    if override.error is not None:
-        raise override.error
-    base_marks = (
-        _base_marks(context, production, override.base.commit)
-        if override.base is not None else {}
-    )
-    bound = context.check.threshold
-    assert bound is not None
-    return _file_findings(files, names, _moved_names(files, names, base_marks), bound)
-
-
-def _mark_unmeasured(
-    context: AdapterContext, owners: Mapping[str, str], sizes: Mapping[str, _ModuleSize],
-    refusals: Mapping[str, str], unsupported: Mapping[str, str],
-) -> None:
-    for path, reason in sorted({**refusals, **unsupported}.items()):
-        if (module := owners.get(path)) is not None:
-            print(f"{context.prefix}: module {module} not measured: {reason}", file=sys.stderr)
-            sizes[module].measured = False
+def _bound_findings(context: AdapterContext, graph: _MeasuredGraph) -> list[FindingDocument]:
+    """Report every file whose used names, with those the judged change moved out, exceed the bound."""
+    judged = context.base_override
+    assert judged is not None
+    if judged.error is not None:
+        raise judged.error
+    moved: Mapping[str, Mapping[str, set[str]]] = {}
+    if judged.base is not None:
+        base = judged.base.commit
+        changed = {
+            *live_diff_paths(context.root, base, "module-depth diff", include_deleted=True),
+            *untracked_files(context.root),
+        }
+        moved = _moved_users(graph, _base_files(context, _base_blobs(context, changed, base)), changed)
+    return [
+        finding for path in sorted(graph.users.keys() | moved.keys())
+        if (finding := _bound_finding(
+            path, graph.users.get(path, {}), moved.get(path, {}), context.check,
+        )) is not None
+    ]
 
 
 def _measure(
     context: AdapterContext, owners: Mapping[str, str],
-) -> tuple[
-    list[_ModuleDepth], list[FindingDocument], list[FindingDocument], list[_GapRow], list[str], bool,
-]:
+) -> tuple[list[_ModuleDepth], list[FindingDocument], list[_GapRow], list[str]]:
     classes = context.classes
     assert isinstance(classes, InventoryClasses)
-    production = _production_paths(context, classes)
     sizes = {name: _ModuleSize() for name in context.config.modules}
     sources = languages.registered_languages(context, sorted(classes.code_paths))
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
@@ -669,27 +587,25 @@ def _measure(
         for row in extraction.evidence.reader_refusals
     }
     unsupported: dict[str, str] = {}
-    files = _collect_shapes(context, production, refusals, unsupported)
-    _mark_unmeasured(context, owners, sizes, refusals, unsupported)
-    reach, naming, links = _module_links(extraction.edges, owners, files)
-    dependencies = _Dependencies(
-        reach, naming, _file_naming(extraction.edges, files), DependencyGraph(links),
-    )
+    files = _collect_shapes(context, classes, refusals, unsupported)
+    unread = refusals | unsupported
+    for path in sorted(unread.keys() & owners.keys()):
+        print(f"{context.prefix}: module {owners[path]} not measured: {unread[path]}", file=sys.stderr)
+        sizes[owners[path]].measured = False
+    dependencies = _resolved_dependencies(extraction.edges, owners, files)
     graph = _MeasuredGraph(files, owners, sizes, dependencies)
-    for path, facts in files.items():
-        if (owner := owners.get(path)) is not None:
-            size = sizes[owner]
-            size.paths.append(path)
-            size.lines += facts.lines
-            size.definitions += len(facts.definitions)
-            size.interface += len(graph.reached.get(path, ()))
-            size.values += facts.value_count
+    for path in files.keys() & owners.keys():
+        facts, size = files[path], sizes[owners[path]]
+        size.paths.append(path)
+        size.lines += facts.lines
+        size.definitions += len(facts.definitions)
+        size.interface += len(graph.reached.get(path, ()))
+        size.values += facts.value_count
     references = extraction.evidence.unresolved
     gaps = _gap_rows(references, owners, context.prefix, _withhold(graph, references))
-    rows, findings = _report(graph)
-    file_findings = _file_measurement(context, production, files, graph.file_names)
-    reasons = [reason for _, reason in sorted(refusals.items())]
-    return rows, findings, file_findings, gaps, reasons, bool(unsupported)
+    rows, splits = _report(graph)
+    findings = [*splits, *_bound_findings(context, graph)]
+    return rows, findings, gaps, [reason for _, reason in sorted(refusals.items())]
 
 
 def _print_rows(rows: list[_ModuleDepth]) -> None:
@@ -714,60 +630,30 @@ def _depth_payload(rows: list[_ModuleDepth], gaps: list[_GapRow]) -> _DepthPaylo
     return payload
 
 
-def _mark_blocking(
-    file_findings: list[FindingDocument], *, measuring_stage: bool, unsupported: bool,
-) -> None:
-    for finding in file_findings:
-        finding["blocking"] = not measuring_stage and not unsupported
-
-
-def _summary_reason(
-    spec: _ModuleDepthSpec, module_findings: list[FindingDocument],
-    file_findings: list[FindingDocument], bound: float,
-) -> str:
-    bounds_text = f"{float(bound):g}"
-    parts: list[str] = []
-    if spec.measuring_stage:
-        parts.append(f"measuring stage: {len(file_findings)} files over the bound {bounds_text}")
-    elif file_findings:
-        parts.append(f"{len(file_findings)} files over the bound {bounds_text}")
-    if module_findings:
-        parts.append(f"{len(module_findings)} modules split into parts")
-    return "; ".join(parts) or f"no files over the bound {bounds_text}"
-
-
-def _failed(
-    spec: _ModuleDepthSpec, module_findings: list[FindingDocument],
-    file_findings: list[FindingDocument], *, unsupported: bool,
-) -> bool:
-    return bool(module_findings) or (
-        not spec.measuring_stage and not unsupported and bool(file_findings)
-    )
+def _summary(check: policy.CheckDef, findings: list[FindingDocument]) -> str:
+    """Count the files over the bound and the split modules, naming the measuring stage."""
+    assert isinstance(check.spec, _DepthSpec)
+    splits = sum("parts" in finding for finding in findings)
+    stage = "measuring stage, the bound does not fail the check: " if check.spec.measuring_stage else ""
+    split = f"; {splits} modules split into parts" if splits else ""
+    return f"{stage}{len(findings) - splits} files over the bound {check.threshold:g}{split}"
 
 
 def _run(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     classes = context.classes
     assert isinstance(classes, InventoryClasses)
-    spec = context.check.spec
-    assert isinstance(spec, _ModuleDepthSpec)
-    bound = context.check.threshold
-    assert bound is not None
     owners = _owners(context, classes)
     try:
-        rows, module_findings, file_findings, gaps, refusals, unsupported = _measure(context, owners)
+        rows, findings, gaps, refusals = _measure(context, owners)
     except (policy.GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     rows.sort(key=lambda row: (row["interface"] is None, -(row["interface"] or 0), row["module"]))
     _print_rows(rows)
-    _mark_blocking(file_findings, measuring_stage=spec.measuring_stage, unsupported=unsupported)
-    findings = [*module_findings, *file_findings]
     for finding in findings:
         print(f"{context.prefix}: {finding['rule']}: {finding['message']}", file=sys.stderr)
-    reason = _summary_reason(spec, module_findings, file_findings, bound)
-    outcome = FAIL if _failed(
-        spec, module_findings, file_findings, unsupported=unsupported,
-    ) else PASS
+    reason = _summary(context.check, findings)
+    outcome = FAIL if any(finding.get(BLOCKING_FIELD, True) for finding in findings) else PASS
     print(f"{context.prefix}: {reason}", file=sys.stderr)
     payload = _depth_payload(rows, gaps)
     result = check_result(
@@ -790,24 +676,26 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(
         _STANDARD_BOUND, "shape_facts", required=False,
         threshold_reason=(
-            "owner 12-16: 90th percentile of used-name counts over the gate and harness files "
-            "at the job base"
+            "owner 12-16: the 90th percentile, 31.5, of the used names of each of the 116 production "
+            "files of the gate at c6146789 and the harness at b3058fe, rounded down"
         ),
     ),
     read_languages=_read_languages,
     can_skip_empty_selection=lambda _context: False,
     layer=policy.INTERFACE_LAYER,
     guidance=AdapterGuidance(
-        principle="Measure how much production code a module exposes to other modules.",
+        principle="Keep the names other files must know few, and each declared module connected.",
         fixes=(
             "Restore the language reader or its required inputs when measurement is unavailable.",
             "Declare each part of a split module as its own module, or connect the parts through a "
             "real dependency.",
-            "Reduce the names callers use from a file, or split the file into smaller interfaces.",
+            "Delete names no caller needs, and move a name with one using file into that file.",
+            "Replace several names that callers use together with one that does the whole job.",
         ),
         refused=(
             "Treating unavailable source evidence as a measured interface of zero.",
+            "Moving names into another file that the same callers then use.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), _Rule.SPLIT.value, _Rule.BOUND.value, _Rule.MOVE.value),
+    rules=catalog_rules(("python", "lisp", "bash"), "split", "bound", "move"),
 )

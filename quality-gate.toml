@@ -337,7 +337,7 @@ allowed_dependencies = ["policy", "runner", "core", "elisp", "ratchet"]
 [modules.module-depth]
 files = ["quality_gate/module_depth.py"]
 entry_points = ["quality_gate/module_depth.py"]
-allowed_dependencies = ["policy", "core"]
+allowed_dependencies = ["policy", "core", "shape"]
 
 [modules.shape]
 files = [

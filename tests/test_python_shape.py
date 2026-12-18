@@ -2477,7 +2477,7 @@ SHIPPED_POLICY = (GATE / "quality-gate.toml").read_text(encoding="utf-8")
 
 SHIPPED_FIXTURE_MODULES = """\
 [modules.gate]
-files = ["qg.py", "quality_gate/mod.py", "quality_gate/elisp/helper.el", "scripts/pre-push"]
+files = ["qg.py", "quality_gate/*.py", "quality_gate/elisp/helper.el", "scripts/pre-push"]
 entry_points = ["quality_gate/elisp/helper.el", "scripts/pre-push"]
 allowed_dependencies = []
 
@@ -2492,6 +2492,7 @@ SHIPPED_FILES = {
     "qg.py": "VALUE = 1\n",
     "scripts/pre-push": "#!/bin/bash\nexit 0\n",
     "quality_gate/mod.py": "def build(value):\n    return value\n",
+    "quality_gate/module_depth.py": "",
     "quality_gate/elisp/helper.el": "(defun helper ()\n  nil)\n(provide 'helper)\n",
     "tests/test_mod.py": (
         "import unittest\n"

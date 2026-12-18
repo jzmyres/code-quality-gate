@@ -285,8 +285,6 @@ def _validate_required_checks(config: Config, root: Path | None) -> None:
         if rule.threshold is not None:
             _validate_thresholds(config, check, rule)
             _validate_measurement_cutoffs(config, check, rule)
-        if not rule.required:
-            continue
         _validate_ruff_standard(config, check, root)
 
 

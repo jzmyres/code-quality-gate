@@ -368,9 +368,13 @@ class CatalogBoundTests(_CatalogCase):
     def _moved_catalog(
         self, module: ModuleType, default: str, moved: float, patterns: tuple[str, ...],
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """Judge the fixtures under a moved bound, without the change cost, which proves no rule."""
         shutil.rmtree(self.cases())
         fixtures = [fixture for pattern in patterns for fixture in self.collect(pattern)]
-        with mock.patch.object(module, default, moved):
+        with (
+            mock.patch.object(module, default, moved),
+            mock.patch.object(checks, "measure_change_cost", return_value={}),
+        ):
             result = self.catalog()
         return result, fixtures
 
