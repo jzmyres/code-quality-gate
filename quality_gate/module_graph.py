@@ -465,6 +465,13 @@ def _components(outgoing: Outgoing, incoming: Incoming) -> list[list[str]]:
     return sorted(components)
 
 
+def _cycle_path(last: Edge, parent: dict[str, Edge | None]) -> tuple[Edge, ...]:
+    cycle = [last]
+    while (previous := parent[cycle[-1].source]) is not None:
+        cycle.append(previous)
+    return tuple(reversed(cycle))
+
+
 def _cycle_from(start: str, members: set[str], outgoing: Outgoing) -> tuple[Edge, ...]:
     parent: dict[str, Edge | None] = {start: None}
     queue = deque([start])
@@ -472,10 +479,7 @@ def _cycle_from(start: str, members: set[str], outgoing: Outgoing) -> tuple[Edge
         source = queue.popleft()
         neighbors = outgoing[source]
         if source != start and start in neighbors:
-            cycle = [neighbors[start]]
-            while (previous := parent[cycle[-1].source]) is not None:
-                cycle.append(previous)
-            return tuple(reversed(cycle))
+            return _cycle_path(neighbors[start], parent)
         for target in sorted(neighbors.keys() & members - parent.keys()):
             parent[target] = neighbors[target]
             queue.append(target)

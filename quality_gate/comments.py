@@ -436,10 +436,25 @@ def measure_make(context: CommentSource, files: list[str]) -> tuple[list[Finding
     return read_files(context.root, files, _make_comments)
 
 
-def _unmeasured(path: str, language: str | None, error: MeasurementUnavailableError) -> ReadError:
-    if language is None:
-        return ReadError(path, f"{path}: no comments driver")
-    return ReadError(path, f"{path}: {error}")
+def measure_languages[Row](
+    source: CommentSource, languages: Mapping[str, str | None], *,
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Row]],
+    unknown: str | None,
+) -> tuple[list[Row], list[ReadError]]:
+    """Collect each language reader's rows and failures; a file of no language reads `unknown` when given."""
+    findings: list[Row] = []
+    errors: list[ReadError] = []
+    for language, paths in partition_languages(languages).items():
+        try:
+            driver = driver_for(language)
+        except MeasurementUnavailableError as error:
+            reason = unknown if language is None and unknown is not None else str(error)
+            errors.extend(ReadError(path, f"{path}: {reason}") for path in paths)
+            continue
+        rows, failures = driver(source, paths)
+        findings.extend(rows)
+        errors.extend(failures)
+    return findings, errors
 
 
 def _measure(
@@ -447,18 +462,10 @@ def _measure(
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     """Report forbidden comments and files that could not be analyzed."""
-    findings: list[Finding] = []
-    errors: list[ReadError] = []
     selected = {path: languages.get(path) for path in sorted(set(files))}
-    for language, paths in partition_languages(selected).items():
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            errors.extend(_unmeasured(path, language, error) for path in paths)
-            continue
-        rows, failures = driver(source, paths)
-        findings.extend(rows)
-        errors.extend(failures)
+    findings, errors = measure_languages(
+        source, selected, driver_for=driver_for, unknown="no comments driver",
+    )
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
 
 
