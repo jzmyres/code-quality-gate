@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import GATE, FixtureCase, output
 
-from quality_gate import adapters, checks, clones, crap, shape
+from quality_gate import adapters, checks, clones, crap, module_depth, shape
 from quality_gate.json_input import JsonObject
 from quality_gate.policy import UsageError
 
@@ -365,6 +365,15 @@ class CatalogBoundTests(_CatalogCase):
                 for flag in flags:
                     self.assertRegex(result.stderr, rf"{flag}: shape/\w+: expected flag, got no finding")
 
+    def _moved_catalog(
+        self, module: ModuleType, default: str, moved: float, patterns: tuple[str, ...],
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        shutil.rmtree(self.cases())
+        fixtures = [fixture for pattern in patterns for fixture in self.collect(pattern)]
+        with mock.patch.object(module, default, moved):
+            result = self.catalog()
+        return result, fixtures
+
     def test_a_moved_measured_bound_fails_the_fixtures_beside_it(self) -> None:
         bounds: dict[str, tuple[ModuleType, str, dict[str, float]]] = {
             "crap": (crap, "DEFAULT_CRAP_THRESHOLD", {"flag": 7.0, "pass": 5.999}),
@@ -375,17 +384,35 @@ class CatalogBoundTests(_CatalogCase):
             for name in (*_MEASURED_AND_OWNERSHIP, *_EVIDENCE_ADAPTERS)
         }
         bounded = {name for name, rule in profiles.items() if rule.threshold or rule.limits}
-        self.assertEqual(bounded, set(bounds))
+        self.assertEqual(bounded, set(bounds) | {"module_depth"})
         for adapter, (module, default, moves) in bounds.items():
             for expect, moved in moves.items():
                 with self.subTest(adapter=adapter, bound=moved):
-                    shutil.rmtree(self.cases())
-                    fixtures = self.collect(f"{adapter}-*-{expect}.toml")
-                    with mock.patch.object(module, default, moved):
-                        result = self.catalog()
+                    result, fixtures = self._moved_catalog(
+                        module, default, moved, (f"{adapter}-*-{expect}.toml",),
+                    )
                     self.assertEqual(result.returncode, 1, output(result))
                     for fixture in fixtures:
                         self.assertRegex(result.stderr, rf"{fixture}: {adapter}/\w+: expected {expect}, got ")
+
+    def test_a_moved_module_depth_bound_fails_the_fixtures_beside_it(self) -> None:
+        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
+        assert bound is not None
+        moves = {"flag": bound + 1, "pass": bound - 1}
+        for expect, moved in moves.items():
+            with self.subTest(expect=expect):
+                result, fixtures = self._moved_catalog(
+                    module_depth, "_STANDARD_BOUND", moved,
+                    (
+                        f"module_depth-bound-*-{expect}.toml",
+                        f"module_depth-move-*-{expect}.toml",
+                    ),
+                )
+                self.assertEqual(result.returncode, 1, output(result))
+                for fixture in fixtures:
+                    self.assertRegex(
+                        result.stderr, rf"{fixture}: module_depth/\w+: expected {expect}, got ",
+                    )
 
     def test_a_moved_test_cost_bound_fails_the_fixtures_beside_it(self) -> None:
         moves = {

@@ -435,7 +435,7 @@ allowed_dependencies = [
     "variant-dispatch", "pytest-mutation-run", "elisp", "elisp-child", "elisp-helpers", "elisp-lint", "shell",
     "command", "env-surface", "clones", "secrets", "shape", "source-chars", "verification", "ratchet",
     "crap", "python-crap", "elisp-crap",
-    "python-tests", "elisp-tests", "fails-first", "mutation",
+    "python-tests", "elisp-tests", "fails-first", "mutation", "module-depth",
 ]
 
 [modules.hooks]
@@ -459,6 +459,7 @@ adapter = "module_graph"
 
 [checks.module-depth]
 adapter = "module_depth"
+measuring_stage = true
 
 [checks.surface-owner]
 adapter = "surface_owner"

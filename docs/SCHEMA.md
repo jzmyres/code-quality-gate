@@ -1033,12 +1033,17 @@ checkout, discovery and replay.
 #### Module depth measurement
 
 The `module_depth` adapter records static evidence with metric version
-`module-depth/1`. Without a split module its check result has the outcome `pass` and the reason
-`no limits set; measurement only`. Each module whose production files form two or more parts,
-at least two of them used by another module, adds one finding with `subject` (the module name),
-`parts` (the part count) and `message`. The message lists each used part's sorted files, at most
-five followed by `and <n> more`, then the unused parts, and names the fix. With such findings the
-outcome is `fail` and the reason is `<n> modules split into parts`.
+`module-depth/1`. Each module whose production files form two or more parts, at least two of them
+used by another module, adds one finding with `subject` (the module name), `parts` (the part count)
+and `message`. The message lists each used part's sorted files, at most five followed by `and <n>
+more`, then the unused parts, and names the fix. With such findings the outcome is `fail` and the
+reason is `<n> modules split into parts`. A production file whose distinct definitions used by
+other production files exceed the check threshold adds a `module_depth/bound` finding, or a
+`module_depth/move` finding when the excess comes from definitions moved from the base file into
+other files; each names the file (`subject` and `file`), `count`, `bound`, `names` (sorted widest
+first, each with `name` and `files`) and `message`. In the gate's measuring stage over-bound
+findings have `blocking: false`, the outcome stays `pass` when no split finding exists, and the
+reason names the measuring stage.
 The `measurement.modules` array contains one object per declared module, ordered by
 descending interface width and then module name. Unmeasured modules appear last.
 

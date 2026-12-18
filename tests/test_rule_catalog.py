@@ -367,6 +367,8 @@ classes = ["python", "test"]
 
 [checks.depth]
 adapter = "module_depth"
+threshold = 2
+reasons.threshold = "make two used names over the bound"
 
 [checks.lint]
 adapter = "lint"
@@ -596,10 +598,30 @@ class RuleCatalogTests(FixtureCase):
         self.write_config(_SUITE_CHECKS)
         (self.repo / "a.py").unlink()
         self.add_file("pkg/app.py", "")
+        base_mover = "def moved_one():\n    return 1\n\ndef moved_two():\n    return 2\n"
+        base_user = (
+            "from pkg.mover import moved_one, moved_two\n\nprint(moved_one(), moved_two())\n"
+        )
+        self.add_file("pkg/mover.py", base_mover)
+        self.add_file("pkg/mover_user.py", base_user)
         self.commit_all("base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
         for path, content in _SUITE_FILES.items():
             self.add_file(path, content)
+        self.add_file("pkg/mover.py", "def moved_two():\n    return 2\n\ndef added_three():\n    return 3\n")
+        self.add_file(
+            "pkg/new_mover.py",
+            "def moved_one():\n    return 1\n",
+        )
+        self.add_file("pkg/mover_user.py", (
+            "from pkg.mover import moved_two, added_three\n"
+            "from pkg.new_mover import moved_one\n\n"
+            "print(moved_one(), moved_two(), added_three())\n"
+        ))
         reported = self.reported_rules()
+        reported["module_depth"] |= self.reported_rules(
+            "--only", "depth", "--diff-base", base,
+        )["module_depth"]
         self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
             "\nclass Sample(unittest.TestCase):\n    def test_failure(self):\n        self.fail('broken')\n\n"
             "    def test_unasserted(self):\n        pass\n"

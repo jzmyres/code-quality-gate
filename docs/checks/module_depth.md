@@ -1,10 +1,11 @@
 # module_depth
 
-Standard profile: optional; no threshold; skips test files; skips files the inventory does not decide are code.
-Rules: `module_depth/split` (python, lisp, bash).
+Standard profile: optional; threshold 32; skips test files; skips files the inventory does not decide are code.
+Rules: `module_depth/split` (python, lisp, bash); `module_depth/bound` (python, lisp, bash); `module_depth/move` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
-`module-depth` measures how much of each declared module's production code other modules use.
+`module-depth` measures how many distinct names callers use from each production file, and how much
+of each declared module's production code other modules use.
 It uses the same Python, Emacs Lisp and shell readers as the shape check's `UNCALLED` rule and
 the dependency edges that `module-graph` resolves. A definition counts toward the interface if a
 production file in another declared module calls it or references it as a value, and that file
@@ -81,12 +82,47 @@ shape reader refuses a language's files together, each file is read alone to fin
 refuses.
 
 The check runs in the interface layer and reports the widest interfaces first. A split
-module fails the check. Interface limits will follow after the measurements have been
-reviewed.
+module fails the check.
 
 ```toml
 [checks.module-depth]
 adapter = "module_depth"
 ```
+
+## File interface bound
+
+Every production file is measured on its own, whether or not the repository declares modules. A
+definition counts toward the file's interface when a production file in another file calls it or
+references it as a value, and that other file has a resolved dependency edge to the defining file.
+Test files contribute neither definitions nor uses. The count is the number of distinct names, not
+bindings, namespaces or scopes. A file whose count exceeds the standard bound is one
+`module_depth/bound` finding. The finding names the file, its count, the bound, and each name with
+the files that use it, widest first. The bound is 32, the 90th percentile of the per-file counts
+over the gate repository's 97 production files at base a8c2d962 rounded down. At that base the
+distribution was p50 4, p75 17, p90 32.4 and max 152 (`quality_gate/policy.py`). The harness
+checkout was not available in this workspace, so the harness, editor and scratch/measure-pipeline
+finding counts could not be measured and those repositories must meet the bound at their pin bumps.
+The value is the gate-owned standard; a consumer may lower `threshold` but may not raise it.
+
+## Move rule
+
+The move rule is judged per change against the same base used by the other diff checks (`--diff-base`
+or the check's base). When a change removes a definition from a base file and adds the matching
+definition to another file, uses of the moved definition still count toward the base file's unit for
+that change. Matching definitions compare their language, binding scope, name and comparable
+definition representation. A moved definition that is no longer used by another production file,
+such as one moved into its only user's file, stops counting. A base file whose effective count
+exceeds the bound is a `module_depth/move` finding.
+
+Proof boundary: the move rule is judged per change. A split landed in one change followed by growth
+in a later change is not caught by a diff-judged rule. Cross-file CPF still flags single-use helpers
+that were moved, and GMDSPLIT still flags modules with separable groups.
+
+## Measuring stage
+
+Until GDEPTHFIX clears the gate's over-bound files, the check's explicit gate-owned
+`measuring_stage` flag is true in the gate's policy. In that stage over-bound findings are reported
+without failing the check, and the summary line names the measuring stage. The stage is not a
+baseline and not a per-file allowance; GDEPTHFIX removes the flag.
 
 See the [result schema](../SCHEMA.md#module-depth-measurement) for the JSON fields.

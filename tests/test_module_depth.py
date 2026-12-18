@@ -1,6 +1,8 @@
 """Measure the interface, size and parts of modules through the gate command."""
 from __future__ import annotations
 
+import contextlib
+import io
 import itertools
 import subprocess
 import tempfile
@@ -10,12 +12,13 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, FixtureCase, GATE, only_finding, output, report_array, report_object, report_rows,
-    report_text,
+    BASE_CONFIG, FixtureCase, GATE, fixture_check, fixture_context, only_finding, output, report_array,
+    report_object, report_rows, report_text,
 )
 
-from quality_gate import adapters, checks, graph_evidence, languages, shell_syntax, tools
+from quality_gate import adapters, checks, graph_evidence, languages, module_depth, shell_syntax, tools
 from quality_gate.adapters import load_config
+from quality_gate.files import DiffBaseOverride, InventoryClasses
 
 __all__ = ()
 
@@ -830,6 +833,328 @@ allowed_dependencies = ["b"]
         self._assert_gap(check, "importlib.import_module", ["a.parts", "a.split"])
 
 
+    def test_an_invalid_diff_base_is_reported_without_a_bound_verdict(self) -> None:
+        self.write_config(BASE_CONFIG + "\n[checks.module-depth]\nadapter = \"module_depth\"\n")
+        result = self.run_qg("check", "--only", "module-depth", "--json", "--diff-base", "no-such-revision")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(self.parse_json(result), "module-depth")
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("no-such-revision", str(check["reason"]))
+
+    def test_a_file_at_the_bound_passes_and_one_name_over_fails(self) -> None:
+        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
+        assert bound is not None
+        names = [f"entry_{index}" for index in range(bound)]
+        source = "".join(f"def {name}():\n    return {index}\n" for index, name in enumerate(names))
+        user = "from a.defs import *\n" + "".join(f"{name}()\n" for name in names)
+        check = self._measure({"a/defs.py": source, "b/user.py": user}, modules="", outcome="pass")
+        self.assertEqual(report_rows(check, "findings"), [])
+        over = [*names, "extra_name"]
+        source = "".join(f"def {name}():\n    return {index}\n" for index, name in enumerate(over))
+        user = "from a.defs import *\n" + "".join(f"{name}()\n" for name in over)
+        extra = "from a.defs import extra_name\nextra_name()\n"
+        check = self._measure({
+            "a/defs.py": source, "b/user.py": user, "c/extra.py": extra,
+        }, modules="", outcome="fail")
+        finding = only_finding(check)
+        self.assertEqual(finding["subject"], "a/defs.py")
+        self.assertEqual(finding["rule"], "module_depth/bound")
+        self.assertEqual((finding["count"], finding["bound"]), (bound + 1, bound))
+        self.assertEqual(
+            report_rows(finding, "names")[0],
+            {"name": "extra_name", "files": ["b/user.py", "c/extra.py"]},
+        )
+        message = report_text(finding, "message")
+        self.assertIn(
+            f"file a/defs.py has {bound + 1} names used by other files, over the bound {bound}",
+            message,
+        )
+        self.assertIn("extra_name (b/user.py, c/extra.py)", message)
+        self.assertLess(message.index("extra_name"), message.index("entry_0"))
+
+    def _commit_depth(self, files: dict[str, str]) -> str:
+        (self.repo / "a.py").unlink(missing_ok=True)
+        for path, content in files.items():
+            self.add_file(path, content)
+        self.write_config(BASE_CONFIG + "\n[checks.module-depth]\nadapter = \"module_depth\"\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def _depth_finding(
+        self, files: dict[str, str], base: str, message: str,
+    ) -> dict[str, object]:
+        for path, content in files.items():
+            self.add_file(path, content)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        result = self.run_qg("check", "--only", "module-depth", "--json", "--diff-base", base)
+        self.assertEqual(result.returncode, 1, output(result))
+        return only_finding(self.check_by_id(self.parse_json(result), "module-depth"))
+
+    def test_moving_used_names_to_a_new_file_still_counts_against_the_base_file(self) -> None:
+        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
+        assert bound is not None
+        names = [f"entry_{index}" for index in range(bound)]
+        definitions = {name: f"def {name}():\n    return {index}\n" for index, name in enumerate(names)}
+        base_defs = "".join(definitions.values())
+        base_user = "from a.defs import *\n" + "".join(f"{name}()\n" for name in names)
+        base = self._commit_depth({"a/defs.py": base_defs, "b/user.py": base_user})
+        moved_names = names[-5:]
+        kept = [*names[:-5], "added_name"]
+        definitions["added_name"] = "def added_name():\n    return 99\n"
+        moved_defs = "".join(definitions[name] for name in moved_names)
+        kept_defs = "".join(definitions[name] for name in kept)
+        user = (
+            f"from a.defs import {', '.join(kept)}\n"
+            f"from c.moved import {', '.join(moved_names)}\n"
+            + "".join(f"{name}()\n" for name in [*kept, *moved_names])
+        )
+        finding = self._depth_finding(
+            {"a/defs.py": kept_defs, "c/moved.py": moved_defs, "b/user.py": user}, base, "move",
+        )
+        self.assertEqual((finding["subject"], finding["rule"]), ("a/defs.py", "module_depth/move"))
+        self.assertEqual((finding["count"], finding["bound"]), (bound + 1, bound))
+        self.assertEqual({row["name"] for row in report_rows(finding, "names")}, {*names, "added_name"})
+
+    def test_moving_a_name_into_its_only_users_file_lowers_the_count(self) -> None:
+        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
+        assert bound is not None
+        names = [f"entry_{index}" for index in range(bound + 2)]
+        definitions = {name: f"def {name}():\n    return {index}\n" for index, name in enumerate(names)}
+        base = self._commit_depth({
+            "a/defs.py": "".join(definitions.values()),
+            "b/user.py": "from a.defs import *\n" + "".join(f"{name}()\n" for name in names),
+        })
+        moved_name, kept = names[0], names[1:]
+        finding = self._depth_finding(
+            {
+                "a/defs.py": "".join(definitions[name] for name in kept),
+                "b/user.py": (
+                    f"{definitions[moved_name]}\ndef local_user():\n    {moved_name}()\n"
+                    f"from a.defs import {', '.join(kept)}\n"
+                    + "".join(f"{name}()\n" for name in kept)
+                ),
+            },
+            base,
+            "move into user",
+        )
+        self.assertEqual((finding["subject"], finding["rule"]), ("a/defs.py", "module_depth/bound"))
+        self.assertEqual(finding["count"], bound + 1)
+        self.assertNotIn(moved_name, {row["name"] for row in report_rows(finding, "names")})
+
+class ModuleDepthHelperTests(FixtureCase):
+    """Exercise each module-depth helper through its own contract."""
+
+    @staticmethod
+    def _production(*marks: tuple[str, str, str, str, str]) -> module_depth._ProductionFile:
+        return module_depth._ProductionFile("python", 1, set(), 0, {}, frozenset(marks))
+
+    def _assert_bound_adapter(self) -> None:
+        identifiers = {f"{module_depth.ADAPTER.name}/{rule.id}" for rule in module_depth.ADAPTER.rules}
+        self.assertTrue({"module_depth/bound", "module_depth/move"} <= identifiers)
+
+    def test_edge_naming_and_module_links_keep_only_measured_cross_file_edges(self) -> None:
+        self._assert_bound_adapter()
+        files = {path: self._production() for path in ("a.py", "b.py", "c.py")}
+        edges = [
+            graph_evidence.Edge("a.py", "b.py", 1),
+            graph_evidence.Edge("a.py", "b.py", 2, uses_names=False),
+            graph_evidence.Edge("a.py", "a.py", 3),
+            graph_evidence.Edge("a.py", "c.py", 4),
+            graph_evidence.Edge("a.py", "test.py", 5),
+            graph_evidence.Edge("b.py", "a.py", 6),
+        ]
+        file_naming = module_depth._file_naming(edges, files)
+        self.assertEqual(
+            {source: set(targets) for source, targets in file_naming.items()},
+            {"a.py": {"b.py", "c.py"}, "b.py": {"a.py"}},
+        )
+        reach, naming, links = module_depth._module_links(
+            edges, {"a.py": "left", "b.py": "right"}, files,
+        )
+        self.assertEqual(
+            {source: set(targets) for source, targets in reach.items()},
+            {"a.py": {"b.py"}, "b.py": {"a.py"}},
+        )
+        self.assertEqual(
+            {source: set(targets) for source, targets in naming.items()},
+            {"a.py": {"b.py"}, "b.py": {"a.py"}},
+        )
+        self.assertEqual(links, [edges[2]])
+
+    def test_moved_names_credit_cross_file_uses_and_units_merge_them(self) -> None:
+        self._assert_bound_adapter()
+        mark_moved = ("python", "function", "", "one", "def one")
+        mark_local = ("python", "function", "", "two", "def two")
+        mark_stays = ("python", "function", "", "three", "def three")
+        mark_deleted = ("python", "value", "", "four", "")
+        files = {
+            "old.py": self._production(mark_stays),
+            "new.py": self._production(mark_moved, mark_deleted),
+            "user.py": self._production(mark_local),
+        }
+        names = {
+            "new.py": {
+                "one": frozenset({"user.py"}),
+                "four": frozenset({"user.py"}),
+            },
+            "user.py": {"other": frozenset({"caller.py"})},
+        }
+        base_marks = {
+            mark_moved: {"old.py"},
+            mark_local: {"old.py"},
+            mark_stays: {"old.py"},
+            mark_deleted: {"deleted.py"},
+        }
+        by_mark = module_depth._marks_by_path(files)
+        self.assertEqual(
+            {mark: set(paths) for mark, paths in by_mark.items()},
+            {
+                mark_stays: {"old.py"},
+                mark_moved: {"new.py"},
+                mark_deleted: {"new.py"},
+                mark_local: {"user.py"},
+            },
+        )
+        moved = module_depth._moved_names(files, names, base_marks)
+        self.assertEqual(
+            {
+                path: {name: set(using) for name, using in by_name.items()}
+                for path, by_name in moved.items()
+            },
+            {"old.py": {"one": {"user.py"}}, "deleted.py": {"four": {"user.py"}}},
+        )
+        units = module_depth._file_units(files, names, moved)
+        self.assertEqual(
+            {
+                path: {name: set(using) for name, using in by_name.items()}
+                for path, by_name in units.items()
+            },
+            {
+                "old.py": {"one": {"user.py"}},
+                "new.py": {"one": {"user.py"}, "four": {"user.py"}},
+                "user.py": {"other": {"caller.py"}},
+                "deleted.py": {"four": {"user.py"}},
+            },
+        )
+
+    def test_file_finding_and_findings_order_names_and_select_over_bound_files(self) -> None:
+        self._assert_bound_adapter()
+        by_name = {
+            "beta": {"a.py", "b.py"},
+            "alpha": {"c.py"},
+            "gamma": {"d.py"},
+        }
+        finding = module_depth._file_finding("defs.py", by_name, own=4, bound=2)
+        self.assertEqual((finding["subject"], finding["file"]), ("defs.py", "defs.py"))
+        self.assertEqual((finding["count"], finding["bound"]), (3, 2))
+        self.assertEqual(finding["rule"], "module_depth/bound")
+        self.assertEqual(finding["names"], [
+            {"name": "beta", "files": ["a.py", "b.py"]},
+            {"name": "alpha", "files": ["c.py"]},
+            {"name": "gamma", "files": ["d.py"]},
+        ])
+        message = str(finding["message"])
+        self.assertIn("has 3 names used by other files, over the bound 2", message)
+        self.assertIn("beta (a.py, b.py); alpha (c.py); gamma (d.py)", message)
+        moved = module_depth._file_finding("defs.py", by_name, own=1, bound=2)
+        self.assertEqual(moved["rule"], "module_depth/move")
+        files = {
+            "a.py": self._production(),
+            "b.py": self._production(),
+            "c.py": self._production(),
+        }
+        names = {
+            "a.py": {
+                "one": frozenset({"b.py"}),
+                "two": frozenset({"c.py"}),
+            },
+            "b.py": {"only": frozenset({"a.py"})},
+        }
+        findings = module_depth._file_findings(files, names, {}, 1)
+        self.assertEqual([item["subject"] for item in findings], ["a.py"])
+
+    def test_blocking_summary_and_failure_helpers_apply_the_measuring_stage(self) -> None:
+        self._assert_bound_adapter()
+        stage = module_depth._ModuleDepthSpec(measuring_stage=True)
+        enforcing = module_depth._ModuleDepthSpec(measuring_stage=False)
+        file_findings: list[dict[str, object]] = [{"rule": "module_depth/bound"}]
+        split: list[dict[str, object]] = [{"rule": "module_depth/split"}]
+        module_depth._mark_blocking(file_findings, measuring_stage=True, unsupported=False)
+        self.assertFalse(file_findings[0]["blocking"])
+        module_depth._mark_blocking(file_findings, measuring_stage=False, unsupported=True)
+        self.assertFalse(file_findings[0]["blocking"])
+        module_depth._mark_blocking(file_findings, measuring_stage=False, unsupported=False)
+        self.assertTrue(file_findings[0]["blocking"])
+        self.assertEqual(
+            module_depth._summary_reason(stage, [], file_findings, 32),
+            "measuring stage: 1 files over the bound 32",
+        )
+        self.assertEqual(
+            module_depth._summary_reason(enforcing, [], file_findings, 32),
+            "1 files over the bound 32",
+        )
+        self.assertEqual(
+            module_depth._summary_reason(enforcing, [], [], 32),
+            "no files over the bound 32",
+        )
+        self.assertEqual(
+            module_depth._summary_reason(enforcing, split, file_findings, 32),
+            "1 files over the bound 32; 1 modules split into parts",
+        )
+        self.assertTrue(module_depth._failed(enforcing, [], file_findings, unsupported=False))
+        self.assertFalse(module_depth._failed(enforcing, [], file_findings, unsupported=True))
+        self.assertFalse(module_depth._failed(stage, [], file_findings, unsupported=False))
+        self.assertTrue(module_depth._failed(enforcing, split, [], unsupported=False))
+
+    def test_mark_unmeasured_only_touches_owned_modules(self) -> None:
+        self._assert_bound_adapter()
+        context = fixture_context(prefix="check: depth")
+        sizes = {"owned": module_depth._ModuleSize(), "other": module_depth._ModuleSize()}
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            module_depth._mark_unmeasured(
+                context, {"a.py": "owned"}, sizes,
+                {"a.py": "a.py: bad"}, {"b.py": "b.py: bad"},
+            )
+        self.assertIn("check: depth: module owned not measured: a.py: bad", stderr.getvalue())
+        self.assertFalse(sizes["owned"].measured)
+        self.assertTrue(sizes["other"].measured)
+
+    def test_base_marks_reads_changed_base_definitions(self) -> None:
+        self._assert_bound_adapter()
+        self.add_file("base.py", "def shared():\n    return 1\n")
+        self.commit_all("base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("base.py", "def shared():\n    return 2\n")
+        classes = InventoryClasses({}, {}, set(), gitlinks=set())
+        classes.languages["base.py"] = "python"
+        config = load_config(self.repo)
+        context = replace(
+            fixture_context(root=self.repo, config=config, check=fixture_check("depth", "module_depth")),
+            classes=classes,
+        )
+        marks = module_depth._base_marks(context, ["base.py"], base)
+        self.assertEqual(
+            {(mark[3], tuple(sorted(paths))) for mark, paths in marks.items() if mark[3] == "shared"},
+            {("shared", ("base.py",))},
+        )
+
+    def test_file_measurement_uses_the_configured_bound(self) -> None:
+        self._assert_bound_adapter()
+        check = fixture_check("depth", "module_depth", threshold=1)
+        context = replace(
+            fixture_context(check=check),
+            base_override=DiffBaseOverride(),
+        )
+        files = {"a.py": self._production(), "b.py": self._production()}
+        names = {"a.py": {"one": frozenset({"b.py"})}}
+        self.assertEqual(module_depth._file_measurement(context, ["a.py"], files, names), [])
+        over = {"a.py": {"one": frozenset({"b.py"}), "two": frozenset({"c.py"})}}
+        findings = module_depth._file_measurement(context, ["a.py"], files, over)
+        self.assertEqual([finding["subject"] for finding in findings], ["a.py"])
+
+
 class GateModuleDepthTests(FixtureCase):
     """Judge one module-depth run over every declared module of the gate's own tree."""
 
@@ -862,3 +1187,21 @@ class GateModuleDepthTests(FixtureCase):
             row["module"] for row in rows
             if row["interface"] is None or (row["depth"] is None and row["interface"] != 0)
         ], [])
+    def test_the_gate_reports_over_bound_files_in_its_measuring_stage(self) -> None:
+        check = self._gate_check()
+        self.assertEqual(check["outcome"], "pass")
+        self.assertIn("measuring stage", str(check["reason"]))
+        findings = [
+            row for row in report_rows(check, "findings")
+            if row["rule"] in ("module_depth/bound", "module_depth/move")
+        ]
+        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
+        assert bound is not None
+        self.assertTrue(findings)
+        for finding in findings:
+            count = finding["count"]
+            self.assertIsInstance(count, int)
+            assert isinstance(count, int)
+            self.assertGreater(count, bound)
+            self.assertEqual(finding["bound"], bound)
+            self.assertIn("names used by other files", str(finding["message"]))

@@ -54,6 +54,7 @@ EXEMPTS_NOTHING = {
         "command": "run budget_seconds must_match tests_pattern skipped_pattern layer",
         "crap": "requires threshold lisp bash python",
         "lint": "load_path budget_seconds",
+        "module_depth": "threshold measuring_stage",
         "module_graph": "programs",
         "mutation": "scope base mutant_seconds function_mutants run_seconds test_runner requires",
         "secrets": "public_vocabulary public_hardware_model_v1 public_git_revision_v1",

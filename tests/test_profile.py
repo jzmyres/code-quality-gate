@@ -303,6 +303,20 @@ class ProfileTests(FixtureCase):
         with self.assertRaisesRegex(ConfigError, r"checks.crap.*8.*standard.*6"):
             load_config(self.repo)
 
+    def test_module_depth_bound_can_be_lowered_but_not_raised(self) -> None:
+        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
+        assert bound is not None
+        lowered = bound - 1
+        base = PROFILE_POLICY + "\n[checks.module-depth]\nadapter = \"module_depth\"\n"
+        self.write_config(base + f"threshold = {lowered}\nreasons.threshold = \"exercise a lower bound\"\n")
+        self.assertEqual(load_config(self.repo).checks["module-depth"].threshold, lowered)
+        raised = bound + 1
+        self.write_config(base + f"threshold = {raised}\nreasons.threshold = \"exercise a raised bound\"\n")
+        with self.assertRaisesRegex(
+            ConfigError, rf"checks\.module-depth\.threshold: {raised}, standard is {bound}",
+        ):
+            load_config(self.repo)
+
     def test_required_check_with_empty_class_names_detected_shell_files(self) -> None:
         from support import report_text
 

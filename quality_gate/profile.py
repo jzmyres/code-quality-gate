@@ -279,12 +279,14 @@ def _validate_names_standard(config: Config) -> None:
 def _validate_required_checks(config: Config, root: Path | None) -> None:
     for check in config.checks.values():
         descriptor = adapter_for(check.adapter)
-        if descriptor is None or not descriptor.profile_rule.required:
+        if descriptor is None:
             continue
         rule = descriptor.profile_rule
         if rule.threshold is not None:
             _validate_thresholds(config, check, rule)
             _validate_measurement_cutoffs(config, check, rule)
+        if not rule.required:
+            continue
         _validate_ruff_standard(config, check, root)
 
 
