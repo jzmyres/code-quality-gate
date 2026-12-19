@@ -547,6 +547,9 @@ class RepoMapTests(FixtureCase):
         checkout = self.base / "gate"
         clone = self.git("clone", "--quiet", "--shared", str(GATE), str(checkout))
         self.assertEqual(clone.returncode, 0, output(clone))
+        for arguments in (("rm", "-q", "tests/test_*.py"), ("commit", "-q", "-m", "keep the sources")):
+            result = self.git("-C", str(checkout), *arguments)
+            self.assertEqual(result.returncode, 0, output(result))
         path = self.base / "gate-survey.json"
         with mock.patch.object(python_crap, "_function_complexity", new=lambda node, module_tables: 1):
             result = self.run_qg("survey", "--map", str(path), repo=checkout, env={"TMPDIR": str(self.base)})

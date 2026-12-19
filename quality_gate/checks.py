@@ -1564,7 +1564,6 @@ def _run_check_engine(
             **document, **scope.report(), **gate_result.LayerLedger.measure(config, results).report(),
         }
         document["history"] = measure_history(config, document["revision"], results)
-        _attach_run_measurements(root, document, results, selection=selection)
         return code, document
 
 
@@ -1615,6 +1614,7 @@ def command_check(
         code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,
         )
+        _attach_run_measurements(root, document, results, selection=selection)
         code, document = identity.finish(code, document, notices)
         ReadRecord.current().require_complete()
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
@@ -1788,7 +1788,7 @@ def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
 
 
 def _run_this_gate(root: Path, only: list[str] | None, base: str | None) -> str:
-    """Return the result document without the run identity and guidance, which prove no rule."""
+    """Return the result document without run identity, run measurements and guidance, which prove no rule."""
     with contextlib.redirect_stderr(io.StringIO()), ReadRecord().complete():
         selection = _check_selection(root, CheckOptions(json_output=True, only_ids=only))
         selection.scope.judged = DiffBaseOverride.requested(root, base)

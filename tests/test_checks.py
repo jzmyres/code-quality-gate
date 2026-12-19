@@ -464,7 +464,7 @@ class CheckHelperContractTests(unittest.TestCase):
         from quality_gate.identity import RunIdentity
 
         config = mock.Mock(policy_sha256="sha")
-        document = {"decision": "accepted", "checks": []}
+        document: dict[str, object] = {"decision": "accepted", "checks": [], "revision": None}
         identity = mock.Mock()
         identity.finish.return_value = (0, document)
         snapshot: dict[str, object] = {"repository": {"checks": []}}

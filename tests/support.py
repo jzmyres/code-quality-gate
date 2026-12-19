@@ -462,7 +462,7 @@ class FixtureCase(unittest.TestCase):
 
     def git(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["git", *args],
+            ["git", "-c", "maintenance.auto=false", *args],
             cwd=self.repo,
             env=self.env(),
             capture_output=True,

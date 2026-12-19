@@ -374,13 +374,10 @@ class CatalogBoundTests(_CatalogCase):
     def _moved_catalog(
         self, module: ModuleType, default: str, moved: float, patterns: tuple[str, ...],
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-        """Judge the fixtures under a moved bound, without the change cost, which proves no rule."""
+        """Judge the fixtures under a moved bound."""
         shutil.rmtree(self.cases())
         fixtures = [fixture for pattern in patterns for fixture in self.collect(pattern)]
-        with (
-            mock.patch.object(module, default, moved),
-            mock.patch.object(checks, "measure_change_cost", return_value={}),
-        ):
+        with mock.patch.object(module, default, moved):
             result = self.catalog()
         return result, fixtures
 
@@ -503,6 +500,14 @@ class CatalogCommandTests(_CatalogCase):
             "names/banned lisp: no flag fixture", "names/min_length python: no pass fixture",
             "inventory/unclassified-file any: no flag fixture", flags=("--complete",),
         )
+
+    def test_a_fixture_run_measures_no_change_cost(self) -> None:
+        """The change cost proves no rule, so no fixture pays for it."""
+        self.collect("module_depth-move-python-flag.toml")
+        with mock.patch.object(checks, "measure_change_cost", return_value={}) as measured:
+            result = self.catalog()
+        self.assertEqual(result.returncode, 0, output(result))
+        measured.assert_not_called()
 
     def test_blocking_findings_decide_a_fixture_verdict(self) -> None:
         passing: JsonObject = {
