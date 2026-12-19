@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import sys
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from . import module_graph, policy
+from . import module_graph
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, catalog_rules
 from .files import partition_languages, ruff_exemptions, select_files
@@ -24,7 +24,7 @@ from .gate_result import (
     ratchet_result,
 )
 from .languages import Suppressions, language_records, registered_languages, test_files
-from .policy import CheckDef, Config, GateError, ParsedSpec, RawTable, Reader, suite_language
+from .policy import CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import Diagnostics, mark_step
 from .test_results import suite_driver
@@ -41,7 +41,7 @@ def _parse_spec(
     """Validate the required suite evidence from policy."""
     requires: str | None = None
     if "requires" in raw:
-        requires = Reader.string(raw, "requires", path, f"{full_key}.requires")
+        requires = PolicyTable(raw, path, full_key).string("requires")
     return ParsedSpec(
         _VerificationSpec(requires),
         "verification/1",
@@ -98,7 +98,7 @@ class _DeclaredSuite(Protocol):
 
 def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
     """List the test-flagged files in the language the test check's runner runs."""
-    language = suite_language(test_check)
+    language = test_check.suite_language
     if language is None or suite_driver(context.language_drivers, language) is None:
         return []
     return test_files(context, language)
@@ -134,12 +134,19 @@ def _not_run_findings(
     ]
 
 
+def _read_suites(requires: str | None, prior: Mapping[str, CheckResult]) -> list[str]:
+    """Name the required test check, or every check already run that produced tests."""
+    if requires is not None:
+        return [requires]
+    return [identifier for identifier, result in prior.items() if "tests" in result.evidence]
+
+
 def _suite_sources(context: AdapterContext) -> dict[str, frozenset[str] | None]:
     """Map each passing test check verification reads to its executed test files, or None when unrecorded."""
     spec = context.check.spec
     assert isinstance(spec, _VerificationSpec)
     sources: dict[str, frozenset[str] | None] = {}
-    for identifier in Reader.test_check_dependencies(spec.requires, context.prior.values()):
+    for identifier in _read_suites(spec.requires, context.prior):
         result = context.prior.get(identifier)
         if result is not None and result.outcome == PASS:
             sources[identifier] = result.test_sources
@@ -161,7 +168,7 @@ def _source_gaps(context: AdapterContext) -> list[SourceGap]:
         files = _suite_files(context, test_check)
         if driver := _missing_suite_evidence(sources, files):
             paths = tuple(files) if driver == "test source" else ()
-            gaps.append(SourceGap(identifier, suite_language(test_check), paths, driver))
+            gaps.append(SourceGap(identifier, test_check.suite_language, paths, driver))
     return gaps
 
 
@@ -289,7 +296,7 @@ def _verification_counts(
 ) -> tuple[list[tuple[str, int, int]] | None, str | None]:
     spec = check.spec
     assert isinstance(spec, _VerificationSpec)
-    identifiers = Reader.test_check_dependencies(spec.requires, prior.values())
+    identifiers = _read_suites(spec.requires, prior)
     if not identifiers:
         return None, "no test adapter check to measure"
     counts: list[tuple[str, int, int]] = []
@@ -381,7 +388,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     declared_after="excluded_lines",
     can_skip_empty_selection=lambda _context: False,
     declaration_order_reason=(

@@ -11,7 +11,7 @@ from support_lint import LINT_CONFIG, LISP_SOURCE
 
 from quality_gate import lint
 from quality_gate.adapters import load_config
-from quality_gate.policy import ConfigError
+from quality_gate.policy import ConfigError, PolicyTable
 
 __all__ = ()
 
@@ -477,8 +477,8 @@ class PathValidationTests(unittest.TestCase):
             outside = base / "outside"
             outside.mkdir()
             (root / "link").symlink_to(outside, target_is_directory=True)
-            config = Path("quality-gate.toml")
-            lint.validate_relative_path(None, "anything", config, "load_path[0]", Path.is_file)
+            table = PolicyTable({}, Path("quality-gate.toml"), "")
+            lint.validate_relative_path(None, "anything", table, "load_path[0]", Path.is_file)
             for value, message in (
                 ("", r"a repository-relative regular file"),
                 ("../outside", r"a repository-relative regular file"),
@@ -490,9 +490,9 @@ class PathValidationTests(unittest.TestCase):
                 ),
             ):
                 with self.subTest(value=value), self.assertRaisesRegex(ConfigError, message):
-                    lint.validate_relative_path(root, value, config, "load_path[0]", Path.is_file)
+                    lint.validate_relative_path(root, value, table, "load_path[0]", Path.is_file)
             with mock.patch.object(Path, "resolve", side_effect=OSError("loop")):
                 with self.assertRaisesRegex(
                     ConfigError, r"expected a repository-relative regular file, got loop",
                 ):
-                    lint.validate_relative_path(root, "missing.py", config, "load_path[0]", Path.is_file)
+                    lint.validate_relative_path(root, "missing.py", table, "load_path[0]", Path.is_file)

@@ -381,9 +381,9 @@ class CheckHelperContractTests(unittest.TestCase):
 
     def test_run_builtins_runs_inventory_and_hygiene_and_collects_results(self) -> None:
         from quality_gate import checks
-        from quality_gate.policy import HYGIENE, INVENTORY
+        from quality_gate.policy import Builtin
 
-        inventory = mock.Mock(id=INVENTORY)
+        inventory = mock.Mock(id=Builtin.INVENTORY)
         hygiene = mock.Mock(messages=[], summary="hygiene summary", violations=[], error=None)
         config = mock.Mock()
         config.owner_allowances.return_value = []
@@ -399,19 +399,19 @@ class CheckHelperContractTests(unittest.TestCase):
         ):
             returned = checks._run_builtins(Path("/repo"), config, results, progress)
         self.assertEqual(returned, (["a.py"], {"a.py": "python"}, 0))
-        self.assertEqual([row.id for row in results], [INVENTORY, HYGIENE])
+        self.assertEqual([row.id for row in results], [Builtin.INVENTORY, Builtin.HYGIENE])
         self.assertEqual(
             progress.start.call_args_list,
-            [mock.call(INVENTORY), mock.call(HYGIENE)],
+            [mock.call(Builtin.INVENTORY), mock.call(Builtin.HYGIENE)],
         )
         self.assertEqual(
             [call.args[0].id for call in progress.done.call_args_list],
-            [INVENTORY, HYGIENE],
+            [Builtin.INVENTORY, Builtin.HYGIENE],
         )
 
     def test_run_builtins_reports_a_hygiene_failure(self) -> None:
         from quality_gate import checks
-        from quality_gate.policy import HYGIENE, INVENTORY, GateError
+        from quality_gate.policy import Builtin, GateError
         from quality_gate.runner import EXECUTION_ERROR
 
         error = GateError("cannot list files")
@@ -422,7 +422,7 @@ class CheckHelperContractTests(unittest.TestCase):
         stderr = io.StringIO()
         with (
             mock.patch.object(
-                checks, "inventory_check", return_value=(mock.Mock(id=INVENTORY), [], {}, 1),
+                checks, "inventory_check", return_value=(mock.Mock(id=Builtin.INVENTORY), [], {}, 1),
             ),
             mock.patch.object(checks, "hygiene_result", return_value=hygiene),
             contextlib.redirect_stdout(io.StringIO()),
@@ -433,7 +433,7 @@ class CheckHelperContractTests(unittest.TestCase):
         failed = results[1]
         self.assertEqual(
             (failed.id, failed.outcome, failed.execution, failed.satisfied, failed.reason),
-            (HYGIENE, "fail", EXECUTION_ERROR, False, "hygiene: cannot list files"),
+            (Builtin.HYGIENE, "fail", EXECUTION_ERROR, False, "hygiene: cannot list files"),
         )
         self.assertIn("hygiene: cannot list files\n", stderr.getvalue())
 

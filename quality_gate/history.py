@@ -27,7 +27,7 @@ from .gate_result import (
 )
 from .json_input import array, mapping
 from .json_input import field as json_field
-from .policy import Model
+from .policy import Config
 from .runner import mark_step
 
 HISTORY_DIFF_OPTIONS = (*GIT_DIFF_OPTIONS, "--no-relative", "--no-color")
@@ -112,17 +112,19 @@ def _shared_revisions(
     )
 
 
-def _coupling(eligible: list[_Commit], spec: Model.HistorySpec) -> list[HistoryCoupling]:
+def _coupling(
+    eligible: list[_Commit], *, min_revs: int, min_shared_revs: int, min_coupling: int,
+) -> list[HistoryCoupling]:
     revisions: Counter[str] = Counter()
     for commit in eligible:
         revisions.update(commit.files.keys())
-    shared = _shared_revisions(eligible, revisions, spec.min_revs)
+    shared = _shared_revisions(eligible, revisions, min_revs)
     pairs: list[HistoryCoupling] = []
     for (left, right), count in sorted(shared.items()):
-        if count < spec.min_shared_revs:
+        if count < min_shared_revs:
             continue
         degree = 200 * count // (revisions[left] + revisions[right])
-        if degree >= spec.min_coupling:
+        if degree >= min_coupling:
             pairs.append(HistoryCoupling(left=left, right=right, shared_revisions=count, degree=degree))
     return pairs
 
@@ -411,9 +413,9 @@ def _function_churn(
     return [row.report() for rows in subjects.values() for row in rows]
 
 
-def _measure(
-    root: Path, spec: Model.HistorySpec, revision: str, results: Iterable[CheckResult],
-) -> HistoryMeasurement:
+def _measure(config: Config, revision: str, results: Iterable[CheckResult]) -> HistoryMeasurement:
+    root, spec = config.root, config.history
+    assert spec is not None
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
     commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     eligible = _eligible_commits(commits, spec.max_changeset_size)
@@ -428,18 +430,21 @@ def _measure(
         follow_renames=False,
         files=file_churn,
         functions=_function_churn(root, commits, results),
-        coupling=_coupling(eligible, spec),
+        coupling=_coupling(
+            eligible, min_revs=spec.min_revs, min_shared_revs=spec.min_shared_revs,
+            min_coupling=spec.min_coupling,
+        ),
         skipped_large_changesets=len(commits) - len(eligible),
     )
 
 
 def measure(
-    root: Path, spec: Model.HistorySpec | None, revision: str | None, results: Iterable[CheckResult],
+    config: Config, revision: str | None, results: Iterable[CheckResult],
 ) -> HistoryMeasurement | HistoryUnavailable:
     """Measure file churn, function churn, and change coupling."""
-    if spec is None:
+    if config.history is None:
         return HistoryUnavailable(status="not measured", reason="the policy declares no [history]")
     try:
-        return _measure(root, spec, revision or "HEAD", results)
+        return _measure(config, revision or "HEAD", results)
     except GitInspectionError as error:
         return HistoryUnavailable(status="not measured", reason=str(error), command=error.argv)

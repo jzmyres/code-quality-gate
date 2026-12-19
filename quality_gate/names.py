@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import comments, policy, ratchet, static_findings
+from . import comments, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
@@ -21,7 +21,7 @@ from .adapter_core import (
 from .comments import CommentDriver, CommentSource
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement_payload, ratchet_error
-from .policy import GateError, Model, ParsedSpec, RawTable
+from .policy import GateError, Layer, ParsedSpec, RawTable
 from .runner import remaining_budget
 
 STANDARD_BANNED_NAMES = tuple("x tmp temp data obj res val ret foo bar baz l s".split())
@@ -65,24 +65,15 @@ def _prefix_finding(binding: Binding) -> _Finding | None:
     return None
 
 
-def _name_finding(binding: Binding, policy: Model.NamesPolicy) -> _Finding | None:
-    path, line, name = binding.path, binding.line, binding.name
-    if name == "_":
-        return None
-    spelling = name.strip("_")
-    if not policy.banned.isdisjoint((name, spelling)):
-        return _Finding(path, line, name, "banned", "banned name")
-    if len(spelling) < policy.min_length:
-        return _Finding(path, line, name, "min_length", f"expected at least {policy.min_length} characters")
-    return None
-
-
-def _findings(bindings: list[Binding], policy: Model.NamesPolicy) -> list[_Finding]:
-    return sorted({
-        row for binding in bindings
-        for row in (_prefix_finding(binding), _name_finding(binding, policy))
-        if row is not None
-    })
+def _findings(
+    bindings: list[Binding], problem: Callable[[str], tuple[str, str] | None],
+) -> list[_Finding]:
+    found = {
+        _Finding(binding.path, binding.line, binding.name, *broken)
+        for binding in bindings if (broken := problem(binding.name)) is not None
+    }
+    prefixes = {row for binding in bindings if (row := _prefix_finding(binding)) is not None}
+    return sorted(found | prefixes)
 
 
 def _collect(
@@ -107,13 +98,13 @@ def _run(
 ) -> CheckResult:
     """Compare language binding evidence with naming constraints."""
     _, start, selected, _ = adapter_selection(context)
-    policy = context.config.names
-    assert policy is not None
+    constraints = context.config.names
+    assert constraints is not None
     files = source_languages(context.root, selected, context.classes)
     bindings, errors = _collect(source, partition_languages(files), driver_for)
     if errors:
         return ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
-    return _report(context, start, _findings(bindings, policy))
+    return _report(context, start, _findings(bindings, constraints.problem))
 
 
 def _report(context: AdapterContext, start: float, findings: list[_Finding]) -> CheckResult:
@@ -172,8 +163,8 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "names", required=True, coverage_priority=12),
-    layer=policy.Model.INTERFACE_LAYER,
-    required_policy_table=policy.Model.NAMES_KEY,
+    layer=Layer.INTERFACE,
+    required_policy_table="names",
     guidance=AdapterGuidance(
         principle=(
             "Names should reveal a binding's role and follow the language's public and private conventions."

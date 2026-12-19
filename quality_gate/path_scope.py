@@ -9,12 +9,12 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import policy, shape, static_findings
+from . import shape, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
 from .files import DiffBaseOverride, read_regular
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
-from .policy import ConfigError, GateError, ParsedSpec, RawTable
+from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .ratchet import FindingResult
 
 _HOME_PATH = re.compile(r"^/(?:home/[^/]+|Users/[^/]+|root)(?:/|$)")
@@ -94,7 +94,7 @@ def _measure(context: AdapterContext, selected: list[str]) -> list[static_findin
     if choice.error is not None:
         raise choice.error
     diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)
-    return list(_occurrences(context, selected, policy.Reader.test_class_names(context.config), diff))
+    return list(_occurrences(context, selected, context.config.test_classes, diff))
 
 
 def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -> None:
@@ -146,7 +146,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=19),
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     guidance=AdapterGuidance(
         principle="Tracked files must work independently of anyone's home directory or checkout location.",
         fixes=(

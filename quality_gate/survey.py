@@ -1,7 +1,6 @@
 """Derive a repository map from the tracked files in a Git work tree."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import tempfile
@@ -10,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import checks, gate_result, policy
+from .policy import Builtin
 from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_names, survey_graph_check
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX,
@@ -28,29 +28,12 @@ from .runner import COMPLETED, EXECUTION_ERROR, scratch_run, temporary_directory
 _GRAPH = "module-graph"
 _OTHER = "other"
 _POLICY_FILE = "quality-gate.toml"
-_GLOB_LITERALS = str.maketrans({"[": "[[]", "*": "[*]", "?": "[?]"})
 
 
 def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str]) -> policy.Config:
-    languages = sorted(set(code.values()))
-    classes = {
-        name: policy.ClassDef(name=name, code=True, description=name)
-        for name in languages
-    }
-    classes[_OTHER] = policy.ClassDef(name=_OTHER, code=False, description="Other tracked files")
     path = root / _POLICY_FILE
-    check = survey_graph_check(root, path, languages)
-    digest = hashlib.sha256(json.dumps([check.metric_version, classified], sort_keys=True).encode())
-    return policy.Config(
-        path=path, root=root, schema=policy.Model.SUPPORTED_SCHEMA,
-        classes=classes, rules=tuple(
-            policy.Rule(index, name.translate(_GLOB_LITERALS), language, "tracked file")
-            for index, (name, language) in enumerate(classified.items())
-        ),
-        max_bytes=policy.Model.DEFAULT_MAX_BYTES, checks={_GRAPH: check},
-        modules={}, modules_declared=False,
-        capabilities={}, policy_sha256=digest.hexdigest(), history=policy.Reader.survey_history(path),
-    )
+    check = survey_graph_check(root, path, sorted(set(code.values())))
+    return policy.Config.for_survey(path, classified, check, other=_OTHER)
 
 
 def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str, str | int | bool | None]:
@@ -78,11 +61,11 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
 
 def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.CheckResult:
     return gate_result.CheckResult(
-        id=policy.INVENTORY, kind=policy.INVENTORY,
-        adapter=policy.INVENTORY, evidence=(), metric_version="inventory/1",
+        id=Builtin.INVENTORY, kind=Builtin.INVENTORY,
+        adapter=Builtin.INVENTORY, evidence=(), metric_version="inventory/1",
         outcome=gate_result.PASS, execution=COMPLETED, duration_seconds=0, budget_seconds=None,
         measurement=gate_result.measurement_payload({
-            policy.INVENTORY: [_inventory_row(root, path, classes) for path in classes],
+            Builtin.INVENTORY: [_inventory_row(root, path, classes) for path in classes],
         }),
     )
 
@@ -158,10 +141,10 @@ def _survey_scratch(root: Path) -> Iterator[None]:
 def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
     """Measure the derived module graph and write a survey snapshot."""
     events = checks.CheckProgress(enabled=progress)
-    events.plan([policy.INVENTORY, _GRAPH])
+    events.plan([Builtin.INVENTORY, _GRAPH])
     try:
         with _survey_scratch(root):
-            events.start(policy.INVENTORY)
+            events.start(Builtin.INVENTORY)
             config, classes = _survey_inventory(root)
             inventory = _inventory_result(root, classes)
             events.done(inventory)
@@ -183,7 +166,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
                 rules=checks.rule_report(results),
             ))
             gate_result.add_scope(document, CheckScope("full"))
-            document["history"] = measure_history(root, config.history, document["revision"], results)
+            document["history"] = measure_history(config, document["revision"], results)
             definitions = {
                 path: public_definition_names(root, path, classes[path])
                 for path in sorted(classes.code_paths)

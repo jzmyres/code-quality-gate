@@ -210,14 +210,14 @@ class IdentityTests(FixtureCase):
         script = f"import shutil; shutil.copy({str(decoded_copy)!r}, {str(self.config_path)!r}); print(1)"
         self.write_config(smoke_running(script))
         shutil.copy(self.config_path, decoded_copy)
-        decode = policy.decode_policy
+        decode = policy._decode
 
-        def replace_after_decode(raw: bytes, label: str) -> policy._DecodedPolicy:
+        def replace_after_decode(raw: bytes, label: Path) -> policy.RawTable:
             decoded = decode(raw, label)
             self.config_path.write_bytes(raw + b"\n# changed after decoding\n")
             return decoded
 
-        with mock.patch.object(policy, "decode_policy", side_effect=replace_after_decode):
+        with mock.patch.object(policy, "_decode", side_effect=replace_after_decode):
             result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(report_text(document, "error"), "input quality-gate.toml changed during the run")
@@ -508,13 +508,13 @@ class RefusedInputTests(FixtureCase):
     def test_a_refused_policy_reports_the_digest_of_the_bytes_read(self) -> None:
         invalid = b"[invalid\n"
         self.config_path.write_bytes(invalid)
-        decode = policy.decode_policy
+        decode = policy._decode
 
-        def replace_before_decode(raw: bytes, label: str) -> policy._DecodedPolicy:
+        def replace_before_decode(raw: bytes, label: Path) -> policy.RawTable:
             self.config_path.write_bytes(b"# replaced after the read\n")
             return decode(raw, label)
 
-        with mock.patch.object(policy, "decode_policy", side_effect=replace_before_decode):
+        with mock.patch.object(policy, "_decode", side_effect=replace_before_decode):
             result, document = self.run_json("--full")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("expected valid TOML", report_text(document, "error"))

@@ -9,13 +9,13 @@ import sys
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from operator import itemgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, NotRequired, TypedDict
 
-from . import languages, policy, ratchet, static_findings
+from . import languages, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, catalog_rules,
@@ -82,11 +82,12 @@ from .policy import (
     Config,
     ConfigError,
     GateError,
-    Model,
+    Layer,
+    ModuleContracts,
     ParsedSpec,
+    PolicyTable,
     RATCHET_BUDGET_SECONDS,
     RawTable,
-    Reader,
     UsageError,
 )
 from .python_syntax import read_python
@@ -197,10 +198,10 @@ class _DirectoryLayer:
 
 
 def _pattern_owners(
-    modules: Mapping[str, Model.ModuleDef], code_paths: frozenset[str], findings: list[OwnershipFinding],
+    contracts: ModuleContracts, code_paths: frozenset[str], findings: list[OwnershipFinding],
 ) -> dict[str, list[str]]:
     matches: dict[str, list[str]] = {path: [] for path in sorted(code_paths)}
-    for name, module in sorted(modules.items()):
+    for name, module in sorted(contracts.modules.items()):
         owned = set()
         for index, pattern in enumerate(module.files):
             paths = _matched_paths(matches, (pattern,))
@@ -241,25 +242,22 @@ def _entry_point_findings(
             )
 
 
-def _assign_residual_ownership(modules: Mapping[str, Model.ModuleDef], matches: dict[str, list[str]]) -> None:
-    for name, module in modules.items():
-        if not module.residual:
-            continue
-        for owners in matches.values():
-            if not owners:
-                owners.append(name)
+def _assign_residual_ownership(residual: str | None, matches: dict[str, list[str]]) -> None:
+    if residual is None:
         return
+    for owners in matches.values():
+        if not owners:
+            owners.append(residual)
 
 
 def resolve_ownership(
-    modules: Mapping[str, Model.ModuleDef], files: Iterable[str], code_paths: frozenset[str],
-    capabilities: Iterable[tuple[str, Model.CapabilityDef]] = (),
+    contracts: ModuleContracts, files: Iterable[str], code_paths: frozenset[str],
 ) -> tuple[dict[str, str], list[OwnershipFinding]]:
     """Resolve ownership for inventoried paths and report missing, overlapping or invalid module declarations.
     """
     findings: list[OwnershipFinding] = []
-    matches = _pattern_owners(modules, code_paths, findings)
-    _assign_residual_ownership(modules, matches)
+    matches = _pattern_owners(contracts, code_paths, findings)
+    _assign_residual_ownership(contracts.residual, matches)
     ownership = {}
     for path, owners in matches.items():
         if len(owners) == 1:
@@ -274,12 +272,8 @@ def resolve_ownership(
                 rule=_rule(ratchet.UNCOVERED_FILE), file=path, message=f"{path}: no declared module owner",
             ))
     present = set(files)
-    for name, module in sorted(modules.items()):
-        findings.extend(_entry_point_findings(f"modules.{name}", name, module.entry_points, present, matches))
-    for name, capability in sorted(capabilities, key=itemgetter(0)):
-        findings.extend(_entry_point_findings(
-            f"capabilities.{name}", capability.owner, capability.entry_points, present, matches,
-        ))
+    for key, owner, paths in contracts.entry_points():
+        findings.extend(_entry_point_findings(key, owner, paths, present, matches))
     return ownership, findings
 
 
@@ -293,19 +287,19 @@ def _ordered_distinct_edges(edges: Iterable[Edge], kinds: frozenset[str] | None)
 
 
 def _module_interface_failures(
-    modules: Mapping[str, Model.ModuleDef], source: str, target: str, edge: Edge, test_suites: frozenset[str],
+    contracts: ModuleContracts, source: str, target: str, edge: Edge, test_suites: frozenset[str],
 ) -> list[str]:
     failures = []
-    if target not in modules[source].allowed_dependencies:
+    if target not in contracts.modules[source].allowed_dependencies:
         failures.append("dependency-not-allowed")
-    if (edge.target not in modules[target].entry_points
+    if (edge.target not in contracts.modules[target].entry_points
             and edge.source not in test_suites):
         failures.append("target-not-entry-point")
     return failures
 
 
 def _module_interface_findings(
-    modules: Mapping[str, Model.ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
+    contracts: ModuleContracts, owners: dict[str, str], edges: Iterable[Edge],
     test_suites: frozenset[str] = frozenset(),
 ) -> list[_InterfaceFinding]:
     """Check resolved intermodule edges against allowed dependencies and public entry files."""
@@ -314,11 +308,12 @@ def _module_interface_findings(
         source, target = owners[edge.source], owners[edge.target]
         if source == target:
             continue
-        if failed := _module_interface_failures(modules, source, target, edge, test_suites):
+        if failed := _module_interface_failures(contracts, source, target, edge, test_suites):
             findings.append(_InterfaceFinding(
                 rule=_rule(ratchet.MODULE_INTERFACE), edge=edge.to_json(),
                 source_module=source, target_module=target,
-                failed_conditions=failed, permitted_entry_points=sorted(modules[target].entry_points),
+                failed_conditions=failed,
+                permitted_entry_points=sorted(contracts.modules[target].entry_points),
             ))
     return findings
 
@@ -331,11 +326,11 @@ _SOURCER_LOAD_KINDS = _CAPABILITY_CALL_KINDS - {"execute"}
 
 
 def _capability_findings(
-    capabilities: Mapping[str, Model.CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
+    contracts: ModuleContracts, owners: dict[str, str], edges: Iterable[Edge],
 ) -> Iterator[_CapabilityFinding]:
     """Report consumers that bypass the declared entry points of owned capabilities."""
     by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for name, capability in sorted(capabilities.items()):
+    for name, capability in sorted(contracts.capabilities.items()):
         for path in capability.entry_points:
             by_target[path].append((name, capability.owner))
     for edge in _ordered_distinct_edges(edges, _CAPABILITY_CALL_KINDS):
@@ -373,7 +368,7 @@ class UnresolvedReference:
 @dataclass(frozen=True, kw_only=True)
 class _DependencyInputs:
     """Supply the Python lookup roots for graph extraction."""
-    python_import_roots: tuple[str, ...] = Model.DEFAULT_PYTHON_IMPORT_ROOTS
+    python_import_roots: tuple[str, ...] = Config.python_import_roots
 
 
 _DEFAULT_DEPENDENCY_INPUTS = _DependencyInputs()
@@ -746,10 +741,10 @@ def _conventional_interfaces(
 
 
 def _declared_interfaces(
-    folders: set[str], modules: Mapping[str, Model.ModuleDef],
+    folders: set[str], contracts: ModuleContracts,
 ) -> dict[str, set[str]]:
     declared: dict[str, set[str]] = defaultdict(set)
-    for name, module in modules.items():
+    for name, module in contracts.modules.items():
         if name in folders:
             declared[name].update(
                 path for path in module.entry_points if PurePosixPath(path).is_relative_to(name)
@@ -865,7 +860,7 @@ def _folder_findings(
     }
     interfaces = _conventional_interfaces(initializers, context.root.name)
     folders = {parent.as_posix() for path in source_kinds for parent in PurePosixPath(path).parents}
-    interfaces.update(_declared_interfaces(folders, context.config.modules))
+    interfaces.update(_declared_interfaces(folders, context.config.module_contracts))
     return [
         *_interface_findings(graph.edges, interfaces, test_suites),
         *_folder_cycle_findings(layers, interfaces),
@@ -1028,10 +1023,8 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
 
 
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    programs = Reader.optional_string_list(raw, "programs", path, f"{key}.programs")
-    spec = _GraphSpec(programs)
-    ceiling = policy.Reader.zero_ceiling_spec(raw, path, key, "module-graph/4")
-    return replace(ceiling, spec=spec)
+    programs = PolicyTable(raw, path, key).strings("programs", ())
+    return ParsedSpec(_GraphSpec(programs), "module-graph/4", ("static",), threshold=0)
 
 
 def _graph_finding(
@@ -1230,7 +1223,7 @@ def _module_contracts(context: AdapterContext) -> _ModuleContracts | None:
     assert isinstance(classes, InventoryClasses)
     validate_contract_selection(config, classes)
     owners, findings = resolve_ownership(
-        config.modules, context.inventory_files, classes.code_paths, config.capabilities.items(),
+        config.module_contracts, context.inventory_files, classes.code_paths,
     )
     by_module: dict[str, set[str]] = defaultdict(set)
     for path, name in owners.items():
@@ -1240,7 +1233,7 @@ def _module_contracts(context: AdapterContext) -> _ModuleContracts | None:
             "entry_files": len(by_module[name].intersection(module.entry_points)),
             "files": len(by_module[name]),
         }
-        for name, module in sorted(config.modules.items())
+        for name, module in sorted(config.module_contracts.modules.items())
     }
     return _ModuleContracts(owners, interfaces, list(findings), ownership_failed=bool(findings))
 
@@ -1264,8 +1257,8 @@ def _owners_outside_selection(config: Config, classes: InventoryClasses, check: 
     outside = frozenset(path for path in classes.code_paths if classes.get(path) not in selected_classes)
     if not outside:
         return set()
-    matches = _pattern_owners(config.modules, outside, [])
-    _assign_residual_ownership(config.modules, matches)
+    matches = _pattern_owners(config.module_contracts, outside, [])
+    _assign_residual_ownership(config.module_contracts.residual, matches)
     return {path for path, owners in matches.items() if owners}
 
 
@@ -1278,9 +1271,9 @@ def _evaluate_contract_edges(
     owners = contracts.owners
     edges = [edge for edge in graph.edges if edge.source in owners and edge.target in owners]
     edge_findings: list[_ContractRow] = list(
-        _module_interface_findings(config.modules, owners, edges, test_suites),
+        _module_interface_findings(config.module_contracts, owners, edges, test_suites),
     )
-    edge_findings.extend(_capability_findings(config.capabilities, owners, edges))
+    edge_findings.extend(_capability_findings(config.module_contracts, owners, edges))
     contracts.findings[:0] = edge_findings
     findings = list(_module_cycle_findings(owners, edges))
     _require_graph_budget()
@@ -1439,7 +1432,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "module_edges", required=True, coverage_priority=11),
-    layer=policy.Model.ARCHITECTURE_LAYER,
+    layer=Layer.ARCHITECTURE,
     map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
     read_only_graph=True,
     enforces_module_contracts=True,

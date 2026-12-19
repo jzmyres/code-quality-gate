@@ -41,13 +41,14 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue
 from .json_input import load_json as load_json
 from .policy import (
+    Allowance,
     ConfigError,
     GateError,
-    Model,
     ParsedSpec,
+    PolicyTable,
     RATCHET_BUDGET_SECONDS,
+    RULE_FIELD,
     RawTable,
-    Reader,
     UnsupportedError,
 )
 from .python_syntax import read_python
@@ -1041,7 +1042,7 @@ def _report_unresolved(
             file=sys.stderr,
         )
         rows.append({
-            SUBJECT_FIELD: label, Model.RULE_FIELD: rule, DIAGNOSTIC_CODE_FIELD: coordinate.rule,
+            SUBJECT_FIELD: label, RULE_FIELD: rule, DIAGNOSTIC_CODE_FIELD: coordinate.rule,
             LINE_FIELD: coordinate.start_line, "column": coordinate.start_column, BLOCKING_FIELD: True,
         })
     return rows
@@ -1143,6 +1144,7 @@ _PROVENANCE_FIELDS = (*_PROVENANCE_RECORD_FIELDS, _PAYLOAD_FIELD, _PAYLOAD_DIGES
 _GZIP_DIGEST_FIELDS = (_COMPRESSED_DIGEST_FIELD, "decoded_sha256")
 _GIT_PAYLOAD_FIELDS = (PATH_FIELD, "commit", GIT_BLOB_FIELD, _SIZE_FIELD)
 _GZIP_PAYLOAD_FIELDS = (PATH_FIELD, _COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD)
+_PROVENANCE_TABLES = "sha256_provenance"
 _REMOVED_SECRET_KEYS = ("public_vocabulary", "public_hardware_model_v1", "public_git_revision_v1")
 
 
@@ -1156,120 +1158,92 @@ def _valid_python_pointer(parts: tuple[str, ...]) -> bool:
     )
 
 
-def _read_pointer(pointer: str, path: Path, where: str, *, python: bool) -> tuple[str, ...]:
+def _read_pointer(pointer: str, table: PolicyTable, *, python: bool) -> tuple[str, ...]:
     if not pointer.startswith("/") or re.search(r"~(?:[^01]|$)", pointer):
-        raise Reader.config_error(path, where, "a non-root JSON Pointer", "invalid syntax")
+        raise table.error("pointer", "a non-root JSON Pointer", "invalid syntax")
     parts = tuple(part.replace("~1", "/").replace("~0", "~") for part in pointer.split("/")[1:])
     if python and not _valid_python_pointer(parts):
-        raise Reader.config_error(path, where, "/ASSIGNMENT/literal-key", "invalid Python pointer")
+        raise table.error("pointer", "/ASSIGNMENT/literal-key", "invalid Python pointer")
     return parts
 
 
-def _provenance_digest(row: RawTable, field: str, path: Path, where: str) -> str:
-    key = f"{where}.{field}"
-    digest = Reader.string(row, field, path, key)
+def _provenance_digest(table: PolicyTable, field: str) -> str:
+    digest = table.string(field)
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise Reader.config_error(path, key, "64 lowercase hex digits", "invalid value")
+        raise table.error(field, "64 lowercase hex digits", "invalid value")
     return digest
 
 
-def _gzip_digests(row: RawTable, record: str, path: Path, where: str) -> _GzipDigests | None:
+def _gzip_digests(table: PolicyTable, record: str) -> _GzipDigests | None:
     if record.endswith(".json.gz"):
-        compressed, decoded = (_provenance_digest(row, field, path, where) for field in _GZIP_DIGEST_FIELDS)
+        compressed, decoded = (_provenance_digest(table, field) for field in _GZIP_DIGEST_FIELDS)
         return _GzipDigests(compressed, decoded)
-    if any(field in row for field in _GZIP_DIGEST_FIELDS):
-        raise Reader.config_error(
-            path, where, "gzip digest pins only for a .json.gz record", "unexpected pins",
-        )
+    if any(field in table.fields for field in _GZIP_DIGEST_FIELDS):
+        raise table.error(None, "gzip digest pins only for a .json.gz record", "unexpected pins")
     return None
 
 
-def _git_payload(raw: RawTable, path: Path, where: str) -> _GitPayload:
-    Reader.check_keys(raw, _GIT_PAYLOAD_FIELDS, path, where)
-    name, commit, blob = (
-        Reader.string(raw, field, path, f"{where}.{field}") for field in _GIT_PAYLOAD_FIELDS[:3]
-    )
-    Reader.validate_exact_path(path, f"{where}.path", name)
+def _git_payload(table: PolicyTable) -> _GitPayload:
+    table.check_keys(_GIT_PAYLOAD_FIELDS)
+    name, commit, blob = (table.string(field) for field in _GIT_PAYLOAD_FIELDS[:3])
+    table.exact_path(PATH_FIELD, name)
     valid_ids = all(FULL_GIT_OBJECT.fullmatch(value) for value in (commit, blob))
     if not valid_ids or len(commit) != len(blob):
-        raise Reader.config_error(
-            path, where, "full lowercase commit and blob IDs in the same Git object format", "invalid IDs",
+        raise table.error(
+            None, "full lowercase commit and blob IDs in the same Git object format", "invalid IDs",
         )
-    size = Reader.integer(
-               raw,
-               _SIZE_FIELD,
-               path,
-               f"{where}.size",
-               bounds=Model.IntegerBounds(minimum=0, maximum=MAX_GIT_PAYLOAD_BYTES))
-    return _GitPayload(name, commit, blob, size)
-
-
-def _provenance_payload(
-    row: RawTable, path: Path, where: str, *, python: bool,
-) -> Payload:
-    value = row.get(_PAYLOAD_FIELD)
-    key = f"{where}.payload"
-    if isinstance(value, dict):
-        if value.keys() & {_COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD}:
-            Reader.check_keys(value, _GZIP_PAYLOAD_FIELDS, path, key)
-            name = Reader.string(value, PATH_FIELD, path, f"{key}.path")
-            Reader.validate_exact_path(path, f"{key}.path", name)
-            compressed = _provenance_digest(value, _COMPRESSED_DIGEST_FIELD, path, key)
-            size = Reader.integer(
-                value,
-                _DECODED_SIZE_FIELD,
-                path,
-                f"{key}.decoded_size",
-                bounds=Model.IntegerBounds(minimum=0, maximum=MAX_GZIP_PAYLOAD_BYTES),
-            )
-            return _GzipPayload(name, compressed, size)
-        if python:
-            raise Reader.config_error(
-                path, key, "a tracked raw or gzip payload for a .py record", "Git object",
-            )
-        return _git_payload(value, path, key)
-    name = Reader.string(row, _PAYLOAD_FIELD, path, key)
-    Reader.validate_exact_path(path, key, name)
-    return name
-
-
-def _parse_provenance[Value](row: Value, path: Path, where: str) -> _Provenance:
-    if not isinstance(row, dict):
-        raise Reader.config_error(path, where, "a table", type(row).__name__)
-    Reader.check_keys(row, (*_PROVENANCE_FIELDS, *_GZIP_DIGEST_FIELDS), path, where)
-    record, pointer_text = (
-        Reader.string(row, field, path, f"{where}.{field}") for field in _PROVENANCE_RECORD_FIELDS
+    return _GitPayload(
+        name, commit, blob, table.integer(_SIZE_FIELD, minimum=0, maximum=MAX_GIT_PAYLOAD_BYTES),
     )
-    Reader.validate_exact_path(path, f"{where}.record", record)
+
+
+def _provenance_payload(row: PolicyTable, *, python: bool) -> Payload:
+    value = row.fields.get(_PAYLOAD_FIELD)
+    if not isinstance(value, dict):
+        return row.exact_path(_PAYLOAD_FIELD, row.string(_PAYLOAD_FIELD))
+    payload = row.table(_PAYLOAD_FIELD)
+    if value.keys() & {_COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD}:
+        payload.check_keys(_GZIP_PAYLOAD_FIELDS)
+        return _GzipPayload(
+            payload.exact_path(PATH_FIELD, payload.string(PATH_FIELD)),
+            _provenance_digest(payload, _COMPRESSED_DIGEST_FIELD),
+            payload.integer(_DECODED_SIZE_FIELD, minimum=0, maximum=MAX_GZIP_PAYLOAD_BYTES),
+        )
+    if python:
+        raise payload.error(None, "a tracked raw or gzip payload for a .py record", "Git object")
+    return _git_payload(payload)
+
+
+def _parse_provenance(row: PolicyTable) -> _Provenance:
+    row.check_keys((*_PROVENANCE_FIELDS, *_GZIP_DIGEST_FIELDS))
+    record, pointer_text = (row.string(field) for field in _PROVENANCE_RECORD_FIELDS)
+    row.exact_path("record", record)
     python = record.endswith(PYTHON_SUFFIX)
-    payload = _provenance_payload(row, path, where, python=python)
+    payload = _provenance_payload(row, python=python)
     payload_path = payload if isinstance(payload, str) else payload.path
     if not record.endswith((".json", ".json.gz", ".py")) or record == payload_path:
-        raise Reader.config_error(
-            path, where, "a .json, .json.gz or .py record and a separate payload", "invalid paths",
+        raise row.error(
+            None, "a .json, .json.gz or .py record and a separate payload", "invalid paths",
         )
-    digest = _provenance_digest(row, _PAYLOAD_DIGEST_FIELD, path, where)
-    pointer = _read_pointer(pointer_text, path, f"{where}.pointer", python=python)
-    return _Provenance(record, pointer, payload, digest, _gzip_digests(row, record, path, where))
+    digest = _provenance_digest(row, _PAYLOAD_DIGEST_FIELD)
+    pointer = _read_pointer(pointer_text, row, python=python)
+    return _Provenance(record, pointer, payload, digest, _gzip_digests(row, record))
 
 
-def _secrets_provenance(raw: RawTable, path: Path, key: str) -> tuple[_Provenance, ...]:
-    name = f"{key}.sha256_provenance"
-    rows = raw.get("sha256_provenance", [])
+def _secrets_provenance(table: PolicyTable) -> tuple[_Provenance, ...]:
+    rows = table.fields.get(_PROVENANCE_TABLES, [])
     if not isinstance(rows, list):
-        raise Reader.config_error(path, name, "an array of tables", type(rows).__name__)
+        raise table.error(_PROVENANCE_TABLES, "an array of tables", type(rows).__name__)
     declarations = []
     seen: set[tuple[str, tuple[str, ...]]] = set()
     for index, row in enumerate(rows):
-        where = f"{name}[{index}]"
-        declaration = _parse_provenance(row, path, where)
-        Reader.unique(
-            seen,
-            (declaration.record, declaration.pointer),
-            Reader.config_error,
-            problem=Model.DuplicateKey(
-                path=path, where=where, expected="a unique record and pointer", actual="duplicate"
-            ),
+        where = f"{_PROVENANCE_TABLES}[{index}]"
+        if not isinstance(row, dict):
+            raise table.error(where, "a table", type(row).__name__)
+        declaration = _parse_provenance(PolicyTable(row, table.path, table.where(where)))
+        table.unique(
+            seen, (declaration.record, declaration.pointer), where, "a unique record and pointer",
+            actual="duplicate",
         )
         declarations.append(declaration)
     return tuple(declarations)
@@ -1284,10 +1258,11 @@ def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpe
     for removed in _REMOVED_SECRET_KEYS:
         if removed in raw:
             raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
-    provenance = _secrets_provenance(raw, path, key)
+    table = PolicyTable(raw, path, key)
+    provenance = _secrets_provenance(table)
     return ParsedSpec(_SecretsSpec(provenance), "secrets/1", ("static",), allowances=tuple(
-        Model.Allowance(
-            "sha256-provenance", f"{key}.sha256_provenance", f"{row.record}:/{'/'.join(row.pointer)}",
+        Allowance(
+            "sha256-provenance", table.where(_PROVENANCE_TABLES), f"{row.record}:/{'/'.join(row.pointer)}",
             paths=(row.record,),
         ) for row in provenance
     ))

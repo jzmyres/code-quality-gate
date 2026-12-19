@@ -15,7 +15,6 @@ from quality_gate.adapter_core import AdapterDescriptor
 from quality_gate.guidance import Guidance, load_guidance
 from quality_gate.json_input import JsonObject
 from quality_gate.map_derived import MapFile
-from quality_gate.policy import Model, Reader
 
 
 _PROGRESS_PREFIX = "qg-progress "
@@ -154,7 +153,8 @@ class SurveyTests(FixtureCase):
             {file["path"]: report_object(file, "churn")["status"] for file in report_rows(root, "files")},
             {"README.md": "measured", "a.py": "measured"},
         )
-        self.assertEqual(Reader.survey_history(self.config_path), Model.HistorySpec(500, 5, 5, 30, 30))
+        config, _ = survey._survey_inventory(self.repo)
+        self.assertEqual(config.history, policy._HistorySpec(500, 5, 5, 30, 30))
 
     def test_survey_refuses_a_tool_when_the_lock_was_unusable_at_its_start(self) -> None:
         """Ignore pins that appear later, and refuse only the tool that needs them."""
@@ -339,8 +339,8 @@ class SurveyTests(FixtureCase):
         config = survey._survey_policy(self.repo, {**code, "README.md": "other"}, code)
         self.assertEqual(files.selection_classes(config, config.checks["module-graph"]), ["bash", "python"])
         self.assertNotIn("checks", config.classes["other"].__dataclass_fields__)
-        self.assertEqual(config.modules, {})
-        self.assertIs(config.modules_declared, expr2=False)
+        self.assertEqual(config.module_contracts.modules, {})
+        self.assertIs(config.module_contracts.declared, expr2=False)
 
     def test_public_definition_names_use_the_map_source(self) -> None:
         """Name recorded public functions for check maps and survey names for survey maps."""

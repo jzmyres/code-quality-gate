@@ -5,7 +5,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 
-from . import policy, ratchet, static_findings
+from . import ratchet, static_findings
+from .policy import Layer
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -93,7 +94,7 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "swallowed_errors", required=True, coverage_priority=24),
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     guidance=AdapterGuidance(
         principle=(
             "Make missing or invalid inputs explicit failures and exercise deliberate degraded behavior."

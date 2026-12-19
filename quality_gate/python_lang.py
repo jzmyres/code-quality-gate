@@ -93,7 +93,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import CheckDef, GateError, Model, RawTable, suite_language
+from .policy import CheckDef, GateError, PolicyTable, RawTable
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -5310,7 +5310,7 @@ def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
     configured = tuple(context.config.checks[name] for name in context.check.required) or tuple(
         context.config.checks.values()
     )
-    return tuple(check for check in configured if suite_language(check) == PYTHON)
+    return tuple(check for check in configured if check.suite_language == PYTHON)
 
 
 def _discover_directory(run: tuple[str, ...]) -> str:
@@ -5773,9 +5773,8 @@ def _required_command_argv(
 ) -> tuple[str, ...]:
     prefix = (sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve()))
     parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
-    if Model.WORKERS_TOKEN in run:
-        parts[Model.WORKERS_TOKEN] = (str(default_workers()),)
-    argv = tuple(arg for token in run for arg in parts.get(token, (token,)))
+    counted = PolicyTable.expand_workers(run, default_workers)
+    argv = tuple(arg for token in counted for arg in parts.get(token, (token,)))
     script_index = len(prefix)
     if _uses_unittest_shards(root, run):
         worker_prefix = (*prefix, "-c", _unittest_bootstrap(import_roots, script=True))
@@ -5839,7 +5838,7 @@ def _required_unittest_reason(
 def required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite | None:
     """Build the isolated required-suite command for a Python test check."""
     spec = check.spec
-    if suite_language(check) != PYTHON or not isinstance(spec, _RequiredPythonSpec):
+    if check.suite_language != PYTHON or not isinstance(spec, _RequiredPythonSpec):
         return None
     tests = tuple(_test_file_paths(context))
     command = _required_command_argv(

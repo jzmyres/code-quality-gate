@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
-from .policy import RawTable, Reader
+from .policy import PolicyTable
 from .runner import BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, mark_step, run, temporary_directory
 
 
@@ -38,53 +38,34 @@ class SummaryPatterns(Protocol):
 type PatternMatches = dict[str, list[list[str | None]]]
 
 
-def _one_group_pattern(
-    raw: RawTable, key: str, path: Path, full_key: str
-) -> tuple[str | None, re.Pattern[str] | None]:
-    if key not in raw:
+def _one_group_pattern(table: PolicyTable, key: str) -> tuple[str | None, re.Pattern[str] | None]:
+    if key not in table.fields:
         return None, None
-    text = Reader.string(raw, key, path, full_key)
+    text = table.string(key)
     try:
         pattern = re.compile(text, re.MULTILINE)
     except re.error as error:
-        raise Reader.config_error(
-            path,
-            full_key,
-            "a valid regular expression",
-            str(error),
-        ) from error
+        raise table.error(key, "a valid regular expression", str(error)) from error
     if pattern.groups != 1:
-        raise Reader.config_error(
-            path,
-            full_key,
-            "a regular expression with one capture group",
-            f"{pattern.groups} capture groups",
+        raise table.error(
+            key, "a regular expression with one capture group", f"{pattern.groups} capture groups",
         )
     return text, pattern
 
 
-def test_patterns(
-    raw: RawTable, path: Path, full_key: str
-) -> tuple[
+def test_patterns(table: PolicyTable) -> tuple[
     str | None,
     re.Pattern[str] | None,
     str | None,
     re.Pattern[str] | None,
 ]:
     """Validate and compile the executed and skipped count patterns from policy."""
-    if "skipped_pattern" in raw and "tests_pattern" not in raw:
-        raise Reader.config_error(
-            path,
-            f"{full_key}.skipped_pattern",
-            "tests_pattern in the same check",
-            "skipped_pattern without tests_pattern",
+    if "skipped_pattern" in table.fields and "tests_pattern" not in table.fields:
+        raise table.error(
+            "skipped_pattern", "tests_pattern in the same check", "skipped_pattern without tests_pattern",
         )
-    tests_text, tests_re = _one_group_pattern(
-        raw, "tests_pattern", path, f"{full_key}.tests_pattern"
-    )
-    skipped_text, skipped_re = _one_group_pattern(
-        raw, "skipped_pattern", path, f"{full_key}.skipped_pattern"
-    )
+    tests_text, tests_re = _one_group_pattern(table, "tests_pattern")
+    skipped_text, skipped_re = _one_group_pattern(table, "skipped_pattern")
     return tests_text, tests_re, skipped_text, skipped_re
 
 

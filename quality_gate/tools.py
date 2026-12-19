@@ -31,7 +31,7 @@ from typing import IO, Literal, NamedTuple, TypeVar
 from .files import read_input
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
-from .policy import GateError, Model, RawTable, Reader, UnsupportedError, UsageError
+from .policy import GateError, PolicyTable, UnsupportedError, UsageError
 from .runner import (
     make_directories_writable, publication_directory, record_missing_tool, temporary_file,
 )
@@ -142,81 +142,47 @@ def tool_cache_dir() -> Path:
     return Path.home() / ".local" / "share" / "code-quality-gate" / "tools"
 
 
-def _tool_error(lock: Path, key: str, expected: str, actual: str) -> UsageError:
-    return UsageError(f"{lock}: {key}: expected {expected}, got {actual}")
-
-
-def _lock_hex_digest(
-    lock: Path, name: str, raw: RawTable, key: str
-) -> str:
-    digest = Reader.string(raw, key, lock, f"{name}.{key}")
+def _lock_hex_digest(table: PolicyTable, key: str) -> str:
+    digest = table.string(key)
     if len(digest) != 64 or any(
         character not in "0123456789abcdefABCDEF" for character in digest
     ):
-        raise _tool_error(
-            lock,
-            f"{name}.{key}",
-            "a 64-character hexadecimal SHA-256",
-            Reader.describe(digest),
-        )
-    return digest
+        raise table.mismatch(key, "a 64-character hexadecimal SHA-256")
+    return digest.lower()
 
 
-def _lock_binary(lock: Path, name: str, raw: RawTable) -> str:
-    binary = Reader.string(raw, _BINARY_FIELD, lock, f"{name}.binary")
+def _lock_binary(table: PolicyTable) -> str:
+    binary = table.string(_BINARY_FIELD)
     if (
         "\0" in binary or "\\" in binary
         or any(part in ("", ".", "..") for part in binary.split("/"))
     ):
-        raise _tool_error(
-            lock,
-            f"{name}.binary",
-            "a safe relative path",
-            Reader.describe(binary),
-        )
+        raise table.mismatch(_BINARY_FIELD, "a safe relative path")
     return binary
 
 
-def _lock_format(lock: Path, name: str, raw: RawTable) -> str:
-    archive_format = raw.get(_FORMAT_FIELD, _TAR_FORMAT)
-    if not isinstance(archive_format, str) or archive_format not in ARCHIVE_FORMATS:
-        raise _tool_error(
-            lock,
-            f"{name}.format",
-            "one of " + ", ".join(ARCHIVE_FORMATS),
-            Reader.describe(archive_format),
-        )
-    return archive_format
-
-
-def _parse_tool[Value](lock: Path, name: str, raw: Value) -> Tool:
-    if not isinstance(raw, dict):
-        raise _tool_error(lock, name, "a table", Reader.describe(raw))
-    for key in raw:
+def _parse_tool(name: str, table: PolicyTable) -> Tool:
+    for key in table.fields:
         if key not in LOCK_KEYS:
-            raise _tool_error(
-                lock,
-                f"{name}.{key}",
+            raise table.error(
+                key,
                 f"a known key ({', '.join(LOCK_KEYS)}); "
                 "allowed keys: " + ", ".join(LOCK_KEYS),
                 "unknown key",
             )
-    version = Reader.string(raw, _VERSION_FIELD, lock, f"{name}.version")
+    version = table.string(_VERSION_FIELD)
     if TOOL_COMPONENT.fullmatch(version) is None:
-        raise _tool_error(
-            lock,
-            f"{name}.version",
-            "a version matching [A-Za-z0-9][A-Za-z0-9._+-]*",
-            Reader.describe(version),
-        )
+        raise table.mismatch(_VERSION_FIELD, "a version matching [A-Za-z0-9][A-Za-z0-9._+-]*")
+    url = table.string(_URL_FIELD)
+    sha256 = _lock_hex_digest(table, _ARCHIVE_DIGEST_FIELD)
+    payload_sha256 = _lock_hex_digest(table, PAYLOAD_SHA256_FIELD)
+    binary = _lock_binary(table)
+    archive_format = table.fields.get(_FORMAT_FIELD, _TAR_FORMAT)
+    if not isinstance(archive_format, str) or archive_format not in ARCHIVE_FORMATS:
+        raise table.mismatch(_FORMAT_FIELD, "one of " + ", ".join(ARCHIVE_FORMATS))
     return Tool(
-        name=name,
-        version=version,
-        url=Reader.string(raw, _URL_FIELD, lock, f"{name}.url"),
-        sha256=_lock_hex_digest(lock, name, raw, _ARCHIVE_DIGEST_FIELD).lower(),
-        payload_sha256=_lock_hex_digest(lock, name, raw, PAYLOAD_SHA256_FIELD).lower(),
-        binary=_lock_binary(lock, name, raw),
-        format=_lock_format(lock, name, raw),
+        name=name, version=version, url=url, sha256=sha256, payload_sha256=payload_sha256,
+        binary=binary, format=archive_format,
     )
 
 
@@ -239,20 +205,17 @@ def read_lock(lock: Path) -> bytes:
 
 def _parse_lock(lock: Path, raw_lock: bytes) -> dict[str, Tool]:
     try:
-        document = tomllib.loads(raw_lock.decode("utf-8"))
+        document = PolicyTable(tomllib.loads(raw_lock.decode("utf-8")), lock)
     except (ValueError, RecursionError) as error:
         raise UsageError(f"{lock}: expected valid TOML, got {error}") from error
 
     tools: dict[str, Tool] = {}
-    for name, raw in document.items():
+    for name in document.fields:
         if TOOL_COMPONENT.fullmatch(name) is None:
-            raise _tool_error(
-                lock,
-                name,
-                "a tool name matching [A-Za-z0-9][A-Za-z0-9._+-]*",
-                Reader.describe(name),
+            raise document.error(
+                name, "a tool name matching [A-Za-z0-9][A-Za-z0-9._+-]*", f"str {name!r}",
             )
-        tools[name] = _parse_tool(lock, name, raw)
+        tools[name] = _parse_tool(name, document.table(name))
     return tools
 
 
@@ -296,10 +259,9 @@ def _tool_binary(tool: Tool, tools_root: Path) -> Path:
 def _payload_mismatch(
     tool: Tool, directory: Path, actual: str
 ) -> UnsupportedError:
-    return UnsupportedError(
+    return UnsupportedError.for_tool(
         f"{tool.name} {tool.version}: payload digest mismatch at {directory}: "
-        f"expected {tool.payload_sha256}, got {actual}; nothing from this "
-        f"install runs; run '{Model.TOOLS_FETCH}'"
+        f"expected {tool.payload_sha256}, got {actual}; nothing from this install runs"
     )
 
 
@@ -312,9 +274,8 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> str:
     binary = directory / tool.binary
     try:
         if not binary.is_file():
-            missing = UnsupportedError(
-                f"{tool.name} {tool.version} is not installed at {binary}; "
-                f"run '{Model.TOOLS_FETCH}'"
+            missing = UnsupportedError.for_tool(
+                f"{tool.name} {tool.version} is not installed at {binary}"
             )
             try:
                 directory.lstat()
@@ -324,10 +285,10 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> str:
             raise missing
         actual = tool_payload_digest(tool, directory)
     except OSError as error:
-        raise UnsupportedError(
+        raise UnsupportedError.for_tool(
             f"{tool.name} {tool.version}: payload tree at {directory} is "
             f"invalid: {error}; expected {tool.payload_sha256}, got invalid; "
-            f"nothing from this install runs; run '{Model.TOOLS_FETCH}'"
+            "nothing from this install runs"
         ) from error
     if actual != tool.payload_sha256:
         raise _payload_mismatch(tool, directory, actual)
@@ -1018,9 +979,8 @@ def _check_tool(tool: Tool, tools_root: Path) -> None:
         ):
             actual = _check_tree_digest(directory, fd, binary)
     except FileNotFoundError:
-        raise UnsupportedError(
-            f"{tool.name} {tool.version} is not installed at {binary}; "
-            f"run '{Model.TOOLS_FETCH}'"
+        raise UnsupportedError.for_tool(
+            f"{tool.name} {tool.version} is not installed at {binary}"
         ) from None
     except (OSError, RecursionError) as error:
         raise UnsupportedError(
@@ -1077,9 +1037,8 @@ def _pinned_tool(name: str) -> tuple[Path, Tool]:
     tool = tools.get(name)
     if tool is None:
         known = ", ".join(sorted(tools)) or "none"
-        raise UnsupportedError(
-            f"{lock}: unknown tool {name!r} (pinned tools: {known}); "
-            f"run '{Model.TOOLS_FETCH}'"
+        raise UnsupportedError.for_tool(
+            f"{lock}: unknown tool {name!r} (pinned tools: {known})"
         )
     return lock, tool
 

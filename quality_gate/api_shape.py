@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 
-from . import policy, static_findings
+from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -27,7 +27,7 @@ from .gate_result import (
     finish_ratchet,
     ratchet_error,
 )
-from .policy import GateError, ParsedSpec, RawTable, Reader
+from .policy import GateError, Layer, ParsedSpec, RawTable
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
 _CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -75,7 +75,9 @@ def _collect(
     config = context.config
     assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, context.classes)
-    entry_files = frozenset(path for module in config.modules.values() for path in module.entry_points)
+    entry_files = frozenset(
+        path for module in config.module_contracts.modules.values() for path in module.entry_points
+    )
     active = frozenset(selected)
     findings: list[ApiFinding] = []
     for language, paths in partition_languages(files).items():
@@ -101,7 +103,7 @@ def _report(prefix: str, rows: list[ApiFinding]) -> Measurement:
 
 def _parse_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     """Require a zero ceiling on findings when parsing the check's policy table."""
-    return Reader.zero_ceiling_spec(raw, path, key, "api-shape/1")
+    return ParsedSpec(None, "api-shape/1", ("static",), threshold=0)
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -145,9 +147,9 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "api_shape", required=True, coverage_priority=1),
-    layer=policy.Model.INTERFACE_LAYER,
+    layer=Layer.INTERFACE,
     full_measurement_reason="interface dependencies require the full source corpus",
-    required_policy_table=policy.Model.API_SHAPE_KEY,
+    required_policy_table="api_shape",
     guidance=AdapterGuidance(
         principle="Expose only the contract production callers need and keep implementation details private.",
         fixes=(

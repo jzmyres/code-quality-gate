@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Never
 
 from . import checks, runner
-from .adapters import judging_files, load_config
+from .adapters import judging_files, load_config, candidate_policy
 from .files import (
     CheckScope,
     command_hygiene,
@@ -24,7 +24,7 @@ from .files import (
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
 from .identity import RunIdentity
 from .outline import command_outline
-from .policy import Config, GateError, HYGIENE, INVENTORY, Model, UsageError
+from .policy import Builtin, Config, ConfigDocument, GateError, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
@@ -67,7 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="command", required=True, parser_class=_Parser
     )
 
-    inventory = commands.add_parser(INVENTORY, help="classify every file")
+    inventory = commands.add_parser(Builtin.INVENTORY.value, help="classify every file")
     inventory_output = inventory.add_mutually_exclusive_group()
     inventory_output.add_argument(
         "--list", dest="list_class", metavar="CLASS", help="print one class's files"
@@ -75,7 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
     inventory_output.add_argument(
         "--listing", action="store_true", help="print every allowance line"
     )
-    commands.add_parser(HYGIENE, help="check ignored and oversized files")
+    commands.add_parser(Builtin.HYGIENE.value, help="check ignored and oversized files")
     tools = commands.add_parser(_TOOLS_COMMAND, help="manage pinned external tools")
     tool_commands = tools.add_subparsers(
         dest="tools_command", required=True, parser_class=_Parser
@@ -194,7 +194,7 @@ class _Options:
 @dataclass
 class _Invocation:
     scope: CheckScope | None = None
-    policy: Model.PolicyRecord = field(default_factory=Model.PolicyRecord)
+    policy: ConfigDocument | None = None
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
@@ -208,7 +208,8 @@ def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
 
 
 def _print_error_document(message: str, options: _Options, invocation: _Invocation) -> None:
-    document = error_document(message, invocation.policy)
+    policy = invocation.policy
+    document = error_document(message, policy.sha256 if policy is not None else None)
     scope = invocation.scope or options.check_scope()
     if scope is not None:
         add_scope(document, scope)
@@ -264,7 +265,7 @@ def _run_inventory(
 
 _IDENTIFIED_COMMANDS = {
     _CHECK_COMMAND: _run_check,
-    INVENTORY: _run_inventory,
+    Builtin.INVENTORY: _run_inventory,
 }
 
 
@@ -311,7 +312,8 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
 
 
 def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
-    allow_unknown = args.command == INVENTORY and args.listing
+    allow_unknown = args.command == Builtin.INVENTORY and args.listing
+    invocation.policy = candidate_policy(root)
     config = load_config(root, invocation.policy, allow_unknown=allow_unknown)
     with pinned_tools(default_lock_path()) as tools:
         identified = _IDENTIFIED_COMMANDS.get(args.command)

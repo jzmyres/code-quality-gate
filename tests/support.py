@@ -1114,16 +1114,8 @@ def fixture_config(
     from quality_gate.policy import Config
 
     return Config(
-        root / "quality-gate.toml",
-        root,
-        2,
-        {},
-        (),
-        10485760,
-        checks or {},
-        {},
-        {},
-        "",
+        path=root / "quality-gate.toml", root=root, classes={}, rules=(),
+        checks=checks or {}, policy_sha256="",
     )
 
 

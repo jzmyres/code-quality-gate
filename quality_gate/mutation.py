@@ -49,8 +49,16 @@ from .languages import (
     mutation_modes,
     test_files,
 )
-from .policy import CheckDef, ConfigError, Model, ParsedSpec, RawTable, Reader
-from .policy import GateError as GateError
+from .policy import (
+    CheckDef,
+    Config,
+    ConfigError,
+    GateError as GateError,
+    Layer,
+    ParsedSpec,
+    PolicyTable,
+    RawTable,
+)
 from .ratchet import Finding, Location
 from .runner import (
     RunLimits,
@@ -81,7 +89,7 @@ class _MutationSpec:
     function_mutants: int
     run_seconds: int
     test_runner: str = ""
-    import_roots: tuple[str, ...] = Model.DEFAULT_PYTHON_IMPORT_ROOTS
+    import_roots: tuple[str, ...] = Config.python_import_roots
 
 
 def _budget(spec: _MutationSpec) -> int:
@@ -96,19 +104,18 @@ def _runner_refusal(value: str, modes: tuple[str, ...]) -> str | None:
     return f"test_runner: expected one of {', '.join(modes)}; got {value!r}"
 
 
-def _parse_runner(
-    raw: RawTable, path: Path, key: str, modes: tuple[str, ...],
-) -> tuple[str, str | None]:
+def _parse_runner(table: PolicyTable, modes: tuple[str, ...]) -> tuple[str, str | None]:
     runner_key, suite_key = "test_runner", "requires"
+    raw = table.fields
     if {runner_key, suite_key} <= raw.keys():
         raise ConfigError(
-            f"{path}: {key}.{suite_key} and {key}.{runner_key} must not both be set; "
+            f"{table.path}: {table.where(suite_key)} and {table.where(runner_key)} must not both be set; "
             f"got {suite_key}={raw[suite_key]!r}, {runner_key}={raw[runner_key]!r}"
         )
-    runner = Reader.optional_string(raw, runner_key, modes[0] if modes else "", path, key)
+    runner = table.string(runner_key, modes[0] if modes else "")
     if runner_key in raw and (reason := _runner_refusal(runner, modes)) is not None:
-        raise ConfigError(f"{path}: {key}.{reason}")
-    suite = Reader.string(raw, suite_key, path, f"{key}.{suite_key}") if suite_key in raw else None
+        raise ConfigError(f"{table.path}: {table.key}.{reason}")
+    suite = table.string(suite_key) if suite_key in raw else None
     return runner, suite
 
 
@@ -117,36 +124,19 @@ def _parse_spec(
     modes: tuple[str, ...] = (),
 ) -> ParsedSpec:
     """Parse the changed-scope base and the three mutation budgets."""
-    scope = Reader.optional_string(raw, "scope", "changed", path, full_key)
+    table = PolicyTable(raw, path, full_key)
+    scope = table.string("scope", "changed")
     if scope not in SCOPES:
         raise ConfigError(
             f"{path}: {full_key}.scope: expected changed; got {scope!r}"
         )
-    test_runner, requires = _parse_runner(raw, path, full_key, modes)
+    test_runner, requires = _parse_runner(table, modes)
     spec = _MutationSpec(
         scope,
-        Reader.string(raw, "base", path, f"{full_key}.base"),
-        Reader.integer(
-            raw,
-            "mutant_seconds",
-            path,
-            f"{full_key}.mutant_seconds",
-            bounds=Model.IntegerBounds(default=DEFAULT_MUTANT_SECONDS, minimum=1),
-        ),
-        Reader.integer(
-            raw,
-            "function_mutants",
-            path,
-            f"{full_key}.function_mutants",
-            bounds=Model.IntegerBounds(default=DEFAULT_FUNCTION_MUTANTS, minimum=1),
-        ),
-        Reader.integer(
-            raw,
-            "run_seconds",
-            path,
-            f"{full_key}.run_seconds",
-            bounds=Model.IntegerBounds(default=DEFAULT_RUN_SECONDS, minimum=1),
-        ),
+        table.string("base"),
+        table.integer("mutant_seconds", DEFAULT_MUTANT_SECONDS, minimum=1),
+        table.integer("function_mutants", DEFAULT_FUNCTION_MUTANTS, minimum=1),
+        table.integer("run_seconds", DEFAULT_RUN_SECONDS, minimum=1),
         test_runner,
     )
     return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0,
@@ -1314,7 +1304,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "mutants", required=False),
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     guidance=AdapterGuidance(
         principle="A behavioral test should detect a meaningful change to the behavior it claims to protect.",
         fixes=(

@@ -10,12 +10,12 @@ from itertools import chain
 from pathlib import Path
 from typing import Final, NotRequired, TypedDict, TypeGuard
 
-from . import adapter_core, languages, policy
+from . import adapter_core, languages
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, catalog_rules
 from .files import selection_classes
 from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
-from .policy import Model, ParsedSpec, RawTable, Reader
+from .policy import Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding as Finding
 from .ratchet import Location
 from .runner import EXECUTION_ERROR
@@ -35,22 +35,14 @@ def _parse(
     raw: RawTable, root: Path, path: Path, key: str, *,
     drivers: Mapping[str, languages.CrapDriver],
 ) -> ParsedSpec:
-    language, fields = policy.Reader.check_language_table(
-        raw, (path, key), languages=drivers, kind="CRAP language", shared_keys=ADAPTER.keys,
-    )
+    table = PolicyTable(raw, path, key)
+    language, fields = table.language(drivers, kind="CRAP language", shared_keys=ADAPTER.keys)
     driver = drivers[language]
-    language_key = f"{key}.{language}"
-    policy.Reader.check_keys(fields, driver.keys, path, language_key)
-    requires = Reader.string(raw, "requires", path, f"{key}.requires")
+    fields.check_keys(driver.keys)
+    requires = table.string("requires")
     spec = (languages.CrapSpec(requires) if driver.parse is None
-            else driver.parse(fields, path, language_key, requires))
-    threshold = Reader.policy_number(
-        raw,
-        "threshold",
-        path,
-        f"{key}.threshold",
-        bounds=Model.NumberBounds(default=DEFAULT_CRAP_THRESHOLD, minimum=0),
-    )
+            else driver.parse(fields.fields, path, fields.key, requires))
+    threshold = table.number("threshold", DEFAULT_CRAP_THRESHOLD, minimum=0)
     version = driver.metric_version
     return ParsedSpec(
         spec,
@@ -84,7 +76,7 @@ def _with_language(
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    language = policy.Reader.crap_language(context.check)
+    language = context.check.crap_language
     start = time.monotonic()
     driver: languages.CrapDriver | None = adapter_core.declared_reader(
         context.language_drivers, "crap", language,
@@ -95,7 +87,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
-    return {policy.Reader.crap_language(context.check): ()}
+    return {context.check.crap_language: ()}
 
 
 def instrumentation_failure(
@@ -269,7 +261,7 @@ ADAPTER = AdapterDescriptor(
         threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
     ),
     read_languages=_read_languages,
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     map_fields=MAP_CRAP_FIELDS,
     reports_function_measurements=True,
     coverage_scored_functions=True,

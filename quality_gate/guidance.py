@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from pathlib import Path
+from dataclasses import replace
 from typing import Protocol, TypedDict
 
 from .json_input import JsonObject, array, field, mapping
-from .policy import ConfigError, HYGIENE, INVENTORY, RawTable, Reader
+from .policy import Builtin, ConfigError, PolicyTable, RawTable
 from .runner import EXECUTION_ERROR
 
 
@@ -90,7 +90,7 @@ _GENERAL_GUIDANCE = _GeneralGuidance(
 )
 
 _BUILTIN_GUIDANCE: dict[str, AdapterGuidance] = {
-    INVENTORY: AdapterGuidance(
+    Builtin.INVENTORY: AdapterGuidance(
         principle=(
             "Every repository file belongs to exactly one class that reflects its purpose and "
             "required checks."
@@ -105,7 +105,7 @@ _BUILTIN_GUIDANCE: dict[str, AdapterGuidance] = {
             "Classifying executable source as documentation or data to avoid its checks.",
         ),
     ),
-    HYGIENE: AdapterGuidance(
+    Builtin.HYGIENE: AdapterGuidance(
         principle=(
             "Keep only required, appropriately sized source and inputs in the repository's "
             "declared file scope."
@@ -123,48 +123,35 @@ _BUILTIN_GUIDANCE: dict[str, AdapterGuidance] = {
 }
 
 
-def _required_table(
-    parent: RawTable, key: str, path: Path, label: str,
-) -> RawTable:
-    table = Reader.optional_table(parent, key, path, label)
-    if table is None:
-        raise Reader.config_error(path, label, "a table", "missing")
-    return table
-
-
-def _required_list(
-    table: RawTable, key: str, path: Path, label: str,
-) -> tuple[str, ...]:
-    values = Reader.string_list(table, key, path, label)
+def _required_list(table: PolicyTable, field: str) -> tuple[str, ...]:
+    values = table.strings(field)
     if not values:
-        raise Reader.config_error(path, label, "a non-empty array of strings", "an empty array")
+        raise table.error(field, "a non-empty array of strings", "an empty array")
     for index, value in enumerate(values):
         if not value.strip():
-            raise Reader.config_error(path, f"{label}[{index}]", "a non-empty string", repr(value))
+            raise table.error(f"{field}[{index}]", "a non-empty string", repr(value))
     return values
 
 
-def _read_general(table: RawTable, path: Path) -> _GeneralGuidance:
-    Reader.check_keys(table, _GENERAL_KEYS, path, _GENERAL)
-    order, principles, refused = (
-        _required_list(table, key, path, f"{_GENERAL}.{key}") for key in _GENERAL_KEYS
-    )
+def _read_general(table: PolicyTable) -> _GeneralGuidance:
+    table.check_keys(_GENERAL_KEYS)
+    order, principles, refused = (_required_list(table, key) for key in _GENERAL_KEYS)
     return _GeneralGuidance(order=order, principles=principles, refused=refused)
 
 
-def _read_adapter(table: RawTable, path: Path, label: str) -> AdapterGuidance:
-    Reader.check_keys(table, _ADAPTER_KEYS, path, label)
+def _read_adapter(table: PolicyTable) -> AdapterGuidance:
+    table.check_keys(_ADAPTER_KEYS)
     principle_key, *list_keys = _ADAPTER_KEYS
-    principle = Reader.string(table, principle_key, path, f"{label}.{principle_key}")
-    fixes, refused = (_required_list(table, key, path, f"{label}.{key}") for key in list_keys)
+    principle = table.string(principle_key)
+    fixes, refused = (_required_list(table, key) for key in list_keys)
     return AdapterGuidance(principle=principle, fixes=fixes, refused=refused)
 
 
-def _refuse_gaming(texts: Iterable[str], path: Path, label: str) -> None:
+def _refuse_gaming(texts: Iterable[str], table: PolicyTable) -> None:
     """Refuse advice to pass a check without fixing its finding; only a refused list names those remedies."""
     for text in texts:
         if _GAMING.search(text):
-            raise Reader.config_error(path, label, "a remedy that fixes the finding", repr(text))
+            raise table.error(None, "a remedy that fixes the finding", repr(text))
 
 
 def _declared_table(guidance: AdapterGuidance | _GeneralGuidance) -> RawTable:
@@ -174,16 +161,16 @@ def _declared_table(guidance: AdapterGuidance | _GeneralGuidance) -> RawTable:
 
 def validate_advice(guidance: AdapterGuidance, owner: str) -> None:
     """Require OWNER's complete guidance, with no advice to pass a check without fixing its finding."""
-    path = Path(owner)
-    advice = _read_adapter(_declared_table(guidance), path, _FIELD)
-    _refuse_gaming((advice["principle"], *advice["fixes"]), path, _FIELD)
+    table = PolicyTable(_declared_table(guidance), owner, _FIELD)
+    advice = _read_adapter(table)
+    _refuse_gaming((advice["principle"], *advice["fixes"]), table)
 
 
 def _validate_general(guidance: _GeneralGuidance) -> None:
     """Hold the general guidance to the rules an adapter's guidance meets at registration."""
-    path = Path("gate guidance")
-    general = _read_general(_declared_table(guidance), path)
-    _refuse_gaming((*general["order"], *general["principles"]), path, _GENERAL)
+    table = PolicyTable(_declared_table(guidance), "gate guidance", _GENERAL)
+    general = _read_general(table)
+    _refuse_gaming((*general["order"], *general["principles"]), table)
 
 
 _validate_general(_GENERAL_GUIDANCE)
@@ -246,20 +233,18 @@ def validate_field(document: JsonObject) -> None:
     """Require valid guidance in results, allowing omission in error documents."""
     if _FIELD not in document and document.get("decision") == EXECUTION_ERROR:
         return
-    path = Path("check result")
     try:
-        table = _required_table(dict(document), _FIELD, path, _FIELD)
+        table = replace(PolicyTable(dict(document), "check result").table(_FIELD), key="")
         adapters = (
             field(mapping(row, "checks").get("adapter"), str, "checks.adapter")
             for row in array(document.get("checks"), "checks")
         )
-        Reader.check_keys(table, (_GENERAL, _ADAPTERS), path, "")
-        _read_general(_required_table(table, _GENERAL, path, _GENERAL), path)
-        tables = _required_table(table, _ADAPTERS, path, _ADAPTERS)
+        table.check_keys((_GENERAL, _ADAPTERS))
+        _read_general(table.table(_GENERAL))
+        tables = table.table(_ADAPTERS)
         adapter_names = tuple(dict.fromkeys(adapters))
-        Reader.check_keys(tables, adapter_names, path, _ADAPTERS)
+        tables.check_keys(adapter_names)
         for name in adapter_names:
-            label = f"{_ADAPTERS}.{name}"
-            _read_adapter(_required_table(tables, name, path, label), path, label)
+            _read_adapter(tables.table(name))
     except ConfigError as error:
         raise ValueError(str(error)) from error

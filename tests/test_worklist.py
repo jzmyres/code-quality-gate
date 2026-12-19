@@ -34,7 +34,6 @@ from quality_gate.adapters import load_config
 from quality_gate.gate_result import (
     CheckResult, check_result,
 )
-from quality_gate.policy import Model, Reader
 from quality_gate.ratchet import Finding, Location, RatchetCriteria, evaluate
 
 __all__ = ()
@@ -129,7 +128,7 @@ class _CeilingSpec:
 def _parse_ceiling(
     raw: dict[str, object], root: Path, path: Path, full_key: str,
 ) -> policy.ParsedSpec:
-    subjects = Reader.string(raw, "subjects", path, f"{full_key}.subjects")
+    subjects = policy.PolicyTable(raw, path, full_key).string("subjects")
     return policy.ParsedSpec(_CeilingSpec(tuple(subjects.split())), "ceiling/1", ("static",), threshold=2)
 
 
@@ -153,7 +152,7 @@ def _run_ceiling(context: AdapterContext) -> CheckResult:
 
 CEILING_ADAPTER = dataclasses.replace(
     STUB_ADAPTER, name="ceiling-stub", keys=("subjects",), parse=_parse_ceiling, run=_run_ceiling,
-    layer=Model.DETAIL_LAYER,
+    layer=policy.Layer.DETAIL,
 )
 
 
@@ -171,7 +170,7 @@ class _BridgeSpec:
 
 
 def _bridge_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
-    required = Reader.string(raw, "requires", path, f"{full_key}.requires")
+    required = policy.PolicyTable(raw, path, full_key).string("requires")
     return policy.ParsedSpec(_BridgeSpec(required), "bridge/1", ("tests",), requires=required)
 
 
@@ -602,7 +601,7 @@ class WorklistCheckErrorTests(FixtureCase):
 class WorklistRunLimitTests(FixtureCase):
     def test_a_stopped_selected_check_reports_the_run_limit(self) -> None:
         self.write_config(slow_config())
-        descriptor = dataclasses.replace(SLEEP_STUB, layer=Model.DETAIL_LAYER)
+        descriptor = dataclasses.replace(SLEEP_STUB, layer=policy.Layer.DETAIL)
         with mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}), still_alarm(), \
                 mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", 0):
             result, root = run_worklist_with_tmpdir(self, "--json", "slow")

@@ -34,6 +34,7 @@ from support import (
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
     copy_tree_writable,
+    fixture_config,
     long_temporary_directory,
     output,
     report_array,
@@ -2141,7 +2142,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         report_path = self.result_report_path()
         context = mock.Mock(
             root=GATE, check=self.check, prefix="check: tests", evidence_dir=report_path.parent,
-            config=mock.Mock(checks={}, classes={}), inventory_files=[], classes={},
+            config=fixture_config(GATE), inventory_files=[], classes={},
         )
         for run_result, outcome, execution, reason in cases:
             with self.subTest(execution=run_result.execution):

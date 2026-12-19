@@ -11,7 +11,7 @@ from support import (
 
 from quality_gate import python_tests
 from quality_gate.adapter_core import SelectedRun
-from quality_gate.policy import ClassDef
+from quality_gate.policy import _ClassDef
 
 __all__ = ()
 
@@ -149,8 +149,8 @@ class BehaviorTests(unittest.TestCase):
         )
         check = fixture_check("suite", "tests", spec)
         config = replace(fixture_config(self.repo), classes={
-            "suite": ClassDef("suite", "Suite inputs", code=True, test=True),
-            "python": ClassDef("python", "Production measured by the suite", code=True),
+            "suite": _ClassDef("suite", "Suite inputs", code=True, test=True),
+            "python": _ClassDef("python", "Production measured by the suite", code=True),
         })
         context = fixture_context(
             root=self.repo, check=check, config=config,

@@ -19,7 +19,7 @@ from .adapter_core import (
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import KIND_FIELD, LINE_FIELD, PATH_FIELD, CheckResult
-from .policy import ParsedSpec, RawTable, Reader
+from .policy import Layer, ParsedSpec, PolicyTable, RawTable
 from .runner import remaining_budget
 
 
@@ -183,19 +183,20 @@ def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | No
 
 
 def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
-    public = Reader.optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
-    settings = Reader.optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
+    table, public_field = PolicyTable(raw, path, key), "public_entry_points"
+    public = table.strings(public_field, ())
+    settings = table.strings("settings_files", ())
     allowances = []
     for entry in public:
         filename, separator, definition = entry.rpartition(":")
         if not separator or not definition.strip():
-            raise Reader.config_error(path, f"{key}.public_entry_points", "'path:definition'", repr(entry))
-        Reader.validate_exact_path(path, f"{key}.public_entry_points", filename)
-        allowances.append(policy.Model.Allowance(
-            "public-entry-point", f"{key}.public_entry_points", entry, paths=(filename,),
+            raise table.error(public_field, "'path:definition'", repr(entry))
+        allowances.append(policy.Allowance(
+            "public-entry-point", table.where(public_field), entry,
+            paths=(table.exact_path(public_field, filename),),
         ))
     for filename in settings:
-        Reader.validate_exact_path(path, f"{key}.settings_files", filename)
+        table.exact_path("settings_files", filename)
     return ParsedSpec(
         Policy(public, settings), "speculative-generality/1", ("static",), threshold=0,
         allowances=tuple(allowances),
@@ -237,7 +238,7 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(
         0, "speculative_generality", required=True, coverage_priority=23,
     ),
-    layer=policy.Model.SHAPE_LAYER,
+    layer=Layer.SHAPE,
     guidance=AdapterGuidance(
         principle="Choose the simplest implementation that fully meets current requirements.",
         fixes=(

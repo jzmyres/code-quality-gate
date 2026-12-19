@@ -10,10 +10,10 @@ from unittest import mock
 
 from support import stub_check_result
 
-from quality_gate import adapter_core, adapters, gate_result
+from quality_gate import adapter_core, adapters, gate_result, policy
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult
-from quality_gate.policy import ParsedSpec, Reader
+from quality_gate.policy import ParsedSpec
 
 __all__ = ()
 
@@ -26,7 +26,7 @@ class StubSpec:
 def parse_stub(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> adapters.ParsedSpec:
-    count = Reader.integer(raw, "count", path, f"{full_key}.count")
+    count = policy.PolicyTable(raw, path, full_key).integer("count")
     return adapters.ParsedSpec(StubSpec(count), "stub/1", ("tests",), threshold=0)
 
 
@@ -63,15 +63,12 @@ class _SleepSpec:
 
 
 def _parse_sleep(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
-    threshold = None
-    if "threshold" in raw:
-        threshold = Reader.policy_number(
-            raw, "threshold", path, f"{full_key}.threshold"
-        )
+    table = policy.PolicyTable(raw, path, full_key)
+    threshold = table.number("threshold") if "threshold" in raw else None
     return ParsedSpec(
         _SleepSpec(
-            Reader.integer(raw, "sleep_seconds", path, f"{full_key}.sleep_seconds"),
-            Reader.integer(raw, "budget_seconds", path, f"{full_key}.budget_seconds"),
+            table.integer("sleep_seconds"),
+            table.integer("budget_seconds"),
         ),
         "sleep/1",
         ("tests",),

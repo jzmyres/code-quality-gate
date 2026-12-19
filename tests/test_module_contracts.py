@@ -39,7 +39,7 @@ from quality_gate import (
 )
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
-from quality_gate.policy import GateError, Model
+from quality_gate.policy import GateError, _CapabilityDef
 
 __all__ = ()
 
@@ -246,19 +246,20 @@ class ShippedCapabilityTests(unittest.TestCase):
 
             config = load_config(repo)
             survey = "quality_gate/survey.py"
-            owners = [name for name, module in config.modules.items() if survey in module.files]
+            modules = config.module_contracts.modules
+            owners = [name for name, module in modules.items() if survey in module.files]
             self.assertEqual(owners, ["app"])
-            self.assertNotIn(survey, config.modules["app"].entry_points)
-            self.assertEqual(config.capabilities, {
-                "run-quality-gate": Model.CapabilityDef(owner="app", entry_points=("qg.py",)),
-                "run-coverage-driver": Model.CapabilityDef(
+            self.assertNotIn(survey, modules["app"].entry_points)
+            self.assertEqual(config.module_contracts.capabilities, {
+                "run-quality-gate": _CapabilityDef(owner="app", entry_points=("qg.py",)),
+                "run-coverage-driver": _CapabilityDef(
                     owner="python", entry_points=("quality_gate/covrun.py",),
                 ),
             })
             paths, classes, violations = validate_inventory(repo, config)
             self.assertEqual(violations, [])
             _, findings = module_graph.resolve_ownership(
-                config.modules, paths, classes.code_paths, config.capabilities.items(),
+                config.module_contracts, paths, classes.code_paths,
             )
             self.assertEqual(findings, [])
 
@@ -598,7 +599,7 @@ adapter = "module_contracts"
         for declaration in ("", "\n[capabilities]\n"):
             with self.subTest(declaration=declaration):
                 self.write_config(config + declaration)
-                self.assertEqual(load_config(self.repo).capabilities, {})
+                self.assertEqual(load_config(self.repo).module_contracts.capabilities, {})
                 result = self.run_qg_process("check")
                 self.assertEqual(result.returncode, 0, output(result))
         self.write_config(config + capability("library/api.py"))
@@ -616,7 +617,7 @@ adapter = "module_contracts"
         files, classes, violations = validate_inventory(self.repo, config)
         self.assertEqual(violations, [])
         owners, findings = module_graph.resolve_ownership(
-            config.modules, files, classes.code_paths, config.capabilities.items(),
+            config.module_contracts, files, classes.code_paths,
         )
         self.assertEqual(findings, [])
         self.assertEqual(owners, {
@@ -641,7 +642,7 @@ adapter = "module_contracts"
     def test_edge_kind_is_part_of_deduplication_and_ordering(self) -> None:
         config = load_config(self.repo)
         owners, findings = module_graph.resolve_ownership(
-            config.modules, ("app/main.py", *ENTRY_POINTS, "library/private.py"),
+            config.module_contracts, ("app/main.py", *ENTRY_POINTS, "library/private.py"),
             frozenset(("app/main.py", *ENTRY_POINTS, "library/private.py")),
         )
         self.assertEqual(findings, [])
@@ -649,7 +650,7 @@ adapter = "module_contracts"
         path_load = module_graph.Edge("app/main.py", target, 1, "path-load")
         imported = module_graph.Edge("app/main.py", target, 1, "import")
         edges = [path_load, imported, path_load]
-        interface_findings = module_graph._module_interface_findings(config.modules, owners, edges)
+        interface_findings = module_graph._module_interface_findings(config.module_contracts, owners, edges)
         self.assertEqual(interface_findings, [
             module_graph._InterfaceFinding(
                 rule="module_graph/module-interface", edge=edge.to_json(),
@@ -778,7 +779,7 @@ adapter = "module_contracts"
             (source, 2, api, "execute", "also-run"), (source, 2, api, "execute", "run-library"),
         ]
         for calls in (edges, list(reversed(edges))):
-            findings = module_graph._capability_findings(config.capabilities, owners, calls)
+            findings = module_graph._capability_findings(config.module_contracts, owners, calls)
             self.assertEqual(
                 [
                     (
@@ -894,6 +895,26 @@ adapter = "module_contracts"
         self.assertEqual([row["file"] for row in findings], ["app/helper.py", "app/main.py"])
         self.assertTrue(all(row["owners"] == ["app", "library"] for row in findings))
 
+    def test_selection_must_hold_the_files_only_the_residual_module_owns(self) -> None:
+        config = (CONTRACT_CONFIG + RESIDUAL_MAP) + """
+[classes.extra]
+code = true
+description = "Lua source"
+
+[[rule]]
+pattern = "*.lua"
+class = "extra"
+reason = "Lua source"
+"""
+        self.write_config(config)
+        self.add_file("extra/data.lua", "return 1\n")
+        loaded = load_config(self.repo)
+        _, classes, _ = validate_inventory(self.repo, loaded)
+        with self.assertRaisesRegex(
+            GateError, r"select every file owned by \[modules\], missing extra/data\.lua$",
+        ):
+            module_graph.validate_contract_selection(loaded, classes)
+
     def test_residual_owns_unclaimed_code_from_inventory(self) -> None:
         config = (CONTRACT_CONFIG + RESIDUAL_MAP).replace(
             'allowed_dependencies = ["library"]', 'allowed_dependencies = ["library", "fallback"]', 1,
@@ -909,7 +930,7 @@ adapter = "module_contracts"
         policy = load_config(self.repo)
         paths, classes, violations = validate_inventory(self.repo, policy)
         owners, findings = module_graph.resolve_ownership(
-            policy.modules, paths, classes.code_paths, policy.capabilities.items(),
+            policy.module_contracts, paths, classes.code_paths,
         )
         self.assertEqual(violations, [])
         self.assertEqual(findings, [])

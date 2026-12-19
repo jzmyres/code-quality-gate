@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from . import policy, static_findings
+from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
@@ -32,7 +32,7 @@ from .gate_result import (
     tests_result,
 )
 from .graph_evidence import SourceReadError
-from .policy import GateError, Model, ParsedSpec, RawTable, Reader
+from .policy import ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 
 
 @dataclass(frozen=True)
@@ -86,7 +86,7 @@ def validate_ruff_config(root: Path, name: str) -> RawTable:
     content = read_regular(root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
-    settings = policy.Reader.ruff_settings(content, name)
+    settings = ConfigDocument(name, content).ruff_settings()
     if "extend" in settings:
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
     tables = (settings, settings.get("lint"))
@@ -205,7 +205,7 @@ _PATH_TYPE_LABELS: dict[Callable[[Path], bool], str] = {
 
 
 def validate_relative_path(
-    root: Path | None, value: str, path: Path, key: str, matches: Callable[[Path], bool],
+    root: Path | None, value: str, table: PolicyTable, field: str, matches: Callable[[Path], bool],
 ) -> None:
     """Validate an Emacs check path against the repository root when supplied."""
     if root is None:
@@ -213,42 +213,34 @@ def validate_relative_path(
     kind = _PATH_TYPE_LABELS[matches]
     target = Path(value)
     if not _safe_relative(value, target):
-        raise Reader.config_error(path, key, f"a repository-relative {kind}", repr(value))
+        raise table.error(field, f"a repository-relative {kind}", repr(value))
     try:
         resolved = (root / target).resolve()
     except (OSError, RuntimeError) as error:
-        raise Reader.config_error(path, key, f"a repository-relative {kind}", str(error)) from error
+        raise table.error(field, f"a repository-relative {kind}", str(error)) from error
     if not resolved.is_relative_to(root.resolve()):
-        raise Reader.config_error(path, key, f"a repository-relative {kind}", repr(value))
+        raise table.error(field, f"a repository-relative {kind}", repr(value))
     if not matches(resolved):
-        raise Reader.config_error(path, key, f"a {kind}", f"{value!r} is missing or not a {kind}")
+        raise table.error(field, f"a {kind}", f"{value!r} is missing or not a {kind}")
 
 
-def common_spec(
-    raw: RawTable, root: Path | None, path: Path, key: str
-) -> tuple[tuple[str, ...], int]:
+def common_spec(table: PolicyTable, root: Path | None) -> tuple[tuple[str, ...], int]:
     """Read normalized Emacs load directories and budget shared by lint and test checks."""
-    load_path = Reader.optional_string_list(raw, "load_path", path, f"{key}.load_path")
+    load_path = table.strings("load_path", ())
     for index, directory in enumerate(load_path):
-        validate_relative_path(root, directory, path, f"{key}.load_path[{index}]", Path.is_dir)
-    budget = Reader.integer(
-                 raw,
-                 "budget_seconds",
-                 path,
-                 f"{key}.budget_seconds",
-                 bounds=Model.IntegerBounds(default=Model.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1))
-    return load_path, budget
+        validate_relative_path(root, directory, table, f"load_path[{index}]", Path.is_dir)
+    return load_path, table.budget_seconds()
 
 
 def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    load_path, budget = common_spec(raw, root, path, key)
+    table = PolicyTable(raw, path, key)
+    load_path, budget = common_spec(table, root)
     ruff_config = None
     if "ruff_config" in raw:
-        field = f"{key}.ruff_config"
-        name = Reader.string(raw, "ruff_config", path, field)
+        name = table.string("ruff_config")
         if name not in _RUFF_CONFIG_NAMES:
             choices = ", ".join(_RUFF_CONFIG_NAMES)
-            raise Reader.config_error(path, field, f"a repository-root config ({choices})", repr(name))
+            raise table.error("ruff_config", f"a repository-root config ({choices})", repr(name))
         ruff_config = name
     return ParsedSpec(
         LintSpec(load_path, budget, ruff_config=ruff_config), "lint/1", ("static",), threshold=0,
@@ -268,7 +260,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "lint", required=True, coverage_priority=10),
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
     guidance=AdapterGuidance(
         principle="Resolve the source issue reported by the language tool while preserving behavior.",

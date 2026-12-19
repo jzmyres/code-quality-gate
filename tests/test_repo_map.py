@@ -13,7 +13,7 @@ from quality_gate import checks, gate_result, map_rows, python_crap
 from quality_gate.adapters import ADAPTERS
 from quality_gate.json_input import JsonObject, JsonValue
 from quality_gate.map_rows import build_map_rows
-from quality_gate.policy import Model
+from quality_gate.policy import Layer
 from support import (
     GATE,
     PYTHON_COMMON_RULE_LINES,
@@ -250,7 +250,7 @@ class MapRowTests(TestCase):
             "scope": "targeted", "decision": "rejected", "state": "rejected",
             "check_states": {"dependencies": {"state": "fail"}},
             "layers": [{"name": name, "checks": ["dependencies"] if name == "architecture" else []}
-                       for name in Model.LAYER_ORDER],
+                       for name in Layer],
             "plan": {"active_layer": "architecture", "layers": [{
                 "name": "architecture", "status": "active", "checks": [{
                     "check": "dependencies", "top_items": [
@@ -319,8 +319,8 @@ class MapRowTests(TestCase):
         self.assertEqual(repository[1:], ["example", "not measured", "clean", "whole repository"])
         self.assertEqual(result, ["Result", "not measured"])
         self.assertEqual(next_row[1:], ["nothing measured to fix"])
-        self.assertEqual([group.split()[0] for group in checks_row[1:]], list(Model.LAYER_ORDER))
-        self.assertEqual(problems[1:], [f"{name} –" for name in Model.LAYER_ORDER])
+        self.assertEqual([group.split()[0] for group in checks_row[1:]], list(Layer))
+        self.assertEqual(problems[1:], [f"{name} –" for name in Layer])
         self.assertEqual(limits[1:], ["0 at a limit", "0 near a limit", "– untested functions"])
         self.assertEqual(
             meaning[1:], ["a pass means no measured violation; it does not prove the design is good"],
@@ -1020,7 +1020,7 @@ run = ["true"]
         status, modules, *_ = report_rows(snapshot, "rows")
         rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
         problems = report_strings(rows["Problems by layer"], "columns")
-        self.assertEqual(problems[1:], [f"{name} –" for name in Model.LAYER_ORDER])
+        self.assertEqual(problems[1:], [f"{name} –" for name in Layer])
         self.assertEqual(report_strings(rows["Limits"], "columns")[1:3], [
             "at least 0 (6 not measured) at a limit",
             "at least 0 (6 not measured) near a limit",
@@ -1069,7 +1069,7 @@ run = ["true"]
 
     def test_map_board_values_are_cells(self) -> None:
         _, snapshot = self.outline_snapshot("--only", "tree")
-        keys = ("lines", "api", "uses", "used_by", *Model.LAYER_ORDER, "at", "near", "untested")
+        keys = ("lines", "api", "uses", "used_by", *Layer, "at", "near", "untested")
         *modules, footer = report_rows(report_rows(snapshot, "rows")[1], "children")
         self.assertNotIn("cells", footer)
         self.assertTrue(modules)
@@ -1109,8 +1109,8 @@ run = ["true"]
             gate_result.write_repository_map(str(path), snapshot)
             lines = self.outline_lines(path)
             status = lines[lines.index("1 Status") + 1:lines.index("2 Modules")]
-            missing_checks = "  ".join(f"{name} not measured" for name in Model.LAYER_ORDER)
-            missing_problems = "  ".join(f"{name} –" for name in Model.LAYER_ORDER)
+            missing_checks = "  ".join(f"{name} not measured" for name in Layer)
+            missing_problems = "  ".join(f"{name} –" for name in Layer)
             self.assertEqual(status[3], f"  Checks by layer  {missing_checks}")
             self.assertEqual(status[4], f"  Problems by layer  {missing_problems}")
 

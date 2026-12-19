@@ -5,7 +5,6 @@ import importlib
 import json
 import sys
 import unittest
-from collections.abc import Callable
 from pathlib import Path
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
@@ -13,7 +12,7 @@ from quality_gate import adapters
 from quality_gate.adapters import load_config
 from quality_gate.command import CommandSpec
 from quality_gate.python_tests import _PythonTestsSpec
-from quality_gate.policy import Config, Model, Reader
+from quality_gate.policy import Config, ConfigDocument, PolicyTable, RawTable
 
 __all__ = ()
 
@@ -102,14 +101,14 @@ min_tokens = 50
     def test_parse_history_requires_commits_and_supplies_coupling_defaults(self) -> None:
         path = self.config_path
         with self.assertRaisesRegex(policy.ConfigError, r"history\.commits"):
-            policy._parse_history({"history": {}}, path)
+            policy._parse_history(PolicyTable({"history": {}}, path))
         self.write_config(BASE_CONFIG + """
 [history]
 commits = 17
 reasons.commits = "exercise a custom history window"
 """)
         history = load_config(self.repo).history
-        self.assertEqual(history, Model.HistorySpec(17, 5, 5, 30, 30))
+        self.assertEqual(history, policy._HistorySpec(17, 5, 5, 30, 30))
 
     def test_history_policy_rejects_invalid_fields(self) -> None:
         for table, key in (
@@ -166,12 +165,12 @@ reasons.commits = "exercise a custom history window"
         for declaration in ("residual = true", "residual = true\nfiles = []"):
             with self.subTest(declaration=declaration):
                 self.write_config(MODULE_POLICY.replace('files = ["*"]', declaration))
-                module = load_config(self.repo).modules["fixture"]
+                module = load_config(self.repo).module_contracts.modules["fixture"]
                 self.assertTrue(module.residual)
                 self.assertEqual(module.files, ())
 
         self.write_config(MODULE_POLICY.replace('files = ["*"]', 'residual = false\nfiles = ["*"]'))
-        module = load_config(self.repo).modules["fixture"]
+        module = load_config(self.repo).module_contracts.modules["fixture"]
         self.assertFalse(module.residual)
         self.assertEqual(module.files, ("*",))
 
@@ -585,75 +584,68 @@ allowed_dependencies = []
 
     def test_scalar_reader_messages_match_the_pre_table_readers(self) -> None:
         path = Path("/policy.toml")
-        cases: tuple[tuple[Callable[..., object], dict[str, object], dict[str, object], str], ...] = (
-            (Reader.integer, {}, {},
+        cases: tuple[tuple[str, dict[str, object], dict[str, object], str], ...] = (
+            ("integer", {}, {},
              "/policy.toml: value: expected an integer, got missing"),
-            (Reader.integer, {"value": "x"}, {},
+            ("integer", {"value": "x"}, {},
              "/policy.toml: value: expected an integer, got str 'x'"),
-            (Reader.integer, {"value": True}, {},
+            ("integer", {"value": True}, {},
              "/policy.toml: value: expected an integer, got bool True"),
-            (Reader.integer, {"value": 1.5}, {},
+            ("integer", {"value": 1.5}, {},
              "/policy.toml: value: expected an integer, got float 1.5"),
-            (Reader.integer, {"value": float("inf")}, {},
+            ("integer", {"value": float("inf")}, {},
              "/policy.toml: value: expected an integer, got float inf"),
-            (Reader.integer, {"value": 0}, {"bounds": Model.IntegerBounds(minimum=1)},
+            ("integer", {"value": 0}, {"minimum": 1},
              "/policy.toml: value: expected an integer >= 1, got 0"),
-            (Reader.integer, {"value": 5}, {"bounds": Model.IntegerBounds(maximum=4)},
+            ("integer", {"value": 5}, {"maximum": 4},
              "/policy.toml: value: expected an integer <= 4, got 5"),
-            (Reader.policy_number, {}, {},
+            ("number", {}, {},
              "/policy.toml: value: expected a number, got missing"),
-            (Reader.policy_number, {"value": "x"}, {},
+            ("number", {"value": "x"}, {},
              "/policy.toml: value: expected a finite number, got str 'x'"),
-            (Reader.policy_number, {"value": True}, {},
+            ("number", {"value": True}, {},
              "/policy.toml: value: expected a finite number, got bool True"),
-            (Reader.policy_number, {"value": float("inf")}, {},
+            ("number", {"value": float("inf")}, {},
              "/policy.toml: value: expected a finite number, got float inf"),
-            (Reader.policy_number, {"value": float("nan")}, {},
+            ("number", {"value": float("nan")}, {},
              "/policy.toml: value: expected a finite number, got float nan"),
-            (Reader.policy_number, {"value": 0.5}, {"bounds": Model.NumberBounds(minimum=1)},
+            ("number", {"value": 0.5}, {"minimum": 1},
              "/policy.toml: value: expected a finite number >= 1, got 0.5"),
-            (Reader.string, {}, {},
+            ("string", {}, {},
              "/policy.toml: value: expected a non-empty string, got missing"),
-            (Reader.string, {"value": 1}, {},
+            ("string", {"value": 1}, {},
              "/policy.toml: value: expected a string, got int 1"),
-            (Reader.string, {"value": ""}, {},
+            ("string", {"value": ""}, {},
              "/policy.toml: value: expected a non-empty string, got str ''"),
-            (Reader.string, {"value": "   "}, {},
+            ("string", {"value": "   "}, {},
              "/policy.toml: value: expected a non-empty string, got str '   '"),
-            (Reader.string, {"value": float("inf")}, {},
+            ("string", {"value": float("inf")}, {},
              "/policy.toml: value: expected a string, got float inf"),
-            (Reader.string_list, {}, {},
+            ("strings", {}, {},
              "/policy.toml: value: expected a list of strings, got missing"),
-            (Reader.string_list, {"value": "x"}, {},
+            ("strings", {"value": "x"}, {},
              "/policy.toml: value: expected a list of strings, got str 'x'"),
-            (Reader.string_list, {"value": [1]}, {},
+            ("strings", {"value": [1]}, {},
              "/policy.toml: value[0]: expected a string, got int 1"),
-            (Reader.string_list, {"value": [float("inf")]}, {},
+            ("strings", {"value": [float("inf")]}, {},
              "/policy.toml: value[0]: expected a string, got float inf"),
-            (policy._read_value, {}, {"rule": Reader.POLICY_TABLE},
+            ("table", {}, {},
              "/policy.toml: value: expected a table, got missing"),
-            (policy._read_value, {"value": 1}, {"rule": Reader.POLICY_TABLE},
+            ("table", {"value": 1}, {},
              "/policy.toml: value: expected a table, got int 1"),
-            (policy._read_value, {}, {"rule": policy._BOOLEAN},
+            ("boolean", {}, {},
              "/policy.toml: value: expected a boolean, got missing"),
-            (policy._read_value, {"value": 1}, {"rule": policy._BOOLEAN},
+            ("boolean", {"value": 1}, {},
              "/policy.toml: value: expected a boolean, got int 1"),
-            (policy._read_value, {"value": float("inf")},
-             {"rule": policy._BOOLEAN},
+            ("boolean", {"value": float("inf")}, {},
              "/policy.toml: value: expected a boolean, got float inf"),
         )
         for reader, parent, options, expected in cases:
-            with self.subTest(reader=reader.__name__, parent=parent):
+            with self.subTest(reader=reader, parent=parent):
                 with self.assertRaises(policy.ConfigError) as raised:
-                    if reader is policy._read_value:
-                        reader(parent, "value", options["rule"],
-                               location=policy._PolicyLocation(path=path, full_key="value"))
-                    else:
-                        reader(parent, "value", path, "value", **options)
+                    getattr(PolicyTable(parent, path), reader)("value", **options)
                 self.assertEqual(str(raised.exception), expected)
-        self.assertEqual(
-            Reader.string_list({"value": []}, "value", path, "value"), ()
-        )
+        self.assertEqual(PolicyTable({"value": []}, path).strings("value"), ())
 
     def test_readers_accept_subclasses_as_before(self) -> None:
         class IntSubclass(int):
@@ -671,42 +663,24 @@ allowed_dependencies = []
         class DictSubclass(dict[str, object]):
             pass
 
-        path = Path("/policy.toml")
+        def holding(value: object) -> PolicyTable:
+            return PolicyTable({"value": value}, Path("/policy.toml"))
+
         integer = IntSubclass(2)
-        self.assertIs(
-            Reader.integer({"value": integer}, "value", path, "value"),
-            integer,
-        )
+        self.assertIs(holding(integer).integer("value"), integer)
         number = FloatSubclass(2.5)
-        converted = Reader.policy_number({"value": number}, "value", path, "value")
+        converted = holding(number).number("value")
         self.assertEqual(converted, 2.5)
         self.assertIs(type(converted), float)
         string = StringSubclass("text")
-        self.assertIs(
-            Reader.string({"value": string}, "value", path, "value"),
-            string,
-        )
+        self.assertIs(holding(string).string("value"), string)
         members = [StringSubclass("a"), StringSubclass("b")]
-        strings = Reader.string_list(
-            {"value": ListSubclass(members)}, "value", path, "value"
-        )
+        strings = holding(ListSubclass(members)).strings("value")
         self.assertEqual(strings, ("a", "b"))
         self.assertIs(strings[0], members[0])
         self.assertIs(strings[1], members[1])
         table = DictSubclass({"key": "value"})
-        self.assertIs(
-            policy._read_value(
-                {"value": table},
-                "value",
-                Reader.POLICY_TABLE,
-                location=policy._PolicyLocation(path=path, full_key="value")
-            ),
-            table,
-        )
-
-    def test_the_default_converter_returns_its_value(self) -> None:
-        value = object()
-        self.assertIs(policy._identity(value), value)
+        self.assertIs(holding(table).table("value").fields, table)
 
     def test_elisp_decision_rules_are_an_unknown_key(self) -> None:
         prefix = (BASE_CONFIG + '\n[checks.legacy-tests]\nadapter = "tests"\n'
@@ -923,29 +897,44 @@ error_root = "app.errors.AppError"
 
 
 class PolicyValueHelperTests(unittest.TestCase):
+    def test_code_rules_keep_only_the_rules_of_declared_code_classes(self) -> None:
+        rules = "".join(
+            f'[[rule]]\npattern = "{name}/*"\nclass = "{name}"\nreason = "fixture"\n'
+            for name in ("source", "other", "undeclared")
+        )
+        classes = "[classes.source]\ncode = true\n[classes.other]\ncode = false\n"
+        for declared, expected in ((classes, ["source/*"]), ("", [])):
+            with self.subTest(declared=declared):
+                document = ConfigDocument(Path("/policy.toml"), (rules + declared).encode())
+                self.assertEqual([rule.pattern for rule in document.code_rules()], expected)
+
     def test_number_value_accepts_finite_numbers_and_rejects_invalid_values(self) -> None:
-        path = Path("/policy.toml")
-        converted = policy._number_value(path, "value", 3, 1.0)
+        def number(value: object, minimum: float) -> float:
+            return PolicyTable({"value": value}, Path("/policy.toml")).number("value", minimum=minimum)
+
+        converted = number(3, 1.0)
         self.assertEqual(converted, 3.0)
         self.assertIs(type(converted), float)
-        self.assertEqual(policy._number_value(path, "value", 2.5, 2.5), 2.5)
+        self.assertEqual(number(2.5, 2.5), 2.5)
         for invalid in (True, "3", float("inf"), float("nan")):
             with self.subTest(invalid=invalid):
                 with self.assertRaisesRegex(
                     policy.ConfigError,
                     r"/policy\.toml: value: expected a finite number, got ",
                 ):
-                    policy._number_value(path, "value", invalid, 0.0)
+                    number(invalid, 0.0)
         with self.assertRaisesRegex(
             policy.ConfigError,
             r"/policy\.toml: value: expected a finite number >= 1\.0, got 0\.0",
         ):
-            policy._number_value(path, "value", 0.0, 1.0)
+            number(0.0, 1.0)
 
     def test_qualified_error_root_accepts_identifier_and_rejects_bad_roots(self) -> None:
-        path = Path("/policy.toml")
+        def table(fields: RawTable) -> PolicyTable:
+            return PolicyTable(fields, Path("/policy.toml"), "api_shape")
+
         self.assertEqual(
-            policy._qualified_error_root({"error_root": "pkg.errors.GateError"}, path),
+            policy._qualified_error_root(table({"error_root": "pkg.errors.GateError"})),
             "pkg.errors.GateError",
         )
         for root in ("GateError", "pkg.9errors.GateError", "pkg..GateError"):
@@ -955,21 +944,23 @@ class PolicyValueHelperTests(unittest.TestCase):
                     r"/policy\.toml: api_shape\.error_root: expected a fully qualified Python "
                     r"class name, got ",
                 ):
-                    policy._qualified_error_root({"error_root": root}, path)
+                    policy._qualified_error_root(table({"error_root": root}))
         with self.assertRaisesRegex(
             policy.ConfigError,
             r"api_shape\.error_root: expected a non-empty string, got missing",
         ):
-            policy._qualified_error_root({}, path)
+            policy._qualified_error_root(table({}))
         with self.assertRaisesRegex(policy.ConfigError, r"api_shape.*extra"):
-            policy._qualified_error_root({"error_root": "pkg.errors.GateError", "extra": 1}, path)
+            policy._qualified_error_root(table({"error_root": "pkg.errors.GateError", "extra": 1}))
 
     def test_module_values_rejects_unknown_allowed_dependency(self) -> None:
-        path = Path("/policy.toml")
+        def module(dependencies: list[str]) -> PolicyTable:
+            return PolicyTable(
+                {"allowed_dependencies": dependencies}, Path("/policy.toml"), "modules.fixture",
+            )
+
         self.assertEqual(
-            policy._module_values(
-                {"allowed_dependencies": []}, "fixture", "allowed_dependencies", path, {},
-            ),
+            policy._module_values(module([]), "allowed_dependencies", {}),
             (),
         )
         with self.assertRaisesRegex(
@@ -977,9 +968,7 @@ class PolicyValueHelperTests(unittest.TestCase):
             r"modules\.fixture\.allowed_dependencies\[0\]: expected a declared module, "
             r"got unknown module 'missing'",
         ):
-            policy._module_values(
-                {"allowed_dependencies": ["missing"]}, "fixture", "allowed_dependencies", path, {},
-            )
+            policy._module_values(module(["missing"]), "allowed_dependencies", {})
 
     def test_refuse_inventory_selection_rejects_classes_for_inventory_code_check(self) -> None:
         path = Path("/policy.toml")

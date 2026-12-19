@@ -41,7 +41,7 @@ from quality_gate import adapters, checks, files, runner, secrets, tools
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import JsonObject
-from quality_gate.policy import ConfigError
+from quality_gate.policy import ConfigError, PolicyTable
 
 __all__ = ()
 
@@ -1578,12 +1578,15 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         with self.assertRaisesRegex(ValueError, "^Betterleaks report has invalid StartLine$"):
             secrets._report(child)
 
+    def provenance(self, fields: dict[str, object]) -> tuple[secrets._Provenance, ...]:
+        return secrets._secrets_provenance(PolicyTable(fields, self.config_path, "secrets"))
+
     def test_provenance_declarations_reject_invalid_rows(self) -> None:
         row = {
             "record": "report.json", "pointer": "/a~1b/~0c",
             "payload": "data.raw", "payload_sha256": "0" * 64,
         }
-        valid = secrets._secrets_provenance({"sha256_provenance": [row]}, self.config_path, "secrets")
+        valid = self.provenance({"sha256_provenance": [row]})
         self.assertEqual(valid[0].pointer, ("a/b", "~c"))
         invalid_proofs: tuple[object, ...] = (
             {}, [42], [dict(row, record="report.txt")], [dict(row, payload="report.json")],
@@ -1592,14 +1595,14 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         )
         for invalid in invalid_proofs:
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
-                secrets._secrets_provenance({"sha256_provenance": invalid}, self.config_path, "secrets")
+                self.provenance({"sha256_provenance": invalid})
 
         compressed_pin, decoded_pin = "1" * 64, "2" * 64
         gzip_row = dict(
             row, record="report.json.gz", compressed_sha256=compressed_pin, decoded_sha256=decoded_pin,
         )
-        gzip_proof, = secrets._secrets_provenance(
-            {"sha256_provenance": [gzip_row]}, self.config_path, "secrets",
+        gzip_proof, = self.provenance(
+            {"sha256_provenance": [gzip_row]},
         )
         self.assertEqual(gzip_proof.gzip, secrets._GzipDigests(compressed_pin, decoded_pin))
         for invalid in (
@@ -1608,12 +1611,12 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             {key: value for key, value in gzip_row.items() if key != "decoded_sha256"},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
-                secrets._secrets_provenance({"sha256_provenance": [invalid]}, self.config_path, "secrets")
+                self.provenance({"sha256_provenance": [invalid]})
 
     def test_git_payload_declarations_reject_invalid_origin_and_duplicate_pointer(self) -> None:
         operand = dict(path="proofs/file.raw", commit="0" * 40, blob="1" * 40, size=10)
         row = dict(record="report.json", pointer="/tokens_sha256", payload=operand, payload_sha256="2" * 64)
-        parsed, = secrets._secrets_provenance({"sha256_provenance": [row]}, self.config_path, "secrets")
+        parsed, = self.provenance({"sha256_provenance": [row]})
         self.assertEqual(parsed.payload, secrets._GitPayload("proofs/file.raw", "0" * 40, "1" * 40, 10))
         for invalid in (
             dict(operand, path="../data.raw"), dict(operand, path="report.json"),
@@ -1625,19 +1628,18 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             {key: value for key, value in operand.items() if key != "size"},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
-                secrets._secrets_provenance(
-                    {"sha256_provenance": [dict(row, payload=invalid)]}, self.config_path, "secrets",
+                self.provenance(
+                    {"sha256_provenance": [dict(row, payload=invalid)]},
                 )
         with self.assertRaises(ConfigError):
-            secrets._secrets_provenance(
+            self.provenance(
                 {"sha256_provenance": [row, dict(row, payload="proofs/local.raw")]},
-                self.config_path, "secrets",
             )
 
     def test_gzip_payload_declarations_require_exact_keys_and_values(self) -> None:
         operand = dict(path="proofs/file.gz", compressed_sha256="1" * 64, decoded_size=10)
         row = dict(record="report.json", pointer="/tokens_sha256", payload=operand, payload_sha256="2" * 64)
-        parsed, = secrets._secrets_provenance({"sha256_provenance": [row]}, self.config_path, "secrets")
+        parsed, = self.provenance({"sha256_provenance": [row]})
         self.assertEqual(parsed.payload, secrets._GzipPayload("proofs/file.gz", "1" * 64, 10))
         for invalid in (
             dict(operand, path="/absolute.gz"), dict(operand, path="../file.gz"),
@@ -1649,8 +1651,8 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             {key: value for key, value in operand.items() if key != "decoded_size"},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
-                secrets._secrets_provenance(
-                    {"sha256_provenance": [dict(row, payload=invalid)]}, self.config_path, "secrets",
+                self.provenance(
+                    {"sha256_provenance": [dict(row, payload=invalid)]},
                 )
 
     def test_python_provenance_declaration_requires_assignment_and_key(self) -> None:
@@ -1658,11 +1660,11 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             "record": "checksums.py", "pointer": "/DIGESTS/one~1two~0three",
             "payload": "data.raw", "payload_sha256": "0" * 64,
         }
-        valid, = secrets._secrets_provenance({"sha256_provenance": [row]}, self.config_path, "secrets")
+        valid, = self.provenance({"sha256_provenance": [row]})
         self.assertEqual(valid.pointer, ("DIGESTS", "one/two~three"))
         gzip_fields = dict(path="data.gz", compressed_sha256="0" * 64, decoded_size=1)
-        compressed, = secrets._secrets_provenance(
-            {"sha256_provenance": [dict(row, payload=gzip_fields)]}, self.config_path, "secrets",
+        compressed, = self.provenance(
+            {"sha256_provenance": [dict(row, payload=gzip_fields)]},
         )
         self.assertEqual(compressed.payload, secrets._GzipPayload("data.gz", "0" * 64, 1))
         for invalid in (
@@ -1674,7 +1676,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             dict(row, payload=dict(gzip_fields, decoded_size=-1)),
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
-                secrets._secrets_provenance({"sha256_provenance": [invalid]}, self.config_path, "secrets")
+                self.provenance({"sha256_provenance": [invalid]})
 
     def test_unattested_match_locations_do_not_verify(self) -> None:
         digest = hashlib.sha256(b"example source").hexdigest()

@@ -21,7 +21,7 @@ from .gate_result import (
     finish_ratchet,
     not_measured,
 )
-from .policy import CheckDef, GateError, Model, ParsedSpec, RawTable, Reader, suite_language
+from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, RatchetCriteria, evaluate
 from .runner import temporary_directory
 from .test_results import Outcome, reported_test_rows, suite_driver
@@ -33,22 +33,16 @@ class _TestCostSpec:
 
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    ceiling = Reader.policy_number(
-        raw, "max_test_cost_medians", path, f"{key}.max_test_cost_medians",
-        bounds=Model.NumberBounds(minimum=0),
-    )
+    table = PolicyTable(raw, path, key)
+    ceiling = table.number("max_test_cost_medians", minimum=0)
     changed_ceiling = None
     if "max_changed_test_cost_medians" in raw:
-        changed_ceiling = Reader.policy_number(
-            raw, "max_changed_test_cost_medians", path, f"{key}.max_changed_test_cost_medians",
-            bounds=Model.NumberBounds(minimum=0),
-        )
+        changed_ceiling = table.number("max_changed_test_cost_medians", minimum=0)
         if changed_ceiling > ceiling:
-            raise Reader.config_error(
-                path, f"{key}.max_changed_test_cost_medians",
-                f"a number at most {ceiling}", repr(changed_ceiling),
+            raise table.error(
+                "max_changed_test_cost_medians", f"a number at most {ceiling}", repr(changed_ceiling),
             )
-    requires = Reader.string(raw, "requires", path, f"{key}.requires") if "requires" in raw else None
+    requires = table.string("requires") if "requires" in raw else None
     return ParsedSpec(
         _TestCostSpec(changed_ceiling), "test-cost/4", ("static",),
         threshold=ceiling, requires=requires,
@@ -145,7 +139,7 @@ def _cpu_reason(result: CheckResult) -> str:
 
 
 def _suite_costs(context: AdapterContext, name: str) -> _SuiteCosts:
-    suite = _SuiteCosts(name, suite_language(context.config.checks[name]))
+    suite = _SuiteCosts(name, context.config.checks[name].suite_language)
     prior = context.prior.get(name)
     if prior is None or not prior.completed_with_verdict():
         suite.reason = f"{name}: suite did not finish with test evidence"
@@ -438,7 +432,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(required=False, repository_wide=True),
     can_skip_empty_selection=lambda _context: True,
-    layer=Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     sampled=True,
     guidance=AdapterGuidance(
         principle="Reduce the work required to prove the same test guarantee.",

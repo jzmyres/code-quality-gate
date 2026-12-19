@@ -1206,7 +1206,7 @@ class GateModuleDepthTests(FixtureCase):
 
     def test_every_declared_module_has_a_measured_interface_and_depth(self) -> None:
         rows = report_rows(self._gate_check(), "measurement", "modules")
-        self.assertCountEqual([row["module"] for row in rows], load_config(GATE).modules)
+        self.assertCountEqual([row["module"] for row in rows], load_config(GATE).module_contracts.modules)
         self.assertEqual([
             row["module"] for row in rows
             if row["interface"] is None or (row["depth"] is None and row["interface"] != 0)

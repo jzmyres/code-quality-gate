@@ -16,7 +16,7 @@ from typing import TypedDict
 from . import tools as tools_module
 from .files import input_sha256, read_input
 from .gate_result import RunDocument
-from .policy import Config, Model, UsageError
+from .policy import Config, UsageError
 from .runner import EXECUTION_ERROR
 from .tools import RunTools, Tool, read_lock
 
@@ -85,9 +85,7 @@ class RunIdentity:
     def start(cls, root: Path, config: Config, tools: RunTools, files: list[str]) -> RunIdentity:
         """Capture FILES before any check runs, refusing an unsafe file and a policy other than CONFIG's."""
         inputs = {name: input_sha256(read_input(root, name)) for name in files}
-        if problems := _section_problems(
-            {**inputs, Model.POLICY_NAME: config.policy_sha256}, inputs, "input",
-        ):
+        if problems := _section_problems({**inputs, config.path.name: config.policy_sha256}, inputs, "input"):
             raise UsageError("; ".join(problems))
         run = cls(root, files, tools, _Identity(
             inputs=inputs, effective_inputs={}, tools={}, gate=_gate_identity(_GATE_ROOT),

@@ -1371,16 +1371,16 @@ new_value = 2
 
         config = load_config(self.repo)
         from quality_gate.languages import suite_drivers
-        from quality_gate.policy import read_policy, suite_language
+        from quality_gate.policy import ConfigDocument
 
         suite = config.checks["unit"]
-        language = suite_language(suite)
+        language = suite.suite_language
         assert language is not None
         key = (suite.id, language)
         drivers = suite_drivers(language_drivers())
-        raw = read_policy(self.config_path).document
+        document = ConfigDocument.read(self.config_path)
         suites, _ = fails_first._configured_suites(config, drivers)
-        discovery = fails_first._discover_base(self.repo, raw, suites)
+        discovery = fails_first._discover_base(self.repo, document, suites)
         self.assertEqual(discovery.started, {key: True})
         self.assertEqual(set(discovery.seen[key]), {OLD_TEST_ID})
         definition = discovery.seen[key][OLD_TEST_ID]
@@ -1391,7 +1391,7 @@ new_value = 2
         self.assertIsNotNone(definition.assertions)
 
         self.add_file("tests/test_broken.py", 'raise ImportError("base helper is missing")\n')
-        discovery = fails_first._discover_base(self.repo, raw, suites)
+        discovery = fails_first._discover_base(self.repo, document, suites)
         self.assertEqual(discovery.started, {key: False})
         self.assertEqual(set(discovery.seen[key]), {OLD_TEST_ID})
         self.assertIn("base helper is missing", "".join(discovery.errors))
@@ -2006,12 +2006,11 @@ class FailsFirstHelperTests(unittest.TestCase):
         from quality_gate import fails_first
         from quality_gate.adapters import language_drivers, load_config
         from quality_gate.languages import suite_drivers
-        from quality_gate.policy import suite_language
         from quality_gate.test_results import SuiteEvidence
 
         config = load_config(GATE)
         check = config.checks["tests"]
-        language = suite_language(check)
+        language = check.suite_language
         assert language is not None
         drivers = suite_drivers(language_drivers())
         suite = fails_first._Suite("tests", language, check.spec, drivers[language])

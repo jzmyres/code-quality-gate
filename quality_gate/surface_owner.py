@@ -5,12 +5,12 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from . import languages, policy, ratchet
+from . import languages, ratchet
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
 from .files import DynamicEvaluation, partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
-from .policy import GateError, ParsedSpec, RawTable
+from .policy import GateError, Layer, ParsedSpec, RawTable
 
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
@@ -115,7 +115,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "surfaces", required=True, coverage_priority=21),
-    layer=policy.Model.ARCHITECTURE_LAYER,
+    layer=Layer.ARCHITECTURE,
     guidance=AdapterGuidance(
         principle="Give each externally visible surface one owner that can maintain its contract.",
         fixes=(

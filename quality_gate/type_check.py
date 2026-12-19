@@ -20,7 +20,7 @@ from .adapter_core import (
 )
 from .gate_result import CheckResult, TimedCheck
 from .lint import DiagnosticDriver, collect, measure_diagnostics
-from .policy import GateError, ParsedSpec, RawTable
+from .policy import Config, GateError, Layer, ParsedSpec, RawTable
 
 
 MYPY = "mypy"
@@ -30,7 +30,7 @@ MYPY = "mypy"
 class TypesSpec:
     """Set the time allowance and import roots for the pinned type checker process."""
     budget_seconds: int
-    python_import_roots: tuple[str, ...] = policy.Model.DEFAULT_PYTHON_IMPORT_ROOTS
+    python_import_roots: tuple[str, ...] = Config.python_import_roots
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -48,15 +48,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 def _types_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(
-        TypesSpec(policy.Reader.integer(
-            raw,
-            "budget_seconds",
-            path,
-            f"{key}.budget_seconds",
-            bounds=policy.Model.IntegerBounds(
-                default=policy.Model.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1,
-            ),
-        )),
+        TypesSpec(policy.PolicyTable(raw, path, key).budget_seconds()),
         "types/1", ("static",), threshold=0,
     )
 
@@ -74,7 +66,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "types", required=True, coverage_priority=25),
-    layer=policy.Model.INTERFACE_LAYER,
+    layer=Layer.INTERFACE,
     full_measurement_reason="mypy requires the full Python batch and its imports",
     guidance=AdapterGuidance(
         principle="Use precise types to make the actual contract and possible failures visible.",

@@ -59,21 +59,24 @@ class _Endpoint:
         return run_git(self.repo, ["show", f"{self.revision}:{path}"], f"change cost of {path}").stdout
 
     @cached_property
-    def policy_data(self) -> policy.RawTable:
+    def policy_document(self) -> policy.ConfigDocument:
         mode = self.modes.get(_POLICY)
         if mode is None:
             raw = run_git(self.repo, ["ls-tree", self.revision, "--", _POLICY], "change-cost policy").stdout
             mode = raw.decode("ascii").partition(" ")[0]
         if mode in {"", "000000"}:
-            return {}
+            return policy.ConfigDocument(_POLICY, b"")
         if not mode.startswith("100"):
             raise MeasurementUnavailableError(f"{_POLICY}: expected a regular file")
+        return policy.ConfigDocument(_POLICY, self.blob(_POLICY))
+
+    @cached_property
+    def policy_data(self) -> policy.RawTable:
         try:
-            loaded = policy.decode_policy(self.blob(_POLICY), _POLICY)
+            return self.policy_document.table.fields
         except policy.ConfigError as error:
             assert error.__cause__ is not None
             raise error.__cause__ from None
-        return loaded.document
 
     @cached_property
     def tree_paths(self) -> set[str]:
@@ -107,41 +110,13 @@ class _Endpoint:
                 reason = str(error).strip() or type(error).__name__
                 raise MeasurementUnavailableError(f"{path}: {reason}") from error
 
-    @cached_property
-    def module_map(self) -> dict[str, policy.Model.ModuleDef]:
-        if policy.Model.MODULES_KEY in self.policy_data:
-            return policy.Reader.parse_modules(self.policy_data, Path(_POLICY))
-        return {}
-
-    @cached_property
-    def code_rules(self) -> tuple[policy.Rule, ...]:
-        path = Path(_POLICY)
-        document = self.policy_data
-        rules = policy.Reader.parse_rules(document, path)
-        classes = policy.Reader.read_scalar(
-            path,
-            policy.Model.CLASSES_KEY,
-            document.get(policy.Model.CLASSES_KEY, {}),
-            policy.Reader.POLICY_TABLE,
-        )
-        code_rules = []
-        for rule in rules:
-            row = policy.Reader.read_scalar(
-                path,
-                f"classes.{rule.class_name}",
-                classes.get(rule.class_name, {}),
-                policy.Reader.POLICY_TABLE,
-            )
-            if row.get(policy.Model.CODE_KEY) is True:
-                code_rules.append(rule)
-        return tuple(code_rules)
-
     def occupied_modules(self) -> set[str]:
-        if not self.module_map:
+        if "modules" not in self.policy_data:
             return set()
-        patterns = self.code_rules
+        contracts = self.policy_document.module_contracts()
+        patterns = self.policy_document.code_rules()
         paths = frozenset(path for path in self.tree_paths if matching_rules(path, patterns))
-        owners, _ = module_graph.resolve_ownership(self.module_map, paths, paths)
+        owners, _ = module_graph.resolve_ownership(contracts, paths, paths)
         return set(owners.values())
 
     def tool_pins(self) -> Iterable[Hashable]:

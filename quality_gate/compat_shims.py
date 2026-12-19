@@ -5,7 +5,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 
-from . import comments, policy, ratchet, static_findings
+from . import comments, ratchet, static_findings
+from .policy import Layer
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -111,7 +112,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5),
-    layer=policy.Model.INTERFACE_LAYER,
+    layer=Layer.INTERFACE,
     guidance=AdapterGuidance(
         principle="Keep one current contract and remove obsolete compatibility paths.",
         fixes=(

@@ -60,7 +60,7 @@ from .languages import (
     Owner as Owner,
 )
 from .module_graph import edge_driver, read_graph
-from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, Reader
+from .policy import CheckDef, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import mark_step
 from .shape import (
@@ -107,15 +107,14 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the comparison scope for the adapter."""
-    scope = Reader.optional_string(raw, "scope", TREE_SCOPE, path, full_key)
+    table = PolicyTable(raw, path, full_key)
+    scope = table.string("scope", TREE_SCOPE)
     if scope not in SCOPES:
         raise ConfigError(
             f"{path}: {full_key}.scope: expected one of {', '.join(SCOPES)}; "
             f"got {scope!r}"
         )
-    spec = _VariantSpec(
-        scope, Reader.optional_string(raw, "base", "HEAD", path, full_key)
-    )
+    spec = _VariantSpec(scope, table.string("base", "HEAD"))
     return ParsedSpec(
         spec, METRIC_VERSION, ("static",), threshold=0,
         diff_reference=spec.base if scope == CHANGED_SCOPE else None,
@@ -503,7 +502,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27),
-    layer=policy.Model.INTERFACE_LAYER,
+    layer=Layer.INTERFACE,
     guidance=AdapterGuidance(
         principle="Give each variant vocabulary one definition and route decisions through it.",
         fixes=(

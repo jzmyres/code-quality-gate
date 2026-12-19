@@ -22,17 +22,15 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Final, NamedTuple, NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
+    Allowance,
+    Builtin,
     CheckDef,
-    ClassDef,
     Config,
+    ConfigDocument,
     ConfigError,
     GateError,
-    HYGIENE,
-    INVENTORY,
-    Model,
-    PolicyAdapter,
+    RULE_FIELD,
     RawTable,
-    Reader,
     Rule,
     UnsupportedError,
     UsageError,
@@ -94,11 +92,11 @@ class Violation(NamedTuple):
 
 def inventory_violation(rule: str, subject: str, message: str) -> Violation:
     """Name SUBJECT, a path or policy key, as breaking an inventory RULE."""
-    return Violation(f"{INVENTORY}/{rule}", subject, message)
+    return Violation(f"{Builtin.INVENTORY}/{rule}", subject, message)
 
 
 def _hygiene_violation(rule: str, path: str, message: str) -> Violation:
-    return Violation(f"{HYGIENE}/{rule}", path, message)
+    return Violation(f"{Builtin.HYGIENE}/{rule}", path, message)
 _WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
 MAKE = "make"
 TOML = "toml"
@@ -166,7 +164,7 @@ def _is_programming_language(language: str | None) -> bool:
     return language is not None and language not in DATA_LANGUAGES
 
 
-BUILTIN_RESULT_KINDS = Model.STANDALONE_BUILTINS
+BUILTIN_RESULT_KINDS = tuple(Builtin)
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
     stat.S_IFIFO: "FIFO",
@@ -198,7 +196,7 @@ class _HygieneResult:
     def messages(self) -> list[str]:
         """Give the printed line of each violation, or of the error that stopped the check."""
         lines = [str(row) for row in self.violations] if self.error is None else [str(self.error)]
-        return [f"{HYGIENE}: {line}" for line in lines]
+        return [f"{Builtin.HYGIENE}: {line}" for line in lines]
 
 
 class GitInspectionError(GateError):
@@ -589,19 +587,12 @@ class CheckScope:
         }
 
 
-def _judges_kind(descriptor: PolicyAdapter | None, *, test: bool, code: bool) -> bool:
-    """Report whether an adapter judges files of a test and code kind."""
-    if descriptor is None:
-        return True
-    return (descriptor.judges_tests or not test) and (descriptor.judges_non_code or code)
-
-
-def _held_kinds(name: str, class_def: ClassDef, classes: Mapping[str, str] | None) -> set[bool]:
-    """Tell whether a class holds code, other files or both; an empty class counts as its declared kind."""
+def _held_kinds(name: str, classes: Mapping[str, str] | None, *, declared: bool) -> set[bool]:
+    """Tell whether a class holds code, other files or both; an empty class counts as its DECLARED kind."""
     if not isinstance(classes, InventoryClasses):
-        return {class_def.code}
+        return {declared}
     held = {path in classes.code_paths for path, owner in classes.items() if owner == name}
-    return held or {class_def.code}
+    return held or {declared}
 
 
 def selection_classes(
@@ -611,8 +602,8 @@ def selection_classes(
     return sorted(
         name for name, class_def in config.classes.items()
         if (check.classes is None or name in check.classes) and any(
-            _judges_kind(check.descriptor, test=class_def.test, code=code)
-            for code in _held_kinds(name, class_def, classes)
+            check.judges(test=class_def.test, code=code)
+            for code in _held_kinds(name, classes, declared=class_def.code)
         )
     )
 
@@ -635,7 +626,7 @@ def _language_selected(
     if not isinstance(classes, InventoryClasses) or path not in classes.languages:
         return True
     language = classes.languages[path]
-    bound = Reader.evidence_languages(config, check)
+    bound = config.evidence_languages(check)
     return (not bound or language in bound) and _driver_supported(check, language, drivers)
 
 
@@ -650,7 +641,7 @@ def _file_selected(
         return False
     code = path in classes.code_paths if isinstance(classes, InventoryClasses) else class_def.code
     return (
-        _judges_kind(check.descriptor, test=class_def.test, code=code)
+        check.judges(test=class_def.test, code=code)
         and _language_selected(config, check, path, classes, drivers)
     )
 
@@ -1042,38 +1033,36 @@ def ruff_exemptions(root: Path, check: CheckDef) -> Iterator[tuple[str, str, str
     name = check.spec.ruff_path
     content = read_input(root, name)
     if content is not None:
-        for setting, entry in _ruff_table_exemptions(Reader.ruff_settings(content, name)):
+        for setting, entry in _ruff_table_exemptions(ConfigDocument(name, content).ruff_settings()):
             yield name, setting, entry
 
 
-def _inventory_allowances(config: Config) -> tuple[Model.Allowance, ...]:
+def _inventory_allowances(config: Config) -> tuple[Allowance, ...]:
     rows = [
-        Model.Allowance(
-            CLASSIFICATION_KIND, Model.RULE_FIELD, f"{rule.pattern}:{rule.class_name}", INVENTORY,
+        Allowance(
+            CLASSIFICATION_KIND, RULE_FIELD, f"{rule.pattern}:{rule.class_name}", Builtin.INVENTORY,
         )
         for rule in config.rules
         if (definition := config.classes.get(rule.class_name)) is not None
         and (definition.test or not definition.code)
     ]
     rows.extend(
-        Model.Allowance(
-            UNKNOWN_CHECK_KIND, f"checks.{name}.{Model.ADAPTER_FIELD}", f"{name}:{adapter}", INVENTORY,
-        )
+        Allowance(UNKNOWN_CHECK_KIND, f"checks.{name}.adapter", f"{name}:{adapter}", Builtin.INVENTORY)
         for name, adapter in config.unknown_checks
     )
     return tuple(rows)
 
 
-def check_allowances(root: Path, config: Config, check: CheckDef) -> tuple[Model.Allowance, ...]:
+def check_allowances(root: Path, config: Config, check: CheckDef) -> tuple[Allowance, ...]:
     """List the allowances owned by one configured check or built-in."""
     ruff_allowances = tuple(
-        Model.Allowance(
+        Allowance(
             "ruff-exemption", f"checks.{check.id}.ruff_config", f"{name}:{setting}:{entry}",
             check.id, (name,),
         )
         for name, setting, entry in ruff_exemptions(root, check)
     )
-    return Model.ordered_allowances((*config.owner_allowances(check.id), *ruff_allowances))
+    return Allowance.ordered((*config.owner_allowances(check.id), *ruff_allowances))
 
 
 def input_sha256(content: bytes | None) -> str | None:
@@ -1519,11 +1508,11 @@ def _inventory_kind(
 def _allowance_lines(root: Path, config: Config, list_class: str | None) -> tuple[str, ...]:
     if list_class is not None:
         return ()
-    rows = [*config.owner_allowances(HYGIENE), *_inventory_allowances(config)]
+    rows = [*config.owner_allowances(Builtin.HYGIENE), *_inventory_allowances(config)]
     for check in config.checks.values():
         rows.extend(check_allowances(root, config, check))
     return tuple(
-        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in Model.ordered_allowances(rows)
+        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in Allowance.ordered(rows)
     )
 
 

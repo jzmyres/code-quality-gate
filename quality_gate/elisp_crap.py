@@ -29,7 +29,7 @@ from .gate_result import (
 )
 from .json_input import JsonObject, load_json
 from .languages import LISP, CrapDriver, CrapSpec
-from .policy import GateError, RATCHET_BUDGET_SECONDS
+from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
 from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
 

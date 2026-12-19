@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import Final, TypedDict, Unpack
 
-from . import output_patterns, policy
+from . import output_patterns
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection, catalog_rules,
@@ -27,7 +27,7 @@ from .gate_result import (
     tests_result,
 )
 from .languages import MutationSuite
-from .policy import CheckDef, Model, ParsedSpec, RawTable, Reader, UnsupportedError, UsageError
+from .policy import CheckDef, ParsedSpec, PolicyTable, RULE_FIELD, RawTable, UnsupportedError, UsageError
 from .runner import (
     COMPLETED,
     EXECUTION_ERROR,
@@ -41,6 +41,7 @@ from .runner import (
 )
 from .tools import tool_binary
 
+_DEFAULT_BUDGET_SECONDS = 600
 _EXIT_RULE = "exit-status"
 _OUTPUT_RULE = "output-mismatch"
 _NO_TEST_RULE = "no-test-executed"
@@ -63,34 +64,20 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the argument template and compile output patterns with their policy locations."""
-    run = policy.Reader.command_argv(raw, path, full_key)
-    if not run:
-        raise Reader.config_error(path, f"{full_key}.run", "a non-empty argument list", "an empty list")
-    budget = Reader.integer(
-        raw,
-        "budget_seconds",
-        path,
-        f"{full_key}.budget_seconds",
-        bounds=Model.IntegerBounds(default=Model.DEFAULT_BUDGET_SECONDS, minimum=1),
-    )
+    table = PolicyTable(raw, path, full_key)
+    run = table.argv()
+    budget = table.budget_seconds(_DEFAULT_BUDGET_SECONDS)
     must_match: str | None = None
     pattern: re.Pattern[str] | None = None
     if "must_match" in raw:
-        must_match = Reader.string(raw, "must_match", path, f"{full_key}.must_match")
+        must_match = table.string("must_match")
         try:
             pattern = re.compile(must_match)
         except re.error as error:
-            raise Reader.config_error(
-                path,
-                f"{full_key}.must_match",
-                "a valid regular expression",
-                str(error),
-            ) from error
-    tests_text, tests_re, skipped_text, skipped_re = output_patterns.test_patterns(
-        raw, path, full_key
-    )
+            raise table.error("must_match", "a valid regular expression", str(error)) from error
+    tests_text, tests_re, skipped_text, skipped_re = output_patterns.test_patterns(table)
     spec = CommandSpec(
-        tuple(run),
+        run,
         budget,
         must_match,
         pattern,
@@ -119,14 +106,9 @@ _OUTCOME_FIELD: Final = "outcome"
 _TEST_COUNT = "tests"
 
 
-def _expand_argument(
-    argument: str, file_arguments: list[str], workers: str | None,
-) -> tuple[list[str], str | None]:
+def _expand_argument(argument: str, file_arguments: list[str]) -> tuple[list[str], str | None]:
     if _is_files_argument(argument):
         return file_arguments, None
-    if argument == policy.Model.WORKERS_TOKEN:
-        assert workers is not None
-        return [workers], None
     match = _TOOL_ARGUMENT.fullmatch(argument)
     if match is None:
         return [argument], None
@@ -140,10 +122,9 @@ def _expand_run(
     spec: CommandSpec, files: list[str]
 ) -> tuple[list[str], str | None]:
     file_arguments = [f"./{name}" if name.startswith("-") else name for name in files]
-    workers = str(default_workers()) if policy.Model.WORKERS_TOKEN in spec.run else None
     expanded: list[str] = []
-    for argument in spec.run:
-        parts, unsupported = _expand_argument(argument, file_arguments, workers)
+    for argument in PolicyTable.expand_workers(spec.run, default_workers):
+        parts, unsupported = _expand_argument(argument, file_arguments)
         if unsupported is not None:
             return [], unsupported
         expanded.extend(parts)
@@ -208,10 +189,7 @@ def _command_failure(
     if "rule" in fields:
         rule = f"{ADAPTER.name}/{fields['rule']}"
         prefix = f"{prefix}: {rule}"
-        findings.append({
-            SUBJECT_FIELD: "check", Model.RULE_FIELD: rule,
-            "message": reason, BLOCKING_FIELD: True,
-        })
+        findings.append({SUBJECT_FIELD: "check", RULE_FIELD: rule, "message": reason, BLOCKING_FIELD: True})
     return tests_result(
         reason, source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix), evidence=evidence,
         tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"), findings=findings,

@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import policy, shape
+from .policy import Layer
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import MeasurementUnavailableError
@@ -16,7 +17,7 @@ from .runner import mark_step
 
 
 def _parse_spec(raw: policy.RawTable, _root: Path, path: Path, key: str) -> policy.ParsedSpec:
-    return policy.Reader.zero_ceiling_spec(raw, path, key, "test-only/1")
+    return policy.ParsedSpec(None, "test-only/1", ("static",), threshold=0)
 
 
 def _findings(
@@ -60,7 +61,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "shape_facts", required=True, coverage_priority=17),
-    layer=policy.Model.ELIMINATION_LAYER,
+    layer=Layer.ELIMINATION,
     guidance=AdapterGuidance(
         principle="Keep a definition when it has a production consumer.",
         fixes=(

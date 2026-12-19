@@ -19,7 +19,7 @@ from .checks import (
 )
 from .files import require_complete_reads
 from .gate_result import SUBJECT_FIELD, CheckResult
-from .policy import CheckDef, Config, GateError, Model, UsageError
+from .policy import CheckDef, Config, GateError, Layer, RULE_FIELD, UsageError
 from .runner import COMPLETED
 
 
@@ -88,7 +88,7 @@ def _worklist_findings(
     for check in selected:
         for finding in gate_result.remaining_findings(measured[check.id]):
             report = {"check": check.id, **finding}
-            names = [str(report[key]) for key in (Model.RULE_FIELD, SUBJECT_FIELD) if key in report]
+            names = [str(report[key]) for key in (RULE_FIELD, SUBJECT_FIELD) if key in report]
             rows.append(_Finding(check.id, ": ".join(names), str(report.get("message") or ""), report))
     return rows
 
@@ -111,7 +111,7 @@ def _default_worklist(
 ) -> tuple[list[CheckDef], dict[str, CheckResult], gate_result.LayerReport]:
     measured: dict[str, CheckResult] = {}
     rows = gate_result.layer_ledger(config, [])
-    for index, layer in enumerate(Model.LAYER_ORDER):
+    for index, layer in enumerate(Layer):
         if selected := _layer_checks(config, layer):
             measured.update(_run_selected(root, config, selected))
         rows = gate_result.layer_ledger(config, list(measured.values()))

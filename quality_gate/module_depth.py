@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from . import languages, module_graph, policy
+from .policy import Layer
 from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules, declared_reader
@@ -172,15 +173,13 @@ def _parse_spec(
     raw: policy.RawTable, root: Path, path: Path, key: str,
 ) -> policy.ParsedSpec:
     """Read the bound, and the measuring stage that only the gate's own tree may declare."""
-    measuring = policy.Reader.optional_boolean(raw, "measuring_stage", default=False, path=path, full_key=key)
+    table = policy.PolicyTable(raw, path, key)
+    measuring = table.boolean("measuring_stage", default=False)
     if measuring and not (root / _OWN_SOURCE).is_file():
-        raise policy.Reader.config_error(
-            path, f"{key}.measuring_stage", f"the gate's own tree, which holds {_OWN_SOURCE}", str(root),
+        raise table.error(
+            "measuring_stage", f"the gate's own tree, which holds {_OWN_SOURCE}", str(root),
         )
-    threshold = policy.Reader.integer(
-        raw, "threshold", path, f"{key}.threshold",
-        bounds=policy.Model.IntegerBounds(default=_STANDARD_BOUND, minimum=0),
-    )
+    threshold = table.integer("threshold", _STANDARD_BOUND, minimum=0)
     return policy.ParsedSpec(_DepthSpec(measuring), "module-depth/1", ("static",), threshold=threshold)
 
 
@@ -243,7 +242,7 @@ def _production_file(
 
 def _owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
     owners, _ = module_graph.resolve_ownership(
-        context.config.modules, context.inventory_files, classes.code_paths,
+        context.config.module_contracts, context.inventory_files, classes.code_paths,
     )
     return owners
 
@@ -488,7 +487,7 @@ def _gap_rows(
 def _base_blobs(context: AdapterContext, changed: AbstractSet[str], base: str) -> dict[str, bytes]:
     """Read the changed files that the base tree held, deleted files included, without its test files."""
     sources = BaseSources(context.root, base)
-    suites = policy.Reader.test_class_names(context.config)
+    suites = context.config.test_classes
     return {
         path: sources.blob(path) for path in sorted(changed & sources.regular_paths)
         if not any(rule.class_name in suites for _, rule in matching_rules(path, context.config.rules))
@@ -586,7 +585,7 @@ def _measure(
 ) -> tuple[list[_ModuleDepth], list[FindingDocument], list[_GapRow], list[str]]:
     classes = context.classes
     assert isinstance(classes, InventoryClasses)
-    sizes = {name: _ModuleSize() for name in context.config.modules}
+    sizes = {name: _ModuleSize() for name in context.config.module_contracts.modules}
     sources = languages.registered_languages(context, sorted(classes.code_paths))
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
@@ -691,7 +690,7 @@ ADAPTER = AdapterDescriptor(
     ),
     read_languages=_read_languages,
     can_skip_empty_selection=lambda _context: False,
-    layer=policy.Model.INTERFACE_LAYER,
+    layer=Layer.INTERFACE,
     guidance=AdapterGuidance(
         principle="Keep the names other files must know few, and each declared module connected.",
         fixes=(

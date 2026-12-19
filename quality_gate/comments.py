@@ -11,7 +11,8 @@ from functools import partial
 from pathlib import Path
 from typing import Final
 
-from . import policy, ratchet, static_findings
+from . import ratchet, static_findings
+from .policy import Layer
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -512,7 +513,7 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "comments", required=True, coverage_priority=4),
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     guidance=AdapterGuidance(
         principle="Express intent through code, names, types or tests so it stays tied to behavior.",
         fixes=(

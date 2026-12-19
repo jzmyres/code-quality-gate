@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import ClassVar, TypedDict, TypeGuard
 
-from . import languages, output_patterns, policy, resources, shell_syntax, suite_probe, test_results
+from . import languages, output_patterns, resources, shell_syntax, suite_probe, test_results
 from . import test_shards as test_shards
 from .adapter_core import (
     AdapterContext,
@@ -34,8 +34,16 @@ from .coverage_tool import (
 from .files import MeasurementUnavailableError, inventoried_source_languages, select_files
 from .gate_result import TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
-from .policy import AdapterSpec, CheckDef, Model, RawTable, Reader, UnsupportedError, UsageError
-from .policy import GateError as GateError
+from .policy import (
+    AdapterSpec,
+    CheckDef,
+    GateError as GateError,
+    PolicyTable,
+    RawTable,
+    SuiteSpec,
+    UnsupportedError,
+    UsageError,
+)
 from .run_state import RunState
 from .runner import (
     EXECUTION_ERROR, Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step,
@@ -46,7 +54,7 @@ from .tools import installed_tool, python_argument_start, python_tool_args, tool
 
 
 @dataclass(frozen=True)
-class _PythonTestsSpec(Model.SuiteSpec):
+class _PythonTestsSpec(SuiteSpec):
     runner_language: ClassVar[str] = languages.PYTHON
     run: tuple[str, ...]
     tests_pattern: str
@@ -66,36 +74,20 @@ def parse_spec(
     raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
     """Validate the suite command, count patterns and time budget for Python coverage."""
-    run = policy.Reader.command_argv(raw, path, full_key)
-    if not run:
-        raise Reader.config_error(
-            path, f"{full_key}.run", "a non-empty argument list", "an empty list"
-        )
-    pattern_text, pattern, skipped_pattern_text, skipped_pattern = output_patterns.test_patterns(
-        raw, path, full_key
-    )
+    table = PolicyTable(raw, path, full_key)
+    run = table.argv()
+    pattern_text, pattern, skipped_pattern_text, skipped_pattern = output_patterns.test_patterns(table)
     if pattern_text is None or pattern is None:
-        raise Reader.config_error(
-            path,
-            f"{full_key}.tests_pattern",
-            "a regular expression with one capture group",
-            "missing",
-        )
-    budget = Reader.integer(
-        raw,
-        "budget_seconds",
-        path,
-        f"{full_key}.budget_seconds",
-        bounds=Model.IntegerBounds(default=Model.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
-    )
+        raise table.mismatch("tests_pattern", "a regular expression with one capture group")
+    budget = table.budget_seconds()
     mode = raw.get("coverage", CoverageMode.LINE)
     if mode not in CoverageMode:
-        raise Reader.config_error(
-            path, f"{full_key}.coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
+        raise table.error(
+            "coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
         )
     assert isinstance(mode, str)
     return _PythonTestsSpec(
-        tuple(run),
+        run,
         pattern_text,
         pattern,
         skipped_pattern_text,
@@ -125,13 +117,6 @@ def _coverage_prefix(root: Path, data_dir: Path, mode: CoverageMode) -> list[str
         str(coverage_config_path(data_dir)),
         str(registry_dir(data_dir)),
     ]
-
-
-def _expand_workers(arguments: tuple[str, ...]) -> tuple[str, ...]:
-    if policy.Model.WORKERS_TOKEN not in arguments:
-        return arguments
-    count = str(default_workers())
-    return tuple(count if argument == policy.Model.WORKERS_TOKEN else argument for argument in arguments)
 
 
 def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> list[str]:
@@ -673,7 +658,7 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     check, spec = context.check, context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     status = _PythonTestStatus(check=check, spec=spec, start=time.monotonic(), prefix=context.prefix)
-    scored = policy.Reader.scored_languages(context.config, check)
+    scored = context.config.scored_languages(check)
     coverage = languages.PYTHON in scored
     setup = _tests_setup(
         context.root, context.evidence_dir, status=status,
@@ -728,7 +713,7 @@ def _run_suite(
     evidence_dir = context.evidence_dir
     try:
         argv, result_report = _test_command(root, spec.run, evidence_dir / "data", selection=selection)
-        argv = _expand_workers(argv)
+        argv = PolicyTable.expand_workers(argv, default_workers)
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         return tests_result(
@@ -742,7 +727,7 @@ def _run_suite(
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
-    coverage = languages.PYTHON in policy.Reader.scored_languages(context.config, check)
+    coverage = languages.PYTHON in context.config.scored_languages(check)
     if not coverage:
         selected, _names = select_files(
             context.config, check, context.inventory_files, context.classes,
@@ -750,7 +735,7 @@ def _run_suite(
         )
         kinds = inventoried_source_languages(root, selected, context.classes)
         coverage = languages.PYTHON in kinds.values()
-    trace_shell = languages.BASH in policy.Reader.scored_languages(context.config, check)
+    trace_shell = languages.BASH in context.config.scored_languages(check)
     setup = _tests_setup(
                 root,
                 evidence_dir,
@@ -917,7 +902,7 @@ def probe_suite(
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
-    arguments = _expand_workers(arguments)
+    arguments = PolicyTable.expand_workers(arguments, default_workers)
     if historical and _missing_suite_input(root, kind, arguments):
         return test_results.MISSING_SUITE_INPUT
     state = RunState(directory)

@@ -30,7 +30,14 @@ from quality_gate.gate_result import (
 )
 from quality_gate.json_input import JsonObject, load_json
 from quality_gate.languages import MutationRunner, MutationSuite
-from quality_gate.policy import AdapterSpec, CheckDef, GateError, RawTable, Reader, UsageError
+from quality_gate.policy import (
+    AdapterSpec,
+    CheckDef,
+    GateError,
+    PolicyTable,
+    RawTable,
+    UsageError,
+)
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
     COMPLETED,
@@ -135,9 +142,10 @@ def validate_report_version[Value](document: Value, version: str) -> None:
 
 def parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     """Validate the ERT suite and its load settings against the configured source root."""
-    suite = Reader.string(raw, "suite", path, f"{key}.suite")
-    lint.validate_relative_path(root, suite, path, f"{key}.suite", Path.is_file)
-    return ElispTestsSpec(suite, *lint.common_spec(raw, root, path, key))
+    table = PolicyTable(raw, path, key)
+    suite = table.string("suite")
+    lint.validate_relative_path(root, suite, table, "suite", Path.is_file)
+    return ElispTestsSpec(suite, *lint.common_spec(table, root))
 
 
 _ERT_SUMMARY = re.compile(

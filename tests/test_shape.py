@@ -22,7 +22,7 @@ from support import (
 from quality_gate import adapters, elisp_lang, languages, runner, shape, shell_lang
 from quality_gate.json_input import JsonObject
 from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes
-from quality_gate.policy import ClassDef
+from quality_gate.policy import _ClassDef
 from quality_gate.ratchet import FindingResult
 
 __all__ = ()
@@ -247,8 +247,8 @@ class SharedShapeTests(FixtureCase):
         self.add_file("consumer.py", "from sample import helper\ncallbacks = [helper]\n")
         check = fixture_check("shape", "shape")
         classes = {
-            "selected": ClassDef("selected", "Selected", code=True),
-            "consumer": ClassDef("consumer", "Consumer", code=True),
+            "selected": _ClassDef("selected", "Selected", code=True),
+            "consumer": _ClassDef("consumer", "Consumer", code=True),
         }
         context = fixture_context(
             root=self.repo,

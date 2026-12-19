@@ -13,7 +13,7 @@ from support_mutation import MutationCase, mutation_attempt, mutation_config
 from quality_gate import adapters, languages, output_patterns, python_lang, python_tests
 from quality_gate import mutation as engine
 from quality_gate.files import MeasurementUnavailableError
-from quality_gate.policy import ConfigError, GateError
+from quality_gate.policy import ConfigError, GateError, PolicyTable, RawTable
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -675,14 +675,16 @@ class DriverHelperTests(unittest.TestCase):
         engine._baseline_refusal(function, RunResult((), "completed", 0))
 
     def test_parse_runner_helpers(self) -> None:
-        path = Path("quality-gate.toml")
-        self.assertEqual(engine._parse_runner({}, path, "checks.mutation", ()), ("", None))
+        def table(fields: RawTable) -> PolicyTable:
+            return PolicyTable(fields, Path("quality-gate.toml"), "checks.mutation")
+
+        self.assertEqual(engine._parse_runner(table({}), ()), ("", None))
         self.assertEqual(
-            engine._parse_runner({"requires": "tests"}, path, "checks.mutation", ("unittest",)),
+            engine._parse_runner(table({"requires": "tests"}), ("unittest",)),
             ("unittest", "tests"),
         )
         self.assertEqual(
-            engine._parse_runner({"test_runner": "pytest"}, path, "checks.mutation", ("unittest", "pytest")),
+            engine._parse_runner(table({"test_runner": "pytest"}), ("unittest", "pytest")),
             ("pytest", None),
         )
 

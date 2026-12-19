@@ -21,7 +21,7 @@ from quality_gate import adapters, python_tests
 from quality_gate.adapter_core import AdapterContext, SelectedRun
 from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
-from quality_gate.policy import Reader
+from quality_gate.policy import ConfigDocument
 from quality_gate.test_results import reported_test_rows
 
 __all__ = ()
@@ -161,8 +161,7 @@ class PytestRealTests(FixtureCase):
             return run_alone(context, name)
 
     def _tests_context(self, label: str, files: list[str]) -> AdapterContext:
-        raw_policy = (self.repo / "quality-gate.toml").read_bytes()
-        config = Reader.load_config(self.repo, raw_policy, adapters=adapters.ADAPTERS)
+        config = ConfigDocument.read(self.repo / "quality-gate.toml").config(adapters.ADAPTERS)
         evidence_dir = self.base / f"{label}-evidence"
         evidence_dir.mkdir()
         return AdapterContext(

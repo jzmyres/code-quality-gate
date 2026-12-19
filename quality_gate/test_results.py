@@ -43,7 +43,7 @@ from .gate_result import (
 from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
-from .policy import AdapterSpec, CheckDef, Model, RawTable, UsageError, suite_language
+from .policy import AdapterSpec, CheckDef, RULE_FIELD, RawTable, SuiteSpec, UsageError
 from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
@@ -439,10 +439,7 @@ def _print_output_tail(prefix: str, result: CheckResult) -> None:
 
 
 def _finding_lines(result: CheckResult) -> list[str]:
-    return [
-        f"{row[Model.RULE_FIELD]}: {row[SUBJECT_FIELD]}"
-        for row in map(finding_json, result.findings)
-    ]
+    return [f"{row[RULE_FIELD]}: {row[SUBJECT_FIELD]}" for row in map(finding_json, result.findings)]
 
 
 def _print_resources(prefix: str, result: CheckResult, summary: TestResourceReport) -> None:
@@ -486,7 +483,7 @@ def report_resources(
     rows = reported_test_rows(result)
     cpu_reason = None
     if not any(row.get("cpu_seconds") is not None for row in rows):
-        runner = suite_driver(context.language_drivers, suite_language(context.check))
+        runner = suite_driver(context.language_drivers, context.check.suite_language)
         cpu_reason = runner.missing_test_cpu_reason if runner is not None else None
         if cpu_reason is None:
             cpu_reason = "suite driver provided no per-test CPU evidence"
@@ -668,7 +665,7 @@ class Definition(NamedTuple):
 class SuiteDriver:
     """Supply policy parsing, execution and discovery for one native suite runner."""
     keys: tuple[str, ...]
-    parse: Callable[[RawTable, Path | None, Path, str], Model.SuiteSpec]
+    parse: Callable[[RawTable, Path | None, Path, str], SuiteSpec]
     run: Callable[[AdapterContext], CheckResult]
     run_alone: Callable[[AdapterContext, str], CheckResult] | None
     run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None

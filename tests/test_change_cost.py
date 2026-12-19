@@ -1,4 +1,5 @@
 """Exercise review-only change cost through committed Git fixtures."""
+import tomllib
 from unittest import mock
 
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, report_object, report_text, report_value
@@ -236,6 +237,17 @@ allowed_dependencies = []
             "the candidate revision is unavailable",
         })
 
+    def test_an_undecodable_policy_raises_the_decoder_error_for_modules_and_keys(self) -> None:
+        self.write_config("[invalid\n")
+        self.commit_all()
+        endpoint = change_cost._Endpoint(
+            self.repo, "HEAD", self.base / "stage", {"quality-gate.toml": "100644"},
+        )
+        with self.assertRaises(tomllib.TOMLDecodeError):
+            endpoint.occupied_modules()
+        with self.assertRaises(tomllib.TOMLDecodeError):
+            _ = endpoint.policy_data
+
     def test_policy_and_tool_deltas_when_files_are_removed(self) -> None:
         self.add_file("tools.lock.toml", TOOLS_LOCK.read_bytes())
         self.commit_all()
@@ -252,7 +264,7 @@ allowed_dependencies = []
         self.assertEqual(after.policy_data, {})
         self.assertIn("quality-gate.toml", before.tree_paths)
         self.assertNotIn("quality-gate.toml", after.tree_paths)
-        self.assertEqual(before.module_map, {})
+        self.assertEqual(before.policy_document.module_contracts().modules, {})
         self.assertEqual(change_cost._modules(before, after, paths), (0, 0))
         self.assertEqual(change_cost._policy_change(before, after),
                          (0, len(set(change_cost._policy_keys(before.policy_data)))))

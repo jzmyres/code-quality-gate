@@ -10,7 +10,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
-from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
     OCCURRENCE_FAILURE_WORDING,
@@ -33,12 +32,13 @@ from .gate_result import (
 from .json_input import JsonObject, JsonValue, load_json
 from .policy import (
     CheckDef,
+    Config,
     GateError,
-    Model,
+    Layer,
     ParsedSpec,
+    PolicyTable,
     RATCHET_BUDGET_SECONDS,
     RawTable,
-    Reader,
     UnsupportedError,
 )
 from .ratchet import Finding, Location, RatchetResult
@@ -80,13 +80,8 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the clone threshold before invoking the detector."""
-    min_tokens = Reader.integer(
-        raw,
-        _MIN_TOKENS_FIELD,
-        path,
-        f"{full_key}.min_tokens",
-        bounds=Model.IntegerBounds(default=DEFAULT_MIN_TOKENS, minimum=1),
-    )
+    table = PolicyTable(raw, path, full_key)
+    min_tokens = table.integer(_MIN_TOKENS_FIELD, DEFAULT_MIN_TOKENS, minimum=1)
     return ParsedSpec(
         _CloneSpec(min_tokens),
         "jscpd-clone-occurrences/1",
@@ -708,7 +703,7 @@ def _measure_clones(
     root: Path,
     languages: dict[str, str | None],
     min_tokens: int,
-    max_bytes: int = Model.DEFAULT_MAX_BYTES,
+    max_bytes: int = Config.max_bytes,
 ) -> _CloneMeasurement:
     files = list(languages)
     try:
@@ -852,7 +847,7 @@ ADAPTER = AdapterDescriptor(
             ),
         },
     ),
-    layer=policy.Model.INTERFACE_LAYER,
+    layer=Layer.INTERFACE,
     reports_clone_groups=True,
     selects_inventory_code=True,
     can_skip_empty_selection=lambda _context: True,

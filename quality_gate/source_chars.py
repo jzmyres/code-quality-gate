@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, TypeVar
 
-from . import policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
     OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules,
@@ -36,7 +35,7 @@ from .gate_result import (
     finish_ratchet,
     ratchet_error,
 )
-from .policy import ConfigError, GateError, ParsedSpec, RawTable, Reader
+from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import mark_step
 
@@ -60,20 +59,12 @@ class _SourceCharsSpec:
     include_untracked: bool
 
 
-def _validated_names(
-    raw: RawTable,
-    key: str,
-    expected: tuple[str, ...],
-    path: Path,
-    full_key: str,
-) -> None:
+def _validated_names(table: PolicyTable, key: str, expected: tuple[str, ...]) -> None:
     """Read a name array and reject missing, duplicate or blank entries."""
-    if key not in raw:
-        return
-    values = Reader.string_list(raw, key, path, f"{full_key}.{key}")
+    values = table.strings(key, expected)
     if set(values) != set(expected) or len(values) != len(expected):
         raise ConfigError(
-            f"{path}: {full_key}.{key}: expected exactly "
+            f"{table.path}: {table.where(key)}: expected exactly "
             f"{', '.join(expected)}; got {', '.join(values) or 'nothing'}"
         )
 
@@ -82,15 +73,16 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate source selection controls and any allowed code points in policy."""
-    _validated_names(raw, "allow", ALLOW_NAMES, path, full_key)
-    _validated_names(raw, "deny", DENY_NAMES, path, full_key)
-    scope = Reader.optional_string(raw, "scope", "all", path, full_key)
+    table = PolicyTable(raw, path, full_key)
+    _validated_names(table, "allow", ALLOW_NAMES)
+    _validated_names(table, "deny", DENY_NAMES)
+    scope = table.string("scope", "all")
     if scope not in ("all", "changed"):
         raise ConfigError(f"{path}: {full_key}.scope: expected one of all, changed; got {scope!r}")
     spec = _SourceCharsSpec(
         scope,
-        Reader.optional_string(raw, "base", "HEAD^", path, full_key),
-        Reader.optional_boolean(raw, "include_untracked", default=True, path=path, full_key=full_key),
+        table.string("base", "HEAD^"),
+        table.boolean("include_untracked", default=True),
     )
     return ParsedSpec(
         spec,
@@ -283,7 +275,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=20),
     can_skip_empty_selection=lambda _context: True,
-    layer=policy.Model.DETAIL_LAYER,
+    layer=Layer.DETAIL,
     guidance=AdapterGuidance(
         principle=(
             "Keep source text readable and use visible, deliberate representations of special characters."

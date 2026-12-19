@@ -18,18 +18,17 @@ from .graph_evidence import GraphCache
 from .guidance import AdapterGuidance, validate_advice
 from .policy import (
     AdapterSpec,
+    Builtin,
     CheckDef,
     Config,
     ConfigError,
-    HYGIENE,
-    INVENTORY,
     MeasurementSource,
-    Model,
     ParsedSpec,
     PolicyParser,
+    PolicyTable,
     RATCHET_BUDGET_SECONDS,
     RawTable,
-    Reader,
+    SuiteSpec,
 )
 from .runner import mark_step
 
@@ -60,12 +59,12 @@ def catalog_rules(
 
 
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
-    INVENTORY: (
+    Builtin.INVENTORY: (
         *catalog_rules((), *INVENTORY_RULES),
         *catalog_rules((), CLASSIFICATION_KIND, UNKNOWN_CHECK_KIND, kind=ALLOWANCE_RULE),
     ),
-    HYGIENE: catalog_rules((), *HYGIENE_RULES),
-    Model.PROFILE: catalog_rules((), *Model.PROFILE_RULES, kind=REFUSAL_RULE),
+    Builtin.HYGIENE: catalog_rules((), *HYGIENE_RULES),
+    "profile": catalog_rules((), "ruff-floor", "names-floor", kind=REFUSAL_RULE),
 }
 
 
@@ -143,6 +142,13 @@ class SourceGap(NamedTuple):
     driver: str
 
 
+def _test_check_dependencies(requires: str | None, earlier: list[CheckDef]) -> list[str]:
+    """Name the configured test check, or every earlier check producing tests."""
+    if requires is not None:
+        return [requires]
+    return [check.id for check in earlier if check.produces_tests]
+
+
 @dataclass(frozen=True)
 class AdapterDescriptor:
     """Describe an adapter. A sampled measurement can vary on reruns of the same tree."""
@@ -208,7 +214,7 @@ class AdapterDescriptor:
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
-        return (*Model.COMMON_CHECK_KEYS, *self.keys)
+        return (*CheckDef.COMMON_KEYS, *self.keys)
 
     def budget_seconds(self, spec: AdapterSpec) -> int:
         """Return the configured execution limit or the standard budget."""
@@ -219,8 +225,8 @@ class AdapterDescriptor:
     ) -> tuple[str, ...]:
         """Return the required check ids from the validated earlier checks."""
         if not self.requires_tests or self.explicit_suite_only:
-            return tuple(Reader.test_check_dependencies(requires, ()))
-        dependencies = Reader.test_check_dependencies(requires, earlier)
+            return tuple(_test_check_dependencies(requires, []))
+        dependencies = _test_check_dependencies(requires, earlier)
         if self.depends_on_prior_suite_coverage:
             for check in earlier:
                 descriptor = check.descriptor
@@ -334,21 +340,14 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
 def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> bool:
     if not isinstance(keys, tuple):
         return False
-    seen = set(Model.COMMON_CHECK_KEYS)
+    seen = set(CheckDef.COMMON_KEYS)
     try:
         for index, key in enumerate(keys):
             field = f"keys[{index}]"
-            Reader.read_scalar(label, field, key, Reader.REQUIRED_STRING)
-            Reader.unique(
-                seen,
-                key,
-                Reader.config_error,
-                problem=Model.DuplicateKey(
-                    path=label,
-                    where=field,
-                    expected="a distinct adapter key",
-                    actual=f"duplicate or reserved key {key!r}",
-                ),
+            declared = PolicyTable({field: key}, label)
+            declared.unique(
+                seen, declared.string(field), field, "a distinct adapter key",
+                actual=f"duplicate or reserved key {key!r}",
             )
     except ConfigError as error:
         raise ValueError(str(error)) from error
@@ -438,7 +437,7 @@ class AdapterContext:
     @property
     def test_paths(self) -> frozenset[str]:
         """List the inventory files that a test-flagged class holds."""
-        flagged = Reader.test_class_names(self.config)
+        flagged = self.config.test_classes
         return frozenset(path for path in self.inventory_files if self.classes.get(path) in flagged)
 
 
@@ -483,7 +482,7 @@ def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[st
 
 
 @dataclass(frozen=True)
-class ElispTestsSpec(Model.SuiteSpec):
+class ElispTestsSpec(SuiteSpec):
     """Keep the suite, load directories and execution budget from policy."""
     runner_language: ClassVar[str] = "lisp"
     suite: str

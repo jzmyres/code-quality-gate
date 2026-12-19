@@ -34,6 +34,7 @@ from support_adapters import STUB_ADAPTER, STUB_PROFILE_RULE, StubSpec, run_stub
 from support_python_tests import tests_config
 
 from quality_gate import (
+    adapter_core,
     adapters,
     checks,
     command,
@@ -54,7 +55,6 @@ from quality_gate import (
 from quality_gate.adapter_core import AdapterContext, occurrence_spec
 from quality_gate.coverage_tool import CoverageMode
 from quality_gate.adapters import load_config
-from quality_gate.policy import Model, Reader
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -137,7 +137,7 @@ requires = "bridge"
 def parse_coverage_bridge(
     raw: dict[str, object], _root: Path, path: Path, full_key: str,
 ) -> adapters.ParsedSpec:
-    requires = Reader.string(raw, "requires", path, f"{full_key}.requires")
+    requires = policy.PolicyTable(raw, path, full_key).string("requires")
     return adapters.ParsedSpec(StubSpec(1), "stub/1", ("tests",), requires=requires)
 
 
@@ -545,7 +545,7 @@ requires = "python-suite"
         self.assertIsNotNone(measured.ratchet, measured.reason)
         self.assert_no_cover_findings(measured, {})
         without_crap = dataclasses.replace(config, checks={
-            name: check for name, check in config.checks.items() if Reader.crap_language(check) != "python"
+            name: check for name, check in config.checks.items() if check.crap_language != "python"
         })
         prior["python-measure"] = dataclasses.replace(
             prior["python-measure"], excluded_lines={"outside.py": (2,)},
@@ -750,7 +750,7 @@ class AdapterRegistrationTests(unittest.TestCase):
             ("keys", ("count", "")),
             ("keys", ("count", " \t")),
             ("keys", ("count", "count")),
-            *(("keys", ("count", key)) for key in Model.COMMON_CHECK_KEYS),
+            *(("keys", ("count", key)) for key in policy.CheckDef.COMMON_KEYS),
             ("budget", 10),
         ]
         for field, value in cases:
@@ -833,13 +833,13 @@ class CheckDependencyTests(unittest.TestCase):
 
     def test_test_dependencies_use_the_configured_check(self) -> None:
         self.assertEqual(
-            Reader.test_check_dependencies("tests", self.earlier()),
+            adapter_core._test_check_dependencies("tests", self.earlier()),
             ["tests"],
         )
 
     def test_test_dependencies_take_each_earlier_test_producer(self) -> None:
         self.assertEqual(
-            Reader.test_check_dependencies(None, self.earlier()),
+            adapter_core._test_check_dependencies(None, self.earlier()),
             ["unit", "acceptance"],
         )
 
@@ -1074,8 +1074,8 @@ class StubAdapterTests(unittest.TestCase):
             name: dataclasses.replace(fixture_check(name, "stub", StubSpec(4)), required=required)
             for name, required in requirements.items()
         }
+        inventory = stub_check_result(fixture_check(policy.Builtin.INVENTORY), 3)
         config = fixture_config(self.root, checks=configured)
-        inventory = stub_check_result(fixture_check(policy.INVENTORY), 3)
         descriptor = dataclasses.replace(STUB, run=record_prior)
         workspace = checks.CheckInventory(
             root=self.root, config=config, files=["a.py"], classes={"a.py": "python"}, inventory_code=0,
@@ -1089,11 +1089,11 @@ class StubAdapterTests(unittest.TestCase):
 
     def test_prior_excludes_unrelated_checks(self) -> None:
         seen = self._prior_seen_by_c({"a": (), "b": (), "c": ("a",)})
-        self.assertEqual(seen, {policy.INVENTORY, "a"})
+        self.assertEqual(seen, {policy.Builtin.INVENTORY, "a"})
 
     def test_prior_includes_transitive_requirements(self) -> None:
         seen = self._prior_seen_by_c({"a": (), "b": ("a",), "unrelated": (), "c": ("b",)})
-        self.assertEqual(seen, {policy.INVENTORY, "a", "b"})
+        self.assertEqual(seen, {policy.Builtin.INVENTORY, "a", "b"})
 
     def test_stub_is_parsed_run_and_displayed_through_the_registry(self) -> None:
         config = self.config(STUB_CONFIG)
