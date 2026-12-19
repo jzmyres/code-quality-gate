@@ -63,7 +63,7 @@ class CheckPoolTests(FixtureCase):
             [*self.python_prefix(), str(script), *self.gate_arguments(
                 ("check", "--cpu-unit", "physical", "--only", "smoke"), self.repo, include_repo=True,
             )],
-            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=15, check=False,
+            cwd=self.repo, env=self.env(), capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
@@ -79,7 +79,7 @@ class CheckPoolTests(FixtureCase):
             + (f"resource.setrlimit(resource.RLIMIT_DATA, {inherited!r})\n" if inherited else "")
             + "def run_child(_options):\n"
             f"    result = runner.run([sys.executable, '-I', '-c', {_CHILD!r}],\n"
-            "                        limits=runner.RunLimits(budget_seconds=5))\n"
+            "                        limits=runner.RunLimits(budget_seconds=float('inf')))\n"
             "    assert result.execution == 'completed', result\n"
             "    sys.stdout.write(result.stdout_text)\n"
             "    sys.stderr.write(result.stderr_text)\n"
@@ -92,7 +92,7 @@ class CheckPoolTests(FixtureCase):
         script.write_text(program, encoding="utf-8")
         return subprocess.run(
             [*self.python_prefix(), str(script)],
-            capture_output=True, text=True, timeout=15, check=False,
+            capture_output=True, text=True, check=False,
         )
 
 

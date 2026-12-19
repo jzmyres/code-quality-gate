@@ -12,4 +12,4 @@ message = "change (add slow test)"
 
 [commits.files]
 "src/mod.py" = "def value(item):\n    return item >= 1\n"
-"tests/test_programs.py" = "import pathlib\nimport sys\nimport unittest\n\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / \"src\"))\nimport mod\n\n\nclass Sample(unittest.TestCase):\n    def test_value(self):\n        self.assertIsNotNone(mod.value(2))\n"
+"tests/test_programs.py" = "import pathlib\nimport sys\nimport unittest\n\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / \"src\"))\nimport time\nimport mod\n\n\nclass Sample(unittest.TestCase):\n    def test_slow(self):\n        time.sleep(1.2)\n        self.assertIsNotNone(mod.value(2))\n"

@@ -22,7 +22,7 @@ from support import (
     report_object,
     report_rows,
 )
-from support_adapters import SLEEP_STUB, STUB_ADAPTER
+from support_adapters import SLEEP_STUB, STUB_ADAPTER, still_alarm
 from support_crap import crap_config
 from support_verification import (
     verification_config,
@@ -602,7 +602,7 @@ class WorklistRunLimitTests(FixtureCase):
     def test_a_stopped_selected_check_reports_the_run_limit(self) -> None:
         self.write_config(slow_config())
         descriptor = dataclasses.replace(SLEEP_STUB, layer=policy.DETAIL_LAYER)
-        with mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}), \
+        with mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}), still_alarm(), \
                 mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", 0):
             result, root = run_worklist_with_tmpdir(self, "--json", "slow")
         self.assertEqual(result.returncode, 2, output(result))

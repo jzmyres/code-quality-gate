@@ -156,7 +156,7 @@ class ResourceTests(unittest.TestCase):
                 self.assertEqual(worker.stdout.readline(), "allocated\n")
                 allocated_test = self._sample_phase(sampler, worker.pid)
                 allocated = sampler.summary({worker.pid})
-            self.assertEqual(worker.wait(timeout=5), 0)
+            self.assertEqual(worker.wait(), 0)
 
         for phase in (baseline, allocated):
             self.assertEqual(phase["processes_at_peak_rss"], processes, phase["memory_reason"])

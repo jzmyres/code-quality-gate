@@ -28,7 +28,7 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     GATE,
-    TriggerClock,
+    DrivenClock,
     RunOptions,
     SharedRepoCase,
     report_object,
@@ -391,16 +391,15 @@ class SecretsTests(SharedRepoCase):
             encoding="utf-8",
         )
         binary.chmod(0o755)
-        clock = TriggerClock(copied.exists, step=0.1)
         with (
-            mock.patch.object(time, "monotonic", clock.monotonic),
+            DrivenClock((copied.exists, 1.0)).driving(),
             mock.patch.object(secrets, "tool_binary", return_value=binary),
             mock.patch.object(secrets, "RATCHET_BUDGET_SECONDS", 1),
         ):
             result, _, stderr = self._check()
-            self.assertEqual(result.execution, "budget", stderr)
-            self.assertTrue(copied.is_file())
-            self.assertEqual(list(self.evidence.iterdir()), [])
+        self.assertEqual(result.execution, "budget", stderr)
+        self.assertTrue(copied.is_file())
+        self.assertEqual(list(self.evidence.iterdir()), [])
 
     def test_snapshot_error_fails_without_launching_scanner(self) -> None:
         self.add_file("settings.txt", "ordinary text\n")

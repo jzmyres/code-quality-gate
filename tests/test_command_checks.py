@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import unittest
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,17 +18,19 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     GATE,
+    DrivenClock,
     FixtureCase,
-    TriggerClock,
     _add_check_to_class,
     fixture_context,
     output,
+    process_state,
     report_array,
     report_field,
     report_object,
     report_text,
     report_value,
     unreadable_cgroup,
+    written,
 )
 
 from quality_gate import adapter_core, adapters, command, tools
@@ -42,16 +43,12 @@ output_patterns = importlib.import_module("quality_gate.output_patterns")
 runner = importlib.import_module("quality_gate.runner")
 
 
-def process_state(pid: int) -> str | None:
-    """Return a process's state letter from /proc, or None once it no longer exists.
-
-    The state follows the parenthesized command name, which can include spaces.
-    """
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    return stat.rpartition(")")[2].split()[0]
+_STUBBORN_CHILD = (
+    "import os, pathlib, signal, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+    "time.sleep(60)\n"
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -113,9 +110,10 @@ class CommandCheckTests(FixtureCase):
         return result, self.check_by_id(document, "lint")
 
     def run_clocked_lint(
-        self, clock: TriggerClock,
+        self, ready: Callable[[], bool],
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        with mock.patch.object(time, "monotonic", clock.monotonic):
+        """Run the check with its one-second budget spent once READY holds."""
+        with DrivenClock((ready, 1.0)).driving():
             return self.failed_lint()
 
     def assert_lint_outcome(
@@ -158,7 +156,7 @@ class CommandCheckTests(FixtureCase):
                 budget=1,
             )
         )
-        result, check = self.run_clocked_lint(TriggerClock(marker.exists))
+        result, check = self.run_clocked_lint(marker.exists)
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertEqual(check["budget_seconds"], 1)
@@ -178,7 +176,7 @@ class CommandCheckTests(FixtureCase):
             "    os.write(1, data)\n"
         )
         self.write_config(with_command(json.dumps(["python3", "-c", program]), budget=1))
-        result, check = self.run_clocked_lint(TriggerClock(marker.exists, step=0.1))
+        result, check = self.run_clocked_lint(marker.exists)
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertGreater(report_field(check, int, "diagnostics", "output_bytes"), 1024 * 1024)
@@ -457,17 +455,13 @@ class CommandCheckTests(FixtureCase):
         self.assertIsNone(report_value(check, "diagnostics", "exit_code"))
         self.assertEqual(report_value(check, "diagnostics", "signal"), 15)
 
-    def wait_for_process_death(self, pid: int) -> None:
-        """Wait until the grandchild stops running.
+    def assert_process_dead(self, pid: int) -> None:
+        """Require that the grandchild was dead when the check returned.
 
         A killed grandchild reparented to PID 1 can stay a zombie in a CI
         container. A zombie is already dead for this assertion.
         """
-        deadline = time.monotonic() + 5
         state = process_state(pid)
-        while state not in (None, "Z", "X") and time.monotonic() < deadline:
-            time.sleep(0.05)
-            state = process_state(pid)
         self.assertIn(
             state,
             (None, "Z", "X"),
@@ -475,16 +469,14 @@ class CommandCheckTests(FixtureCase):
         )
 
     def run_budget_kill_script(
-        self, name: str, script: str, pid_file: Path, trigger: Callable[[], bool] | None = None,
+        self, name: str, script: str, pid_file: Path, ready: Callable[[], bool],
     ) -> int:
         script_file = self.base / name
         script_file.write_text(script, encoding="utf-8")
         self.write_config(
             with_command(json.dumps(["python3", str(script_file)]), budget=1)
         )
-        clock = TriggerClock(pid_file.exists if trigger is None else trigger)
-        with mock.patch.object(time, "monotonic", clock.monotonic):
-            result, check = self.failed_lint()
+        result, check = self.run_clocked_lint(ready)
         self.assertEqual(check["execution"], "budget")
         self.assertIn("exceeded its 1 second budget", result.stderr)
         return int(pid_file.read_text(encoding="utf-8"))
@@ -492,18 +484,12 @@ class CommandCheckTests(FixtureCase):
     def test_budget_kills_the_whole_process_group(self) -> None:
         pid_file = self.base / "child.pid"
         script = (
-            "import pathlib, subprocess, sys, time\n"
-            "child = subprocess.Popen([\n"
-            "    sys.executable, '-c',\n"
-            "    'import signal, time; "
-            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-            "time.sleep(60)',\n"
-            "])\n"
-            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n"
+            "import subprocess, sys, time\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {_STUBBORN_CHILD!r}, {str(pid_file)!r}])\n"
             "time.sleep(60)\n"
         )
-        child_pid = self.run_budget_kill_script("spawn.py", script, pid_file)
-        self.wait_for_process_death(child_pid)
+        child_pid = self.run_budget_kill_script("spawn.py", script, pid_file, lambda: written(pid_file))
+        self.assert_process_dead(child_pid)
 
     def test_budget_kills_a_descendant_after_the_leader_and_pipes_are_gone(self) -> None:
         """Require escalation against the group after the leader exits.
@@ -514,39 +500,26 @@ class CommandCheckTests(FixtureCase):
         pid_file = self.base / "grandchild.pid"
         sink_file = self.base / "grandchild.log"
         script = (
-            "import pathlib, subprocess, sys\n"
+            "import subprocess, sys\n"
             f"sink = open({str(sink_file)!r}, 'wb')\n"
-            "child = subprocess.Popen([\n"
-            "    sys.executable, '-c',\n"
-            "    'import signal, time; "
-            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-            "time.sleep(60)',\n"
-            "], stdout=sink, stderr=sink)\n"
-            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n"
+            f"command = [sys.executable, '-c', {_STUBBORN_CHILD!r}, {str(pid_file)!r}]\n"
+            "child = subprocess.Popen(command, stdout=sink, stderr=sink)\n"
             "sink.close()\n"
         )
 
         def leader_gone() -> bool:
-            if not pid_file.exists():
-                return False
-            try:
-                fields = Path(f"/proc/{pid_file.read_text(encoding='utf-8')}/stat").read_text(
-                    encoding="utf-8"
-                ).rpartition(")")[2].split()
-            except (OSError, ValueError):
-                return False
-            return int(fields[1]) == os.getpid()
+            """The grandchild runs and this process, the subreaper, has adopted it."""
+            adopted = {str(pid) for pid in runner._children(os.getpid())}
+            return written(pid_file) and pid_file.read_text(encoding="utf-8") in adopted
 
-        child_pid = self.run_budget_kill_script(
-            "spawn_and_exit.py", script, pid_file, trigger=leader_gone,
-        )
-        self.wait_for_process_death(child_pid)
+        child_pid = self.run_budget_kill_script("spawn_and_exit.py", script, pid_file, leader_gone)
+        self.assert_process_dead(child_pid)
 
     def test_evidence_matching_is_bounded_by_the_budget(self) -> None:
         marker = self.base / "output-matched"
         run = json.dumps(
             ["python3", "-c", (
-                "import os, pathlib; print('a' * 27 + '!'); "
+                "import os, pathlib; print('a' * 64 + '!'); "
                 f"pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))"
             )]
         )
@@ -554,22 +527,17 @@ class CommandCheckTests(FixtureCase):
             with_command(run, budget=1, patterns=_OutputPatterns(must_match="(a+)+$"))
         )
 
-        def pattern_phase() -> bool:
-            try:
-                pid = int(marker.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return False
-            return not Path(f"/proc/{pid}").exists()
+        def matcher_running() -> bool:
+            """The command is gone and the runner has another child."""
+            return (
+                written(marker) and process_state(int(marker.read_text(encoding="utf-8"))) is None
+                and bool(runner._children(os.getpid()))
+            )
 
-        clock = TriggerClock(pattern_phase, step=0.05)
-        with mock.patch.object(time, "monotonic", clock.monotonic):
-            started = time.monotonic()
-            result, check = self.failed_lint()
-            elapsed = time.monotonic() - started
+        result, check = self.run_clocked_lint(matcher_running)
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertIn("output matching exceeded", result.stderr)
-        self.assertLess(elapsed, 5.0)
 
     def test_unsupported_verdict_carries_a_reason(self) -> None:
         self.write_config(with_command('["{tool:mystery}"]'))

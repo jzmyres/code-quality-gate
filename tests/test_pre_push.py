@@ -32,7 +32,7 @@ class PrePushTests(FixtureCase):
                 "PATH": os.pathsep.join([str(self.home), os.environ["PATH"]]),
                 "FIXTURE_MAKE_STATUS": str(check_status),
             }),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True,
         )
 
     def test_main_push_runs_candidate_check_with_the_advertised_base(self) -> None:

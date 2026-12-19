@@ -1,15 +1,15 @@
 """Tests for the runner's process-record reads, kept in one small file."""
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import GATE
+from support import GATE, wait_until
 from support_runner import _detached_child_program, _kill_and_reap, _run_detached
 
 sys.path.insert(0, str(GATE))
@@ -42,14 +42,8 @@ class ProcRecordTests(unittest.TestCase):
         process = subprocess.Popen([sys.executable, "-c", program])
         self.addCleanup(_kill_and_reap, process)
         stat = Path(f"/proc/{process.pid}/stat")
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if b"\xff\xfeodd" in stat.read_bytes():
-                break
-            time.sleep(0.01)
-        else:
-            self.fail("child did not take its process name")
-        result = runner.run(["true"], limits=runner.RunLimits(budget_seconds=5))
+        wait_until(lambda: b"\xff\xfeodd" in stat.read_bytes())
+        result = runner.run(["true"], limits=runner.RunLimits(budget_seconds=math.inf))
         self.assertEqual(result.execution, "completed", result)
 
     def test_a_vanished_process_record_is_gone(self) -> None:

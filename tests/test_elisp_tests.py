@@ -7,7 +7,6 @@ import shlex
 import shutil
 import signal
 import subprocess
-import time
 import unittest
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -18,9 +17,9 @@ from unittest import mock
 
 from support import (
     GATE,
+    DrivenClock,
     FixtureCase,
     RunOptions,
-    TriggerClock,
     assert_gate_temporary_directory,
     assert_sampled_test,
     assert_temporary_failure,
@@ -35,6 +34,8 @@ from support import (
     report_text,
     report_value,
     unreadable_cgroup,
+    wait_until,
+    written,
 )
 from support_adapters import STUB_ADAPTER
 from support_elisp_tests import MODULE, SUITE, config
@@ -787,8 +788,7 @@ classes = ["module"]
             'budget_seconds = 1\n'
             'reasons.budget_seconds = "exercise timeout during startup"'
         ))
-        clock = TriggerClock(marker.exists, step=0.05)
-        with mock.patch.object(time, "monotonic", clock.monotonic):
+        with DrivenClock((marker.exists, 1.0)).driving():
             _result, check = self.assert_outcome("fail", "version", "budget")
         self.assertEqual(check["execution"], "budget")
 
@@ -947,8 +947,7 @@ classes = ["module"]
         self.write_config(config(
             'budget_seconds = 1\nreasons.budget_seconds = "exercise the suite timeout"'
         ))
-        clock = TriggerClock(child_marker.exists, step=0.05)
-        with mock.patch.object(time, "monotonic", clock.monotonic):
+        with DrivenClock((lambda: written(child_marker), 1.0)).driving():
             _result, check = self.assert_outcome("fail", "budget")
         self.assertEqual(check["execution"], "budget")
         pid = int(marker.read_text(encoding="utf-8"))
@@ -1240,25 +1239,19 @@ class ElispShardSupervisionTests(FixtureCase):
                 preexec_fn=interruptible,
             )
         self.addCleanup(self.stop_leftovers, process)
-        self.supervisor = process
         return process
 
     def finish(self, process: subprocess.Popen[bytes]) -> tuple[int, str]:
-        status = process.wait(timeout=20)
+        status = process.wait()
         return status, (self.base / "stderr").read_text(encoding="utf-8")
 
     def stop_leftovers(self, process: subprocess.Popen[bytes]) -> None:
         with process:
             self.assertIsNone(gate_runner._signal_group(process.pid, signal.SIGKILL))
 
-    supervisor: subprocess.Popen[bytes] | None = None
-
-    def worker_pid(self, index: int) -> int:
+    def worker_pid(self, process: subprocess.Popen[bytes], index: int) -> int:
         path = self.base / f"pid-{index}"
-        while not path.exists():
-            if self.supervisor is not None and self.supervisor.poll() is not None:
-                self.fail(f"worker {index} did not start; supervisor exited {self.supervisor.returncode}")
-            time.sleep(0.01)
+        wait_until(lambda: path.exists() or process.poll() is not None)
         return int(path.read_text(encoding="utf-8"))
 
     def assert_gone(self, pid: int) -> None:
@@ -1267,7 +1260,7 @@ class ElispShardSupervisionTests(FixtureCase):
 
     def test_interrupted_emacs_batch_stops_and_reaps_running_workers(self) -> None:
         process = self.start([self.worker(0), self.worker(1)])
-        pids = [self.worker_pid(index) for index in range(2)]
+        pids = [self.worker_pid(process, index) for index in range(2)]
         process.send_signal(signal.SIGINT)
         status, stderr = self.finish(process)
         self.assertEqual(status, -signal.SIGINT, stderr)
@@ -1277,7 +1270,7 @@ class ElispShardSupervisionTests(FixtureCase):
 
     def test_failed_emacs_worker_launch_stops_the_earlier_worker(self) -> None:
         process = self.start([self.worker(0), ["sh\0"]])
-        pid = self.worker_pid(0)
+        pid = self.worker_pid(process, 0)
         status, stderr = self.finish(process)
         self.assertEqual(status, 1, stderr)
         self.assertIn("embedded null byte", stderr)

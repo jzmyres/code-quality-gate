@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import io
+import math
 import os
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_text, report_value
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_text, report_value, wait_until
 
 sys.path.insert(0, str(GATE / "tests"))
 import mutate_gate as mutation
@@ -77,7 +78,7 @@ class MutationRunnerTests(unittest.TestCase):
     ) -> mutation.Decision:
         return mutation.Decision(name, "sample/decision.py", function, operator, target, "fixture decision")
 
-    def run_fixture(self, *decisions: mutation.Decision, timeout: float = 4) -> mutation.Report:
+    def run_fixture(self, *decisions: mutation.Decision, timeout: float = math.inf) -> mutation.Report:
         with contextlib.redirect_stdout(io.StringIO()):
             return mutation.run_mutations(self.root, decisions, timeout=timeout, workers=1)
 
@@ -195,15 +196,27 @@ class MutationRunnerTests(unittest.TestCase):
         self.assertEqual((self.root / "sample" / "decision.py").read_text(encoding="utf-8"), source)
 
     def test_timed_out_mutant_fails_and_is_not_killed(self) -> None:
+        hung = Path(self.enterContext(tempfile.TemporaryDirectory())) / "mutant-hung"
         self.source(
-            "def decision():\n    if False:\n        while True:\n            pass\n    return True\n"
+            "import pathlib\ndef decision():\n    if False:\n"
+            f"        pathlib.Path({str(hung)!r}).touch()\n"
+            "        while True:\n            pass\n    return True\n"
         )
         self.write_tests(
             "import unittest\nfrom sample.decision import decision\n"
             "class TestDecision(unittest.TestCase):\n"
             "    def test_decision(self):\n        self.assertTrue(decision())\n"
         )
-        report = self.run_fixture(self.decision("hang", "decision", "False", operator="negate"), timeout=2)
+        wait = subprocess.Popen.wait
+
+        def wait_from_the_hang(process: subprocess.Popen[str], timeout: float | None = None) -> int:
+            wait_until(lambda: hung.exists() or process.poll() is not None)
+            return wait(process, timeout)
+
+        with mock.patch.object(subprocess.Popen, "wait", wait_from_the_hang):
+            report = self.run_fixture(
+                self.decision("hang", "decision", "False", operator="negate"), timeout=0.1,
+            )
         self.assertFalse(report.passed)
         self.assertEqual(report.outcomes[0].status, "timed out")
         self.assertIn("exceeded", report.outcomes[0].detail)
@@ -232,7 +245,7 @@ class MutationRunnerTests(unittest.TestCase):
         )
         status, result, _detail = mutation._run_suite(
             self.root, "tests", self.root,
-            settings=mutation._SuiteInvocation(timeout=4, driver=Path(mutation.__file__).resolve()),
+            settings=mutation._SuiteInvocation(timeout=math.inf, driver=Path(mutation.__file__).resolve()),
         )
         self.assertEqual(status, "failed")
         self.assertEqual(

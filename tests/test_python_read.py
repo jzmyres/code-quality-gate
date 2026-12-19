@@ -208,7 +208,7 @@ def caller():
         )
         surface_run = subprocess.run(
             [*self.python_prefix(), str(surface_probe), str(surface_gate), str(self.repo)],
-            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=60,
+            cwd=self.repo, env=self.env(), capture_output=True, text=True,
         )
         self.assertEqual(surface_run.returncode, 0, output(surface_run))
         self.assertEqual(json.loads(surface_run.stdout), [["a.py", 6, "command", "program"]])

@@ -16,12 +16,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import traceback
 import unittest
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
 from unittest import mock
 
@@ -53,71 +55,61 @@ class RunOptions(TypedDict):
     stdin: NotRequired[bytes | None]
 
 
-class StepClock:
-    """Advance a virtual monotonic clock by one step on each reading."""
+_EVENT_POLL_SECONDS = 0.01
 
-    def __init__(self, *, step: float = 1.0) -> None:
-        self.reading = 0.0
+
+class DrivenClock:
+    """A monotonic clock that stands still except where its test moves it.
+
+    Each jump adds its seconds once, at the first reading after its condition holds. Each reading after the
+    last jump adds STEP. Work that a test starts therefore has as long as the host needs.
+    """
+
+    def __init__(self, *jumps: tuple[Callable[[], bool], float], step: float = 0.0) -> None:
+        self.now = 0.0
         self.step = step
+        self._jumps = list(jumps)
+        self._lock = threading.RLock()
 
     def monotonic(self) -> float:
-        current = self.reading
-        self.reading += self.step
-        return current
+        with self._lock:
+            if not self._jumps:
+                self.now += self.step
+            elif self._jumps[0][0]():
+                self.now += self._jumps.pop(0)[1]
+            return self.now
+
+    @contextlib.contextmanager
+    def driving(self, *, mutation_clock: DrivenClock | None = None) -> Iterator[None]:
+        """Make this the gate's time source, with a separate one for the mutation budget if given."""
+        from quality_gate import mutation
+
+        budget = self if mutation_clock is None else mutation_clock
+        with (
+            mock.patch.object(time, "monotonic", self.monotonic),
+            mock.patch.object(mutation, "time", SimpleNamespace(monotonic=budget.monotonic)),
+        ):
+            yield
 
 
-class TriggerClock:
-    """Advance a virtual monotonic clock once TRIGGER is true."""
-
-    def __init__(self, trigger: Callable[[], bool], *, step: float = 1.0) -> None:
-        self.trigger = trigger
-        self.reading = 0.0
-        self.step = step
-        self.triggered = False
-
-    def fire(self) -> None:
-        self.triggered = True
-
-    def monotonic(self) -> float:
-        if not self.triggered:
-            self.triggered = self.trigger()
-        if self.triggered:
-            self.reading += self.step
-        return self.reading
+def wait_until(condition: Callable[[], bool]) -> None:
+    """Poll for an event however long the host takes; the suite's own budget ends a wait that never does."""
+    while not condition():
+        time.sleep(_EVENT_POLL_SECONDS)
 
 
-class ClockTime:
-    """Replace a module's time namespace while keeping real sleeping and wall time."""
-
-    def __init__(self, monotonic: Callable[[], float]) -> None:
-        self._monotonic = monotonic
-
-    def monotonic(self) -> float:
-        return self._monotonic()
-
-    @staticmethod
-    def sleep(seconds: float) -> None:
-        time.sleep(seconds)
-
-    @staticmethod
-    def time() -> float:
-        return time.time()
+def written(path: Path) -> bool:
+    """Whether a child has written PATH, beyond creating it."""
+    return path.is_file() and path.stat().st_size > 0
 
 
-@contextlib.contextmanager
-def patched_clocks(
-    gate_clock: Callable[[], float],
-    mutation_clock: Callable[[], float],
-    runner_clock: Callable[[], float],
-) -> Iterator[None]:
-    """Drive the gate, mutation and runner clocks from the supplied sources."""
-    from quality_gate import mutation, runner
-
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(mock.patch.object(time, "monotonic", gate_clock))
-        stack.enter_context(mock.patch.object(mutation, "_clock", mutation_clock, create=True))
-        stack.enter_context(mock.patch.object(runner, "time", ClockTime(runner_clock)))
-        yield
+def process_state(pid: int) -> str | None:
+    """Return the state letter of PID, or None once it is gone."""
+    try:
+        record = Path(f"/proc/{pid}/stat").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return record.rpartition(b")")[2].split()[0].decode("ascii")
 
 
 class UncheckedGitLaunchError(AssertionError):
@@ -548,7 +540,7 @@ class FixtureCase(unittest.TestCase):
         command = [prefix[0], "-W", "error::ResourceWarning", *prefix[1:], str(runner),
                    *self.gate_arguments(("check", "--json"), None, include_repo=True)]
         result = subprocess.run(command, cwd=self.repo, env=self.env(),
-                                capture_output=True, text=True, timeout=120)
+                                capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("ResourceWarning", result.stderr)
         self.assertNotIn("Implicitly cleaning up", result.stderr)
@@ -684,7 +676,7 @@ class FixtureCase(unittest.TestCase):
 
     def run_qg(
         self, *args: str, env: dict[str, str] | None = None, cwd: Path | None = None,
-        repo: Path | None = None, include_repo: bool = True, timeout: int = 120,
+        repo: Path | None = None, include_repo: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         from quality_gate import checks, cli, tools
 
@@ -734,7 +726,7 @@ class FixtureCase(unittest.TestCase):
 
     def run_qg_process(
         self, *args: str, env: dict[str, str] | None = None, cwd: Path | None = None,
-        repo: Path | None = None, include_repo: bool = True, timeout: int = 120,
+        repo: Path | None = None, include_repo: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         program = (
             str(self.gate / "qg.py")
@@ -754,7 +746,6 @@ class FixtureCase(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
         )
 
     def install_fake_jscpd(

@@ -1,135 +1,93 @@
-"""Prove the gate's suite gives the same verdicts when every subprocess is slow."""
+"""Prove that the suite's verdicts do not depend on how fast the host is."""
 
 from __future__ import annotations
 
+import ast
 import json
-import os
+import re
 import subprocess
 import sys
-import tempfile
-import time
-from contextlib import AbstractContextManager
-from pathlib import Path
-from unittest import mock
+import unittest
+from collections.abc import Iterator
 
-from support import GATE, FixtureCase, StepClock, output, patched_clocks
-from support_pytest import create_pytest_venv, pytest_config
-
-from quality_gate import runner
+from support import GATE
 
 __all__ = ()
 
-_SUBPROCESS_DELAY_SECONDS = 0.05
-_CATALOG_FIXTURE = "mutation-OVER-BUDGET-bash-flag.toml"
+_CASES = (
+    "test_catalog.CatalogFixtureTests.test_an_over_budget_bash_mutation_run_is_flagged",
+    "test_pytest_real.PytestRealTests.test_xdist_worker_refuses_an_already_active_coverage_session",
+)
+_RUN_CASES = """
+import json, sys, time, unittest
+gate, launch_delay, start_delay, *cases = sys.argv[1:]
+sys.path[:0] = [gate + "/tests", gate]
+import support_pytest
+from quality_gate import runner
+
+launch, create = runner._popen, support_pytest.create_pytest_venv
+
+def slow_launch(*arguments):
+    time.sleep(float(launch_delay))
+    return launch(*arguments)
+
+def slow_interpreter(destination):
+    executable = create(destination)
+    paths, = destination.rglob("qg_pinned_pytest.pth")
+    with paths.open("a", encoding="utf-8") as stream:
+        stream.write(f"import time; time.sleep({start_delay})\\n")
+    return executable
+
+runner._popen, support_pytest.create_pytest_venv = slow_launch, slow_interpreter
+result = unittest.TestResult()
+unittest.defaultTestLoader.loadTestsFromNames(cases).run(result)
+problems = [(case.id(), detail) for case, detail in [*result.failures, *result.errors]]
+assert result.testsRun == len(cases), problems
+print(json.dumps({case: [detail for name, detail in problems if name == case] for case in cases}))
+"""
+_WAITS = {"run", "communicate", "wait", "join", "call", "check_call", "check_output", "run_qg_process"}
+_DEADLINE = re.compile(r"\b(?:monotonic|perf_counter|time\.time)\(\) *\+")
 
 
-class HostSpeedTests(FixtureCase):
-    """Run the two timing-sensitive cases with and without slowed subprocesses."""
-
-    pytest_python: Path
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        super().setUpClass()
-        temporary = tempfile.TemporaryDirectory(prefix="qg-pytest-venv-")
-        cls.addClassCleanup(temporary.cleanup)
-        cls.pytest_python = create_pytest_venv(Path(temporary.name) / "venv")
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.default_tool_env()
-
-    def slow_subprocesses(self) -> AbstractContextManager[object]:
-        original = runner._popen
-
-        def delayed(
-            command: tuple[str, ...],
-            directory: os.PathLike[str] | str | None,
-            environment: dict[str, str] | None,
-            input_fd: int,
-        ) -> subprocess.Popen[bytes]:
-            time.sleep(_SUBPROCESS_DELAY_SECONDS)
-            return original(command, directory, environment, input_fd)
-
-        return mock.patch.object(runner, "_popen", side_effect=delayed)
-
-    def catalog_verdict(self, cases: Path, *, slowed: bool) -> tuple[int, bool]:
-        clock = StepClock()
-        frozen = StepClock(step=0.0)
-        patch = self.slow_subprocesses() if slowed else mock.patch.object(
-            runner, "_popen", wraps=runner._popen,
-        )
-        with (
-            patched_clocks(frozen.monotonic, clock.monotonic, frozen.monotonic),
-            patch,
-        ):
-            result = self.run_qg(
-                "catalog", "--fixtures", str(cases), env=self.default_tool_env(),
-            )
-        return result.returncode, "mutation/OVER-BUDGET bash flag flag" in result.stdout
-
-    def xdist_verdict(self, marker: Path, *, slowed: bool) -> tuple[str, bool, bool]:
-        stray = self.base / "stray.coverage"
-        self.add_file("tests/__init__.py", "")
-        self.add_file(
-            "tests/active_coverage.py",
-            "import pathlib\nimport time\nimport pytest\n\n"
-            "@pytest.hookimpl(tryfirst=True)\n"
-            "def pytest_configure(config):\n"
-            "    if hasattr(config, 'workerinput'):\n"
-            f"        if pathlib.Path({str(marker)!r}).exists():\n"
-            f"            time.sleep({_SUBPROCESS_DELAY_SECONDS!r})\n"
-            "        import coverage\n"
-            f"        coverage.Coverage(data_file={str(stray)!r}).start()\n",
-        )
-        self.add_file("tests/test_worker.py", "def test_worker() -> None:\n    assert True\n")
-        self.write_config(pytest_config(run=json.dumps([
-            "{python}", "-m", "pytest", "-n", "1", "--max-worker-restart=0",
-            "-p", "tests.active_coverage", "-q", "tests",
-        ])))
-        if slowed:
-            marker.touch()
-        else:
-            marker.unlink(missing_ok=True)
-        try:
-            patch = self.slow_subprocesses() if slowed else mock.patch.object(
-                runner, "_popen", wraps=runner._popen,
-            )
-            frozen = StepClock(step=0.0)
-            with (
-                patched_clocks(frozen.monotonic, frozen.monotonic, frozen.monotonic),
-                mock.patch.object(sys, "executable", str(self.pytest_python)),
-                patch,
-            ):
-                result = self.run_qg(
-                    "check", "--json", "--full", env=self.default_tool_env(),
+def _wall_clock_limits(source: str) -> Iterator[int]:
+    """Yield each line that limits real work by elapsed time: a computed deadline or a timed wait."""
+    for number, line in enumerate(source.splitlines(), 1):
+        if _DEADLINE.search(line):
+            yield number
+    for node in ast.walk(ast.parse(source)):
+        match node:
+            case ast.Call(func=ast.Name(id=name) | ast.Attribute(attr=name)) if name in _WAITS:
+                yield from (
+                    keyword.value.lineno for keyword in node.keywords
+                    if keyword.arg == "timeout" and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value is not None
                 )
-        finally:
-            marker.unlink(missing_ok=True)
-        self.assertEqual(result.returncode, 1, output(result))
-        document = self.parse_json(result)
-        check = self.check_by_id(document, "tests")
-        evidence = json.dumps(check)
-        return (
-            str(check["outcome"]),
-            "coverage session already active" in evidence,
-            json.dumps(str(stray))[1:-1] in evidence,
-        )
 
-    def verdicts(self, cases: Path, marker: Path, *, slowed: bool) -> tuple[object, ...]:
-        return self.catalog_verdict(cases, slowed=slowed), self.xdist_verdict(marker, slowed=slowed)
 
-    def test_both_cases_keep_their_verdict_with_slowed_subprocesses(self) -> None:
-        cases = self.base / "catalog-cases"
-        cases.mkdir()
-        (cases / _CATALOG_FIXTURE).write_bytes(
-            (GATE / "tests" / "fixtures" / "catalog" / _CATALOG_FIXTURE).read_bytes()
+class HostSpeedTests(unittest.TestCase):
+    def verdicts(self, *, launch_delay: float, start_delay: float) -> object:
+        """Run the two cases that failed on a loaded host in a child and return the failures of each."""
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", _RUN_CASES, str(GATE), str(launch_delay), str(start_delay), *_CASES],
+            capture_output=True, text=True,
         )
-        marker = self.base / "slow-worker"
-        unslowed = self.verdicts(cases, marker, slowed=False)
-        slowed = self.verdicts(cases, marker, slowed=True)
-        self.assertEqual(
-            unslowed,
-            ((0, True), ("fail", True, True)),
-        )
-        self.assertEqual(slowed, unslowed)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_both_cases_keep_their_verdict_when_every_subprocess_is_slow(self) -> None:
+        expected = self.verdicts(launch_delay=0, start_delay=0)
+        self.assertEqual(expected, {case: [] for case in _CASES})
+        self.assertEqual(self.verdicts(launch_delay=0.2, start_delay=0.5), expected)
+
+    def test_no_test_limits_real_work_by_elapsed_time(self) -> None:
+        tests = GATE / "tests"
+        self.assertEqual([
+            f"{path.name}:{line}"
+            for path in sorted([*tests.glob("test_*.py"), *tests.glob("support*.py")])
+            for line in _wall_clock_limits(path.read_text(encoding="utf-8"))
+        ], [])
+
+    def test_a_deadline_and_a_timed_wait_are_both_found(self) -> None:
+        clock = "time.monotonic()"
+        source = f"deadline = {clock} + 5\nchild.wait(timeout=20)\nrun(x, timeout=None)\nstart = {clock}\n"
+        self.assertEqual(list(_wall_clock_limits(source)), [1, 2])

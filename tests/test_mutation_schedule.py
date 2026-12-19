@@ -87,7 +87,7 @@ class MutationScheduleTests(unittest.TestCase):
         paths = f"import sys; sys.path[:0] = [{str(GATE)!r}, {str(GATE / 'tests')!r}]\n"
         program = f"{paths}import json, os, pathlib\nimport mutate_gate\n{body}"
         result = subprocess.run(
-            [sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=60,
+            [sys.executable, "-I", "-c", program], capture_output=True, text=True,
             preexec_fn=interruptible,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -110,7 +110,7 @@ class MutationScheduleTests(unittest.TestCase):
             seen = self.run_harness(
                 f"root = pathlib.Path({str(root)!r})\n"
                 "driver = pathlib.Path(mutate_gate.__file__)\n"
-                "settings = mutate_gate._SuiteInvocation(timeout=20, driver=driver)\n"
+                "settings = mutate_gate._SuiteInvocation(timeout=float('inf'), driver=driver)\n"
                 "try:\n"
                 "    mutate_gate._run_suite(root, 'tests', root, settings=settings)\n"
                 "except KeyboardInterrupt:\n"
@@ -139,7 +139,7 @@ class MutationScheduleTests(unittest.TestCase):
                 "            while not (record / 'first.pid').exists():\n"
                 "                time.sleep(0.01)\n"
                 "            os.kill(int((record / 'harness').read_text()), signal.SIGINT)\n"
-                "        time.sleep(4)\n"
+                "        time.sleep(60)\n"
                 "        (record / f'{name}.finished').touch()\n"
                 "    def test_first(self):\n"
                 "        decision.first() or self.hold('first')\n"
@@ -155,7 +155,7 @@ class MutationScheduleTests(unittest.TestCase):
                 ") for name in ('first', 'second'))\n"
                 "sys.stdout = sys.stderr\n"
                 "try:\n"
-                "    report = mutate_gate.run_mutations(root, decisions, timeout=20)\n"
+                "    report = mutate_gate.run_mutations(root, decisions, timeout=float('inf'))\n"
                 "    seen = ['not interrupted', *report.errors]\n"
                 "except KeyboardInterrupt:\n"
                 "    pids = [path.read_text() for path in record.glob('*.pid')]\n"
@@ -172,13 +172,21 @@ class MutationScheduleTests(unittest.TestCase):
             (root / "slow.py").write_text(
                 "import pathlib, subprocess, time\n"
                 "child = subprocess.Popen(['sleep', '30'])\n"
-                f"pathlib.Path({str(root / 'pid')!r}).write_text(str(child.pid))\n"
+                f"pathlib.Path({str(root / 'pid.tmp')!r}).write_text(str(child.pid))\n"
+                f"pathlib.Path({str(root / 'pid.tmp')!r}).rename({str(root / 'pid')!r})\n"
                 "time.sleep(30)\n",
                 encoding="utf-8",
             )
             seen = self.run_harness(
+                "import subprocess, time\n"
                 "from quality_gate import runner\n"
                 f"root = pathlib.Path({str(root)!r})\n"
+                "wait = subprocess.Popen.wait\n"
+                "def wait_from_the_import(process, timeout=None):\n"
+                "    while not (root / 'pid').exists() and process.poll() is None:\n"
+                "        time.sleep(0.01)\n"
+                "    return wait(process, timeout)\n"
+                "subprocess.Popen.wait = wait_from_the_import\n"
                 "message = mutate_gate._import_check(root, 'slow.py', 2)\n"
                 "fields = runner._proc_fields('/proc/' + (root / 'pid').read_text() + '/stat')\n"
                 "print(json.dumps([message, fields is not None and fields[0] != 'Z']))\n"

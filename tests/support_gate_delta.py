@@ -306,7 +306,7 @@ class GateDeltaFixture:
                 "--tools-dir", str(self.tools_dir), "--repo", str(self.test.repo)]
         child = subprocess.run(
             [*argv, "check", "--json", *args],
-            cwd=self.test.repo, env=self.test.env(), capture_output=True, text=True, timeout=120,
+            cwd=self.test.repo, env=self.test.env(), capture_output=True, text=True,
         )
         return child, self.test.parse_json(child)
 

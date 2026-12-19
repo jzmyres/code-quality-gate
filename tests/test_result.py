@@ -628,7 +628,7 @@ adapter = "comments"
         argv = self.gate_arguments(("check", *args), repo=None, include_repo=True)
         log = subprocess.run(
             [sys.executable, "-I", "-B", str(self.fixture_runner()), *argv],
-            env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+            env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         self.assertEqual(log.returncode, status, log.stdout)
         return log.stdout

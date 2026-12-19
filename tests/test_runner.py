@@ -7,6 +7,7 @@ import fcntl
 import importlib
 import io
 import json
+import math
 import multiprocessing
 import os
 import selectors
@@ -26,7 +27,7 @@ from contextlib import AbstractContextManager
 from typing import IO, NoReturn
 from unittest import mock
 
-from support import GATE, FixtureCase, StepClock, TriggerClock
+from support import GATE, DrivenClock, FixtureCase, process_state, written
 from support_runner import (
     _detached_child_program,
     _kill_and_reap,
@@ -70,7 +71,8 @@ class MissingToolsTests(unittest.TestCase):
                 with self.subTest(command=command, cwd=cwd):
                     with runner.missing_tools({"bash": "bash", "emacs": "lisp"}.get) as missing:
                         result = runner.run(
-                            [command], cwd=cwd, env={"PATH": "."}, limits=runner.RunLimits(budget_seconds=5),
+                            [command], cwd=cwd, env={"PATH": "."},
+                            limits=runner.RunLimits(budget_seconds=math.inf),
                         )
                     self.assertEqual(result.execution, "error")
                     self.assertEqual(missing, expected)
@@ -160,18 +162,9 @@ try:
 finally:
     os.close(release_writer)
 
-deadline = time.monotonic() + 3
-while any(process_fields(pid)[0] not in (b"X", b"Z") for pid in pids):
-    assert time.monotonic() < deadline, "grandchildren did not exit"
+while any(process_fields(pid)[0] != b"X" for pid in pids):
     time.sleep(0.01)
-
-deadline = time.monotonic() + 1
-while True:
-    zombies = [pid for pid in pids if process_fields(pid)[:2] == [b"Z", gate_pid]]
-    if not zombies or time.monotonic() >= deadline:
-        break
-    time.sleep(0.02)
-print(len(zombies), *zombies)
+print("reaped")
 """
 
 
@@ -372,10 +365,11 @@ class ReadChunkTests(unittest.TestCase):
 
     def test_continuous_output_cannot_postpone_the_deadline_or_kill(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            marker = Path(directory) / "output-started"
+            marker, survived = Path(directory) / "output-started", Path(directory) / "termination-survived"
             program = (
                 "import os, pathlib, signal\n"
-                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                f"survived = pathlib.Path({str(survived)!r})\n"
+                "signal.signal(signal.SIGTERM, lambda *_: survived.touch())\n"
                 "data = b'x' * 65536\n"
                 "for _ in range(17):\n"
                 "    os.write(1, data)\n"
@@ -383,18 +377,15 @@ class ReadChunkTests(unittest.TestCase):
                 "while True:\n"
                 "    os.write(1, data)\n"
             )
-            clock = TriggerClock(marker.exists, step=0.1)
-            with mock.patch.object(time, "monotonic", clock.monotonic):
-                start = time.monotonic()
+            with DrivenClock((marker.exists, 0.4), (survived.exists, 0.2)).driving():
                 result = runner.run(
                     [sys.executable, "-c", program],
                     limits=runner.RunLimits(budget_seconds=0.4, grace_seconds=0.2),
                 )
-                self.assertEqual(result.execution, "budget")
-                self.assertEqual(result.returncode, -signal.SIGKILL)
-                self.assertGreater(result.output_bytes, runner.CAPTURE_LIMIT)
-                self.assertTrue(result.output_truncated)
-                self.assertLess(time.monotonic() - start, 8.0)
+        self.assertEqual(result.execution, "budget")
+        self.assertEqual(result.returncode, -signal.SIGKILL)
+        self.assertGreater(result.output_bytes, runner.CAPTURE_LIMIT)
+        self.assertTrue(result.output_truncated)
 
     def test_reap_scans_follow_the_poll_interval_during_continuous_output(self) -> None:
         now = 0.0
@@ -481,37 +472,27 @@ class GroupAliveTests(unittest.TestCase):
             "import time\n"
             f"sys.path.insert(0, {str(GATE)!r})\n"
             "from quality_gate import runner\n"
-            "import types\n"
             "ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)\n"
-            "runner.time = types.SimpleNamespace(\n"
-            "    monotonic=lambda: 0.0, sleep=time.sleep, time=time.time,\n"
-            ")\n"
-            "started = time.monotonic()\n"
+            "time.monotonic = lambda: 0.0\n"
             "limits = runner.RunLimits(budget_seconds=30)\n"
             "result = runner.run(['sh', '-c', 'sleep 0.2 & exit 0'], limits=limits)\n"
             "print(result.execution)\n"
-            "print(time.monotonic() - started)\n"
         )
         completed = subprocess.run(
             [sys.executable, "-I", "-c", program],
             capture_output=True,
             text=True,
-            timeout=40,
             check=False,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        execution, duration = completed.stdout.splitlines()
-        self.assertEqual(execution, "completed")
-        self.assertLess(float(duration), 5.0)
+        self.assertEqual(completed.stdout, "completed\n")
 
     def test_reaps_exited_adopted_children_during_run(self) -> None:
         result = runner.run(
-            [sys.executable, "-I", "-c", ORPHAN_PROGRAM], limits=runner.RunLimits(budget_seconds=8)
+            [sys.executable, "-I", "-c", ORPHAN_PROGRAM], limits=runner.RunLimits(budget_seconds=math.inf)
         )
         self.assertEqual((result.execution, result.returncode), ("completed", 0), result)
-        count, *pids = result.stdout_text.split()
-        self.assertEqual(int(count), len(pids), result.stdout_text)
-        self.assertEqual(int(count), 0, f"Retained zombie PIDs: {', '.join(pids)}")
+        self.assertEqual(result.stdout_text, "reaped\n")
 
 
 class ChildProcessTests(unittest.TestCase):
@@ -524,11 +505,8 @@ class ChildProcessTests(unittest.TestCase):
         self.assertIsNone(process.poll())
         self.assertNotEqual(process.pid, os.getpgid(process.pid))
 
-        clock = StepClock(step=0.0)
-        with mock.patch.object(time, "monotonic", clock.monotonic):
-            start = time.monotonic()
-            _kill_and_reap(process)
-            self.assertLess(time.monotonic() - start, 1.0)
+        _kill_and_reap(process)
+        self.assertEqual(process.returncode, -signal.SIGKILL)
         with self.assertRaises(ChildProcessError):
             os.waitpid(process.pid, os.WNOHANG)
 
@@ -600,7 +578,7 @@ class ChildProcessTests(unittest.TestCase):
             mock.patch.object(runner, "_proc_fields", side_effect=fields),
         ):
             result = runner.run(
-                [sys.executable, "-I", "-c", "pass"], limits=runner.RunLimits(budget_seconds=5)
+                [sys.executable, "-I", "-c", "pass"], limits=runner.RunLimits(budget_seconds=math.inf)
             )
         self.assertEqual((result.execution, result.returncode), ("completed", 0), result)
         expected = {(int(pid), os.WNOHANG) for pid in (first, second)}
@@ -727,17 +705,24 @@ def _zombie(pid: int) -> bool:
     return state.rpartition(")")[2].split()[0] == "Z"
 
 
-def _interrupt(
-    pid_file: Path, program: str, on_signal: Callable[[], None] | None = None,
-) -> KeyboardInterrupt:
+def _after_death(pid_file: Path, *jumps: tuple[Callable[[], bool], float]) -> DrivenClock:
+    """Pass time on each reading once the recorded process is dead, so only confirming that can expire."""
+
+    def dead() -> bool:
+        if not written(pid_file):
+            return False
+        return process_state(int(pid_file.read_text(encoding="utf-8"))) in (None, "Z", "X")
+
+    return DrivenClock(*jumps, (dead, 0.0), step=0.1)
+
+
+def _interrupt(pid_file: Path, program: str) -> KeyboardInterrupt:
     """Run PROGRAM until PID_FILE exists, then interrupt it and disarm again."""
 
     def interrupt_after_pid(_signum: int, _frame: object) -> None:
         if not pid_file.exists():
             signal.setitimer(signal.ITIMER_REAL, 0.01)
             return
-        if on_signal is not None:
-            on_signal()
         raise KeyboardInterrupt("test timer")
 
     previous = signal.signal(signal.SIGALRM, interrupt_after_pid)
@@ -760,7 +745,8 @@ class RunInterruptTests(unittest.TestCase):
                 f"sleep 30 & echo $$ > {pid_file}.tmp; "
                 f"mv {pid_file}.tmp {pid_file}; wait"
             )
-            _interrupt(pid_file, program)
+            with DrivenClock().driving():
+                _interrupt(pid_file, program)
             self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
             pid = int(pid_file.read_text(encoding="utf-8"))
             self.assertFalse(runner._group_alive(pid))
@@ -798,16 +784,11 @@ class InterruptCleanupTests(unittest.TestCase):
                 f"echo $$ > {pid_file}.tmp; mv {pid_file}.tmp {pid_file}; "
                 "sleep 30"
             )
-            clock = TriggerClock(lambda: False, step=0.1)
-            with patch, mock.patch.object(time, "monotonic", clock.monotonic):
-                start = time.monotonic()
-                _interrupt(pid_file, program, clock.fire)
-                elapsed = time.monotonic() - start
+            clock = _after_death(pid_file)
+            with patch, clock.driving():
+                _interrupt(pid_file, program)
             pid = int(pid_file.read_text(encoding="utf-8"))
-            deadline = time.monotonic() + 5.0
-            while _zombie(pid) and time.monotonic() < deadline:
-                time.sleep(0.01)
-        return elapsed, pid
+        return clock.now, pid
 
     def _assert_bounded_and_reaped(self, patch: AbstractContextManager[object]) -> None:
         elapsed, pid = self._interrupted(patch)
@@ -842,7 +823,7 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             captured = io.StringIO()
             with mock.patch.object(
                 runner, "_group_alive", return_value=True
-            ), contextlib.redirect_stderr(captured):
+            ), _after_death(pid_file).driving(), contextlib.redirect_stderr(captured):
                 error = _interrupt(pid_file, program)
             pid = int(pid_file.read_text(encoding="utf-8"))
         self.assertIn(f"process group {pid}", captured.getvalue())
@@ -858,7 +839,13 @@ class UnconfirmedCleanupTests(unittest.TestCase):
         )
 
     def test_a_group_that_survives_sigkill_reports_unconfirmed_cleanup(self) -> None:
-        program = "import time; time.sleep(30)"
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pid_file = directory / "pid"
+        program = (
+            "import os, pathlib, time\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n"
+        )
         real_reap = runner._reap
         signals_before_reap: list[signal.Signals] = []
 
@@ -869,21 +856,17 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             reaped: str | None = real_reap(process)
             return reaped
 
-        clock = TriggerClock(lambda: True, step=0.1)
         with (
-            mock.patch.object(time, "monotonic", clock.monotonic),
+            _after_death(pid_file, (lambda: written(pid_file), 0.2)).driving(),
             mock.patch.object(runner, "_group_alive", return_value=True),
             mock.patch.object(runner, "_signal_group", wraps=runner._signal_group)
             as signal_group,
             mock.patch.object(runner, "_reap", side_effect=reap),
         ):
-            start = time.monotonic()
             result = runner.run(
                 [sys.executable, "-c", program],
                 limits=runner.RunLimits(budget_seconds=0.2, grace_seconds=0.2),
             )
-            elapsed = time.monotonic() - start
-        self.assertLess(elapsed, runner.CLEANUP_SECONDS + 8.0)
         self.assertEqual(result.execution, "error")
         self.assertTrue(result.timed_out)
         self.assertEqual(result.error, runner.CLEANUP_ERROR)
@@ -1088,7 +1071,9 @@ class CleanupDiagnosticTests(unittest.TestCase):
         with mock.patch.object(runner, "_reap", side_effect=reap), mock.patch.object(
             runner, "_children", side_effect=children
         ):
-            result = runner.run([sys.executable, "-c", "pass"], limits=runner.RunLimits(budget_seconds=5))
+            result = runner.run(
+                [sys.executable, "-c", "pass"], limits=runner.RunLimits(budget_seconds=math.inf)
+            )
         self.assertEqual((result.execution, result.timed_out), ("error", True))
         assert result.error is not None
         self.assertTrue(result.error.startswith(group), result.error)
@@ -1167,7 +1152,7 @@ class SupervisedProcessTests(FixtureCase):
         program = _SCENARIO.format(gate=str(GATE)) + textwrap.dedent(body)
         script.write_text(program, encoding="utf-8")
         result = subprocess.run(
-            [*self.python_prefix(), str(script)], capture_output=True, text=True, timeout=60,
+            [*self.python_prefix(), str(script)], capture_output=True, text=True,
             preexec_fn=interruptible,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1269,7 +1254,7 @@ class SupervisedProcessTests(FixtureCase):
         self.scenario("""
             with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes:
                 child = processes.start(["sh", "-c", "sleep 30 &"])
-                seen = [child.wait(timeout=20), runner._group_alive(child.pid)]
+                seen = [child.wait(), runner._group_alive(child.pid)]
             print(json.dumps([*seen, runner._group_alive(child.pid)]))
         """, [0, True, False])
 

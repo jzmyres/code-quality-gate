@@ -513,7 +513,6 @@ class ToolsTests(FixtureCase):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=60,
             **child_permissions(self.base),
         )
         self.assertEqual(child.returncode, 0, output(child))

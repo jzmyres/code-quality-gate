@@ -11,7 +11,7 @@ from pathlib import Path
 from types import ModuleType
 from unittest import mock
 
-from support import GATE, FixtureCase, StepClock, output, patched_clocks
+from support import GATE, DrivenClock, FixtureCase, output
 
 from quality_gate import adapters, checks, clones, crap, module_depth, shape
 from quality_gate.json_input import JsonObject
@@ -106,9 +106,7 @@ _UNBUILT_GAPS = {
 class _CatalogCase(FixtureCase):
     def catalog(self, *flags: str) -> subprocess.CompletedProcess[str]:
         """Judge the fixtures collected in the case directory."""
-        clock = StepClock()
-        frozen = StepClock(step=0.0)
-        with patched_clocks(frozen.monotonic, clock.monotonic, frozen.monotonic):
+        with DrivenClock().driving(mutation_clock=DrivenClock(step=1.0)):
             return self.run_qg(
                 "catalog", "--fixtures", str(self.cases()), *flags, env=self.default_tool_env(),
             )
@@ -299,6 +297,9 @@ class CatalogFixtureTests(_CatalogCase):
 
     def test_evidence_rules_for_bash_suites_and_test_cost(self) -> None:
         self.prove_files("tests-*-bash-*.toml", "test_cost-*.toml")
+
+    def test_an_over_budget_bash_mutation_run_is_flagged(self) -> None:
+        self.prove_files("mutation-OVER-BUDGET-bash-flag.toml")
 
     def test_evidence_rules_for_bash_mutants_and_verification(self) -> None:
         self.prove_files("mutation-*-bash-*.toml", "verification-*-bash-*.toml")

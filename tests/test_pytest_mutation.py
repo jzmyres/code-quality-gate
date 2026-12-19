@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Unpack
 from unittest import mock
 
 from support import report_value
-from support import RunOptions, output, report_text, report_strings, shape_function
+from support import DrivenClock, RunOptions, output, report_text, report_strings, shape_function
 from support_mutation import MutationCase, mutation_config
 from support_pytest import create_pytest_venv
 
@@ -236,7 +236,7 @@ class PytestMutationTests(PytestMutationCase):
                 return RunResult(tuple(argv), "budget", None, timed_out=True)
             return real_run(argv, **kwargs)
 
-        with mock.patch.object(python_lang, "run", side_effect=time_out_mutant):
+        with DrivenClock().driving(), mock.patch.object(python_lang, "run", side_effect=time_out_mutant):
             self.assert_pytest_error("mutant run", "timed out after 2 s")
 
 
@@ -499,7 +499,7 @@ class ExactFunctionCohortTests(PytestMutationCase):
                 return RunResult(tuple(argv), "budget", None, timed_out=True)
             return real_run(argv, **kwargs)
 
-        with mock.patch.object(python_lang, "run", side_effect=run_or_timeout):
+        with DrivenClock().driving(), mock.patch.object(python_lang, "run", side_effect=run_or_timeout):
             self.assert_pytest_error("mutant run", "timed out after 3 s")
         self.assertEqual(selected, [f"{self.test_path}::test_direct"])
 

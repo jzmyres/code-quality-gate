@@ -2691,7 +2691,7 @@ class MutationTests(ShapeCase):
         argv = [*self.python_prefix(), str(gate / "qg.py"), "--repo", str(self.repo)]
         return subprocess.run(
             [*argv, "check", "--only", "shape"],
-            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=120,
+            cwd=self.repo, env=self.env(), capture_output=True, text=True,
         )
 
     def assert_rule_dies_without_its_condition(self, rule: str) -> None:

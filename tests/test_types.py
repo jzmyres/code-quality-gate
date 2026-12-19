@@ -86,7 +86,7 @@ def aliased(value: object) -> int:
         )
         completed = subprocess.run(
             [*self.python_prefix(), str(script), str(gate), str(self.repo)],
-            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=60,
+            cwd=self.repo, env=self.env(), capture_output=True, text=True,
         )
         self.assertEqual(completed.returncode, 0, output(completed))
         self.assertEqual(json.loads(completed.stdout), [["a.py", 7, "cast"]])

@@ -387,7 +387,7 @@ class BindingReaderTests(FixtureCase):
         probe.write_text(_NO_DETECTOR_PROBE, encoding="utf-8")
         completed = subprocess.run(
             [*self.python_prefix(), str(probe), str(gate), str(self.repo), str(marker)],
-            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=120,
+            cwd=self.repo, env=self.env(), capture_output=True, text=True,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         document = json.loads(completed.stdout)

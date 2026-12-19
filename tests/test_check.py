@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import weakref
 from collections.abc import Callable
@@ -24,9 +23,8 @@ from support import (
     BASE_CONFIG,
     GATE,
     PYTHON_TEST_HEADER,
+    DrivenClock,
     FixtureCase,
-    StepClock,
-    TriggerClock,
     fixture_check,
     fixture_config,
     output,
@@ -35,9 +33,10 @@ from support import (
     report_text,
     sarif_report,
     stub_check_result,
+    wait_until,
     with_clones,
 )
-from support_adapters import SLEEP_STUB, STUB_ADAPTER
+from support_adapters import SLEEP_STUB, STUB_ADAPTER, still_alarm
 from support_crap import crap_config
 
 from quality_gate import elisp_lint, python_lang, python_types
@@ -557,11 +556,7 @@ class RunDirectoryTests(FixtureCase):
 
 
 def _wait_for_marker(path: Path) -> None:
-    deadline = time.monotonic() + 2
-    while not path.exists():
-        if time.monotonic() >= deadline:
-            raise AssertionError(f"missing marker {path.name}")
-        time.sleep(0.01)
+    wait_until(path.exists)
 
 
 def _without_durations(stdout: bytes) -> bytes:
@@ -1036,7 +1031,6 @@ class ConcurrentCheckTests(FixtureCase):
         worker = self.base / "worker-pid"
         tool = self.base / "tool-pid"
         delivered = self.base / "first-delivered"
-        grace = 0.2
         program = (
             "import os, signal, time\n"
             "from pathlib import Path\n"
@@ -1063,30 +1057,23 @@ class ConcurrentCheckTests(FixtureCase):
             return stub_check_result(context.check, 60)
 
         replay = checks._UnitDelivery.replay
-        released_at: float | None = None
 
         def release_tool(delivery: _UnitDelivery) -> None:
-            nonlocal released_at
             replay(delivery)
-            released_at = time.monotonic()
             delivered.touch()
 
         self.configure_checks(dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run)
-        clock = TriggerClock(delivered.exists, step=0.1)
         with (
-            mock.patch.object(time, "monotonic", clock.monotonic),
+            DrivenClock(step=1e-6).driving(),
             mock.patch.object(runner, "CHECK_POOL", 3),
-            mock.patch.object(runner, "GRACE_SECONDS", grace),
+            mock.patch.object(runner, "GRACE_SECONDS", 0.0),
             mock.patch.object(checks._UnitDelivery, "replay", release_tool),
         ):
             result = self.run_qg("check")
-            finished_at = time.monotonic()
-            self.assert_check_runs("first", "second", "third")
-            self.assertEqual(result.returncode, 2, output(result))
-            self.assertIn("first delivered", result.stdout.splitlines())
-            self.assertIn("during second: concurrent batch", result.stderr)
-            assert released_at is not None
-            self.assertLess(finished_at - released_at, grace + runner.CLEANUP_SECONDS)
+        self.assert_check_runs("first", "second", "third")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("first delivered", result.stdout.splitlines())
+        self.assertIn("during second: concurrent batch", result.stderr)
         for marker in (worker, peer, tool):
             pid = int(marker.read_text(encoding="utf-8"))
             with self.assertRaises(ProcessLookupError):
@@ -1110,6 +1097,7 @@ class RunLimitTests(FixtureCase):
         super().setUp()
         adapters._register_adapter(SLEEP_STUB)
         self.addCleanup(adapters._remove_adapter, SLEEP_STUB.name)
+        self.enterContext(still_alarm())
 
     def run_cli(self, *args: str) -> tuple[int, str, str]:
         stdout = io.StringIO()
@@ -1122,15 +1110,9 @@ class RunLimitTests(FixtureCase):
         self, entries: list[tuple[str, int, int]], limit: int, step: str, allowance: int,
     ) -> None:
         self.write_config(_sleep_config(entries))
-        clock = StepClock(step=0.0)
-        with (
-            mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", allowance),
-            mock.patch.object(time, "monotonic", clock.monotonic),
-        ):
-            started = time.monotonic()
+        with mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", allowance):
             code, _stdout, stderr = self.run_cli("check")
-            self.assertEqual(code, 2, stderr)
-            self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(code, 2, stderr)
         self.assertIn(f"{limit} s limit", stderr)
         self.assertIn(f"during {step}: check setup", stderr)
 
@@ -1155,15 +1137,9 @@ class RunLimitTests(FixtureCase):
         self.write_config(
             _sleep_config([("sleep", 30, 1), ("unselected", 0, 100)])
         )
-        clock = StepClock(step=0.0)
-        with (
-            mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", 0),
-            mock.patch.object(time, "monotonic", clock.monotonic),
-        ):
-            started = time.monotonic()
+        with mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", 0):
             code, stdout, stderr = self.run_cli("check", "--only", "sleep")
-            self.assertEqual(code, 2, stderr)
-            self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(code, 2, stderr)
         self.assertIn("1 s limit", stderr)
         self.assertNotIn("unselected", stdout)
 

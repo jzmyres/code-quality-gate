@@ -1,9 +1,12 @@
 """Adapter descriptors shared by check and worklist fixtures."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import signal
+from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
 from support import stub_check_result
 
@@ -80,7 +83,8 @@ def _run_sleep(context: AdapterContext) -> CheckResult:
     check = context.check
     spec = check.spec
     assert isinstance(spec, _SleepSpec)
-    if spec.sleep_seconds:
+    limit, _interval = signal.getitimer(signal.ITIMER_REAL)
+    if 0 < limit <= spec.sleep_seconds:
         signal.raise_signal(signal.SIGALRM)
     return stub_check_result(
         check,
@@ -89,6 +93,22 @@ def _run_sleep(context: AdapterContext) -> CheckResult:
         tests_ran=1,
         tests_skipped=0,
     )
+
+
+@contextlib.contextmanager
+def still_alarm() -> Iterator[None]:
+    """Let the run timer expire only inside a check that sleeps past it, never while a slow host sets up."""
+    armed = 0.0
+
+    def arm(_which: int, seconds: float, _interval: float = 0.0) -> None:
+        nonlocal armed
+        armed = seconds
+
+    with (
+        mock.patch.object(signal, "setitimer", arm),
+        mock.patch.object(signal, "getitimer", lambda _which: (armed, 0.0)),
+    ):
+        yield
 
 
 SLEEP_STUB = dataclasses.replace(

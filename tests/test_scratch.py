@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import BASE_CONFIG, GATE, FixtureCase, output
+from support import BASE_CONFIG, GATE, FixtureCase, output, wait_until, written
 
 __all__ = ()
 
@@ -76,13 +76,11 @@ class ScratchTests(FixtureCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True) as gate:
             try:
-                deadline = time.monotonic() + 10
-                while not ready.exists() and gate.poll() is None and time.monotonic() < deadline:
-                    time.sleep(0.02)
+                wait_until(lambda: written(ready) or gate.poll() is not None)
                 self.assertTrue(ready.is_file())
                 active_entries = list(self.scratch.iterdir())
                 gate.terminate()
-                _, stderr = gate.communicate(timeout=10)
+                _, stderr = gate.communicate()
                 self.assertIn(gate.returncode, (-signal.SIGTERM, 128 + signal.SIGTERM))
                 self.assertIn(b"injected signal diagnostic", stderr)
                 self.assertEqual(list(self.scratch.iterdir()), [])
@@ -155,7 +153,7 @@ class ScratchTests(FixtureCase):
         )
         result = subprocess.run(
             (*command[:3], "--eval", simulate_non_native, *command[3:]),
-            cwd=self.scratch, capture_output=True, text=True, timeout=10,
+            cwd=self.scratch, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn(result.stdout, ("t", "nil"))

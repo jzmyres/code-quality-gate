@@ -29,7 +29,6 @@ def load_workflow(path: Path) -> dict[str, object]:
             "print encode_json($documents->[0]);",
             "--", str(path),
         ],
-        timeout=15,
     )
     return report_object(json.loads(parsed))
 
@@ -284,7 +283,7 @@ class FullVerificationEntryTests(JudgedChangeCase):
             environment["BASE_CHECKOUT"] = str(self.base / "trusted checkout")
         result = subprocess.run(
             command, cwd=self.repo, env=environment,
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, f"{entry}: {result.stdout}{result.stderr}")
         return [

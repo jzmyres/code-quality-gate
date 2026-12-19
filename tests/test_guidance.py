@@ -30,7 +30,7 @@ class GuidanceTests(FixtureCase):
         result = subprocess.run(
             [*self.python_prefix(), str(self.fixture_runner()), *argv],
             cwd=self.repo, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=30,
+            text=True,
         )
         self.assertEqual(result.returncode, 1, result.stdout)
         lines = result.stdout.splitlines()
@@ -230,7 +230,7 @@ class GuidanceTests(FixtureCase):
                 original = owner.read_text(encoding="utf-8")
                 owner.write_text(original.replace(text, "Fragment the code."), encoding="utf-8")
                 result = subprocess.run(
-                    command, cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=30,
+                    command, cwd=self.repo, env=self.env(), capture_output=True, text=True,
                 )
                 owner.write_text(original, encoding="utf-8")
                 self.assertNotEqual(result.returncode, 0, output(result))

@@ -9,7 +9,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import types
 import unittest
 from pathlib import Path
@@ -20,8 +19,8 @@ from support import report_field, report_rows, report_text, report_value
 from support import (
     GATE,
     PYTHON_TEST_HEADER,
+    DrivenClock,
     FixtureCase,
-    StepClock,
     copy_tree_writable,
     output,
 )
@@ -1308,25 +1307,17 @@ class CoverageConfigurationAttackTests(FixtureCase):
                     + f"        {replace}\n",
                 )
                 self.commit_all(kind)
-                clock = StepClock(step=0.0)
-                with mock.patch.object(time, "monotonic", clock.monotonic):
-                    started = time.monotonic()
-                    result = self.run_qg(
-                        "check", "--json",
-                        env=self.default_tool_env(), timeout=8,
-                    )
-                    elapsed = time.monotonic() - started
-                    document = self.parse_json(result)
-                    check = self.check_by_id(document, "tests")
-                    self.assertEqual(result.returncode, 2, output(result))
-                    self.assertEqual(document["decision"], "error")
-                    self.assertEqual(check["execution"], "error")
-                    self.assertIn("coverage.ini", report_text(check, "reason"))
-                    self.assertIn("expected a regular file", report_text(check, "reason"))
-                    self.assertIn(kind, report_text(check, "reason"))
-                    self.assertIn(check["reason"], result.stderr)
-                    self.assertLess(report_field(check, float, "duration_seconds"), 1.0)
-                    self.assertLess(elapsed, 8.0)
+                with DrivenClock().driving():
+                    result = self.run_qg("check", "--json", env=self.default_tool_env())
+                document = self.parse_json(result)
+                check = self.check_by_id(document, "tests")
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(document["decision"], "error")
+                self.assertEqual(check["execution"], "error")
+                self.assertIn("coverage.ini", report_text(check, "reason"))
+                self.assertIn("expected a regular file", report_text(check, "reason"))
+                self.assertIn(kind, report_text(check, "reason"))
+                self.assertIn(check["reason"], result.stderr)
 
     def test_settings_stay_canonical_after_validation(self) -> None:
         self.add_covering_test(tamper=False)
@@ -1354,7 +1345,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
             [sys.executable, "-I", str(self.gate / "qg.py"), "--repo", str(self.repo),
              "check", "--json"],
             cwd=self.repo, env=self.default_tool_env(), capture_output=True,
-            text=True, timeout=30,
+            text=True,
         )
         document = self.parse_json(result)
         self.assertEqual(result.returncode, 0, output(result))

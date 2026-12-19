@@ -6,8 +6,8 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, PYTHON_TEST_HEADER, SECRETS_CHECK, FixtureCase, StepClock, output, patched_clocks,
-    report_rows, stub_check_result,
+    BASE_CONFIG, PYTHON_TEST_HEADER, SECRETS_CHECK, DrivenClock, FixtureCase, output, report_rows,
+    stub_check_result,
 )
 from support_adapters import CATALOG, STUB_ADAPTER
 from support_gate_delta import SHARD_COMMAND
@@ -498,9 +498,7 @@ class RuleCatalogTests(FixtureCase):
 
     def reported_rules(self, *args: str) -> dict[str, set[object]]:
         """Run the gate and collect the rule every finding names, by the adapter of its check."""
-        clock = StepClock()
-        frozen = StepClock(step=0.0)
-        with patched_clocks(frozen.monotonic, clock.monotonic, frozen.monotonic):
+        with DrivenClock().driving(mutation_clock=DrivenClock(step=1.0)):
             result, document = self.run_json(*args, env=self.default_tool_env())
         reported: dict[str, set[object]] = {}
         for check in report_rows(document, "checks"):

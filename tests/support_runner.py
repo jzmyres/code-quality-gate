@@ -7,6 +7,8 @@ import sys
 from contextlib import AbstractContextManager
 from pathlib import Path
 
+from support import DrivenClock
+
 from quality_gate import runner
 from quality_gate.runner import RunResult
 
@@ -51,7 +53,7 @@ def _detached_child_program(pid_file: Path) -> str:
 def _run_detached(
     program: str, pid_file: Path, patch: AbstractContextManager[object],
 ) -> tuple[RunResult, int]:
-    with patch:
+    with patch, DrivenClock().driving():
         result = runner.run(
             [sys.executable, "-c", program], limits=runner.RunLimits(budget_seconds=5)
         )

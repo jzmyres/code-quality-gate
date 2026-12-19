@@ -7,6 +7,7 @@ import errno
 import importlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -25,8 +26,8 @@ from unittest import mock
 from support import (
     GATE,
     PYTHON_TEST_HEADER,
+    DrivenClock,
     FixtureCase,
-    TriggerClock,
     assert_gate_temporary_directory,
     assert_sampled_test,
     assert_temporary_failure,
@@ -760,8 +761,7 @@ class PackageOrigin(unittest.TestCase):
             f"        pathlib.Path({str(marker)!r}).touch()\n"
             "        time.sleep(10)\n",
         )
-        clock = TriggerClock(marker.exists, step=0.25)
-        with mock.patch.object(time, "monotonic", clock.monotonic):
+        with DrivenClock((marker.exists, 1.0)).driving():
             result, document = self.run_tests()
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "tests")
@@ -1071,7 +1071,6 @@ class CovrunTests(unittest.TestCase):
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=60,
         )
 
     def registration(self) -> tuple[Path, dict[str, str]]:
@@ -1156,7 +1155,7 @@ class CovrunTests(unittest.TestCase):
                 str(destination), self.coverage.version, payload_digest(destination),
                 str(self.config_file), str(self.registry), str(script),
             ],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True,
         )
         self.assertNotEqual(result.returncode, 0, output(result))
         self.assertIn("can't import CTracer", result.stderr)
@@ -1245,7 +1244,7 @@ class CovrunTests(unittest.TestCase):
         else:
             process.terminate()
         try:
-            return process.wait(timeout=60)
+            return process.wait()
         finally:
             if process.poll() is None:
                 process.kill()
@@ -1433,7 +1432,6 @@ class CovrunTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=60,
         )
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("payload digest mismatch", result.stderr)
@@ -1602,7 +1600,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             child,
             start,
             evidence=python_tests._CollectedTestEvidence(
-                deadline=start + 60, data_dir=data_dir, report=None, temporary_reason=None
+                deadline=math.inf, data_dir=data_dir, report=None, temporary_reason=None
             ),
         )
 
@@ -2210,7 +2208,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 child,
                 start,
                 evidence=python_tests._CollectedTestEvidence(
-                    deadline=start + 60, data_dir=report.parent, report=report, temporary_reason=None
+                    deadline=math.inf, data_dir=report.parent, report=report, temporary_reason=None
                 ),
             )
         self.assertEqual(result.outcome, "unsupported")

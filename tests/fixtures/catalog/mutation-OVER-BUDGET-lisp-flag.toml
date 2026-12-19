@@ -12,4 +12,4 @@ message = "change (add slow lisp test)"
 
 [commits.files]
 "src/mod.el" = "(defun value (item)\n  (< item 1))\n(provide 'mod)\n"
-"tests/salute-tests.el" = "(require 'ert)\n(require 'mod)\n(ert-deftest value-test ()\n  (should-not (value 1)))\n(ert-run-tests-batch-and-exit t)\n"
+"tests/salute-tests.el" = "(require 'ert)\n(require 'mod)\n(ert-deftest value-test ()\n  (when (string-match-p \"qg-mutation\" default-directory)\n    (sleep-for 2))\n  (should-not (value 1)))\n(ert-run-tests-batch-and-exit t)\n"
