@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import textwrap
+import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +38,8 @@ _CHANGED_CEILING = (
     'max_changed_test_cost_medians = 38.0\n'
     'reasons.max_changed_test_cost_medians = "exercise the changed-test cutoff"\n'
 )
+_MEASURED_READINGS = ((77.84, 105.34), (87.40, 104.83), (65.42, 93.57), (68.34, 80.84), (66.01, 77.13))
+_FAILED_READINGS = (256.61 - 28.15, 256.61)
 
 
 class TestCostTests(FixtureCase):
@@ -397,6 +400,25 @@ class TestCostTests(FixtureCase):
         self.assertEqual(blocking, {
             "tests:test_sample.Sample.test_case_2", "other-tests:test_other.Sample.test_case_4",
         })
+
+    def test_the_shipped_ceiling_gives_an_unchanged_tree_one_verdict(self) -> None:
+        """Judge each test alike at its lowest and highest reading and one spread above it.
+
+        The measured readings are the five heaviest tests of one tree, in check medians, over six runs:
+        idle, loaded, full and on three CPUs. The failed one is the reading that failed an unchanged
+        main on 2026-12-18, with the widest spread of those runs below it.
+        """
+        with (GATE / "quality-gate.toml").open("rb") as stream:
+            ceiling = tomllib.load(stream)["checks"]["test-cost"]["max_test_cost_medians"]
+        self._configure(ceiling=ceiling, run=_UNITTEST_RUN)
+        tests = (*_MEASURED_READINGS, _FAILED_READINGS)
+        typical = (1.0,) * (len(tests) + 1)
+        for spreads in (0, 1, 2):
+            with self.subTest(spreads=spreads):
+                self._add_timed_cases(*typical, *(low + spreads * (high - low) for low, high in tests))
+                cost = self._measure(1)
+                blocking = [row["subject"] for row in report_rows(cost, "findings") if row["blocking"]]
+                self.assertEqual(blocking, [f"tests:test_sample.Sample.test_case_{2 * len(tests)}"])
 
     def test_scaling_suite_cpu_preserves_findings_and_verdict(self) -> None:
         """Keep the finding identities, costs and verdict under uniform CPU scaling."""
