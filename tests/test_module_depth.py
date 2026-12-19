@@ -569,25 +569,67 @@ allowed_dependencies = ["a"]
         self.assertEqual(rows["c"]["interface"], 0)
         self.assertEqual(rows["d"]["interface"], 0)
 
-    def test_a_moved_class_body_name_does_not_count_against_the_base_file(self) -> None:
-        check = self._judge_change({
-            "a/defs.py": (
-                "def one(): return 1\n"
-                "class Box:\n"
-                "    local_value = 2\n"
-                "    def moved(self): return 2\n"
+    def _assert_interface(self, files: dict[str, str], width: int) -> None:
+        self.assertEqual(self._module_rows(self._measure(files))["a"]["interface"], width)
+
+    def test_a_local_that_shadows_an_imported_name_is_not_a_use_of_it(self) -> None:
+        for user in (
+            "def use(shared):\n    return shared()\n",
+            "def use():\n    shared = 1\n    return shared\n",
+            "print([shared for shared in (1, 2)])\n",
+        ):
+            with self.subTest(user=user):
+                self._assert_interface({
+                    "a/defs.py": "def shared():\n    pass\n",
+                    "b/user.py": f"from a.defs import shared\n{user}",
+                }, 0)
+
+    def test_a_name_imported_from_the_file_counts_under_its_alias(self) -> None:
+        self._assert_interface({
+            "a/defs.py": "def partial():\n    pass\n",
+            "b/user.py": "from a.defs import partial as bound\nbound()\n",
+        }, 1)
+
+    def test_an_explicit_reexport_counts_against_the_defining_file(self) -> None:
+        self._assert_interface({
+            "a/defs.py": "def shared():\n    pass\n",
+            "a/face.py": "from .defs import shared as shared\n",
+            "b/user.py": "from a.face import shared as bound\nbound()\n",
+        }, 1)
+
+    def test_a_loaded_module_counts_only_the_names_reached_through_it(self) -> None:
+        for load in (
+            "import runpy\nloaded = runpy.run_path('../a/defs.py')\nloaded.shared()\n",
+            "import importlib\nimportlib.import_module('a.defs').shared()\n",
+            (
+                "import importlib.util\n"
+                "def load():\n"
+                "    spec = importlib.util.spec_from_file_location('defs', '../a/defs.py')\n"
+                "    loaded = importlib.util.module_from_spec(spec)\n"
+                "    spec.loader.exec_module(loaded)\n"
+                "    return loaded.shared\n"
             ),
+        ):
+            with self.subTest(load=load):
+                self._assert_interface({
+                    "a/defs.py": "loader = 1\n\ndef partial():\n    pass\n\ndef shared():\n    pass\n",
+                    "b/user.py": f"from functools import partial\n{load}partial()\n",
+                }, 1)
+
+    def test_a_moved_function_local_or_class_body_name_does_not_count(self) -> None:
+        inner = (
+            "def hold():\n    local_value = 2\n    return local_value\n"
+            "class Box:\n    attr_value = 2\n    def moved(self): return 2\n"
+        )
+        check = self._judge_change({
+            "a/defs.py": f"def one(): return 1\n{inner}",
             "b/user.py": "from a.defs import one\nprint(one())\n",
         }, {
             "a/defs.py": "def one(): return 1\n",
-            "c/moved.py": (
-                "class Box:\n"
-                "    local_value = 2\n"
-                "    def moved(self): return 2\n"
-            ),
+            "c/moved.py": inner,
             "b/user.py": (
-                "from a.defs import one\nfrom c.moved import Box\n"
-                "print(one(), local_value, moved)\n"
+                "from a.defs import one\nimport c.moved\n"
+                "print(one(), local_value, attr_value, moved)\n"
             ),
         }, _BOUND_OF_ONE)
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])

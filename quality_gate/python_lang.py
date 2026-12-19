@@ -20,7 +20,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
-from functools import cache, partial, singledispatch
+from functools import cache, cached_property, partial, singledispatch
 from importlib import import_module
 from importlib.machinery import (
     BuiltinImporter,
@@ -2036,6 +2036,7 @@ class _GeneralityImport:
     module: str
     directories: tuple[str, ...]
     name: str = ""
+    reexport: bool = False
 
 
 def _generality_positional(args: ast.arguments) -> list[Parameter]:
@@ -2099,6 +2100,12 @@ class _GeneralityPython(ast.NodeVisitor):
         self.expressions: list[tuple[_GeneralityScope, ast.expr]] = []
         self.value_references: list[tuple[_GeneralityScope, ast.Name | ast.Attribute]] = []
         self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
+        self.lexical: dict[ast.AST, _GeneralityScope] = {}
+
+    @override
+    def visit(self, node: ast.AST) -> None:
+        self.lexical[node] = self.scope
+        super().visit(node)
 
     def register_module(self, path: str, tree: ast.Module) -> None:
         self.scope = _GeneralityScope(path)
@@ -2233,7 +2240,10 @@ class _GeneralityPython(ast.NodeVisitor):
             module, directories = base
             for item in node.names:
                 self.scope.bindings[item.asname or item.name].append(
-                    _GeneralityImport(module, tuple(directories), item.name),
+                    _GeneralityImport(
+                        module, tuple(directories), item.name,
+                        reexport=bool(node.level) and item.name == item.asname,
+                    ),
                 )
 
     def _visit_use(self, node: ast.expr) -> None:
@@ -3646,22 +3656,12 @@ def _shape_children(
         yield child, caller, inner if child in body else enclosing
 
 
-def _shape_resolution_target(node: ast.AST) -> str | None:
-    match node:
-        case ast.Attribute(attr=attr):
-            base = _dotted(node.value)
-            return f"{base}.{attr}" if base else f".{attr}"
-    return None
-
-
-def _shape_value_location(node: ast.AST, parent: ast.AST) -> tuple[str, str | None, int] | None:
+def _shape_value_location(node: ast.AST, parent: ast.AST) -> tuple[str, int] | None:
     if isinstance(parent, ast.Call) and node is parent.func:
         return None
     match node:
-        case ast.Name(id=name, ctx=ast.Load()):
-            return name, None, node.lineno
-        case ast.Attribute(attr=name, ctx=ast.Load()):
-            return name, _shape_resolution_target(node), node.lineno
+        case ast.Name(id=name, ctx=ast.Load()) | ast.Attribute(attr=name, ctx=ast.Load()):
+            return name, node.lineno
     return None
 
 
@@ -3695,25 +3695,19 @@ class _PythonShapeSites:
         for child, owner, body_owners in _shape_children(node, caller, enclosing, self.identities):
             if isinstance(child, ast.Call) and (target := _dotted(child.func)) is not None:
                 name = target.rpartition(".")[2]
-                resolution = _shape_resolution_target(child.func)
                 link = self.links.get(child)
                 if link is None:
-                    self.calls.append(CallSite(
-                        name, target, self.path, child.lineno, owner, resolution_target=resolution,
-                    ))
+                    self.calls.append(CallSite(name, target, self.path, child.lineno, owner))
                 else:
                     self.calls.append(CallSite(
                         name, target, self.path, child.lineno, owner,
                         definition=link.definition, exact=not link.unresolved,
                         unresolved=link.unresolved, dispatch_name=link.name,
-                        resolution_target=resolution,
                     ))
             if (value := _shape_value_location(child, node)) is not None:
-                name, resolution, line = value
-                self.references.append(CallSite(
-                    name, name, self.path, line, owner, body_owners,
-                    namespace=NAMESPACE_MODULE, resolution_target=resolution,
-                ))
+                name, line = value
+                self.references.append(CallSite(name, name, self.path, line, owner, body_owners,
+                                                namespace=NAMESPACE_MODULE))
             self.record_literal_or_registration(child, owner, body_owners)
             self.walk(child, owner, body_owners)
 
@@ -4308,6 +4302,138 @@ def _shape_links(bindings: _GeneralityPython) -> dict[str, dict[ast.Call, _Shape
     return by_path
 
 
+_MODULE_FROM_SPEC = "importlib.util.module_from_spec"
+_SPEC_FROM_FILE = "importlib.util.spec_from_file_location"
+
+
+@dataclass(frozen=True)
+class _ShapeOrigins:
+    """Resolve lexically scoped uses to the module-level definitions they reach in other files."""
+
+    bindings: _GeneralityPython
+    scopes: dict[_GeneralityImport, _GeneralityScope | None] = field(default_factory=dict)
+
+    @cached_property
+    def loads(self) -> _DynamicResolver:
+        """Resolve loaded modules among the files this reader holds, as the dependency graph does."""
+        paths = {origin: scope.path for origin, scope in self.bindings.modules.items()}
+        return _DynamicResolver(self.bindings.discovery, paths, {}, [])
+
+    def uses(self, tree: ast.Module) -> Iterator[tuple[str, str]]:
+        """Find the file and name behind each name or attribute the file loads, from its own scope."""
+        pending: list[tuple[ast.AST, _GeneralityScope]] = [(tree, self.bindings.lexical[tree])]
+        for node, outer in pending:
+            scope = self.bindings.lexical.get(node, outer)
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                yield from self.reach(scope, node)
+            pending.extend((child, scope) for child in ast.iter_child_nodes(node))
+
+    def reach(
+        self, scope: _GeneralityScope, expression: ast.expr, members: tuple[str, ...] = (),
+        seen: frozenset[ast.expr] = frozenset(),
+    ) -> Iterator[tuple[str, str]]:
+        """Follow an attribute chain from the bindings of its first name to the files they import."""
+        while isinstance(expression, ast.Attribute):
+            members = (expression.attr, *members)
+            expression = expression.value
+        if isinstance(expression, ast.Call) and members:
+            yield from ((path, members[0]) for path in self.loaded(scope, expression))
+        if not isinstance(expression, ast.Name) or expression in seen:
+            return
+        owner, _ = scope.lookup(expression.id)
+        for value in owner.bindings.get(expression.id) or owner.bindings.get("*", ()):
+            if isinstance(value, _GeneralityImport):
+                yield from self.imported(value, expression.id, members)
+            elif isinstance(value, ast.expr):
+                yield from self.reach(owner, value, members, seen | {expression})
+
+    def imported(
+        self, binding: _GeneralityImport, name: str, members: tuple[str, ...],
+    ) -> Iterator[tuple[str, str]]:
+        """Name the definition an import reaches, and those behind its explicit re-exports."""
+        head = {"": (), "*": (name,)}.get(binding.name, (binding.name,))
+        pending = [(binding, (*head, *members))]
+        seen: set[tuple[str, str]] = set()
+        for module, path in pending:
+            scope, rest = self.member(module, path)
+            if scope is None or not rest or (scope.path, rest[0]) in seen:
+                continue
+            seen.add((scope.path, rest[0]))
+            pending.extend(
+                (value, rest) for value in scope.bindings.get(rest[0], ())
+                if isinstance(value, _GeneralityImport) and value.reexport
+            )
+        yield from seen
+
+    def member(
+        self, binding: _GeneralityImport, path: tuple[str, ...],
+    ) -> tuple[_GeneralityScope | None, tuple[str, ...]]:
+        """Split a dotted path after its longest prefix that is a module of this repository."""
+        for cut in range(len(path), -1, -1):
+            module = _GeneralityImport(".".join((binding.module, *path[:cut])), binding.directories)
+            if module not in self.scopes:
+                self.scopes[module] = self.bindings._import_scope(module)
+            if (scope := self.scopes[module]) is not None:
+                return scope, path[cut:]
+        return None, path
+
+    def loaded(self, scope: _GeneralityScope, call: ast.Call) -> Iterator[str]:
+        """Find the files behind the module that a dynamic import or a path load returns."""
+        names = self.import_names(scope)
+        target = _canonical_callee(call, names)
+        if target == f"{_IMPORTLIB}.{_IMPORT_MODULE}":
+            _, path, _ = self.loads.resolve(Path(scope.path), DynamicImport(call))
+            if path is not None:
+                yield path
+        elif target == _MODULE_FROM_SPEC:
+            for spec in self.specs(scope, call):
+                if _canonical_callee(spec, names) == _SPEC_FROM_FILE:
+                    yield from self.path_load(scope, spec, _SPEC_FROM_FILE, names)
+        elif target in PATH_LOADERS and target != _SPEC_FROM_FILE:
+            yield from self.path_load(scope, call, target, names)
+
+    @staticmethod
+    def import_names(scope: _GeneralityScope | None) -> dict[str, str]:
+        """Map each visible name whose only binding is an import to its canonical dotted name."""
+        names: dict[str, str] = {}
+        while scope is not None:
+            for name, values in scope.bindings.items():
+                match values:
+                    case [_GeneralityImport(module=module, name=member)]:
+                        names.setdefault(name, f"{module}.{member}" if member else module)
+                    case _:
+                        names.setdefault(name, "")
+            scope = scope.lexical_parent()
+        return names
+
+    @staticmethod
+    def specs(scope: _GeneralityScope, call: ast.Call) -> Iterator[ast.Call]:
+        """Find the calls that can give the argument of a module construction."""
+        for argument in call.args:
+            values: Sequence[_GeneralityBinding] = (argument,)
+            if isinstance(argument, ast.Name):
+                owner, _ = scope.lookup(argument.id)
+                values = owner.bindings.get(argument.id, ())
+            yield from (value for value in values if isinstance(value, ast.Call))
+
+    def path_load(
+        self, scope: _GeneralityScope, call: ast.Call, target: str, names: Mapping[str, str],
+    ) -> Iterator[str]:
+        """Find the file a path load reads with the operand rules of the dependency graph."""
+        assert isinstance(call.func, (ast.Name, ast.Attribute))
+        reference = LoaderReference(call.func, call, 0, target, in_annotation=False)
+        operand, refusal, _ = _path_load_operand(reference, names)
+        if refusal is None:
+            yield from _path_load_targets(
+                self.loads.discovery, reference, scope.path, dict(self.loads.paths), operand,
+            )
+
+
+def _canonical_callee(call: ast.Call, names: Mapping[str, str]) -> str:
+    head, *members = callee_parts(call.func) or ("",)
+    return ".".join((names.get(head, ""), *members))
+
+
 def _shape_bindings(
     bindings: _GeneralityPython,
     indexes: dict[str, FileIndex[ShapeFunction]],
@@ -4318,6 +4444,7 @@ def _shape_bindings(
     nodes = itertools.chain.from_iterable(ast.walk(tree) for tree in trees.values())
     references = _shape_class_references(bindings, _syntax_parents(nodes), identities, methods)
     modules = bindings.imports.identities(trees)
+    origins = _ShapeOrigins(bindings)
     for path, index in indexes.items():
         indexes[path] = replace(
             index,
@@ -4327,6 +4454,7 @@ def _shape_bindings(
             ),
             references=index.references + tuple(references.get(path, ())),
             module_names=modules[path],
+            origins=frozenset(origins.uses(trees[path])),
         )
 
 

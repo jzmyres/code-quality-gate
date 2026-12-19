@@ -397,7 +397,6 @@ class CallSite:
     unresolved: bool = False
     dispatch_name: str | None = None
     namespace: str = NAMESPACE_MODULE
-    resolution_target: str | None = None
 
     @property
     def use_key(self) -> str | None:
@@ -414,7 +413,8 @@ _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)
 class FileIndex(Generic[_ShapeFunction]):
     """Group a file's definitions, caller evidence and references made by its tests.
 
-    Value definitions carry scopes and names.
+    Value definitions carry scopes and names. Origins hold the file and name of each definition that
+    the file's uses resolve to, or None in a language whose names are global.
     """
     functions: tuple[_ShapeFunction, ...]
     calls: tuple[CallSite, ...]
@@ -424,6 +424,7 @@ class FileIndex(Generic[_ShapeFunction]):
     strings: tuple[tuple[str, int], ...] = ()
     module_names: frozenset[str] = frozenset()
     values: tuple[tuple[str, str], ...] = ()
+    origins: frozenset[tuple[str, str]] | None = None
 
 
 class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):

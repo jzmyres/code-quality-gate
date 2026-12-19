@@ -11,6 +11,9 @@ the dependency edges that `module-graph` resolves. A module-level definition cou
 interface if a production file in another declared module calls it or references it as a value and
 that use resolves to the defining file through an import of that file, either `from m import name`
 or an attribute of an imported module alias, with a resolved dependency edge to the defining file.
+Names resolve from the scope that uses them, so a parameter or local that shadows an import is not a
+use of it. An explicit re-export, `from .m import name as name`, resolves to the file that defines
+the name.
 A binding inside a function or class body is never a name of its file; a class counts once by its
 own name, and its methods and attributes reach other files only through it. A use that resolves
 elsewhere, whether to a standard-library name, another file's definition or a local binding, does
@@ -22,13 +25,18 @@ not measured.
 
 For Python, a path load whose location is built from the loading file's own path and a literal
 file name resolves to that sibling file. This covers `Path(__file__).with_name("x.py")` and
-`Path(__file__).parent / "x.py"`, written as the path argument of either path loader. Attribute
-uses in the loading file count as uses of the sibling file's definitions. The [module graph
-guide](#module-graph) states which names can spell `Path`.
+`Path(__file__).parent / "x.py"`, written as the path argument of either path loader. An attribute
+of the loaded module, or of a name assigned from it, counts as a use of the sibling file's
+definition; other names in the loading file do not. A module that `importlib.import_module` loads by
+a literal name counts the same way. The [module graph guide](#module-graph) states which names can
+spell `Path`.
 
 Limitations:
 
 - Dynamic access, such as `getattr` with a computed name, is not counted.
+- A loaded module is followed through assignments to a name. Its uses are not counted when it passes
+  through a function's return value or a container, and neither is a subscript of the namespace that
+  `runpy.run_path` returns.
 
 The report gives the interface width, total definitions, value definitions, physical lines, source
 files and parts for each module. Each file contributes one definition per bound name, namespace
@@ -110,14 +118,14 @@ It is the 90th percentile of the per-file counts over the production files of th
 
 | Production files | Files | p50 | p75 | p90 | Max | Files over 18 |
 |---|---|---|---|---|---|---|
-| Gate and harness | 116 | 2 | 9 | 18.5 | 90 (`quality_gate/policy.py`) | 12 |
+| Gate and harness | 116 | 2 | 9.25 | 18.5 | 90 (`quality_gate/policy.py`) | 12 |
 | Gate | 97 | 2 | 11 | 19 | 90 (`quality_gate/policy.py`) | 12 |
-| Harness | 19 | 1 | 4 | 6 | 14 (`sah/records.py`) | 0 |
+| Harness | 19 | 2 | 5.5 | 8.8 | 14 (`sah/records.py`) | 0 |
 
 The new over-bound list that GDEPTHFIX takes as input is:
 
 - Gate at `93aabf7`: `quality_gate/policy.py` (90), `quality_gate/gate_result.py` (82),
-  `quality_gate/files.py` (69), `quality_gate/languages.py` (49), `quality_gate/runner.py` (40),
+  `quality_gate/files.py` (72), `quality_gate/languages.py` (49), `quality_gate/runner.py` (40),
   `quality_gate/adapter_core.py` (29), `quality_gate/python_lang.py` (23),
   `quality_gate/test_results.py` (21), `quality_gate/graph_evidence.py` (20),
   `quality_gate/tools.py` (19), `quality_gate/map_derived.py` (19) and
