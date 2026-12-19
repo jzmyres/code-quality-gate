@@ -618,13 +618,15 @@ class Diagnostics:
         return document
 
 
+REJECTED = "rejected"
+
+
 @dataclass(frozen=True)
 class ExecutionOutcome:
     """One value of RunResult.execution and what it means to a caller."""
 
     COMPLETED: ClassVar[str] = "completed"
     RUN_ERROR: ClassVar[str] = "error"
-    REJECTED: ClassVar[str] = "rejected"
     BUDGET: ClassVar[str] = "budget"
     SIGNAL: ClassVar[str] = "signal"
     name: str

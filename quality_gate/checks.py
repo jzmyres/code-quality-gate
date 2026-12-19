@@ -75,6 +75,7 @@ from .policy import (
     UsageError,
 )
 from .runner import (
+    REJECTED,
     CheckDeadline,
     ExecutionOutcome,
     RunLimits,
@@ -1212,13 +1213,13 @@ def _print_check_report(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
-    if decision == ExecutionOutcome.REJECTED:
+    if decision == REJECTED:
         _print_failing_layers(document)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
     elif decision == ExecutionOutcome.RUN_ERROR:
         print(*_error_lines(document, results), sep="\n", file=sys.stderr)
-    elif decision == ExecutionOutcome.REJECTED:
+    elif decision == REJECTED:
         print(
             *_rejection_lines(results, fix_lines(document["guidance"], results)),
             sep="\n", file=sys.stderr,
@@ -1242,7 +1243,7 @@ def _check_decision(
         if result.configuration_error:
             return ExecutionOutcome.RUN_ERROR, result.reason
     if any(result.execution == "not_run" for result in results):
-        return ExecutionOutcome.REJECTED, None
+        return REJECTED, None
     return gate_result.decision(results, unevaluated=unevaluated), None
 
 

@@ -11,7 +11,7 @@ from typing import Literal, NamedTuple, TypedDict
 from .json_input import JsonObject, JsonValue, array, field, mapping
 from .map_derived import NEAR_FRACTION
 from .policy import Layer
-from .runner import ExecutionOutcome
+from .runner import REJECTED, ExecutionOutcome
 
 _MISSING = "not measured"
 _NO_CHECK = "no check"
@@ -1045,7 +1045,7 @@ def _status_result(
         None: (_MISSING,),
         "accepted": ("passed", f"all {counts[_PASS]} checks passed"),
         ExecutionOutcome.RUN_ERROR: failure,
-        ExecutionOutcome.REJECTED: failure,
+        REJECTED: failure,
     }
     groups = list(groups_by_decision.get(decision, ("passed", decision_name)))
     if omissions:

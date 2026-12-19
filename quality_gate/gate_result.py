@@ -790,7 +790,7 @@ def decision(
     """Derive the publication decision from the available check outcomes."""
     results = list(results)
     if not (_builtins_pass(results) and _checks_pass(results)):
-        return runner.ExecutionOutcome.REJECTED
+        return runner.REJECTED
     if unevaluated is not None:
         return unevaluated
     return "accepted"
@@ -929,10 +929,9 @@ def _map_check_shape(row: JsonObject) -> TypeGuard[_MapCheck]:
         _require(condition=isinstance(row.get(key), str), field=f"checks.{key}")
     _require(condition=type(row.get("satisfied")) is bool, field="checks.satisfied")
     execution = row["execution"]
-    if not isinstance(execution, str):
-        raise ValueError("invalid or missing checks.execution")
     _require(
-        condition=execution == "not_run" or ExecutionOutcome.known(execution),
+        condition=isinstance(execution, str)
+        and (execution == "not_run" or ExecutionOutcome.known(execution)),
         field="checks.execution",
     )
     _require(
@@ -1982,7 +1981,7 @@ def _change_check_bases(source: _MapInput) -> dict[str, str]:
 
 def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]) -> None:
     """Refuse a run document whose decision or state is not a known verdict."""
-    verdicts = {*success_decisions, runner.ExecutionOutcome.RUN_ERROR, runner.ExecutionOutcome.REJECTED}
+    verdicts = {*success_decisions, runner.ExecutionOutcome.RUN_ERROR, runner.REJECTED}
     if _map_text(document, "decision") not in verdicts:
         raise ValueError("invalid decision")
     state = document.get("state")
