@@ -23,7 +23,7 @@ from support import (
 )
 
 from quality_gate import adapters, tools
-from quality_gate.files import validate_inventory
+from quality_gate.files import Inventory
 from quality_gate.gate_result import CheckRun
 from quality_gate.json_input import JsonObject, JsonValue
 
@@ -497,7 +497,7 @@ class CloneGateTests(FixtureCase):
     def test_clone_adapter_leaves_an_empty_selection_to_dispatch(self) -> None:
         self.write_config(with_clones())
         config = adapters.load_config(self.repo)
-        _, classes, _ = validate_inventory(self.repo, config)
+        _, classes, _ = Inventory(self.repo, config).classify()
         context = adapters.AdapterContext(
             self.repo, config, config.checks["clones"], [], classes, "check: clones", {}, self.base,
             language_drivers=adapters.language_drivers(), inventory_files=[],

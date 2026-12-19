@@ -11,26 +11,12 @@ from typing import Final, Literal, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
-from .files import (
-    DiffBaseOverride,
-    GitExecution,
-    MeasurementUnavailableError,
-    changed_paths,
-    compare_hidden_paths,
-    enumerate_entries,
-    matching_rules,
-    path_stamp,
-    untracked_files,
-    worktree_blob,
-)
-from .files import (
-    run_git as run_git,
-)
+from .files import MeasurementUnavailableError, Repository
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
 )
 from .graph_evidence import SourceReadError
-from .languages import suite_drivers
+from .languages import Languages
 from .policy import (
     AdapterSpec,
     Allowance,
@@ -104,10 +90,14 @@ def _checkout(root: Path, base: str, target: Path) -> None:
     mark_step("fails-first base checkout")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-    run_git(root, ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
-                   "--", str(root), str(target)], f"checkout of base {base}", execution=GitExecution(env=env))
-    run_git(target, ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", base],
-            f"checkout of base {base}", execution=GitExecution(env=env))
+    operation = f"checkout of base {base}"
+    Repository(root, env=env).run(
+        ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
+         "--", str(root), str(target)], operation,
+    )
+    Repository(target, env=env).run(
+        ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", base], operation,
+    )
 
 
 def _collection_failure(errors: Mapping[str, str]) -> str:
@@ -115,7 +105,7 @@ def _collection_failure(errors: Mapping[str, str]) -> str:
 
 
 def _range_log(root: Path, base: str, git_format: str, operation: str) -> str:
-    log = run_git(root, ["log", "-z", f"--format={git_format}", f"{base}..HEAD", "--"], operation)
+    log = Repository(root).run(["log", "-z", f"--format={git_format}", f"{base}..HEAD", "--"], operation)
     if log.output_truncated:
         raise MeasurementUnavailableError(f"incomplete history for {operation}")
     return log.stdout_text
@@ -142,22 +132,24 @@ def _is_preserving(root: Path, base: str, prefixes: tuple[str, ...]) -> bool:
     subjects = _range_log(root, base, "%s", operation).removesuffix("\0").split("\0")
     if not all(subject.startswith(prefixes) for subject in subjects):
         return False
-    status = run_git(
-        root, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], operation,
+    repository = Repository(root)
+    status = repository.run(
+        ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], operation,
     )
     return not status.stdout and not any(
-        comparison.changed for comparison in compare_hidden_paths(root, "HEAD", operation).values()
+        comparison.changed for comparison in repository.compare_hidden_paths("HEAD", operation).values()
     )
 
 
 def _test_blob(root: Path, name: str) -> tuple[bytes, str]:
-    stamp = path_stamp(root, name)
+    repository = Repository(root)
+    stamp = repository.stamp(name)
     if stamp is None:
         raise MeasurementUnavailableError(f"test-side file is missing: {name!r}")
-    mode, test_bytes = worktree_blob(root, name, stamp[2])
+    mode, test_bytes = repository.blob(name, stamp[2])
     if mode is None or test_bytes is None:
         raise MeasurementUnavailableError(f"test-side file is neither a regular file nor a link: {name!r}")
-    if path_stamp(root, name) != stamp:
+    if repository.stamp(name) != stamp:
         raise MeasurementUnavailableError(f"test-side file changed during inspection: {name!r}")
     return test_bytes, mode
 
@@ -188,23 +180,27 @@ def _install_test_file(source: Path, target: Path, relative: str) -> None:
         destination.chmod(0o755 if mode == "100755" else 0o644)
 
 
+def _matching_classes(path: str, rules: tuple[Rule, ...], historic_rules: tuple[Rule, ...]) -> list[str]:
+    """Name the class of each rule that matches PATH, taking the historic rules when no current one does."""
+    matches = [rule.class_name for rule in rules if rule.matches(path)]
+    return matches or [rule.class_name for rule in historic_rules if rule.matches(path)]
+
+
 def _classified_test_paths(
     context: AdapterContext, paths: set[str], historic_rules: tuple[Rule, ...],
     test_classes: frozenset[str],
 ) -> set[str]:
     return {
         path for path in paths
-        if (
-            (matches := matching_rules(path, context.config.rules) or matching_rules(path, historic_rules))
-            and len(matches) == 1 and matches[0][1].class_name in test_classes
-        )
+        if len(names := _matching_classes(path, context.config.rules, historic_rules)) == 1
+        and names[0] in test_classes
     }
 
 
 def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
     test_classes = context.config.test_classes
     historic_rules = _base_policy(policy_path).rules()
-    base_files = {entry.path for entry in enumerate_entries(base) if not entry.gitlink}
+    base_files = {entry.path for entry in Repository(base).entries() if not entry.gitlink}
     removed = base_files.difference(context.inventory_files)
     for path in sorted(_classified_test_paths(context, removed, historic_rules, test_classes)):
         _test_destination(base, path).unlink()
@@ -217,9 +213,7 @@ def _test_only_change(
     context: AdapterContext, paths: set[str], test_classes: frozenset[str], historic_rules: tuple[Rule, ...],
 ) -> bool:
     classes = {
-        rule.class_name
-        for path in paths
-        for _, rule in (matching_rules(path, context.config.rules) or matching_rules(path, historic_rules))
+        name for path in paths for name in _matching_classes(path, context.config.rules, historic_rules)
     }
     return bool(classes) and classes <= test_classes
 
@@ -712,7 +706,7 @@ def discover_changed_tests(
     context: AdapterContext, base: str, *, names: tuple[str, ...],
 ) -> _DiscoveredChanges:
     """Classify changed native IDs for explicitly requested suites against a base commit."""
-    drivers = suite_drivers(context.language_drivers)
+    drivers = Languages(context.language_drivers).suites()
     suites, unsupported = _configured_suites(context.config, drivers, names)
     if unsupported:
         raise MeasurementUnavailableError(f"no native test discovery for suites {', '.join(unsupported)}")
@@ -742,8 +736,9 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             base_policy = _base_policy(policy_path)
             historic_rules = base_policy.rules()
             operation = "fails-first changed files"
-            paths = changed_paths(context.root, sha, operation)
-            paths.update(untracked_files(context.root, operation))
+            repository = Repository(context.root)
+            paths = repository.changed_paths(sha, operation)
+            paths.update(repository.untracked_files(operation))
             test_classes = context.config.test_classes
             evidence.test_only = _test_only_change(context, paths, test_classes, historic_rules)
             historic = _discover_base(base, base_policy, suites)
@@ -809,14 +804,14 @@ def _run(
             f"{context.config.path}: classes: expected at least one class with test = true "
             f"for check {context.check.id}, got none"
         )
-    choice = context.base_override or DiffBaseOverride()
+    choice = context.base_override
     if choice.error is not None:
         return run.not_measured(str(choice.error))
     if choice.base is None:
         reason = "no diff base: there is no change to judge"
         print(f"{context.prefix}: {CheckOutcome.NOT_APPLICABLE}: {reason}", file=sys.stderr)
         return run.result(CheckOutcome.NOT_APPLICABLE, reason=reason)
-    suites, unsupported = _configured_suites(context.config, suite_drivers(context.language_drivers))
+    suites, unsupported = _configured_suites(context.config, Languages(context.language_drivers).suites())
     sha = choice.base.commit
     try:
         evidence = _measure(context, sha, suites)

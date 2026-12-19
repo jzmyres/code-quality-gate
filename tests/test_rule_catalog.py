@@ -562,10 +562,10 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("big.md", "x" * 2001)
         (self.repo / "pipe.md").unlink()
         os.mkfifo(self.repo / "pipe.md")
-        enumerate_entries = files.enumerate_entries
+        entries = files.Repository.entries
         with mock.patch.object(
-            files, "enumerate_entries",
-            side_effect=lambda root: [*enumerate_entries(root), files._GitFile("vanished.md", None)],
+            files.Repository, "entries",
+            lambda repository: [*entries(repository), files._GitFile("vanished.md", None)],
         ):
             reported["hygiene"] |= self.reported_rules()["hygiene"]
         self.assert_every_rule(("hygiene",), reported)

@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 from .json_input import load_json
-from .languages import BASH
+from .files import SourceLanguage
 from .lint import Diagnostic, LintSpec, LintToolError
 from .runner import COMPLETED, RunLimits, RunResult, mark_step, record_missing_tool, run
 from .shell_syntax import GRAPH_SHELL_PARSER
@@ -18,7 +18,7 @@ def _run_shellcheck(root: Path, files: list[str], spec: LintSpec) -> RunResult:
     """Run ShellCheck without the configuration files and environment options that hide its rules."""
     search_path = os.environ.get("PATH", os.defpath)
     if shutil.which(SHELLCHECK, path=search_path) is None:
-        record_missing_tool(SHELLCHECK, BASH)
+        record_missing_tool(SHELLCHECK, SourceLanguage.BASH)
     child = run(
         [SHELLCHECK, "--norc", "--format=json1", "--", *files],
         cwd=root,

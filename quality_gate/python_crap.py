@@ -23,9 +23,8 @@ from .adapter_core import (
     adapter_selection,
 )
 from .coverage_tool import CoverageMode, coverage_config_data, coverage_mode, import_coverage
-from .files import MeasurementUnavailableError
+from .files import MeasurementUnavailableError, SourceLanguage
 from .gate_result import CheckResult, CheckRun, CoverageEvidence, measurement_payload
-from .languages import CrapDriver, CrapSpec, PYTHON
 from .policy import CheckDef, GateError, UnsupportedError
 from .python_syntax import is_private_component, read_python
 from .runner import Diagnostics, mark_step
@@ -1148,19 +1147,19 @@ def _crap_missing_evidence(required: CheckResult) -> str | None:
 
 def _crap_required(
     prior: dict[str, CheckResult],
-    spec: CrapSpec,
+    requires: str,
     prefix: str,
 ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
-    required = prior.get(spec.requires)
+    required = prior.get(requires)
     if required is None or required.outcome != "pass":
-        message = f"coverage unreliable: {spec.requires} did not pass"
+        message = f"coverage unreliable: {requires} did not pass"
     else:
         missing = _crap_missing_evidence(required)
         if missing is None:
             assert isinstance(required.adapter_data, CoverageEvidence)
             return required.evidence_path, required.adapter_data.settings, None, None
         message = (
-            f"coverage unreliable: {spec.requires} produced no {missing}"
+            f"coverage unreliable: {requires} produced no {missing}"
         )
     print(f"{prefix}: {message}", file=sys.stderr)
     return None, None, Diagnostics(error=message), message
@@ -1219,11 +1218,10 @@ def _crap_measure(
 def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
     _, run, selected, _names = adapter_selection(context)
-    spec = context.check.spec
-    assert isinstance(spec, CrapSpec)
+    requires, = context.check.required
     mark_step("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
-        context.prior, spec, context.prefix
+        context.prior, requires, context.prefix
     )
     if message is not None:
         return run.measured("unsupported", diagnostics=failure_diagnostics, reason=message)
@@ -1245,10 +1243,11 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     return result
 
 
-DRIVER = CrapDriver(
-    requires_suite_coverage=PYTHON,
+DRIVER = replace(
+    crap.ADAPTER,
+    run=_run_python_crap,
+    requires_suite_coverage=SourceLanguage.PYTHON,
     metric_version=_metric_version,
-    measure=_run_python_crap,
     provides_suite_coverage=True,
     declaration_evidence="excluded_lines",
 )

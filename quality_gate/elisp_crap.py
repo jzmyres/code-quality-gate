@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
@@ -16,10 +17,9 @@ from .adapter_core import (
 )
 from .elisp_rules import DEFAULT_RULES
 from .elisp_tests import BATCH_PREFIX, ert_temporary_directory, lisp_string, probe_version
-from .files import MeasurementUnavailableError
+from .files import MeasurementUnavailableError, SourceLanguage
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, load_json
-from .languages import LISP, CrapDriver, CrapSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
 from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
@@ -321,9 +321,8 @@ def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
 
 
 def _has_edebug_evidence(context: AdapterContext) -> bool:
-    spec = context.check.spec
-    assert isinstance(spec, CrapSpec)
-    suite = context.prior.get(spec.requires)
+    requires, = context.check.required
+    suite = context.prior.get(requires)
     return (
         suite is not None and suite.outcome == gate_result.CheckOutcome.PASS
         and suite.adapter_data is not None
@@ -333,9 +332,7 @@ def _has_edebug_evidence(context: AdapterContext) -> bool:
 def _required(
     context: AdapterContext, check_run: CheckRun,
 ) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
-    spec = context.check.spec
-    assert isinstance(spec, CrapSpec)
-    name = spec.requires
+    name, = context.check.required
     required = context.prior.get(name)
     if required is None or required.outcome != "pass":
         reason = f"coverage unreliable: {name} did not pass"
@@ -359,10 +356,9 @@ def _run_elisp_crap(context: AdapterContext) -> CheckResult:
 
 
 def _run_crap(context: AdapterContext) -> CheckResult:
-    spec, check_run, selected, _names = adapter_selection(context)
-    assert isinstance(spec, CrapSpec)
+    _, check_run, selected, _names = adapter_selection(context)
     mark_step("Elisp coverage selection")
-    if failure := crap.instrumentation_failure(context, check_run, selected, spec.requires):
+    if failure := crap.instrumentation_failure(context, check_run, selected):
         return failure
     mark_step("Edebug evidence validation")
     evidence, failure = _required(context, check_run)
@@ -382,9 +378,10 @@ def _run_crap(context: AdapterContext) -> CheckResult:
     )
 
 
-DRIVER = CrapDriver(
-    requires_suite_coverage=LISP,
-    metric_version="elisp-edebug/1",
-    measure=_run_elisp_crap,
+DRIVER = replace(
+    crap.ADAPTER,
+    run=_run_elisp_crap,
+    requires_suite_coverage=SourceLanguage.LISP,
+    metric_version=lambda _suite: "elisp-edebug/1",
     can_skip_empty_selection=_has_edebug_evidence,
 )

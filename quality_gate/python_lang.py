@@ -40,36 +40,25 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .files import PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, DynamicEvaluation, read_utf8
+from .files import DynamicEvaluation, SourceLanguage
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, load_json
 from .languages import (
-    KIND_FUNCTION,
-    KIND_TABLE,
-    NAMESPACE_MODULE,
-    PYTHON,
     CallSite,
-    CohortEvidence,
     CohortResult,
     FileIndex,
     FunctionShape,
-    LiteralUse,
     Mutants,
     Mutation,
     MutationAttempt,
     MutationRunner,
     MutationSuite,
     Owner,
-    ShapeIndexes,
     ShapeSources,
     Suppressions,
     Surface,
-    SurfaceRole,
-    TableReader,
-    Trial,
     VariantShapes,
     Wrapper,
-    is_vocabulary_literal,
 )
 from .lint import (
     RUFF_FLOOR_LIMITS,
@@ -1287,7 +1276,9 @@ def _plain_import_helper(tree: ast.Module, table: symtable.SymbolTable) -> bool:
 
 
 def _repository_python_path(root: Path, path: Path) -> bool:
-    return path.suffix == PYTHON_SUFFIX and path.is_relative_to(root) and path.resolve() == path
+    if path.suffix != SourceLanguage.PYTHON.suffix:
+        return False
+    return path.is_relative_to(root) and path.resolve() == path
 
 
 def _read_repository_source(
@@ -1915,7 +1906,7 @@ def _shim_module_spec(
 
 
 def _external_shim_binding(spec: ModuleSpec, target: str) -> bool | None:
-    if spec.origin is None or not spec.origin.endswith(PYTHON_SUFFIX):
+    if spec.origin is None or not spec.origin.endswith(SourceLanguage.PYTHON.suffix):
         return None
     try:
         (_, tree), = _shim_python_tree(Path(spec.origin), spec.origin)
@@ -2534,15 +2525,11 @@ def measure_speculative_generality(
     index.collect(context.policy, result)
 
 
-def _letter_literals(words: list[str]) -> frozenset[str]:
-    return frozenset(word for word in words if is_vocabulary_literal(word))
-
-
 def _text_literal(node: ast.AST | None) -> str | None:
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, str)
-        and is_vocabulary_literal(node.value)
+        and VariantShapes.vocabulary((node.value,))
     ):
         return node.value
     return None
@@ -2582,12 +2569,12 @@ def _word_display(node: ast.AST | None, minimum: int) -> frozenset[str] | None:
     words = _display_words(node)
     if len(words) < minimum:
         return None
-    return _letter_literals(words)
+    return VariantShapes.vocabulary(words)
 
 
 def _declared_dict_literals(node: ast.Dict) -> frozenset[str] | None:
     keys = _string_keys(node)
-    return _letter_literals(keys) if len(keys) == len(node.keys) >= 2 else None
+    return VariantShapes.vocabulary(keys) if len(keys) == len(node.keys) >= 2 else None
 
 
 def _declared_literals(node: ast.AST | None) -> frozenset[str] | None:
@@ -2735,7 +2722,7 @@ def _selection_into(
     if isinstance(display, ast.Dict) and not literal_flags(key)[0]:
         keys = _string_keys(display)
         if len(keys) >= 2:
-            displays.append(_letter_literals(keys))
+            displays.append(VariantShapes.vocabulary(keys))
 
 
 def _scope_walk(
@@ -2804,7 +2791,6 @@ def _collect_owners(
             owners.append(Owner(
                 relative,
                 name,
-                KIND_FUNCTION,
                 start_line(node),
                 node.end_lineno or node.lineno,
                 _function_literals(node),
@@ -2826,10 +2812,10 @@ def _python_owners(relative: str, tree: ast.Module, tables: list[_DeclaredTable]
         Owner(
             relative,
             name,
-            KIND_TABLE,
             statement.lineno,
             statement.end_lineno or statement.lineno,
             literals,
+            table=True,
         )
         for name, statement, literals in tables
     ]
@@ -3081,64 +3067,44 @@ def _caller_span(relative: str, node: _Function) -> Owner:
     return Owner(
         relative,
         node.name,
-        KIND_FUNCTION,
         start_line(node),
         node.end_lineno or node.lineno,
         frozenset(),
     )
 
 
-def _trial_shape(
-    span: Owner,
-    first: _Function,
-    second: _Function,
-    argument: ast.expr,
-    formats: frozenset[str],
-) -> Trial | None:
-    if (
-        first.returns is None
-        or second.returns is None
-        or ast.dump(first.returns) != ast.dump(second.returns)
-        or not (
-            (set(first.name.split("_")) ^ set(second.name.split("_")))
-            & formats
-        )
+def _probes_one_format(first: _Function, second: _Function, formats: frozenset[str]) -> bool:
+    """Tell whether two readers give the same type and differ in their names by a declared format."""
+    return (
+        first.returns is not None
+        and second.returns is not None
+        and ast.dump(first.returns) == ast.dump(second.returns)
+        and bool((set(first.name.split("_")) ^ set(second.name.split("_"))) & formats)
+    )
+
+
+def _format_probes(
+    node: _Function, functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef], formats: frozenset[str],
+) -> Iterator[tuple[str, str, str]]:
+    """Find each pair of readers that the function tries in turn on one argument, once per pair."""
+    seen: set[tuple[str, str, str]] = set()
+    for first, second, argument in itertools.chain.from_iterable(
+        _chains(block, functions) for block in _blocks(node)
     ):
-        return None
-    return Trial(span, first.name, second.name, ast.unparse(argument))
+        names = sorted((first.name, second.name))
+        key = names[0], names[1], ast.dump(argument)
+        if key not in seen and _probes_one_format(first, second, formats):
+            yield first.name, second.name, ast.unparse(argument)
+        seen.add(key)
 
 
-def _new_trial(
-    seen: set[tuple[tuple[str, str], str]],
-    span: Owner,
-    chain: tuple[_Function, _Function, ast.expr],
-    formats: frozenset[str],
-) -> Trial | None:
-    first, second, argument = chain
-    names = sorted((first.name, second.name))
-    key = ((names[0], names[1]), ast.dump(argument))
-    if key in seen:
-        return None
-    seen.add(key)
-    return _trial_shape(span, first, second, argument, formats)
-
-
-def _python_trials(
-    relative: str, tree: ast.Module, formats: frozenset[str],
-) -> list[Trial]:
-    if not formats:
-        return []
-    functions = _module_functions(tree)
-    trials: list[Trial] = []
-    for node in _all_functions(tree):
-        span = _caller_span(relative, node)
-        seen: set[tuple[tuple[str, str], str]] = set()
-        for block in _blocks(node):
-            for chain in _chains(block, functions):
-                finding = _new_trial(seen, span, chain, formats)
-                if finding is not None:
-                    trials.append(finding)
-    return trials
+def _add_trials(relative: str, tree: ast.Module, formats: frozenset[str], shapes: VariantShapes) -> None:
+    if formats:
+        functions = _module_functions(tree)
+        for node in _all_functions(tree):
+            span = _caller_span(relative, node)
+            for first, second, argument in _format_probes(node, functions, formats):
+                shapes.add_trial(span, first, second, argument)
 
 
 def _comparison_operands(node: ast.Compare) -> Iterator[ast.expr]:
@@ -3214,13 +3180,12 @@ def _literal_operands(
 
 
 def _external_operands(
-    path: str, node: ast.AST, owned: frozenset[str], operands: Iterable[ast.expr | None],
-) -> Iterator[LiteralUse]:
-    callee = callee_parts(node.func) if isinstance(node, ast.Call) else ()
+    owned: frozenset[str], operands: Iterable[ast.expr | None],
+) -> Iterator[tuple[int, str]]:
     for operand in operands:
         literal = _text_literal(operand)
         if operand is not None and literal is not None and literal not in owned:
-            yield LiteralUse(path, operand.lineno, literal, callee)
+            yield operand.lineno, literal
 
 
 _VariantScope = ast.Module | ast.ClassDef | _Function
@@ -3275,14 +3240,16 @@ def _variant_child_visits(
         yield child, owned, local if child in body else imports, child is raised_call
 
 
-def _python_table_readers(path: str, tree: ast.Module) -> Iterator[TableReader]:
+def _python_table_readers(
+    path: str, tree: ast.Module,
+) -> Iterator[tuple[tuple[str, str], frozenset[tuple[str, ...]]]]:
     for name, function in _module_functions(tree).items():
         reads = frozenset(
             parts for node, _ in _scope_walk(function.body)
             if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
             and (parts := callee_parts(node))
         )
-        yield TableReader(path, name, reads)
+        yield (path, name), reads
 
 
 def _read_source(root: Path, path: str) -> ast.Module:
@@ -3293,15 +3260,12 @@ def measure_variant_shapes(
     root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
-    owners: list[Owner] = []
-    trials: list[Trial] = []
-    uses: list[LiteralUse] = []
-    readers: list[TableReader] = []
+    shapes = VariantShapes()
     for path in paths:
         tree = _read_source(root, path)
         tables = _declared_tables(tree)
-        owners.extend(_python_owners(path, tree, tables))
-        trials.extend(_python_trials(path, tree, _format_literals(tables)))
+        shapes.owners.extend(_python_owners(path, tree, tables))
+        _add_trials(path, tree, _format_literals(tables), shapes)
         declarations: dict[ast.AST | None, frozenset[str]] = {
             statement.value: literals for _name, statement, literals in tables
         }
@@ -3310,10 +3274,12 @@ def measure_variant_shapes(
             node, owned, imports, raised = pending.pop()
             owned = declarations.get(node, owned)
             operands = _literal_operands(node, imports, fixed, raised=raised)
-            uses.extend(_external_operands(path, node, owned, operands))
+            callee = callee_parts(node.func) if isinstance(node, ast.Call) else ()
+            for line, literal in _external_operands(owned, operands):
+                shapes.add_use(path, line, literal, callee)
             pending.extend(_variant_child_visits(node, owned, imports, fixed))
-        readers.extend(_python_table_readers(path, tree))
-    return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
+        shapes.readers.update(_python_table_readers(path, tree))
+    return shapes
 
 
 _PROCESS_SIGNATURES = {
@@ -3480,7 +3446,7 @@ class _SurfaceReader(ast.NodeVisitor):
         for child in filterfalse(body.__contains__, ast.iter_child_nodes(node)):
             self.visit(child)
 
-    def _append(self, role: SurfaceRole, node: ast.expr | None) -> None:
+    def _append(self, role: str, node: ast.expr | None) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             self.rows.append(Surface(self.path, node.lineno, role, node.value))
 
@@ -3509,7 +3475,7 @@ class _SurfaceReader(ast.NodeVisitor):
         target = _surface_name(node.func, self.imports)
         if (launch := _launch(node, target)) is not None:
             self.rows.extend(
-                Surface(self.path, launch.line(node), SurfaceRole.COMMAND, program, launch.vector())
+                Surface(self.path, launch.line(node), Surface.COMMAND, program, launch.vector())
                 for program in self.data.programs(launch.program())
             )
         operand = None
@@ -3517,7 +3483,7 @@ class _SurfaceReader(ast.NodeVisitor):
             operand = _surface_operand(node, 0, parameter)
         elif isinstance(node.func, ast.Attribute) and node.func.attr in _PATH_IO_METHODS:
             operand = node.func.value
-        self._append(SurfaceRole.STATE_PATH, self._path_literal(operand))
+        self._append(Surface.STATE_PATH, self._path_literal(operand))
         self.generic_visit(node)
 
     @override
@@ -3527,7 +3493,7 @@ class _SurfaceReader(ast.NodeVisitor):
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
                 if string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
-                    self._append(SurfaceRole.DATA_FORMAT, value)
+                    self._append(Surface.DATA_FORMAT, value)
         super().visit(node)
         self.data = enclosing
 
@@ -3556,7 +3522,7 @@ _TOKEN_TEXTS = {
 
 
 @dataclass(frozen=True)
-class ShapeFunction:
+class _PythonFunction:
     """Keep the AST and source coordinates needed to compare definitions and calls across revisions."""
     identity: str
     path: str
@@ -3568,7 +3534,7 @@ class ShapeFunction:
     final_name: str
     is_method: bool = False
     has_external_base: bool = False
-    namespace: str = NAMESPACE_MODULE
+    namespace: str = SourceLanguage.PYTHON.call_namespace
     binding_scope: str | None = ""
 
     @property
@@ -3608,12 +3574,12 @@ class _DefinitionScope:
 
 
 def _collect_definitions(
-    nodes: Sequence[ast.AST], path: str, found: list[ShapeFunction], scope: _DefinitionScope,
+    nodes: Sequence[ast.AST], path: str, found: list[_PythonFunction], scope: _DefinitionScope,
 ) -> None:
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             name = function_identity(node, scope.prefix)
-            function = ShapeFunction(
+            function = _PythonFunction(
                 identity=f"{path}:{name}",
                 path=path,
                 name=name,
@@ -3712,8 +3678,7 @@ class _PythonShapeSites:
                     ))
             if (value := _shape_value_location(child, node)) is not None:
                 name, line = value
-                self.references.append(CallSite(name, name, self.path, line, owner, body_owners,
-                                                namespace=NAMESPACE_MODULE))
+                self.references.append(CallSite(name, name, self.path, line, owner, body_owners))
             self.record_literal_or_registration(child, owner, body_owners)
             self.walk(child, owner, body_owners)
 
@@ -3812,10 +3777,10 @@ def _indexing_shape(path: str) -> Iterator[None]:
 def _file_index(
     relative: str, source: str | ast.Module, *, is_test: bool = False,
     links: Mapping[ast.Call, _ShapeLink] | None = None,
-) -> FileIndex[ShapeFunction]:
+) -> FileIndex[_PythonFunction]:
     """Index definitions, calls, value references and direct tests in one Python source."""
     tree = read_python(relative, source).tree if isinstance(source, str) else source
-    functions: list[ShapeFunction] = []
+    functions: list[_PythonFunction] = []
     with _indexing_shape(relative):
         _collect_definitions(tree.body, relative, functions, _DefinitionScope())
         sites = _PythonShapeSites(
@@ -3970,10 +3935,10 @@ def _external_base(bindings: _GeneralityPython, cls: ast.ClassDef) -> bool:
 
 
 def _shape_definitions(
-    bindings: _GeneralityPython, indexes: Mapping[str, FileIndex[ShapeFunction]],
-) -> tuple[dict[_Function, str], dict[ast.ClassDef, list[ShapeFunction]]]:
+    bindings: _GeneralityPython, indexes: Mapping[str, FileIndex[_PythonFunction]],
+) -> tuple[dict[_Function, str], dict[ast.ClassDef, list[_PythonFunction]]]:
     identities: dict[_Function, str] = {}
-    methods: dict[ast.ClassDef, list[ShapeFunction]] = defaultdict(list)
+    methods: dict[ast.ClassDef, list[_PythonFunction]] = defaultdict(list)
     for index in indexes.values():
         for function in index.functions:
             identities[function.node] = function.identity
@@ -3992,7 +3957,7 @@ def _shape_owners(scope: _GeneralityScope, identities: Mapping[_Function, str]) 
 
 def _shape_class_references(
     bindings: _GeneralityPython, parents: Mapping[ast.AST, ast.AST],
-    identities: Mapping[_Function, str], methods: Mapping[ast.ClassDef, Sequence[ShapeFunction]],
+    identities: Mapping[_Function, str], methods: Mapping[ast.ClassDef, Sequence[_PythonFunction]],
 ) -> dict[str, list[CallSite]]:
     references: dict[str, list[CallSite]] = defaultdict(list)
     for scope, expression in itertools.chain(bindings.value_references, bindings.expressions):
@@ -4009,7 +3974,7 @@ def _shape_class_references(
 
 
 def _shape_protocol_methods(
-    bindings: _GeneralityPython, methods: Mapping[ast.ClassDef, Sequence[ShapeFunction]],
+    bindings: _GeneralityPython, methods: Mapping[ast.ClassDef, Sequence[_PythonFunction]],
 ) -> set[_Function]:
     return {
         function.node for cls, functions in methods.items() if _external_base(bindings, cls)
@@ -4412,7 +4377,7 @@ class _ShapeOrigins:
 
 def _shape_bindings(
     bindings: _GeneralityPython,
-    indexes: dict[str, FileIndex[ShapeFunction]],
+    indexes: dict[str, FileIndex[_PythonFunction]],
     trees: Mapping[str, ast.Module],
 ) -> None:
     identities, methods = _shape_definitions(bindings, indexes)
@@ -4448,7 +4413,7 @@ def _shape_lexical_bindings(sources: ShapeSources, trees: dict[str, ast.Module])
     return bindings
 
 
-def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
+def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[_PythonFunction]]:
     """Index each live or historical Python file using the supplied revision bytes."""
     trees = {
         path: read_python(path, sources.root / path if content is None else content).tree
@@ -4461,8 +4426,7 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
         for path, tree in trees.items()
     }
     _shape_bindings(bindings, indexes, trees)
-    references = itertools.chain.from_iterable(index.references for index in indexes.values())
-    return ShapeIndexes(indexes, tuple(references))
+    return indexes
 
 
 @dataclass(frozen=True)
@@ -5046,7 +5010,7 @@ def _mutations(
 
 def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutants:
     """Generate the Python operators for the selected AST definition."""
-    assert isinstance(function, ShapeFunction)
+    assert isinstance(function, _PythonFunction)
     return Mutants(_mutations(function.node, source.decode("utf-8"), limit, function.path))
 
 
@@ -5091,7 +5055,7 @@ def _test_references(
 def _tests_by_function(
     root: Path, functions: list[FunctionShape],
     test_files: list[str], module_names: dict[str, frozenset[str]], *,
-    read_source: Callable[[Path, str], str] = read_utf8,
+    read_source: Callable[[Path, str], str],
 ) -> dict[str, tuple[str, ...]]:
     references = {
         relative: _test_references(relative, read_source(root, relative))
@@ -5310,7 +5274,7 @@ def _python_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
     configured = tuple(context.config.checks[name] for name in context.check.required) or tuple(
         context.config.checks.values()
     )
-    return tuple(check for check in configured if check.suite_language == PYTHON)
+    return tuple(check for check in configured if check.suite_language == SourceLanguage.PYTHON)
 
 
 def _discover_directory(run: tuple[str, ...]) -> str:
@@ -5365,7 +5329,7 @@ def _matching_test_paths(
 ) -> list[str]:
     return sorted(
         relative for relative in paths
-        if SOURCE_LANGUAGE_BY_SUFFIX.get(PurePosixPath(relative).suffix) == PYTHON
+        if PurePosixPath(relative).suffix in SourceLanguage.PYTHON.suffixes
         and _matches_discovery(relative, discovery, test_paths)
     )
 
@@ -5718,13 +5682,14 @@ def _verify_pytest_report(result: RunResult, report: Path, subject: str) -> _Pyt
 
 
 def _pytest_outcome(
-    function: FunctionShape, *, baseline: bool | CohortEvidence,
+    function: FunctionShape, *, baseline: CohortResult,
     evidence: _PytestEvidence | None,
 ) -> str:
-    assert isinstance(baseline, _PytestEvidence)
+    original = baseline.evidence
+    assert isinstance(original, _PytestEvidence)
     if evidence is None:
         return "timed out"
-    if (evidence.collected, evidence.executed) != (baseline.collected, baseline.executed):
+    if (evidence.collected, evidence.executed) != (original.collected, original.executed):
         raise GateError(
             f"mutation: pytest mutant run for {function.identity} "
             "collected or executed different tests from the original"
@@ -5838,7 +5803,7 @@ def _required_unittest_reason(
 def required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite | None:
     """Build the isolated required-suite command for a Python test check."""
     spec = check.spec
-    if check.suite_language != PYTHON or not isinstance(spec, _RequiredPythonSpec):
+    if check.suite_language != SourceLanguage.PYTHON or not isinstance(spec, _RequiredPythonSpec):
         return None
     tests = tuple(_test_file_paths(context))
     command = _required_command_argv(

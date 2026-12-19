@@ -17,8 +17,8 @@ from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules, declared_reader
 from .files import (
-    InventoryClasses, MeasurementUnavailableError, blob_language, live_diff_paths, matching_rules,
-    partition_languages, source_languages, untracked_files,
+    InventoryClasses, MeasurementUnavailableError, Repository, Source, SourceLanguage,
+    partition_languages, source_languages,
 )
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, Measurement, measurement_payload, ResultField,
@@ -193,7 +193,7 @@ class _ProductionFile:
     lines: int
     definitions: set[_Binding]
     value_count: int
-    spelled: Mapping[str, set[str]]
+    spelled: Mapping[str, list[languages.CallSite]]
     origins: AbstractSet[tuple[str, str]] | None
 
     @cached_property
@@ -212,8 +212,7 @@ class _ProductionFile:
             return set()
         return {
             binding for binding in self.interface
-            if any(languages.namespace_reaches(use, binding[0])
-                   for use in caller.spelled.get(binding[2], ()))
+            if any(site.reaches(binding[0]) for site in caller.spelled.get(binding[2], ()))
         }
 
     def used_by(self, caller: _ProductionFile) -> set[_Binding]:
@@ -226,15 +225,15 @@ class _ProductionFile:
 def _production_file(
     path: str, source: bytes, index: languages.FileIndex[languages.FunctionShape], language: str,
 ) -> _ProductionFile:
-    call_namespace, value_namespace = languages.language_namespaces(language)
-    values = {(value_namespace, scope, name) for scope, name in index.values}
+    namespaces = SourceLanguage(language)
+    values = {(namespaces.value_namespace, scope, name) for scope, name in index.values}
     definitions = values | {
-        (call_namespace, scope, function.final_name) for function in index.functions
+        (namespaces.call_namespace, scope, function.final_name) for function in index.functions
         if (scope := function.binding_scope) is not None
     }
-    spelled: dict[str, set[str]] = defaultdict(set)
+    spelled: dict[str, list[languages.CallSite]] = defaultdict(list)
     for site in (*index.calls, *index.references):
-        spelled[site.name].add(site.namespace)
+        spelled[site.name].append(site)
     return _ProductionFile(
         path, language, len(source.splitlines()), definitions, len(values), spelled, index.origins,
     )
@@ -430,10 +429,9 @@ def _collect_shapes(
 ) -> dict[str, _ProductionFile]:
     """Read production shapes, recording refused files apart from those whose language has no reader."""
     classified = source_languages(context.root, _production_paths(context, classes), classes)
-    suites = languages.shape_test_paths(context)
-    driver_for: Callable[[str | None], languages.ShapeDriver] = languages.driver_lookup(
-        context.language_drivers, "shape_facts",
-    )
+    driver_for: Callable[[str | None], languages.ShapeDriver] = languages.Languages(
+        context.language_drivers,
+    ).reader("shape_facts")
     edge_driver_for = module_graph.edge_driver(context.language_drivers)
     files: dict[str, _ProductionFile] = {}
     for language, paths in partition_languages(classified).items():
@@ -448,7 +446,8 @@ def _collect_shapes(
         assert language is not None
         sources = _read_sources(context.root, paths, refusals)
         request = languages.ShapeSources(
-            context.root, sources, suites=suites, python_import_roots=context.config.python_import_roots,
+            context.root, sources, suites=context.test_paths,
+            python_import_roots=context.config.python_import_roots,
         )
         indexes = _read_shapes(reader, request, refusals)
         files.update({
@@ -490,14 +489,14 @@ def _base_blobs(context: AdapterContext, changed: AbstractSet[str], base: str) -
     suites = context.config.test_classes
     return {
         path: sources.blob(path) for path in sorted(changed & sources.regular_paths)
-        if not any(rule.class_name in suites for _, rule in matching_rules(path, context.config.rules))
+        if not any(rule.class_name in suites for rule in context.config.matching_rules(path))
     }
 
 
 def _base_files(context: AdapterContext, blobs: Mapping[str, bytes]) -> dict[str, _ProductionFile]:
     """Read the shapes of base sources in every language that has a reader."""
     files: dict[str, _ProductionFile] = {}
-    classified = {path: blob_language(path, blob) for path, blob in blobs.items()}
+    classified = {path: Source.of_blob(path, blob).language for path, blob in blobs.items()}
     for language, paths in partition_languages(classified).items():
         reader: languages.ShapeDriver | None = declared_reader(
             context.language_drivers, "shape_facts", language,
@@ -561,15 +560,14 @@ def _bound_finding(
 def _bound_findings(context: AdapterContext, graph: _MeasuredGraph) -> list[FindingDocument]:
     """Report every file whose used names, with those the judged change moved out, exceed the bound."""
     judged = context.base_override
-    assert judged is not None
     if judged.error is not None:
         raise judged.error
     moved: Mapping[str, Mapping[str, set[str]]] = {}
     if judged.base is not None:
-        base = judged.base.commit
+        base, repository = judged.base.commit, Repository(context.root)
         changed = {
-            *live_diff_paths(context.root, base, "module-depth diff", include_deleted=True),
-            *untracked_files(context.root),
+            *repository.live_diff_paths(base, "module-depth diff", include_deleted=True),
+            *repository.untracked_files(),
         }
         moved = _moved_users(graph, _base_files(context, _base_blobs(context, changed, base)), changed)
     return [
@@ -586,7 +584,7 @@ def _measure(
     classes = context.classes
     assert isinstance(classes, InventoryClasses)
     sizes = {name: _ModuleSize() for name in context.config.module_contracts.modules}
-    sources = languages.registered_languages(context, sorted(classes.code_paths))
+    sources = context.registered_languages(sorted(classes.code_paths))
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
     ))

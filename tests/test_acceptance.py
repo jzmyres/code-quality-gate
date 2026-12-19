@@ -5,10 +5,12 @@ import fnmatch
 import json
 import unittest
 from dataclasses import dataclass, field
+from unittest import mock
 
 from support import FixtureCase, report_rows
 
-from quality_gate import adapters, languages
+from quality_gate import adapters, python_types
+from quality_gate.files import SourceLanguage
 
 __all__ = ()
 
@@ -25,8 +27,8 @@ class _Sources:
     options: dict[str, str] = field(default_factory=dict)
 
 
-SOURCES = {
-    languages.PYTHON: _Sources(
+SOURCES: dict[str, _Sources] = {
+    SourceLanguage.PYTHON: _Sources(
         suffix="py",
         files={
             "src/greeting.py": (
@@ -62,7 +64,7 @@ SOURCES = {
             "untyped_interior": "boundary = []\nsources = []\n",
         },
     ),
-    languages.LISP: _Sources(
+    SourceLanguage.LISP: _Sources(
         suffix="el",
         files={
             "src/salute.el": (
@@ -102,7 +104,7 @@ SOURCES = {
         crap_options='threshold = 6\nreasons = { threshold = "the standard threshold" }\n',
         options={"lint": 'load_path = ["src"]\n'},
     ),
-    languages.BASH: _Sources(
+    SourceLanguage.BASH: _Sources(
         suffix="sh",
         files={
             "src/hail.sh": (
@@ -176,7 +178,7 @@ def _classes(patterns: dict[str, str]) -> str:
 
 
 def _suite_check(language: str) -> str:
-    runner = languages.PYTHON if language == languages.BASH else language
+    runner = SourceLanguage.PYTHON if language == SourceLanguage.BASH else language
     return (
         f'\n[checks.tests-{language}]\nadapter = "tests"\n'
         f"[checks.tests-{language}.{runner}]\n{SOURCES[language].suite}"
@@ -223,8 +225,8 @@ def policy_for(files: dict[str, str], selected: tuple[str, ...], suites: tuple[s
 
 
 UNREAD: dict[str, set[object]] = {
-    languages.LISP: {"types", "untyped_interior"},
-    languages.BASH: {
+    SourceLanguage.LISP: {"types", "untyped_interior"},
+    SourceLanguage.BASH: {
         "api_shape", "fails_first", "names", "speculative_generality", "types", "untyped_interior",
     },
 }
@@ -263,22 +265,39 @@ class AcceptanceTests(FixtureCase):
         }
 
     def test_a_clean_lisp_repository_leaves_only_the_rules_without_a_reader(self) -> None:
-        selected = (languages.LISP,)
-        unmeasured = self.unmeasured_rules(selected, selected, SOURCES[languages.LISP].files)
-        self.assertEqual(unmeasured, {languages.LISP: UNREAD[languages.LISP]})
+        selected = (SourceLanguage.LISP,)
+        unmeasured = self.unmeasured_rules(selected, selected, SOURCES[SourceLanguage.LISP].files)
+        self.assertEqual(unmeasured, {SourceLanguage.LISP: UNREAD[SourceLanguage.LISP]})
 
     def test_a_clean_bash_repository_leaves_only_the_rules_without_a_reader(self) -> None:
-        selected = (languages.BASH,)
-        unmeasured = self.unmeasured_rules(selected, selected, SOURCES[languages.BASH].files)
-        self.assertEqual(unmeasured, {languages.BASH: UNREAD[languages.BASH]})
+        selected = (SourceLanguage.BASH,)
+        unmeasured = self.unmeasured_rules(selected, selected, SOURCES[SourceLanguage.BASH].files)
+        self.assertEqual(unmeasured, {SourceLanguage.BASH: UNREAD[SourceLanguage.BASH]})
+
+    def accept_types_of(self, files: list[str]) -> None:
+        """Answer the type checker's launch at once, accepting exactly FILES; test_types runs the real one."""
+        package = self.base / "checker/mypy"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "__main__.py").write_text(
+            f"import sys\nraise SystemExit(sys.argv[sys.argv.index('--') + 1:] != {files!r})\n",
+            encoding="utf-8",
+        )
+        self.enterContext(
+            mock.patch.object(python_types, "installed_tool", return_value=(None, package.parent)),
+        )
 
     def test_a_clean_mixed_repository_leaves_only_the_rules_without_a_reader(self) -> None:
         files = {
-            **SOURCES[languages.PYTHON].files,
-            "src/hail.sh": SOURCES[languages.BASH].files["src/hail.sh"],
+            **SOURCES[SourceLanguage.PYTHON].files,
+            "src/hail.sh": SOURCES[SourceLanguage.BASH].files["src/hail.sh"],
         }
-        unmeasured = self.unmeasured_rules((languages.PYTHON, languages.BASH), (languages.PYTHON,), files)
-        self.assertEqual(unmeasured, {languages.PYTHON: set(), languages.BASH: UNREAD[languages.BASH]})
+        self.accept_types_of(sorted(SOURCES[SourceLanguage.PYTHON].files))
+        selected = (SourceLanguage.PYTHON, SourceLanguage.BASH)
+        unmeasured = self.unmeasured_rules(selected, (SourceLanguage.PYTHON,), files)
+        self.assertEqual(
+            unmeasured, {SourceLanguage.PYTHON: set(), SourceLanguage.BASH: UNREAD[SourceLanguage.BASH]},
+        )
 
 
 if __name__ == "__main__":

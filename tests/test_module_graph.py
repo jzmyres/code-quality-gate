@@ -2752,7 +2752,7 @@ adapter = "clones"
                 graph = self.shell_graph(0, {"polyglot.py": shell_tree(shell_call(2, ":", script=script))})
                 self.assertEqual(report_value(graph, "measurement", "modules"), ["polyglot.py"])
                 loaded = load_config(self.repo)
-                _, classes, violations = inventory.validate_inventory(self.repo, loaded)
+                _, classes, violations = inventory.Inventory(self.repo, loaded).classify()
                 self.assertEqual(violations, [])
                 self.assertEqual(classes.languages["polyglot.py"], "bash")
                 result, report = self.run_json("--only", "clones", env=env)
@@ -3137,7 +3137,7 @@ reason = "Python source"
 
     def assert_tree_leaves(self, tree: _Row) -> list[str]:
         config = load_config(self.repo)
-        files, classes, violations = inventory.validate_inventory(self.repo, config)
+        files, classes, violations = inventory.Inventory(self.repo, config).classify()
         self.assertEqual(violations, [])
         languages = inventory.source_languages(self.repo, files, classes)
         expected = {(path, kind) for path, kind in languages.items() if kind in {"python", "lisp", "bash"}}

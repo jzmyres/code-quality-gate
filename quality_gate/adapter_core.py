@@ -8,8 +8,7 @@ from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_
 
 from . import ratchet
 from .files import (
-    CLASSIFICATION_KIND, HYGIENE_RULES, INVENTORY_RULES, UNKNOWN_CHECK_KIND, DiffBaseOverride,
-    InventoryClasses, MeasurementUnavailableError, inventoried_source_languages, partition_languages,
+    DiffBaseOverride, Inventory, InventoryClasses, MeasurementUnavailableError, partition_languages,
     select_files, source_languages,
 )
 from .gate_result import CheckResult, CheckRun
@@ -59,10 +58,10 @@ def catalog_rules(
 
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
     Builtin.INVENTORY: (
-        *catalog_rules((), *INVENTORY_RULES),
-        *catalog_rules((), CLASSIFICATION_KIND, UNKNOWN_CHECK_KIND, kind=ALLOWANCE_RULE),
+        *catalog_rules((), *Inventory.RULES),
+        *catalog_rules((), *Inventory.ALLOWANCE_KINDS, kind=ALLOWANCE_RULE),
     ),
-    Builtin.HYGIENE: catalog_rules((), *HYGIENE_RULES),
+    Builtin.HYGIENE: catalog_rules((), *Inventory.HYGIENE_RULES),
     "profile": catalog_rules((), "ruff-floor", "names-floor", kind=REFUSAL_RULE),
 }
 
@@ -196,7 +195,7 @@ class AdapterDescriptor:
     enforces_module_contracts: bool = False
     reports_clone_groups: bool = False
     file_local: bool = False
-    metric_version: Callable[[CheckDef], str] | None = None
+    metric_version: Callable[[CheckDef | None], str] | None = None
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
     read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
     source_gaps: Callable[[AdapterContext], Sequence[SourceGap]] | None = None
@@ -427,7 +426,7 @@ class AdapterContext:
     prefix: str
     prior: dict[str, CheckResult]
     evidence_dir: Path
-    base_override: DiffBaseOverride | None = None
+    base_override: DiffBaseOverride = field(default_factory=DiffBaseOverride)
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
@@ -439,11 +438,32 @@ class AdapterContext:
         flagged = self.config.test_classes
         return frozenset(path for path in self.inventory_files if self.classes.get(path) in flagged)
 
+    def test_files(self, language: str) -> list[str]:
+        """List the test paths written in LANGUAGE."""
+        paths = sorted(self.test_paths)
+        kinds = source_languages(self.root, paths, self.classes)
+        return [path for path in paths if kinds[path] == language]
+
+    def registered_languages(self, paths: list[str]) -> dict[str, str]:
+        """Keep the paths whose language has a driver, propagating cached classification errors."""
+        if self.graph_cache is not None:
+            errors = self.graph_cache.classification_errors
+            blocked = errors.keys() & paths
+            if blocked:
+                raise errors[min(blocked)]
+        classified = source_languages(self.root, paths, self.classes)
+        return {
+            path: kind for path, kind in classified.items()
+            if kind is not None and kind in self.language_drivers
+        }
+
 
 def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
     """Return the paths a check reads grouped by language before driver filtering."""
     files, _ = select_files(context.config, context.check, context.files, context.classes)
-    selected = partition_languages(inventoried_source_languages(context.root, files, context.classes))
+    selected = partition_languages(
+        source_languages(context.root, files, context.classes, resolve_links=False),
+    )
     read_languages = descriptor.read_languages
     if read_languages is None:
         return selected

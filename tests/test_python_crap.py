@@ -1514,15 +1514,14 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
 class CrapRunTests(unittest.TestCase):
     def check(self) -> CheckDef:
-        from quality_gate.languages import CrapSpec
-
         return CheckDef(
             id="crap",
             adapter="crap",
             metric_version="python-lines/1",
             evidence=("tests", "crap"),
-            spec=CrapSpec("tests"),
+            spec=None,
             threshold=6,
+            required=("tests",),
         )
 
     def context(self) -> types.SimpleNamespace:

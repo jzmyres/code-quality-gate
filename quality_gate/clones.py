@@ -19,7 +19,7 @@ from .adapter_core import (
     adapter_selection,
     catalog_rules,
 )
-from .files import SOURCE_LANGUAGE_BY_SUFFIX, read_regular, source_languages
+from .files import Repository, SourceLanguage, source_languages
 from .gate_result import CheckResult, ResultField
 from .json_input import JsonObject, JsonValue, load_json
 from .policy import (
@@ -55,7 +55,7 @@ _SUMMARY_FIELD = "summary"
 _TOKENS_FIELD = "tokens"
 _FORMAT_FIELD = "format"
 _JSCPD_FORMAT_BY_LANGUAGE = {
-    language: language for language in SOURCE_LANGUAGE_BY_SUFFIX.values()
+    language.value: language.value for language in SourceLanguage
 }
 _IGNORE_PREFIX = "jscpd:" + "ignore"
 _IGNORE_DIRECTIVES = (_IGNORE_PREFIX + "-start", _IGNORE_PREFIX + "-end")
@@ -582,7 +582,7 @@ def _clone_inputs(
 
 
 def _copy_clone_input(root: Path, path: str, target: Path) -> None:
-    content = read_regular(root, path)
+    content = Repository(root).read(path)
     if content is None:
         raise GateError(f"cannot copy clone input {path}: expected a regular file")
     try:
@@ -636,7 +636,7 @@ def _clone_findings(clones: list[_Clone], files: list[str]) -> list[Finding]:
 def _directive_matches(root: Path, files: list[str]) -> list[tuple[str, int, str]]:
     matches: list[tuple[str, int, str]] = []
     for relative in files:
-        report_document = read_regular(root, relative)
+        report_document = Repository(root).read(relative)
         if report_document is not None:
             text = report_document.decode("utf-8", "replace")
             matches.extend(

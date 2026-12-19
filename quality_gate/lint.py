@@ -20,7 +20,7 @@ from .adapter_core import (
     spec_budget,
     CatalogRule,
 )
-from .files import partition_languages, read_regular, source_languages
+from .files import Repository, partition_languages, source_languages
 from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload
 from .graph_evidence import SourceReadError
 from .policy import ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable
@@ -74,7 +74,7 @@ def validate_ruff_config(root: Path, name: str) -> RawTable:
 
     Return its settings.
     """
-    content = read_regular(root, name)
+    content = Repository(root).read(name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
     settings = ConfigDocument(name, content).ruff_settings()

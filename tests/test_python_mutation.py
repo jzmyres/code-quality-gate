@@ -38,7 +38,7 @@ from support_python_tests import tests_config
 from quality_gate import adapters, languages, module_graph, mutation, python_lang, runner, shape
 from quality_gate import mutation as engine
 from quality_gate.coverage_tool import coverage_tool_name
-from quality_gate.files import DiffBase
+from quality_gate.files import DiffBase, DiffBaseOverride, Repository
 from quality_gate.gate_result import CheckRun
 from quality_gate.languages import FunctionShape, Mutation
 from quality_gate.policy import Config
@@ -359,7 +359,7 @@ class EquivalenceAndSelectionTests(MutationCase):
             "from pkg import other\n": False,
         }
         node = syntax_node(ast.parse("def classify(value):\n    return value\n").body[0], ast.FunctionDef)
-        function = python_lang.ShapeFunction(
+        function = python_lang._PythonFunction(
             "pkg/app.py:classify", "pkg/app.py", "classify", node, 1, 2, 1,
             "classify",
         )
@@ -374,6 +374,7 @@ class EquivalenceAndSelectionTests(MutationCase):
                     (root / relative).write_text(source, encoding="utf-8")
                     tests = python_lang._tests_by_function(
                         root, [function], [relative], module_names,
+                        read_source=lambda root, path: Repository(root).read_text(path),
                     )
                     self.assertEqual(
                         bool(tests[function.identity]), selected, tests
@@ -1659,10 +1660,10 @@ class ContractTests(unittest.TestCase):
     def setUp(self) -> None:
         self.enterContext(DrivenClock().driving())
 
-    def function(self, source: str) -> python_lang.ShapeFunction:
+    def function(self, source: str) -> python_lang._PythonFunction:
         path = "pkg/app.py"
         node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        return python_lang.ShapeFunction(
+        return python_lang._PythonFunction(
             f"{path}:{node.name}", path, node.name, node, node.lineno,
             node.end_lineno or node.lineno, 1, node.name,
         )
@@ -1676,7 +1677,7 @@ class ContractTests(unittest.TestCase):
 
     def work_mutation(
         self,
-    ) -> tuple[str, python_lang.ShapeFunction, Mutation]:
+    ) -> tuple[str, python_lang._PythonFunction, Mutation]:
         source = "def work():\n    return 1\n"
         function = self.function(source)
         mutation = next(
@@ -1971,7 +1972,7 @@ class ContractTests(unittest.TestCase):
         spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
         measure = partial(
             engine._changed_functions, fixture_context(), spec, DiffBase("HEAD", "base"),
-            drivers=languages.language_records(adapters.language_drivers()),
+            drivers=languages.Languages(adapters.language_drivers()),
             selected=engine._SelectedSources(),
         )
         with (
@@ -1985,7 +1986,7 @@ class ContractTests(unittest.TestCase):
             registry = dict(adapters.language_drivers())
             registry["python"] = replace(registry["python"], shape_facts=None)
             with self.assertRaisesRegex(engine.GateError, "python: shape facts not measured"):
-                measure(drivers=languages.language_records(registry))
+                measure(drivers=languages.Languages(registry))
         self.assertEqual([function.name for function in found.functions], ["second"])
 
     def discovery_config(self, *run: str) -> Config:
@@ -2397,7 +2398,7 @@ class ContractTests(unittest.TestCase):
         source = "def empty():\n    0\n"
         function = self.function(source)
         with mock.patch.object(
-            engine, "_baseline", return_value=True
+            engine, "_baseline", return_value=languages.CohortResult(completed=True),
         ) as baseline:
             records, findings, finished = engine._run_function(
                 function,
@@ -2461,7 +2462,9 @@ class ContractTests(unittest.TestCase):
             }
             with (
                 mock.patch.object(engine, "_source_for", return_value=source.encode()),
-                mock.patch.object(engine, "_baseline", return_value=True) as baseline,
+                mock.patch.object(
+                    engine, "_baseline", return_value=languages.CohortResult(completed=True),
+                ) as baseline,
             ):
                 records, findings, unfinished = engine._measure(
                     context,
@@ -2484,7 +2487,7 @@ class ContractTests(unittest.TestCase):
         check = fixture_check("mutation", "mutation", spec)
         context = fixture_context(check=check)
         with mock.patch.object(
-            engine, "diff_base",
+            DiffBaseOverride, "for_scope",
             side_effect=engine.GateError("no such revision"),
         ):
             result = engine._run_mutation(context)

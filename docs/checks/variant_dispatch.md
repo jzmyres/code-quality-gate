@@ -92,10 +92,10 @@ The finding uses this format.
 `path`, `line` and `name`, and `message`. Matching uses of a literal from the same table in one
 file share a subject. The message locates the first use in the group and `locations` lists all affected lines.
 
-Each language's driver record names its `table_scope`. A use in a `repository` language (Python
-and Emacs Lisp) is owned by the first `repository` declaration of the literal in path and line
-order. A use in a `sourced` language (Bash) prefers a same-file `sourced` table, then the first
-reachable one in that order.
+Each language's driver record says with `sourced_tables` whether a file sees a declared table only
+by sourcing it. Where it does not (Python and Emacs Lisp), a use is owned by the first declaration
+of the literal in such a language, in path and line order. Where it does (Bash), a use prefers a
+table of its own file, then the first reachable one in that order.
 
 `scope = "tree"` (the default) reports every finding. `scope = "changed"` reports a finding only when
 the diff from `base` adds or changes one of its owners or, for `vocabulary-literal`, its use line.
@@ -165,4 +165,4 @@ expressions in those positions for independent vocabulary uses. Its measurement 
 In tree scope, the subject binds the use path, finding code, literal, and table path and name.
 Its value counts matching occurrences and its message names the first one. In changed scope,
 the adapter reports a use when its line or the owning declaration is touched.
-Ownership of a shared spelling follows the using language's `table_scope`, as described above.
+Ownership of a shared spelling follows the using language's `sourced_tables`, as described above.

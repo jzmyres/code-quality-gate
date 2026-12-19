@@ -11,8 +11,7 @@ from pathlib import Path
 from typing import TypedDict, TypeVar
 
 from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
-from .files import GitInspectionError, git_argv
-from .files import run_git as run_git
+from .files import GitInspectionError, Repository
 from .gate_result import CheckResult, Measurement, measurement_payload, ResultField
 from .json_input import array, mapping
 from .json_input import field as json_field
@@ -263,11 +262,11 @@ def _parse_patch_log(log_bytes: bytes, commits: list[_Commit], paths: set[str]) 
 def _git_output(root: Path, args: list[str], parse: Callable[[bytes], Evidence]) -> Evidence:
     command = "git " + " ".join(args[:3])
     mark_step(command)
-    result = run_git(root, args, command)
+    result = Repository(root).run(args, command)
     try:
         return parse(result.stdout)
     except (ValueError, SyntaxError) as error:
-        raise GitInspectionError(f"{command}: invalid output: {error}", git_argv(root, *args)) from error
+        raise GitInspectionError(f"{command}: invalid output: {error}", list(result.argv)) from error
 
 
 @dataclass

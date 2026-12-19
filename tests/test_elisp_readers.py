@@ -16,7 +16,8 @@ from quality_gate.api_shape import ApiSources
 from quality_gate.comments import ReadError
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
-from quality_gate.languages import LISP, NativeFunction, ShapeSources
+from quality_gate.files import SourceLanguage
+from quality_gate.languages import NativeFunction, ShapeSources, VariantShapes
 from quality_gate.lint import LintSpec
 from quality_gate.policy import GateError
 from quality_gate.runner import RunLimits, read_child, run
@@ -111,7 +112,8 @@ from quality_gate import (
 from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
-from quality_gate.languages import LISP, ShapeSources
+from quality_gate.files import SourceLanguage
+from quality_gate.languages import ShapeSources
 from quality_gate.lint import LintSpec
 from quality_gate.runner import RunLimits, run
 
@@ -165,9 +167,9 @@ def graph_reader():
         "providers": [[row["file"], row["line"], row["feature"]] for row in graph.evidence.providers],
         "refusals": [[row["file"], row["line"], row["stage"]] for row in graph.evidence.reader_refusals],
         "definitions": [[site.path, site.line, site.name]
-                        for site in graph.evidence.functions[LISP].definitions],
+                        for site in graph.evidence.functions[SourceLanguage.LISP].definitions],
         "calls": sorted({(site.path, site.line, site.name)
-                         for site in graph.evidence.functions[LISP].calls}),
+                         for site in graph.evidence.functions[SourceLanguage.LISP].calls}),
     }
 
 
@@ -215,7 +217,8 @@ capture("surfaces", lambda: [
 capture("variant", lambda: {
     "owners": [[row.path, row.name, row.kind, row.start_line, row.end_line, sorted(row.literals)]
                for row in elisp_lang.measure_variant_shapes(
-                   root, [path], adapters.LANGUAGE_DRIVERS[LISP].fixed_positions or {}).owners],
+                   root, [path],
+                   adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {}).owners],
 })
 
 
@@ -321,7 +324,7 @@ class BindingReaderTests(FixtureCase):
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
             "variant dispatch": partial(
                 elisp_lang.measure_variant_shapes, self.repo, files,
-                adapters.LANGUAGE_DRIVERS[LISP].fixed_positions or {},
+                adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {},
             ),
             "shape": partial(elisp_lang.measure_shape_facts, ShapeSources(self.repo, {path: None})),
             "API shape": partial(elisp_lang.measure_api_shape, api),
@@ -355,7 +358,7 @@ class BindingReaderTests(FixtureCase):
 
     def test_variant_shape_rejects_an_invalid_row(self) -> None:
         with self.assertRaisesRegex(ValueError, r"sample\.el: invalid Emacs variant row"):
-            list(elisp_lang._elisp_variant_shape("sample.el", ["invalid"]))
+            elisp_lang._elisp_variant_shape("sample.el", ["invalid"], VariantShapes())
 
     def test_shape_function_rejects_invalid_rows(self) -> None:
         with self.assertRaisesRegex(ValueError, r"sample\.el: invalid Emacs function shape report"):
@@ -531,7 +534,7 @@ class BindingReaderTests(FixtureCase):
             ),
             "variant dispatch": lambda: _exception_failure_pairs(
                 lambda: elisp_lang.measure_variant_shapes(
-                    self.repo, files, adapters.LANGUAGE_DRIVERS[LISP].fixed_positions or {},
+                    self.repo, files, adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {},
                 ),
             ),
             "shape": lambda: _exception_failure_pairs(

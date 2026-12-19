@@ -70,16 +70,15 @@ from support import (
 from quality_gate import files, languages, policy, python_lang, python_syntax, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
-from quality_gate.files import SHEBANG_LIMIT, DiffBase
+from quality_gate.files import _SHEBANG_LIMIT, DiffBase, SourceLanguage
 from quality_gate.languages import (
     CallSite,
     FileIndex,
     FunctionShape,
-    ShapeIndexes,
     ShapeSources,
 )
 from quality_gate.python_lang import (
-    ShapeFunction,
+    _PythonFunction,
     _arguments,
     _body_value,
     _forwarded,
@@ -112,6 +111,7 @@ from quality_gate.shape import (
     _ptw_findings,
     _scc_findings,
     _shape_inputs,
+    _ShapeIndexes,
     _ShapeInput,
     _ShapeSpec,
     _tree_selection,
@@ -1857,7 +1857,7 @@ CPF_IMPORT = {False: "step", True: "Registry"}
 class ProductionCallerTests(unittest.TestCase):
     """CPF counts production call sites, not calls made from test files."""
 
-    def helper(self, *, method: bool) -> ShapeFunction:
+    def helper(self, *, method: bool) -> _PythonFunction:
         source = CPF_HELPER_SOURCE[method]
         return python_lang._file_index("pkg/app.py", source).functions[-1]
 
@@ -1905,7 +1905,7 @@ class ProductionCallerTests(unittest.TestCase):
         indexes = python_lang.measure_shape_facts(
             ShapeSources(Path.cwd(), sources, suites=frozenset({"tests/test_app.py"})),
         )
-        uses = _uses(indexes, {helper.final_name})
+        uses = _uses(_ShapeIndexes(indexes, ()), {helper.final_name})
         shape = _ShapeInput(
             (helper,), {}, (helper,), (helper,), (), uses, SHAPE_SPEC, 6,
         )
@@ -2062,10 +2062,10 @@ class HelperTests(unittest.TestCase):
 
         check = fixture_check("crap", "crap", threshold=4.5)
         crap_languages = sorted(
-            name for name, record in languages.language_records(language_drivers()).items()
+            name for name, record in languages.Languages(language_drivers()).items()
             if record.crap is not None
         )
-        self.assertIn(languages.BASH, crap_languages)
+        self.assertIn(SourceLanguage.BASH, crap_languages)
         for language in crap_languages:
             with self.subTest(language=language):
                 scored = replace(check, descriptor=crap_descriptor(language))
@@ -2087,7 +2087,7 @@ class HelperTests(unittest.TestCase):
         other = CallSite(
             "other", "other", "pkg/helper.py", 4, "main"
         )
-        indexes = ShapeIndexes[FunctionShape]({
+        indexes = _ShapeIndexes[FunctionShape]({
             "pkg/helper.py": FileIndex((), (site, other), frozenset({"render_json"})),
             "tests/test_helper.py": FileIndex((), (), frozenset({"helper"})),
         }, ())
@@ -2339,7 +2339,7 @@ class HelperInputTests(ShapeCase):
                 inventory_files=["pkg/app.py", "pkg/helper", "pkg/shell", "pkg/command"], classes={}
             ),
         )
-        kinds = languages.registered_languages(context, context.inventory_files)
+        kinds = context.registered_languages(context.inventory_files)
         self.assertEqual(kinds, dict.fromkeys(("pkg/app.py", "pkg/helper"), "python") | {"pkg/shell": "bash"})
 
     def shape_context(self, paths: list[str]) -> AdapterContext:
@@ -2452,13 +2452,13 @@ class HelperInputTests(ShapeCase):
 
         def classified(relative: str, content: bytes) -> str | None:
             try:
-                return files.blob_language(relative, content)
+                return files.Source.of_blob(relative, content).language
             except TypeError:
                 return "unavailable"
 
         prefix = b"#!/usr/bin/env "
         self.assertEqual(classified("pkg/legacy", prefix + b"python3\n"), "python")
-        padded = prefix + b" " * SHEBANG_LIMIT + b"python3\n"
+        padded = prefix + b" " * _SHEBANG_LIMIT + b"python3\n"
         self.assertIsNone(classified("pkg/legacy", padded))
         self.assertEqual(classified("pkg/legacy.py", b""), "python")
 
@@ -2560,7 +2560,7 @@ class ShippedPolicyTests(FixtureCase):
         spec = check.spec
         assert isinstance(spec, LintSpec)
         self.assertEqual(spec.load_path, ("quality_gate/elisp",))
-        inventory_files, classes, _ = files.validate_inventory(self.repo, config)
+        inventory_files, classes, _ = files.Inventory(self.repo, config).classify()
         self.assertEqual(len(inspect.signature(files.select_files).parameters), 5)
         selected, _names = files.select_files(
             config, check, inventory_files, classes, language_drivers(),
@@ -2813,7 +2813,7 @@ def exercise(item: Child):
 
 
 class DispatchResolutionTests(ShapeCase):
-    def measured(self, sources: dict[str, str]) -> ShapeIndexes[ShapeFunction]:
+    def measured(self, sources: dict[str, str]) -> dict[str, FileIndex[_PythonFunction]]:
         for path, source in sources.items():
             self.add_file(path, source)
         return python_lang.measure_shape_facts(
@@ -3161,7 +3161,7 @@ class Child(Base, unknown_base()):
                                  "    def test_work(self): super().work()\n",
         })
         paths = {"tests/test_app.py"}
-        consumers = shape._test_consumers(indexes, paths)
+        consumers = shape._test_consumers(_ShapeIndexes(indexes, ()), paths)
         self.assertEqual(consumers["app.py:Base.work"], paths)
         self.assertNotIn("work", consumers)
 

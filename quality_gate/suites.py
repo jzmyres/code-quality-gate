@@ -62,7 +62,7 @@ def _with_language(
 def _traced_languages(registry: LanguageRegistry) -> frozenset[str]:
     """List the languages whose code a declared native suite traces."""
     return frozenset().union(*(
-        driver.instrumented_languages for driver in languages.suite_drivers(registry).values()
+        driver.instrumented_languages for driver in languages.Languages(registry).suites().values()
     ))
 
 
@@ -100,7 +100,7 @@ ADAPTER = AdapterDescriptor(
 
 def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     """Bind policy parsing to the suite drivers supplied by composition."""
-    drivers = languages.suite_drivers(registry)
+    drivers = languages.Languages(registry).suites()
     return replace(
         ADAPTER, keys=tuple(drivers), parse=partial(_parse, drivers=drivers),
         with_language=partial(_with_language, drivers=drivers),

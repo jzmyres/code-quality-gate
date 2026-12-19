@@ -14,12 +14,9 @@ from . import checks, runner
 from .adapters import judging_files, load_config, candidate_policy
 from .files import (
     CheckScope,
-    command_hygiene,
-    command_inventory,
-    complete_reads,
-    requested_scope,
-    resolve_repo,
-    resolve_scope,
+    Inventory,
+    ReadRecord,
+    Repository,
 )
 from .gate_result import RESULT_SCHEMA, RunDocument
 from .identity import RunIdentity
@@ -186,7 +183,7 @@ class _Options:
     def check_scope(self) -> CheckScope | None:
         if self.command != _CHECK_COMMAND:
             return None
-        return requested_scope(
+        return CheckScope.requested(
             full=self.full, only=self.only, base=self.base, preflight=self.preflight,
         )
 
@@ -272,7 +269,7 @@ def _run_inventory(
     identity = RunIdentity.start(root, config, tools, judging_files(config))
     listing = io.StringIO()
     with contextlib.redirect_stdout(listing):
-        code = command_inventory(root, config, args.list_class, listing=args.listing)
+        code = Inventory(root, config).command(args.list_class, listing=args.listing)
     if changes := identity.changes():
         raise UsageError(f"inventory: error: {changes}")
     print(listing.getvalue(), end="")
@@ -337,7 +334,7 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
             return identified(root, config, tools, args, invocation)
         if args.command == "worklist":
             return command_worklist(root, config, args.check_ids, json_output=args.json)
-        return command_hygiene(root, config)
+        return int(not Inventory(root, config).hygiene().show())
 
 
 def _report_cli_error(
@@ -354,7 +351,7 @@ def _report_cli_error(
 
 def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) -> None:
     if invocation.scope is not None:
-        resolve_scope(root, invocation.scope, args.base, args.diff_base)
+        invocation.scope.resolve(root, args.base, args.diff_base)
 
 
 def _main(raw: list[str], args: _Options) -> int:
@@ -363,14 +360,16 @@ def _main(raw: list[str], args: _Options) -> int:
         with tool_cache_override(args.tools_dir):
             if args.command in (_TOOLS_COMMAND, _CATALOG_COMMAND):
                 return _run_without_repository(args)
-            with complete_reads():
+            with ReadRecord().complete():
                 if args.command == _SURVEY_COMMAND:
                     assert args.map_path is not None
                     with deferred_tools(default_lock_path()):
-                        return command_survey(resolve_repo(args.repo), args.map_path, progress=args.progress)
+                        return command_survey(
+                            Repository.resolve(args.repo).root, args.map_path, progress=args.progress,
+                        )
                 with scratch_run():
                     _requested_check_scope(args, invocation)
-                    root = resolve_repo(args.repo)
+                    root = Repository.resolve(args.repo).root
                     _resolve_check_scope(root, args, invocation)
                     return _run_gate(root, args, invocation)
     except ScratchCleanupError as error:

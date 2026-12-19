@@ -201,7 +201,7 @@ DECISIONS = (
         "quality_gate/gate_result.py",
         "_map_validate_header",
         "comparison",
-        'scope in MAP_SCOPES',
+        'scope in CheckScope.MAP_NAMES',
         "A repository map requires a recognized check-result scope.",
     ),
     Decision(
@@ -209,7 +209,7 @@ DECISIONS = (
         "quality_gate/gate_result.py",
         "_builtins_pass",
         "comparison",
-        "result.kind in BUILTIN_RESULT_KINDS",
+        "result.kind in Builtin",
         "Inventory and hygiene failures reject the gate.",
     ),
     Decision(
@@ -223,9 +223,9 @@ DECISIONS = (
     Decision(
         "input_non_regular",
         "quality_gate/files.py",
-        "read_input",
+        "Repository.read_input",
         "remove_raise",
-        'raise _InputError(f"{expected}, got {_input_kind(root / relative)}")',
+        'raise _InputError(f"{expected}, got {_input_kind(path)}")',
         "Checked inputs must be regular files.",
     ),
     Decision(
@@ -1016,14 +1016,14 @@ def _run_native_mutations(root: Path) -> bool:
     from quality_gate.adapter_core import AdapterContext
 
     config = adapters.load_config(root)
-    paths, classes, violations = files.validate_inventory(root, config)
+    paths, classes, violations = files.Inventory(root, config).classify()
     if violations:
         raise MutationError("\n".join(map(str, violations)))
     native = adapters.adapter_for("mutation")
     assert native is not None and native.parse is not None and native.run is not None
-    empty_tree = files.git(
-        root, ["hash-object", "-t", "tree", "/dev/null"], "find empty tree for native mutation",
-    ).decode("ascii").strip()
+    empty_tree = files.Repository(root).run(
+        ["hash-object", "-t", "tree", "/dev/null"], "find empty tree for native mutation",
+    ).stdout_text.strip()
     base = files.DiffBaseOverride(base=files.DiffBase(empty_tree, "empty tree"))
     hook_tests = replace(
         config.checks["tests"], id="hook-tests", spec=python_tests.parse_spec(

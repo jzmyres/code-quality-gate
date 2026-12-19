@@ -25,7 +25,7 @@ from support_json import report_object, report_rows
 
 from quality_gate import adapters, elisp_lang, languages, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import load_config
-from quality_gate.files import DiffBase
+from quality_gate.files import DiffBase, SourceLanguage
 from quality_gate.gate_result import CheckResult, CheckRun
 from quality_gate.graph_evidence import Edge, GraphSource, ImportBinding
 from quality_gate.json_input import JsonObject
@@ -851,7 +851,7 @@ class DriverLanguageTests(VariantCase):
 
     def test_a_language_declares_its_fixed_positions_through_its_driver(self) -> None:
         record = replace(
-            adapters.language_drivers()[languages.PYTHON], module_edges=None,
+            adapters.language_drivers()[SourceLanguage.PYTHON], module_edges=None,
             fixed_positions={"message": frozenset({"report"})},
         )
         source = TABLE_DICT_ONE + 'report("alpha")\nprint("alpha")\n'
@@ -875,14 +875,14 @@ class DriverLanguageTests(VariantCase):
             "use.lua": 'send("alpha")\n',
         }
         record = replace(
-            adapters.language_drivers()[languages.PYTHON], module_edges=sourced,
-            table_scope=languages.TableScope.SOURCED,
+            adapters.language_drivers()[SourceLanguage.PYTHON], module_edges=sourced,
+            sourced_tables=True,
         )
         findings = self.run_language(record, files)
         owners = [report_text(row, "measurement", "owner", "path") for row in findings]
         self.assertEqual([report_text(row, "location") for row in findings], ["use.lua:1"])
         self.assertEqual(owners, ["near.lua"])
-        repository = replace(record, table_scope=languages.TableScope.REPOSITORY)
+        repository = replace(record, sourced_tables=False)
         self.assertEqual(self.run_language(repository, files), [])
 
 
@@ -900,6 +900,19 @@ class VocabularyReferenceTests(unittest.TestCase):
             references._binding_targets("use.py", ("options", "choose"), {definition}), {definition},
         )
         self.assertEqual(references._binding_targets("use.py", ("options", "loop"), {definition}), set())
+
+    def test_a_call_reads_through_a_table_only_by_a_function_that_reads_it(self) -> None:
+        owner = languages.Owner("owner.py", "TABLE", 1, 1, frozenset({"alpha"}), table=True)
+        shapes = languages.VariantShapes([owner], readers={
+            ("owner.py", "lookup"): frozenset({("TABLE",)}), ("owner.py", "other"): frozenset({("OTHER",)}),
+        })
+        production = {"owner.py": False, "use.py": False}
+        references = variant_dispatch._VocabularyReferences([Edge("use.py", "owner.py", 1)], [], production)
+        tables = variant_dispatch._DeclaredTables(shapes, references)
+        self.assertIs(tables.owner("use.py", "alpha"), owner)
+        for callee, reads in ((("lookup",), True), (("other",), False), (("gone",), False), ((), False)):
+            with self.subTest(callee=callee):
+                self.assertIs(tables.read_through("use.py", callee, owner), reads)
 
 
 class LispDispatchTests(VariantCase):
@@ -1498,7 +1511,7 @@ class ReaderHelperTests(VariantCase):
             "        def deep(self):\n"
             "            return 2\n"
         )
-        owners: list[variant_dispatch.Owner] = []
+        owners: list[languages.Owner] = []
         python_lang._collect_owners(
             ast.parse(source).body, "", "pkg/app.py", owners
         )
@@ -1529,10 +1542,8 @@ class ReaderHelperTests(VariantCase):
 
 
     def test_vocabulary_grouping_and_findings(self) -> None:
-        def owner(name: str, literals: set[str]) -> variant_dispatch.Owner:
-            return variant_dispatch.Owner(
-                "pkg/app.py", name, "function", 1, 2, frozenset(literals)
-            )
+        def owner(name: str, literals: set[str]) -> languages.Owner:
+            return languages.Owner("pkg/app.py", name, 1, 2, frozenset(literals))
 
         owners = [
             owner("first", {"alpha", "beta"}),
@@ -1552,7 +1563,7 @@ class ReaderHelperTests(VariantCase):
         )
         finding = variant_dispatch._vsd_finding(groups[0])
         self.assertIn('VSD variant-dispatch: "alpha", "beta"', finding.subject)
-        candidates = variant_dispatch._candidate_findings(owners, [])
+        candidates = variant_dispatch._candidate_findings(languages.VariantShapes(owners))
         self.assertEqual(len(candidates), 1)
         spec = variant_dispatch._VariantSpec("changed", "HEAD")
         with mock.patch.object(variant_dispatch, "touched", return_value=True):
@@ -1615,24 +1626,18 @@ class ReaderHelperTests(VariantCase):
             )),
             1,
         )
-        span = python_lang._caller_span("pkg/app.py", load)
-        self.assertEqual((span.name, span.start_line), ("load", 12))
         first = functions["read_json"]
         second = functions["read_csv"]
-        argument = syntax_node(ast.parse("read_json(value)", mode="eval").body, ast.Call).args[0]
-        self.assertIsNotNone(python_lang._trial_shape(
-            span, first, second, argument, frozenset({"json", "csv"})
-        ))
-        self.assertIsNone(python_lang._trial_shape(
-            span, first, second, argument, frozenset({"alpha", "beta"})
-        ))
-        self.assertEqual(
-            len(python_lang._python_trials("pkg/app.py", tree, frozenset({"json", "csv"}))), 1
-        )
-        self.assertEqual(
-            python_lang._python_trials("pkg/app.py", ast.parse(PY_COMPARE_ONE), frozenset()),
-            [],
-        )
+        self.assertTrue(python_lang._probes_one_format(first, second, frozenset({"json", "csv"})))
+        self.assertFalse(python_lang._probes_one_format(first, second, frozenset({"alpha", "beta"})))
+        shapes = languages.VariantShapes()
+        python_lang._add_trials("pkg/app.py", tree, frozenset({"json", "csv"}), shapes)
+        trial, = shapes.trials
+        owner = trial.owner
+        self.assertEqual((owner.path, owner.name, owner.start_line), ("pkg/app.py", "load", 12))
+        self.assertEqual((trial.first, trial.second, trial.argument), ("read_json", "read_csv", "value"))
+        python_lang._add_trials("pkg/app.py", ast.parse(PY_COMPARE_ONE), frozenset(), shapes)
+        self.assertEqual(shapes.trials, [trial])
 
     def test_trial_flow_helpers(self) -> None:
         tree = ast.parse(
@@ -1686,14 +1691,11 @@ class ReaderHelperTests(VariantCase):
         chain = python_lang._chains(
             or_load.body, or_functions
         )[0]
-        span = python_lang._caller_span("pkg/app.py", or_load)
-        seen: set[tuple[tuple[str, str], str]] = set()
-        self.assertIsNotNone(python_lang._new_trial(
-            seen, span, chain, frozenset({"json", "csv"})
-        ))
-        self.assertIsNone(python_lang._new_trial(
-            seen, span, chain, frozenset({"json", "csv"})
-        ))
+        or_load.body.extend(or_load.body[:])
+        self.assertEqual(
+            list(python_lang._format_probes(or_load, or_functions, frozenset({"json", "csv"}))),
+            [("read_json", "read_csv", "value")],
+        )
         first, second, argument = chain
         self.assertTrue(python_lang._same_call(
             first, argument, second, argument

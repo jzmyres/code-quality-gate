@@ -52,7 +52,7 @@ Declarations decorated with `typing.overload`, an `overload` imported from `typi
 `typing_extensions`, or `typing.overload` are skipped only when the body is `...`; a decorator with
 that spelling and a runtime body keeps its subject. Every other function's identity is
 `PATH:Qualified.name`, for example `quality_gate/policy.py:ConfigDocument.config` or
-`quality_gate/files.py:Rule.matches`; two remaining functions with the same identity in one file fail
+`quality_gate/files.py:Repository.read`; two remaining functions with the same identity in one file fail
 the check, naming both lines.
 
 Executable code outside every function - module and class bodies - is one subject per file,

@@ -457,8 +457,6 @@ requires = "python-suite"
             )
 
     def test_crap_and_verification_use_coverage_owned_exclusions(self) -> None:
-        from quality_gate.languages import CrapSpec
-
         config = self.crap_policy()
         source = (
             "def example(flag):\n    if flag:\n        return 1\n    return 0\n"
@@ -478,9 +476,8 @@ requires = "python-suite"
         with self.fake_coverage(analyses):
             for identifier, selected in selections.items():
                 result = self.run_adapter(config, identifier, classes, prior)
-                spec = config.checks[identifier].spec
-                assert isinstance(spec, CrapSpec)
-                analysis = analyses[spec.requires]
+                requires, = config.checks[identifier].required
+                analysis = analyses[requires]
                 expected = {
                     path: tuple(sorted(owned & set(analysis[path])))
                     for path, owned in ownership.items() if owned and classes[path] in selected

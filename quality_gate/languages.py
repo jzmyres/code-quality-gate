@@ -3,28 +3,20 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
-from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, ClassVar, Generic, Protocol, TypeVar
 
 from . import comments
-from .adapter_core import (
-    AdapterContext,
-    LanguageRegistry,
-    language_measurement,
-)
-from .files import MAKE as MAKE
-from .files import TOML as TOML
-from .files import YAML as YAML
-from .files import DynamicEvaluation, source_languages
-from .gate_result import CheckResult, ResultField
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, language_measurement
+from .files import DynamicEvaluation, SourceLanguage
+from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef, Config, RawTable
+from .policy import CheckDef, Config
 from .runner import RunResult
-from .test_results import SuiteDriver, suite_driver
+from .test_results import SuiteDriver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
@@ -33,39 +25,6 @@ if TYPE_CHECKING:
         speculative_generality, swallowed_errors,
     )
     from .untyped_interior import Driver as UntypedInteriorDriver
-
-
-PYTHON = "python"
-LISP = "lisp"
-BASH = "bash"
-
-NAMESPACE_FUNCTION = "function"
-NAMESPACE_VALUE = "value"
-NAMESPACE_VARIABLE = "variable"
-NAMESPACE_MODULE = "module"
-NAMESPACE_BOTH = "both"
-LANGUAGE_NAMESPACES: dict[str, tuple[str, str]] = {
-    PYTHON: (NAMESPACE_MODULE, NAMESPACE_MODULE),
-    LISP: (NAMESPACE_FUNCTION, NAMESPACE_VALUE),
-    BASH: (NAMESPACE_FUNCTION, NAMESPACE_VARIABLE),
-}
-
-
-def language_namespaces(language: str) -> tuple[str, str]:
-    """Give the call and value namespaces a language binds names in."""
-    return LANGUAGE_NAMESPACES[language]
-
-
-def namespace_reaches(use: str, definition: str) -> bool:
-    """Recognize a use in one namespace reaching a definition in another."""
-    return use == NAMESPACE_BOTH or use == definition
-
-
-@dataclass(frozen=True)
-class CrapSpec:
-    """Name the test check that records coverage."""
-
-    requires: str
 
 
 type SourceDriver = Callable[[Path, str], Iterable[Hashable]]
@@ -77,52 +36,32 @@ type _GeneralityDriver = Callable[
 ]
 
 
-class SurfaceRole(StrEnum):
-    """Identify the external operation that gives a literal its meaning."""
-
-    COMMAND = "command"
-    STATE_PATH = "state path"
-    DATA_FORMAT = "data format"
-
-
 @dataclass(frozen=True)
 class Surface:
     """Locate a use of an external surface in one source module.
 
-    LITERAL is None where a process launch does not spell out its program.
+    ROLE names the external operation that gives the literal its meaning. LITERAL is None where a
+    process launch does not spell out its program.
     """
+    COMMAND: ClassVar[str] = "command"
+    STATE_PATH: ClassVar[str] = "state path"
+    DATA_FORMAT: ClassVar[str] = "data format"
+    ROLES: ClassVar[tuple[str, ...]] = (COMMAND, STATE_PATH, DATA_FORMAT)
 
     path: str
     line: int
-    role: SurfaceRole
+    role: str
     literal: str | None
     vector: tuple[str, ...] | None = None
 
-
-class TableScope(StrEnum):
-    """Name where a literal use may find the declared table that owns it."""
-
-    REPOSITORY = "repository"
-    SOURCED = "sourced"
+    def __post_init__(self) -> None:
+        if self.role not in self.ROLES:
+            raise ValueError(f"{self.role!r} is not a surface role, expected one of {', '.join(self.ROLES)}")
 
 
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 type Suppressions = tuple[list[int], list[tuple[int, str]]]
 type SuppressionsReader = Callable[[Path, list[str]], Iterable[tuple[str, Suppressions]]]
-
-
-@dataclass(frozen=True, kw_only=True)
-class CrapDriver:
-    """Supply the policy and measurement capabilities for one language's CRAP check."""
-
-    requires_suite_coverage: str
-    metric_version: str | Callable[[CheckDef | None], str]
-    measure: Callable[[AdapterContext], CheckResult]
-    keys: tuple[str, ...] = ()
-    parse: Callable[[RawTable, Path, str, str], CrapSpec] | None = None
-    provides_suite_coverage: bool = False
-    declaration_evidence: str | None = None
-    can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
 
 
 _FACT: Mapping[str, bool] = MappingProxyType({"fact": True})
@@ -133,11 +72,12 @@ class Language:
     """Register the measurements a source language supports.
 
     Each field declares one capability, except a field marked _FACT: it describes the language to its
-    readers or the profile and measures nothing.
+    readers or the profile and measures nothing. A language with sourced tables sees a declared table
+    only from the files that source it; in any other one a literal's table may stand anywhere.
     """
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
-    crap: CrapDriver | None
+    crap: AdapterDescriptor | None
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None
@@ -147,7 +87,7 @@ class Language:
     environment_reads: SourceDriver | None = None
     variant_shapes: VariantDriver | None = None
     fixed_positions: FixedPositions | None = field(default=None, metadata=_FACT)
-    table_scope: TableScope = field(default=TableScope.REPOSITORY, metadata=_FACT)
+    sourced_tables: bool = field(default=False, metadata=_FACT)
     shape_facts: ShapeDriver | None = None
     mutants: MutantDriver | None = None
     mutation_runner: MutationRunner | None = None
@@ -164,15 +104,41 @@ class Language:
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
     profile: bool = field(default=True, kw_only=True, metadata=_FACT)
 
+    @classmethod
+    def capabilities(cls) -> tuple[str, ...]:
+        """Name every measurement a language can declare a reader for."""
+        return tuple(entry.name for entry in fields(cls) if entry.metadata != _FACT)
+
     def measurement[Reader](self, kind: str) -> Reader | None:
         """Return the reader declared for KIND, refusing a KIND that names no capability."""
-        if kind not in CAPABILITIES:
-            raise ValueError(f"{kind!r} is not a measurement, expected one of {', '.join(CAPABILITIES)}")
+        if kind not in (capabilities := self.capabilities()):
+            raise ValueError(f"{kind!r} is not a measurement, expected one of {', '.join(capabilities)}")
         reader: Reader | None = getattr(self, kind)
         return reader
 
 
-CAPABILITIES = tuple(entry.name for entry in fields(Language) if entry.metadata != _FACT)
+class Languages(dict[str, Language]):
+    """Hold the language records of a registry that adapters pass on without knowing their type."""
+
+    def __init__(self, registry: LanguageRegistry) -> None:
+        records = {}
+        for name, record in registry.items():
+            if not isinstance(record, Language):
+                raise TypeError(f"{name}: expected a language record, got {type(record).__name__}")
+            records[name] = record
+        super().__init__(records)
+
+    def profiled(self) -> dict[str, Language]:
+        """Keep the languages whose files the standard profile judges."""
+        return {name: record for name, record in self.items() if record.profile}
+
+    def suites(self) -> dict[str, SuiteDriver]:
+        """List the languages that can supply native suite evidence."""
+        return {name: record.suite for name, record in self.items() if record.suite is not None}
+
+    def reader[**Args, Result](self, kind: str) -> Callable[[str | None], Callable[Args, Result]]:
+        """Bind the lookup of a language's measurement to these records."""
+        return partial(language_measurement, self, kind)
 
 
 @dataclass(frozen=True)
@@ -198,23 +164,24 @@ type EnvironmentDriver = Callable[
 ]
 
 
-KIND_FUNCTION = "function"
-KIND_TABLE = "table"
-
-
 @dataclass(frozen=True)
 class Owner:
-    """Retain the source span and literal vocabulary of a dispatch function or table."""
+    """Retain the source span and literal vocabulary of a dispatch function or a declared table."""
     path: str
     name: str
-    kind: str
     start_line: int
     end_line: int
     literals: frozenset[str]
+    table: bool = field(default=False, kw_only=True)
+
+    @property
+    def kind(self) -> str:
+        """Say in a report what declares the vocabulary."""
+        return "table" if self.table else "function"
 
 
 @dataclass(frozen=True)
-class Trial:
+class _Trial:
     """Identify sequential alternatives that probe the same input format within an owner."""
     owner: Owner
     first: str
@@ -223,45 +190,53 @@ class Trial:
 
 
 @dataclass(frozen=True)
-class LiteralUse:
+class _LiteralUse:
     """Locate a literal used outside an expression that declares it."""
-
     path: str
     line: int
     literal: str
-    callee: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class TableReader:
-    """Record the names read directly in a callable's body."""
-
-    path: str
-    name: str
-    reads: frozenset[tuple[str, ...]]
+    callee: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class VariantShapes:
-    """Collect vocabulary declarations, external uses, and format-probing trials."""
-    owners: list[Owner]
-    trials: tuple[Trial, ...] = ()
-    uses: tuple[LiteralUse, ...] = ()
-    readers: tuple[TableReader, ...] = ()
+    """Collect vocabulary declarations, external uses, and format-probing trials.
+
+    READERS holds the names read directly in the body of each callable, by its file and name.
+    """
+    owners: list[Owner] = field(default_factory=list)
+    trials: list[_Trial] = field(default_factory=list)
+    uses: list[_LiteralUse] = field(default_factory=list)
+    readers: dict[tuple[str, str], frozenset[tuple[str, ...]]] = field(default_factory=dict)
+
+    @staticmethod
+    def vocabulary(values: Iterable[str]) -> frozenset[str]:
+        """Keep the values that can name a variant: at least two characters, one of them a letter."""
+        return frozenset(value for value in values if len(value) >= 2 and any(map(str.isalpha, value)))
+
+    def add_owner(self, owner: Owner) -> None:
+        """Record OWNER when it declares any vocabulary."""
+        if owner.literals:
+            self.owners.append(owner)
+
+    def add_trial(self, owner: Owner, first: str, second: str, argument: str) -> None:
+        """Record that OWNER tries one reader and then another on the same argument."""
+        self.trials.append(_Trial(owner, first, second, argument))
+
+    def add_use(self, path: str, line: int, literal: str, callee: tuple[str, ...]) -> None:
+        """Record a vocabulary literal used in an operand or an argument of CALLEE."""
+        self.uses.extend(_LiteralUse(path, line, value, callee) for value in self.vocabulary((literal,)))
+
+    def extend(self, other: VariantShapes) -> None:
+        """Take over the shapes another language's reader found."""
+        self.owners.extend(other.owners)
+        self.trials.extend(other.trials)
+        self.uses.extend(other.uses)
+        self.readers.update(other.readers)
 
 
 type FixedPositions = Mapping[str, frozenset[str]]
 type VariantDriver = Callable[[Path, list[str], FixedPositions], VariantShapes]
-
-
-def has_letter(value: str) -> bool:
-    """Recognize text containing at least one Unicode letter."""
-    return any(char.isalpha() for char in value)
-
-
-def is_vocabulary_literal(value: str) -> bool:
-    """Recognize a vocabulary value with at least two characters and a letter."""
-    return len(value) >= 2 and has_letter(value)
 
 
 class FunctionShape(Protocol):
@@ -355,7 +330,7 @@ class NativeFunction:
     tokens: tuple[str, ...]
     wrapper: Wrapper | None = None
     is_method: bool = False
-    namespace: str = NAMESPACE_FUNCTION
+    namespace: str = SourceLanguage.LISP.call_namespace
     binding_scope: str | None = ""
 
     @property
@@ -379,6 +354,9 @@ class NativeFunction:
         return self.start_line
 
 
+_EVERY_NAMESPACE = "both"
+
+
 @dataclass(frozen=True)
 class CallSite:
     """Record a callable occurrence and whether the reader counted it as a direct callee."""
@@ -393,7 +371,21 @@ class CallSite:
     exact: bool = False
     unresolved: bool = False
     dispatch_name: str | None = None
-    namespace: str = NAMESPACE_MODULE
+    namespace: str = SourceLanguage.PYTHON.call_namespace
+
+    @classmethod
+    def from_string(cls, name: str, path: str, line: int, definition: str) -> CallSite:
+        """Record a string that spells the NAME of a definition, in whatever namespace it binds."""
+        return cls(name, name, path, line, None, definition=definition, namespace=_EVERY_NAMESPACE)
+
+    def reaches(self, namespace: str) -> bool:
+        """Tell whether the use can name a definition that binds in NAMESPACE."""
+        return self.namespace in (_EVERY_NAMESPACE, namespace)
+
+    @property
+    def reaches_callable(self) -> bool:
+        """Tell whether the use can name a callable of its language."""
+        return any(self.reaches(language.call_namespace) for language in SourceLanguage)
 
     @property
     def use_key(self) -> str | None:
@@ -422,16 +414,6 @@ class FileIndex(Generic[_ShapeFunction]):
     module_names: frozenset[str] = frozenset()
     values: tuple[tuple[str, str], ...] = ()
     origins: frozenset[tuple[str, str]] | None = None
-
-
-class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
-    """Carry function value references alongside a batch of file indexes."""
-
-    def __init__(
-        self, files: Mapping[str, FileIndex[Function]], references: tuple[CallSite, ...],
-    ) -> None:
-        super().__init__(files)
-        self.references = references
 
 
 @dataclass(frozen=True)
@@ -467,6 +449,16 @@ class Mutation:
     mutated_line: str
     rule: str | None = None
 
+    @classmethod
+    def of_source(cls, source: bytes, start: int, end: int, operator: str, replacement: str) -> Mutation:
+        """Show a native reader's edit in the context of its original source line."""
+        first = source.rfind(b"\n", 0, start) + 1
+        last = source.find(b"\n", end)
+        suffix = source[end:] if last < 0 else source[end:last]
+        changed = source[first:start] + replacement.encode("utf-8") + suffix
+        return cls(operator, source.count(b"\n", 0, start) + 1, start, end, replacement,
+                   changed.decode("utf-8").strip())
+
     def apply(self, source: bytes) -> bytes:
         """Splice the replacement into the original bytes."""
         if not 0 <= self.start <= self.end <= len(source):
@@ -501,10 +493,10 @@ class MutationAttempt:
     import_roots: tuple[str, ...]
     environment: Mapping[str, str]
     remaining: Callable[[], float]
-    baseline: bool | CohortEvidence | None = None
+    baseline: CohortResult | None = None
 
 
-class CohortEvidence(Protocol):
+class _CohortEvidence(Protocol):
     """Evidence a cohort driver attaches to a completed result."""
 
 
@@ -517,7 +509,7 @@ class CohortResult:
     over_budget: bool = False
     reason: str | None = None
     error: str | None = None
-    evidence: CohortEvidence | None = None
+    evidence: _CohortEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -544,80 +536,3 @@ class MutationRunner:
         tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
     ] | None = None
     required_message: str = ""
-
-
-def mutation_modes(registry: Mapping[str, Language]) -> tuple[str, ...]:
-    """List every discovery mode declared by the registered mutation runners."""
-    modes: list[str] = []
-    for record in registry.values():
-        if record.mutation_runner is not None:
-            modes.extend(mode for mode in record.mutation_runner.modes if mode not in modes)
-    return tuple(modes)
-
-
-def source_mutation(
-    source: bytes, start: int, end: int, operator: str, replacement: str,
-) -> Mutation:
-    """Show a native reader's edit in the context of its original source line."""
-    first = source.rfind(b"\n", 0, start) + 1
-    last = source.find(b"\n", end)
-    suffix = source[end:] if last < 0 else source[end:last]
-    changed = source[first:start] + replacement.encode("utf-8") + suffix
-    return Mutation(operator, source.count(b"\n", 0, start) + 1, start, end, replacement,
-                    changed.decode("utf-8").strip())
-
-
-def language_records(registry: LanguageRegistry) -> Mapping[str, Language]:
-    """Give checks that inspect whole language records their concrete type."""
-    records = {}
-    for name, record in registry.items():
-        if not isinstance(record, Language):
-            raise TypeError(f"{name}: expected a language record, got {type(record).__name__}")
-        records[name] = record
-    return records
-
-
-def profile_languages(registry: LanguageRegistry) -> dict[str, Language]:
-    """Keep the languages whose files the standard profile judges."""
-    return {name: record for name, record in language_records(registry).items() if record.profile}
-
-
-def driver_lookup[**Args, Result](
-    registry: LanguageRegistry, kind: str,
-) -> Callable[[str | None], Callable[Args, Result]]:
-    """Bind a check's measurement lookup to the supplied language records."""
-    return partial(language_measurement, language_records(registry), kind)
-
-
-def registered_languages(context: AdapterContext, paths: list[str]) -> dict[str, str]:
-    """Keep the paths whose language has a registered driver, propagating cached classification errors."""
-    if context.graph_cache is not None:
-        errors = context.graph_cache.classification_errors
-        blocked = errors.keys() & paths
-        if blocked:
-            raise errors[min(blocked)]
-    classified = source_languages(context.root, paths, context.classes)
-    return {path: kind for path, kind in classified.items()
-            if kind is not None and kind in context.language_drivers}
-
-
-def suite_drivers(registry: LanguageRegistry) -> dict[str, SuiteDriver]:
-    """List the languages that can supply native suite evidence."""
-    return {
-        name: driver for name in registry
-        if (driver := suite_driver(registry, name)) is not None
-    }
-
-
-def test_files(context: AdapterContext, language: str | None) -> list[str]:
-    """List the inventory files a test-flagged class holds: of LANGUAGE, or of every language when None."""
-    paths = sorted(context.test_paths)
-    if language is None:
-        return paths
-    kinds = source_languages(context.root, paths, context.classes)
-    return [path for path in paths if kinds[path] == language]
-
-
-def shape_test_paths(context: AdapterContext) -> frozenset[str]:
-    """Take every test-flagged file, whatever its language: which names a test references needs no runner."""
-    return context.test_paths

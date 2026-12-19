@@ -29,9 +29,8 @@ from support_verification import (
 
 from quality_gate import checks, verification
 from quality_gate.adapters import language_drivers, load_config
-from quality_gate.files import _shebang_line
+from quality_gate.files import SourceLanguage, _shebang_line
 from quality_gate.gate_result import CheckOutcome, CheckRun
-from quality_gate.languages import BASH
 from quality_gate.policy import GateError
 from quality_gate.verification import _measure_exclusions
 
@@ -627,7 +626,7 @@ class VerificationTests(FixtureCase):
 
     def test_a_language_without_a_suppressions_reader_is_reported_not_measured(self) -> None:
         drivers = dict(language_drivers())
-        drivers[BASH] = replace(drivers[BASH], suppressions=None)
+        drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], suppressions=None)
         self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
         self.write_config(self.shell_config())
         self.add_file("one.sh", "#!/bin/bash\nexit 0\n")

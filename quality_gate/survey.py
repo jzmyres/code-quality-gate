@@ -12,15 +12,12 @@ from . import checks, gate_result, policy
 from .policy import Builtin
 from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_names, survey_graph_check
 from .files import (
-    SOURCE_LANGUAGE_BY_SUFFIX,
     CheckScope,
-    DiffBaseOverride,
     InventoryClasses,
-    git,
-    read_regular,
-    require_complete_reads,
-    source_language,
-    split_nul,
+    ReadRecord,
+    Repository,
+    Source,
+    SourceLanguage,
 )
 from .guidance import load_guidance, run_guidance
 from .runner import COMPLETED, EXECUTION_ERROR, scratch_run, temporary_directory
@@ -43,7 +40,7 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
         kind, lines = "unmeasured", None
     else:
         try:
-            raw = read_regular(root, path)
+            raw = Repository(root).read(path)
         except policy.GateError:
             kind, lines = "unmeasured", None
         else:
@@ -72,7 +69,7 @@ def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.Chec
 
 
 def _tracked_paths(root: Path) -> tuple[set[str], set[str]]:
-    entries = split_nul(git(root, ["ls-files", "--stage", "-z"], "survey file enumeration"))
+    entries = Repository(root).records(["ls-files", "--stage", "-z"], "survey file enumeration")
     tracked = set()
     gitlinks = set()
     for entry in entries:
@@ -86,7 +83,8 @@ def _tracked_paths(root: Path) -> tuple[set[str], set[str]]:
 def _source_suffixes() -> dict[str, str]:
     supported = {name for name, driver in language_drivers().items() if driver.module_edges is not None}
     return {
-        suffix: language for suffix, language in SOURCE_LANGUAGE_BY_SUFFIX.items() if language in supported
+        suffix: language.value for language in SourceLanguage if language in supported
+        for suffix in language.suffixes
     }
 
 
@@ -99,7 +97,7 @@ def _survey_inventory(root: Path) -> tuple[policy.Config, InventoryClasses]:
     }
     classified = {path: code.get(path, _OTHER) for path in sorted(tracked)}
     config = _survey_policy(root, classified, code)
-    sources = {path: source_language(root / path, path) for path in code}
+    sources = {path: Source.of_file(root / path) for path in code}
     return config, InventoryClasses(
         classified, sources, tracked, gitlinks=gitlinks,
         code_classes=frozenset(code.values()),
@@ -154,7 +152,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
                 workspace=checks.CheckInventory(
                     root=root, config=config, files=list(classes), classes=classes, inventory_code=0,
                 ),
-                selection=checks.CheckSelectionPlan(base_override=DiffBaseOverride()),
+                selection=checks.CheckSelectionPlan(),
                 progress=events,
             )
             results = [inventory, graph]
@@ -166,7 +164,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
                 guidance=run_guidance(catalog, (result.adapter for result in results)),
                 rules=gate_result.measurement_payload(checks.rule_report(results)),
             ))
-            document = {**document, **CheckScope("full").report()}
+            document = {**document, **CheckScope(CheckScope.FULL).report()}
             document["history"] = measure_history(config, document["revision"], results)
             definitions = {
                 path: public_definition_names(root, path, classes[path])
@@ -176,7 +174,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
                 json.dumps(document, allow_nan=False), checks.DECISION_MESSAGES,
                 adapters=ADAPTERS, survey_definitions=definitions,
             )
-        require_complete_reads()
+        ReadRecord.current().require_complete()
         gate_result.write_repository_map(map_path, projection)
     except policy.GateError:
         events.end(EXECUTION_ERROR)

@@ -1,6 +1,7 @@
 """Configuration loading and the policy data types."""
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import math
@@ -329,6 +330,10 @@ class Rule:
     class_name: str
     reason: str
 
+    def matches(self, path: str) -> bool:
+        """Tell whether the rule's path pattern selects a repository-relative name."""
+        return fnmatch.fnmatchcase(path, self.pattern)
+
 
 @dataclass(frozen=True)
 class Allowance:
@@ -541,6 +546,10 @@ class Config:
             *self.allowances,
             *(item for check in self.checks.values() for item in check.allowances),
         ))
+
+    def matching_rules(self, path: str) -> list[Rule]:
+        """List the inventory rules whose pattern selects a repository-relative name."""
+        return [rule for rule in self.rules if rule.matches(path)]
 
     def owner_allowances(self, owner: str) -> tuple[Allowance, ...]:
         """List the policy allowances owned by one check or built-in."""

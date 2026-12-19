@@ -201,7 +201,7 @@ def caller():
             "sys.path.insert(0, sys.argv[1])\n"
             "from quality_gate.python_lang import measure_surfaces\n"
             "records = measure_surfaces(Path(sys.argv[2]), ['a.py'])\n"
-            "values = [[item.path, item.line, item.role.value, item.literal] for item in records]\n"
+            "values = [[item.path, item.line, item.role, item.literal] for item in records]\n"
             "print(json.dumps(values))\n",
             encoding="utf-8",
         )

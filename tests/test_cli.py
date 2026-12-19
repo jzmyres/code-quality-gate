@@ -92,12 +92,12 @@ class CliHelperContractTests(unittest.TestCase):
         root = Path("/fixture")
         args = cli._Options(command="check", base="main", diff_base="origin/main")
         invocation = cli._Invocation()
-        with mock.patch.object(cli, "resolve_scope") as resolve:
+        with mock.patch.object(CheckScope, "resolve", autospec=True) as resolve:
             cli._resolve_check_scope(root, args, invocation)
             resolve.assert_not_called()
             invocation.scope = CheckScope("partial", "main")
             cli._resolve_check_scope(root, args, invocation)
-            resolve.assert_called_once_with(root, invocation.scope, "main", "origin/main")
+            resolve.assert_called_once_with(invocation.scope, root, "main", "origin/main")
 
     def test_run_without_repository_dispatches_tools_and_catalog(self) -> None:
         tools_args = cli._Options(

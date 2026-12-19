@@ -25,7 +25,7 @@ from typing import Final, NamedTuple
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
-from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
+from .files import Repository, SourceLanguage
 from .gate_result import CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField
 from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue
@@ -95,7 +95,7 @@ _RAW_FINDING_FIELDS = {
 }
 _GENERIC_API_KEY = "generic-api-key"
 _DIGEST_REDACTION = re.compile(r"((?:(?!REDACTED)[\t -~])+)REDACTED((?:(?!REDACTED)[\t -~])*)")
-_OpenParent = Callable[[Path, str], int]
+_OpenParent = Callable[[str], int]
 _Span = tuple[int, int]
 _DigestSpan = tuple[int, int, str]
 type _GitRun = Callable[[tuple[str, ...], dict[str, str], int], RunResult | None]
@@ -163,9 +163,9 @@ class _Provenance:
     gzip: _GzipDigests | None = None
 
 
-def _copy_input(root: Path, destination: Path, relative: str, open_parent: _OpenParent) -> bool | None:
+def _copy_input(destination: Path, relative: str, open_parent: _OpenParent) -> bool | None:
     """Capture a file without following links. Return whether the source was regular."""
-    parent = open_parent(root, relative)
+    parent = open_parent(relative)
     name = Path(relative).name
     try:
         mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
@@ -196,7 +196,7 @@ def _snapshot(
         parent = (root / relative).parent
         if parent.resolve() != parent:
             continue
-        regular = _copy_input(root, directory / relative, relative, open_parent)
+        regular = _copy_input(directory / relative, relative, open_parent)
         if regular is not None:
             paths[relative] = regular
     return paths
@@ -297,11 +297,12 @@ def _read_record(path: Path) -> _Record | None:
         content = stream.read(_MAX_RECORD_BYTES + 1)
     if len(content) > _MAX_RECORD_BYTES:
         return None
-    return _record(content, python=path.name.endswith(PYTHON_SUFFIX), path=path)
+    return _record(content, python=path.name.endswith(SourceLanguage.PYTHON.suffix), path=path)
 
 
 def _tracked_record(declaration: _Provenance, tracked: set[str]) -> bool:
-    must_be_tracked = declaration.gzip is not None or declaration.record.endswith(PYTHON_SUFFIX)
+    python = declaration.record.endswith(SourceLanguage.PYTHON.suffix)
+    must_be_tracked = declaration.gzip is not None or python
     return not must_be_tracked or declaration.record in tracked
 
 
@@ -1209,7 +1210,7 @@ def _parse_provenance(row: PolicyTable) -> _Provenance:
     row.check_keys((*_PROVENANCE_FIELDS, *_GZIP_DIGEST_FIELDS))
     record, pointer_text = (row.string(field) for field in _PROVENANCE_RECORD_FIELDS)
     row.exact_path("record", record)
-    python = record.endswith(PYTHON_SUFFIX)
+    python = record.endswith(SourceLanguage.PYTHON.suffix)
     payload = _provenance_payload(row, python=python)
     payload_path = payload if isinstance(payload, str) else payload.path
     if not record.endswith((".json", ".json.gz", ".py")) or record == payload_path:
@@ -1277,7 +1278,7 @@ def _verified_secrets_result(check_run: CheckRun, scan: _VerifiedScan, budget: i
 
 
 def _secrets_paths(root: Path) -> tuple[list[str], set[str]]:
-    entries = enumerate_entries(root)
+    entries = Repository(root).entries()
     selected = [entry.path for entry in entries if not entry.gitlink]
     tracked = {entry.path for entry in entries if entry.mode in ("100644", "100755")}
     return selected, tracked
@@ -1292,12 +1293,12 @@ def _secrets_git_command(
     probe = args[:2] in (
         ("config", "--get-regexp"), ("rev-parse", "--verify"), ("merge-base", "--is-ancestor"),
     )
-    return run_git(
-        root, ["-c", "advice.graftFileDeprecated=false", *args], "Git payload inspection",
+    repository = Repository(
+        root, env=env, limits=RunLimits(budget_seconds=remaining, capture_limit=capture_limit), execute=run,
+    )
+    return repository.run(
+        ["-c", "advice.graftFileDeprecated=false", *args], "Git payload inspection",
         expected=(0, 1) if probe else (0,),
-        execution=GitExecution(
-            env=env, limits=RunLimits(budget_seconds=remaining, capture_limit=capture_limit), execute=run
-        ),
     )
 
 
@@ -1327,7 +1328,8 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
                 selected,
                 proofs=_PayloadProofs(declarations=spec.digests, tracked=tracked),
                 execution=_VerifiedScannerExecution(
-                    open_parent=parent_fd, run=launch, git_run=partial(_secrets_git_command, root, budget)
+                    open_parent=Repository(root).open_parent, run=launch,
+                    git_run=partial(_secrets_git_command, root, budget),
                 ),
                 checkout=_ScanCheckout(root=root, directory=scan_dir),
             )

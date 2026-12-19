@@ -17,7 +17,7 @@ from support_runner import interruptible
 
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import adapter_for, load_config
-from quality_gate.files import select_files
+from quality_gate.files import Inventory, Repository, select_files
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ConfigError
 
@@ -45,9 +45,10 @@ class MutationScheduleTests(unittest.TestCase):
             return stub_check_result(context.check, 300, satisfied=False)
 
         with (
+            mock.patch("quality_gate.adapters.load_config", return_value=load_config(GATE)),
             mock.patch("quality_gate.adapters.adapter_for", return_value=replace(native, run=run)),
-            mock.patch("quality_gate.files.validate_inventory", return_value=(list(classes), classes, [])),
-            mock.patch("quality_gate.files.git", return_value=b"empty-tree\n"),
+            mock.patch.object(Inventory, "classify", return_value=(list(classes), classes, [])),
+            mock.patch.object(Repository, "run", return_value=mock.Mock(stdout_text="empty-tree\n")),
         ):
             self.assertFalse(mutate_gate._run_native_mutations(GATE))
         self.assertEqual(runs, {

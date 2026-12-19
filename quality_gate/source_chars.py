@@ -20,11 +20,8 @@ from .adapter_core import (
 )
 from .files import (
     DiffBase,
-    diff_base,
-    live_diff_paths,
-    read_regular,
+    Repository,
     select_files,
-    untracked_files,
 )
 from .gate_result import CheckResult, CheckRun, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
@@ -170,7 +167,7 @@ def _not_scanned_finding(relative: str) -> Finding:
 
 
 def _scan_file(root: Path, relative: str) -> list[Finding]:
-    source_bytes = read_regular(root, relative)
+    source_bytes = Repository(root).read(relative)
     if source_bytes is None:
         return [_not_scanned_finding(relative)]
     try:
@@ -214,15 +211,12 @@ def _source_chars_measurement(
     )[0]
     base = None
     if spec.scope == "changed":
-        base = diff_base(
-            context.root, spec.base,
-            resolved=context.base_override,
-        )
-        names = live_diff_paths(
-            context.root, base.commit, "source-character change selection", include_deleted=False,
+        base, repository = context.base_override.for_scope(context.root, spec.base), Repository(context.root)
+        names = repository.live_diff_paths(
+            base.commit, "source-character change selection", include_deleted=False,
         )
         if spec.include_untracked:
-            names.extend(untracked_files(context.root))
+            names.extend(repository.untracked_files())
         changed = set(dict.fromkeys(names))
         selected = [relative for relative in selected if relative in changed]
     mark_step("source character scan")

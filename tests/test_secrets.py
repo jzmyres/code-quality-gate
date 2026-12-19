@@ -476,7 +476,7 @@ class SecretsTests(SharedRepoCase):
             ("report.json",),
             proofs=secrets._PayloadProofs(declarations=(declaration,), tracked={"report.json"}),
             execution=secrets._VerifiedScannerExecution(
-                open_parent=files.parent_fd,
+                open_parent=files.Repository(self.repo).open_parent,
                 run=record_run,
                 git_run=partial(secrets._secrets_git_command, self.repo, 60),
             ),
@@ -1249,7 +1249,7 @@ reason = "synthetic twin payloads"
                 ("pack.raw", "report.json"),
                 proofs=secrets._PayloadProofs(declarations=declarations, tracked={"pack.raw"}),
                 execution=secrets._VerifiedScannerExecution(
-                    open_parent=files.parent_fd,
+                    open_parent=files.Repository(self.repo).open_parent,
                     run=partial(
                         runner.run,
                         cwd=self.evidence,
@@ -1531,6 +1531,13 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
                 replay.return_value = invalid
                 self.assertEqual(counted([parsed], {0: 1}, replay, archive_depth=1), set())
 
+    def scanner_execution(self, launch: mock.Mock) -> secrets._VerifiedScannerExecution:
+        """Read the fixture repository and answer the scanner's launch with LAUNCH."""
+        return secrets._VerifiedScannerExecution(
+            open_parent=files.Repository(self.repo).open_parent, run=launch,
+            git_run=partial(secrets._secrets_git_command, self.repo, 60),
+        )
+
     def test_interrupted_verified_scan_discards_child_output(self) -> None:
         child = runner.RunResult(
             (), "budget", None, stdout=b"incomplete report", stderr=b"scanner output",
@@ -1541,10 +1548,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             Path(sys.executable),
             [],
             proofs=secrets._PayloadProofs(declarations=(), tracked=set()),
-            execution=secrets._VerifiedScannerExecution(
-                open_parent=files.parent_fd, run=launch,
-                git_run=partial(secrets._secrets_git_command, self.repo, 60),
-            ),
+            execution=self.scanner_execution(launch),
             checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
         )
         self.assertEqual(vars(result), {
@@ -1562,10 +1566,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
                         Path(sys.executable),
                         [],
                         proofs=secrets._PayloadProofs(declarations=(), tracked=set()),
-                        execution=secrets._VerifiedScannerExecution(
-                            open_parent=files.parent_fd, run=mock.Mock(return_value=child),
-                            git_run=partial(secrets._secrets_git_command, self.repo, 60),
-                        ),
+                        execution=self.scanner_execution(mock.Mock(return_value=child)),
                         checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
                     )
 

@@ -20,9 +20,8 @@ from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, catalog_rules,
 )
 from .files import (
-    PYTHON_SUFFIX,
-    CheckSelection,
     InventoryClasses,
+    SourceLanguage,
     partition_languages,
     select_files,
     selection_classes,
@@ -515,13 +514,13 @@ def _defines_python_tests(tree: ast.Module) -> bool:
 
 def _defines_tests(root: Path, path: str, language: str | None) -> bool:
     """Tell a test-flagged file that holds test cases from the support files that suites share."""
-    if language == languages.PYTHON:
+    if language == SourceLanguage.PYTHON:
         try:
             tree, _text, _encoding = read_python(path, root / path)
         except (SourceReadError, OSError):
             return True
         return _defines_python_tests(tree)
-    if language == languages.LISP:
+    if language == SourceLanguage.LISP:
         try:
             return "(ert-deftest" in (root / path).read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -572,7 +571,7 @@ def _dependencies(
     graph = GraphSource(root, modules, paths, evidence, execution.evidence_dir, execution.budget)
     groups = partition_languages(sources)
     edges: list[Edge] = []
-    for language in dict.fromkeys((languages.LISP, languages.BASH, languages.PYTHON, *groups)):
+    for language in dict.fromkeys((SourceLanguage.LISP, SourceLanguage.BASH, SourceLanguage.PYTHON, *groups)):
         group_paths = groups.get(language, [])
         measure = optional_driver(execution.driver_for, language)
         if measure is None:
@@ -838,7 +837,7 @@ def _folder_findings(
     context: AdapterContext, graph: Extraction, source_kinds: dict[str, str],
     layers: list[_DirectoryLayer], test_suites: frozenset[str],
 ) -> list[ratchet.Finding]:
-    records = languages.language_records(context.language_drivers)
+    records = languages.Languages(context.language_drivers)
     initializers = {
         path: records[language].module_initializer for path, language in source_kinds.items()
     }
@@ -960,7 +959,7 @@ class PythonImports:
         return relative.parts[:-1]
 
     def _names(self, source: Path) -> Iterator[str]:
-        if source.suffix == PYTHON_SUFFIX:
+        if source.suffix == SourceLanguage.PYTHON.suffix:
             for relative in self._relative_paths(source):
                 yield from _import_names(relative)
 
@@ -1291,7 +1290,7 @@ class _GraphRun:
 
     def _read(self, candidates: list[str]) -> tuple[Extraction, dict[str, str]]:
         self._step("module graph inputs")
-        source_kinds = languages.registered_languages(self.context, candidates)
+        source_kinds = self.context.registered_languages(candidates)
         self._step("module graph dependencies")
         return _extract_graph(self.context, source_kinds, self.partial), source_kinds
 
@@ -1312,8 +1311,9 @@ class _GraphRun:
             f"{row['file']}:{row['line']}: {row['message']}" for row in graph.evidence.reader_refusals
         ])
         reason = "full run"
-        selection = CheckSelection(dict.fromkeys(source_kinds, reason), {}, reason)
-        result.report_fields["selection"] = selection.report()
+        result.report_fields["selection"] = {
+            "selected": dict.fromkeys(source_kinds, reason), "left_out": {}, "reason": reason,
+        }
         return result
 
     def measure(self, spec: _GraphSpec) -> CheckResult:
@@ -1325,7 +1325,7 @@ class _GraphRun:
         )
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
-        test_suites = languages.shape_test_paths(context)
+        test_suites = context.test_paths
         declared_findings = []
         if self.contracts is not None:
             self._step("module interface evaluation")
@@ -1400,7 +1400,7 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
 
 def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver]:
     """Bind module-edge discovery to the supplied language measurements."""
-    return languages.driver_lookup(registry, "module_edges")
+    return languages.Languages(registry).reader("module_edges")
 
 
 ADAPTER = AdapterDescriptor(

@@ -13,7 +13,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
@@ -28,24 +28,12 @@ from .adapter_core import (
 )
 from .files import (
     DiffBase,
-    diff_base,
     partition_languages,
     select_files,
 )
 from .gate_result import CheckResult, CheckRun, measurement_payload, ResultField
 from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
-from .languages import (
-    KIND_TABLE,
-    LiteralUse,
-    TableReader,
-    TableScope,
-    Trial,
-    VariantDriver,
-    VariantShapes,
-)
-from .languages import (
-    Owner as Owner,
-)
+from .languages import Owner, VariantDriver, VariantShapes
 from .module_graph import edge_driver, read_graph
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
@@ -183,26 +171,14 @@ def _vsd_finding(group: list[Owner]) -> Finding:
     )
 
 
-type _TableIndex = dict[tuple[TableScope, str], list[Owner]]
-type _Production = dict[str, TableScope]
-
-
-def _table_index(owners: list[Owner], production: _Production) -> tuple[_TableIndex, set[_Definition]]:
-    index: _TableIndex = defaultdict(list)
-    tables: set[_Definition] = set()
-    for owner in owners:
-        if owner.kind == KIND_TABLE and owner.path in production:
-            tables.add((owner.path, owner.name))
-            for literal in owner.literals:
-                index[production[owner.path], literal].append(owner)
-    return index, tables
-
-
 type _Definition = tuple[str, str]
 type _Name = tuple[str, ...]
+type _Production = dict[str, bool]
 
 
 class _VocabularyReferences:
+    """Follow imports between production files, each with whether its language sources its tables."""
+
     def __init__(self, edges: list[Edge], bindings: list[ImportBinding], production: _Production) -> None:
         self.production = production
         self.graph = DependencyGraph(edges)
@@ -249,42 +225,47 @@ class _VocabularyReferences:
         return next(iter(targets)) if len(targets) == 1 else None
 
 
-def _owning_table(use: LiteralUse, index: _TableIndex, references: _VocabularyReferences) -> Owner | None:
-    scope = references.production[use.path]
-    owners = index.get((scope, use.literal), [])
-    if scope == TableScope.REPOSITORY:
-        return next(iter(owners), None)
-    reachable = references.from_path(use.path)
-    return min((owner for owner in owners if owner.path in reachable),
-               key=lambda owner: owner.path != use.path, default=None)
+class _DeclaredTables:
+    """Find the declared table that owns a literal, and the calls that read a value through it."""
 
+    def __init__(self, shapes: VariantShapes, references: _VocabularyReferences) -> None:
+        self.references = references
+        self.readers = shapes.readers
+        self.by_literal: dict[tuple[bool, str], list[Owner]] = defaultdict(list)
+        self.names: set[_Definition] = set()
+        for owner in shapes.owners:
+            if owner.table and owner.path in references.production:
+                self.names.add((owner.path, owner.name))
+                for literal in owner.literals:
+                    self.by_literal[references.production[owner.path], literal].append(owner)
 
-def _through_table(
-    use: LiteralUse, owner: Owner, references: _VocabularyReferences,
-    readers: dict[_Definition, frozenset[_Name]], tables: set[_Definition],
-) -> bool:
-    if not use.callee or (callee := references.target(use.path, use.callee, readers.keys())) is None:
-        return False
-    table = (owner.path, owner.name)
-    return any(
-        references.target(callee[0], name, tables) == table
-        for name in readers[callee]
-    )
+    def owner(self, path: str, literal: str) -> Owner | None:
+        """Choose the table that the file at PATH can reach, its own one before another file's."""
+        sourced = self.references.production[path]
+        reachable = self.references.from_path(path)
+        owners = self.by_literal.get((sourced, literal), [])
+        candidates = owners if sourced else owners[:1]
+        return min((owner for owner in candidates if owner.path in reachable),
+                   key=lambda owner: owner.path != path, default=None)
+
+    def read_through(self, path: str, callee: _Name, owner: Owner) -> bool:
+        """Tell whether a call from PATH passes the literal to a function that reads its table."""
+        reader = self.references.target(path, callee, self.readers.keys()) if callee else None
+        return reader is not None and any(
+            self.references.target(reader[0], name, self.names) == (owner.path, owner.name)
+            for name in self.readers[reader]
+        )
 
 
 def _literal_candidates(
     shapes: VariantShapes, production: _Production, dependencies: tuple[list[Edge], list[ImportBinding]],
 ) -> list[_Candidate]:
-    index, tables = _table_index(shapes.owners, production)
     edges, bindings = dependencies
-    references = _VocabularyReferences(edges, bindings, production)
-    readers = {(reader.path, reader.name): reader.reads for reader in shapes.readers}
+    tables = _DeclaredTables(shapes, _VocabularyReferences(edges, bindings, production))
     candidates = []
     for use in sorted(shapes.uses, key=lambda item: (item.path, item.line, item.literal)):
-        owner = _owning_table(use, index, references)
-        if owner is None or owner.path not in references.from_path(use.path):
-            continue
-        if not _through_table(use, owner, references, readers, tables):
+        owner = tables.owner(use.path, use.literal)
+        if owner is not None and not tables.read_through(use.path, use.callee, owner):
             location = Location(use.path, use.line, use.line)
             message = (
                 f"{_VOCABULARY_LITERAL} variant-dispatch: {location} uses {json.dumps(use.literal)} "
@@ -309,14 +290,12 @@ def _literal_candidates(
     return candidates
 
 
-def _candidate_findings(
-    owners: list[Owner], trials: Sequence[Trial]
-) -> list[_Candidate]:
+def _candidate_findings(shapes: VariantShapes) -> list[_Candidate]:
     candidates = [
         _Candidate(_vsd_finding(group), tuple(group))
-        for group in _groups(owners)
+        for group in _groups(shapes.owners)
     ]
-    for trial in trials:
+    for trial in shapes.trials:
         span = trial.owner
         first, second, argument_text = trial.first, trial.second, trial.argument
         subject = (
@@ -357,21 +336,14 @@ def _changed_candidates(
 def _read_shapes(
     context: AdapterContext, selected: list[str], language_for: _VariantLanguages,
 ) -> tuple[VariantShapes, _Production]:
-    owners: list[Owner] = []
-    trials: list[Trial] = []
-    uses: list[LiteralUse] = []
-    readers: list[TableReader] = []
+    shapes = VariantShapes()
     production: _Production = {}
-    for language, paths in partition_languages(languages.registered_languages(context, selected)).items():
+    for language, paths in partition_languages(context.registered_languages(selected)).items():
         read, record = language_for(language)
-        shapes = read(context.root, paths, defaultdict(frozenset, record.fixed_positions or {}))
-        owners.extend(shapes.owners)
-        trials.extend(shapes.trials)
-        uses.extend(shapes.uses)
-        readers.extend(shapes.readers)
-        production.update(dict.fromkeys(paths, record.table_scope))
-    owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
-    return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers)), production
+        shapes.extend(read(context.root, paths, defaultdict(frozenset, record.fixed_positions or {})))
+        production.update(dict.fromkeys(paths, record.sourced_tables))
+    shapes.owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
+    return shapes, production
 
 
 def _measure(
@@ -383,16 +355,14 @@ def _measure(
     diff = None
     base = None
     if spec.scope == CHANGED_SCOPE:
-        base = diff_base(
-            context.root, spec.base, resolved=context.base_override
-        )
+        base = context.base_override.for_scope(context.root, spec.base)
         diff = diff_lines(context.root, base.commit)
     selected, _names = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
     shapes, production = _read_shapes(context, selected, language_for)
-    candidates = _candidate_findings(shapes.owners, shapes.trials)
-    if shapes.uses and any(owner.kind == KIND_TABLE for owner in shapes.owners):
+    candidates = _candidate_findings(shapes)
+    if shapes.uses and any(owner.table for owner in shapes.owners):
         candidates.extend(_literal_candidates(shapes, production, edges_for(context)))
     if diff is not None:
         candidates = _changed_candidates(spec, diff, candidates)
@@ -455,13 +425,13 @@ def _variant_language(
     registry: LanguageRegistry, language: str,
 ) -> tuple[VariantDriver, languages.Language]:
     read: VariantDriver = language_measurement(registry, "variant_shapes", language)
-    return read, languages.language_records(registry)[language]
+    return read, languages.Languages(registry)[language]
 
 
 def _variant_edges(
     context: AdapterContext,
 ) -> tuple[list[Edge], list[ImportBinding]]:
-    sources = languages.registered_languages(context, context.files)
+    sources = context.registered_languages(context.files)
     extraction = read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, budget=policy.RATCHET_BUDGET_SECONDS,
         driver_for=edge_driver(context.language_drivers),

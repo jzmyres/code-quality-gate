@@ -16,7 +16,7 @@ from support import (
 
 from quality_gate import adapter_core, adapters, checks, gate_result, languages, names, profile
 from quality_gate.adapters import load_config
-from quality_gate.files import validate_inventory
+from quality_gate.files import Inventory, SourceLanguage
 from quality_gate.policy import ConfigError, GateError
 
 __all__ = ()
@@ -242,7 +242,7 @@ reason = "Test files"
 
 def _drivers_without_shell_lint() -> dict[str, languages.Language]:
     drivers = dict(adapters.language_drivers())
-    drivers[languages.BASH] = replace(drivers[languages.BASH], lint=None)
+    drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], lint=None)
     return drivers
 
 
@@ -364,7 +364,7 @@ run = ["missing-command", "{files}"]
 
     def test_empty_class_selection_distinguishes_populated_and_empty_classes(self) -> None:
         config = load_config(self.repo)
-        files, classes, _ = validate_inventory(self.repo, config)
+        files, classes, _ = Inventory(self.repo, config).classify()
         for name, empty in (("lint", None), ("unused", (["empty"], None))):
             with self.subTest(check=name):
                 context = adapter_core.AdapterContext(
@@ -378,7 +378,7 @@ run = ["missing-command", "{files}"]
         drivers = _drivers_without_shell_lint()
         self.enterContext(mock.patch.object(adapters, "language_drivers", return_value=drivers))
         config = load_config(self.repo)
-        files, classes, _ = validate_inventory(self.repo, config)
+        files, classes, _ = Inventory(self.repo, config).classify()
         rule = adapters.ADAPTERS["lint"].profile_rule
         self.assertEqual(
             rule.empty_selection_reason(files, classes, adapters.language_drivers()),
@@ -387,17 +387,17 @@ run = ["missing-command", "{files}"]
 
     def test_rule_supports_only_registered_drivers_for_its_languages(self) -> None:
         drivers = _drivers_without_shell_lint()
-        self.assertTrue(adapters.ADAPTERS["lint"].profile_rule.supports(languages.PYTHON, drivers))
-        self.assertFalse(adapters.ADAPTERS["lint"].profile_rule.supports(languages.BASH, drivers))
+        self.assertTrue(adapters.ADAPTERS["lint"].profile_rule.supports(SourceLanguage.PYTHON, drivers))
+        self.assertFalse(adapters.ADAPTERS["lint"].profile_rule.supports(SourceLanguage.BASH, drivers))
         crap = adapters.ADAPTERS["crap"].profile_rule
-        for language in (languages.BASH, languages.LISP, languages.PYTHON):
+        for language in (SourceLanguage.BASH, SourceLanguage.LISP, SourceLanguage.PYTHON):
             with self.subTest(language=language):
                 self.assertTrue(crap.supports(language, drivers))
-        self.assertFalse(crap.supports(languages.TOML, drivers))
+        self.assertFalse(crap.supports(SourceLanguage.TOML, drivers))
         fails_first = adapters.ADAPTERS["fails_first"].profile_rule
-        self.assertTrue(fails_first.supports(languages.PYTHON, drivers))
-        self.assertTrue(fails_first.supports(languages.LISP, drivers))
-        self.assertFalse(fails_first.supports(languages.BASH, drivers))
+        self.assertTrue(fails_first.supports(SourceLanguage.PYTHON, drivers))
+        self.assertTrue(fails_first.supports(SourceLanguage.LISP, drivers))
+        self.assertFalse(fails_first.supports(SourceLanguage.BASH, drivers))
 
     def test_missing_tests_are_reported_before_other_required_checks(self) -> None:
         for missing, first in (
@@ -456,7 +456,7 @@ run = ["missing-command", "{files}"]
 
         drivers = dict(adapters.language_drivers())
         reader = mock.Mock(return_value=([names.Binding("entry.sh", 2, "data")], []))
-        drivers[languages.BASH] = replace(drivers[languages.BASH], names=reader)
+        drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], names=reader)
         self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
         self.write_config(PROFILE_POLICY.replace(
             'adapter = "names"\nclasses = ["python"]\n', 'adapter = "names"\n',
@@ -469,7 +469,7 @@ run = ["missing-command", "{files}"]
         config = load_config(self.repo)
         check = replace(config.checks["surface-owner"], classes=None)
         drivers = dict(adapters.language_drivers())
-        drivers[languages.BASH] = replace(drivers[languages.BASH], surfaces=None)
+        drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], surfaces=None)
         context = adapter_core.AdapterContext(
             self.repo, config, check, ["entry.sh"], {"entry.sh": "shell"}, "check: surface-owner", {},
             self.base, language_drivers=drivers, inventory_files=["entry.sh"],
@@ -484,7 +484,7 @@ run = ["missing-command", "{files}"]
 
     def test_a_change_cost_reader_does_not_stand_in_for_the_environment_check(self) -> None:
         drivers = dict(adapters.language_drivers())
-        drivers[languages.BASH] = replace(drivers[languages.BASH], env_surface=None)
+        drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], env_surface=None)
         self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
         with self.assertRaisesRegex(
             ConfigError, r"env_surface check that measures bash code .*entry\.sh .*\(no env_surface reader\)",
@@ -494,8 +494,11 @@ run = ["missing-command", "{files}"]
     def test_the_declared_native_suite_alone_supports_the_tests_check(self) -> None:
         config = load_config(self.repo)
         tests, complete = adapters.ADAPTERS["tests"], adapters.language_drivers()
-        drivers = {**complete, languages.PYTHON: replace(complete[languages.PYTHON], suite=None)}
-        for language, remains in ((languages.PYTHON, False), (languages.BASH, False), (languages.LISP, True)):
+        drivers = {**complete, SourceLanguage.PYTHON: replace(complete[SourceLanguage.PYTHON], suite=None)}
+        remaining = {
+            SourceLanguage.PYTHON: False, SourceLanguage.BASH: False, SourceLanguage.LISP: True,
+        }
+        for language, remains in remaining.items():
             with self.subTest(language=language):
                 self.assertTrue(tests.profile_rule.supports(language, complete))
                 self.assertIs(tests.profile_rule.supports(language, drivers), remains)
@@ -528,7 +531,7 @@ reason = "Configuration"
 ''')
         config = load_config(self.repo)
         drivers = adapters.language_drivers()
-        self.assertTrue(adapters.ADAPTERS["comments"].profile_rule.supports(languages.YAML, drivers))
+        self.assertTrue(adapters.ADAPTERS["comments"].profile_rule.supports(SourceLanguage.YAML, drivers))
         try:
             profile.validate(self.repo, config, drivers)
         except ConfigError as error:

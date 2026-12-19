@@ -21,8 +21,9 @@ from support_gate_delta import (
 )
 from support_elisp_tests import MODULE as ELISP_MODULE, SUITE as ELISP_SUITE, config as elisp_config
 
-from quality_gate import adapter_core, adapters, checks, graph_evidence, languages, module_graph
+from quality_gate import adapter_core, adapters, checks, graph_evidence, module_graph
 from quality_gate import variant_dispatch, verification
+from quality_gate.files import SourceLanguage
 from quality_gate.graph_evidence import (
     DependencyEvidence, Edge, Extraction, FunctionEvidence, FunctionSite, ReaderRefusal,
 )
@@ -742,7 +743,7 @@ class GraphReachTests(unittest.TestCase):
                 check=fixture_check("verification"),
                 sources=_FixtureSources(files=paths, inventory_files=paths),
             )
-            production = {"a.py": languages.TableScope.REPOSITORY}
+            production = {"a.py": False}
             references = variant_dispatch._VocabularyReferences(extraction.edges, [], production)
             self.assertEqual(reach.reached(frozenset({"a.py"})), frozenset({"a.py", "b.py", "importer.py"}))
             self.assertEqual(verification._reached(context, paths, {"a.py"}), {"a.py", "b.py", "leaf.py"})
@@ -758,7 +759,7 @@ class GraphReachTests(unittest.TestCase):
         extraction = Extraction(
             paths,
             [Edge("main.sh", "library.sh", 2, "source"), Edge("user.sh", "library.sh", 1, "source")],
-            DependencyEvidence(functions={languages.BASH: FunctionEvidence(
+            DependencyEvidence(functions={SourceLanguage.BASH: FunctionEvidence(
                 calls=[FunctionSite("library.sh", 2, "main_answer")],
                 definitions=[FunctionSite("main.sh", 1, "main_answer")],
             )}),
@@ -768,9 +769,9 @@ class GraphReachTests(unittest.TestCase):
         with (
             mock.patch.object(module_graph, "select_files", return_value=(paths, [])),
             mock.patch.object(
-                languages, "registered_languages", return_value=dict.fromkeys(paths, languages.BASH),
+                adapter_core.AdapterContext, "registered_languages",
+                return_value=dict.fromkeys(paths, SourceLanguage.BASH),
             ),
-            mock.patch.object(languages, "shape_test_paths", return_value=frozenset()),
             mock.patch.object(module_graph, "read_graph", return_value=extraction),
             mock.patch.object(
                 graph_evidence.DependencyGraph, "reachable", autospec=True,

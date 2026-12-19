@@ -406,13 +406,19 @@ def fake_git_failing(case: FixtureCase, failure: str = "exit 128") -> dict[str, 
 
 
 class WorklistFileChurnTests(FixtureCase):
+    def churn(self, path: str) -> gate_result._WorklistChurn:
+        """Measure the churn of one file that a check reports."""
+        check = policy.CheckDef("detail", "crap", "fixture/1", (), None, 2)
+        result = CheckRun(check, "check: fixture").result("fail", findings=[
+            {"subject": "risky", "value": 4, "blocking": True, "location": f"{path}:1"},
+        ])
+        return gate_result.measure_worklist_churn(self.repo, None, [result])
+
     def test_unborn_git_history_reports_its_path_and_preserves_the_tree(self) -> None:
         path = "pkg/alpha.py"
         self.add_file(path, ALPHA)
         before = snapshot_tree(self.repo)
-        with self.assertRaises(policy.GateError) as raised:
-            gate_result.worklist_file_churn(self.repo, path)
-        message = str(raised.exception)
+        message = self.churn(path)["errors"][path]
         self.assertIn("expected exit status 0", message)
         self.assertIn(path, message)
         self.assertEqual(snapshot_tree(self.repo), before)
@@ -424,26 +430,26 @@ class WorklistFileChurnTests(FixtureCase):
         for step in range(3):
             self.add_file("pkg/a1.py", BETA + f"# tweak {step}\n")
             self.commit_all(f"tweak {step}")
-        self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/a[1].py"), 1)
-        self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/a1.py"), 4)
+        for path, count in (("pkg/a[1].py", 1), ("pkg/a1.py", 4)):
+            with self.subTest(path=path):
+                self.assertEqual(self.churn(path), {"files": {path: count}, "errors": {}})
+                self.assertEqual(gate_result._file_churn(files.Repository(self.repo), path, "HEAD"), count)
 
     def test_history_is_counted_completely_or_reported_as_truncated(self) -> None:
         history = mock.Mock(output_truncated=False, stdout_text=("a" * 40 + "\n") * 26_002)
-        with mock.patch.object(files, "run_git", return_value=history) as git:
-            self.assertEqual(gate_result.worklist_file_churn(self.repo, "pkg/alpha.py"), 26_002)
-            self.assertIsNone(git.call_args.kwargs["execution"].limits.capture_limit)
+        path = "pkg/alpha.py"
+        with mock.patch.object(files.Repository, "run", autospec=True, return_value=history) as git:
+            self.assertEqual(self.churn(path), {"files": {path: 26_002}, "errors": {}})
+            self.assertIsNone(git.call_args.args[0].limits.capture_limit)
             history.output_truncated = True
-            with self.assertRaisesRegex(policy.GateError, "truncat"):
-                gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
+            self.assertIn("truncat", self.churn(path)["errors"][path])
 
     def test_churn_failure_names_the_git_log_command(self) -> None:
         for failure, wording in (("exit 128", "got 128"), ('kill -TERM "$$"', "git signal")):
             with self.subTest(failure=failure):
                 env = fake_git_failing(self, failure)
                 with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
-                    with self.assertRaises(policy.GateError) as raised:
-                        gate_result.worklist_file_churn(self.repo, "pkg/alpha.py")
-                message = str(raised.exception)
+                    message = self.churn("pkg/alpha.py")["errors"]["pkg/alpha.py"]
                 self.assertIn("log --follow --format=%H --", message)
                 self.assertIn(wording, message)
                 self.assertIn("fatal: simulated Git failure", message)

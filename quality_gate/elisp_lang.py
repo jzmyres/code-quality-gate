@@ -32,29 +32,20 @@ from .graph_evidence import (
 from .json_input import array, load_json, optional_field
 from .json_input import field as json_field
 from .languages import (
-    LISP,
-    NAMESPACE_FUNCTION,
     CallSite,
     FileIndex,
     FunctionShape,
-    LiteralUse,
     Mutants,
     Mutation,
     NativeFunction,
     Owner,
-    ShapeIndexes,
     ShapeSources,
     Suppressions,
     Surface,
-    SurfaceRole,
-    TableReader,
     VariantShapes,
     Wrapper,
-    is_vocabulary_literal,
-    source_mutation,
-    namespace_reaches,
 )
-from .files import DynamicEvaluation
+from .files import DynamicEvaluation, SourceLanguage
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import GateError, RATCHET_BUDGET_SECONDS
 from .run_state import RunState, read_result
@@ -329,7 +320,7 @@ def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
                 type(line) is int and line > 0
             ):
                 arguments = None if vector is None else tuple(_elisp_text_list(vector, invalid_row))
-                yield Surface(path, line, SurfaceRole(role), literal, arguments)
+                yield Surface(path, line, role, literal, arguments)
             case _:
                 raise ValueError(invalid_row)
 
@@ -706,7 +697,7 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
     ]
     evidence.providers.extend(providers)
     _record_elisp_outside(elisp, evidence)
-    evidence.functions[LISP] = FunctionEvidence(
+    evidence.functions[SourceLanguage.LISP] = FunctionEvidence(
         calls=_elisp_function_sites(elisp, "call"), definitions=_elisp_function_sites(elisp, "definition"),
     )
     for source, row in _elisp_records(
@@ -1017,41 +1008,27 @@ def measure_speculative_generality(
 def _elisp_variant_literals(sets: Sequence[object]) -> frozenset[str]:
     literals: set[str] = set()
     for group in sets:
-        values = _elisp_text_list(array(group, "variant set"), "variant literal")
-        vocabulary = {value for value in values if is_vocabulary_literal(value)}
+        vocabulary = VariantShapes.vocabulary(
+            _elisp_text_list(array(group, "variant set"), "variant literal"),
+        )
         if len(vocabulary) > 1:
             literals.update(vocabulary)
     return frozenset(literals)
 
 
-def _elisp_variant_use(path: str, line: int, literal: str, callee: str | None) -> Iterator[LiteralUse]:
-    if is_vocabulary_literal(literal):
-        yield LiteralUse(path, line, literal, (callee,) if callee else ())
-
-
-def _elisp_variant_shape(path: str, row: object) -> Iterator[Owner | LiteralUse | TableReader]:
+def _elisp_variant_shape(path: str, row: object, shapes: VariantShapes) -> None:
     match row:
         case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
-            literals = _elisp_variant_literals(sets)
-            if literals:
-                yield Owner(path, name, kind, start, end, literals)
+            shapes.add_owner(
+                Owner(path, name, start, end, _elisp_variant_literals(sets), table=kind == "table"),
+            )
         case [int() as line, str() as literal, (str() | None) as callee]:
-            yield from _elisp_variant_use(path, line, literal, callee)
+            shapes.add_use(path, line, literal, tuple(filter(None, [callee])))
         case [str() as name, list() as reads]:
             names = _elisp_text_list(reads, "table read")
-            yield TableReader(path, name, frozenset((value,) for value in names))
+            shapes.readers[path, name] = frozenset(zip(names))
         case _:
             raise ValueError(f"{path}: invalid Emacs variant row")
-
-
-def _elisp_variant_file(
-    path: str, report: tuple[Sequence[object] | None, str | None],
-) -> Iterator[Owner | LiteralUse | TableReader]:
-    rows, error = report
-    if error is not None:
-        raise _source_read_error(path, error)
-    for row in rows or ():
-        yield from _elisp_variant_shape(path, row)
 
 
 def measure_variant_shapes(
@@ -1064,18 +1041,13 @@ def measure_variant_shapes(
     form = f"(progn (setq qg-elisp-variant--fixed-positions '({positions})) {elisp_batch.VARIANT_READER})"
     command = elisp_batch.batch_command(helper, form)
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
-    owners: list[Owner] = []
-    uses: list[LiteralUse] = []
-    readers: list[TableReader] = []
-    for path, report in reports.items():
-        for shape in _elisp_variant_file(path, report):
-            if isinstance(shape, Owner):
-                owners.append(shape)
-            elif isinstance(shape, TableReader):
-                readers.append(shape)
-            else:
-                uses.append(shape)
-    return VariantShapes(owners, uses=tuple(uses), readers=tuple(readers))
+    shapes = VariantShapes()
+    for path, (rows, error) in reports.items():
+        if error is not None:
+            raise _source_read_error(path, error)
+        for row in rows or ():
+            _elisp_variant_shape(path, row, shapes)
+    return shapes
 
 
 def _elisp_shape_manifest(
@@ -1114,7 +1086,7 @@ def _elisp_shape_call(path: str, row: object) -> CallSite:
             enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "call owner"))
             return CallSite(name, name, path, line, next(iter(enclosing), None),
                             enclosing=enclosing, direct_callee=direct_callee,
-                            namespace=NAMESPACE_FUNCTION)
+                            namespace=SourceLanguage.LISP.call_namespace)
     raise ValueError(f"{path}: invalid Emacs call site")
 
 
@@ -1138,13 +1110,13 @@ def _elisp_suite_tests(sites: Iterable[CallSite], *, is_test: bool) -> frozenset
         return frozenset()
     return frozenset(
         site.name for site in sites
-        if not site.enclosing and namespace_reaches(site.namespace, NAMESPACE_FUNCTION)
+        if not site.enclosing and site.reaches(SourceLanguage.LISP.call_namespace)
     )
 
 
 def _elisp_shape_index(
     report: object, suites: frozenset[str],
-) -> tuple[str, FileIndex[FunctionShape], tuple[CallSite, ...]]:
+) -> tuple[str, FileIndex[FunctionShape]]:
     match report:
         case [str(path), list(rows), list(calls), list(values), None | "", list(references), list(strings)]:
             is_test = path in suites
@@ -1159,7 +1131,7 @@ def _elisp_shape_index(
                 values=tuple(("", name) for name, _ in _elisp_shape_rows(path, values, _elisp_shape_string)),
                 references=parsed_references,
             )
-            return path, index, parsed_references
+            return path, index
         case [str(path), _, _, _, str(error), _, _]:
             raise _source_read_error(path, error)
     raise ValueError("invalid Emacs function shape file report")
@@ -1172,7 +1144,7 @@ def _elisp_shape_string(path: str, row: object) -> tuple[str, int]:
     raise ValueError(f"{path}: invalid Emacs string literal")
 
 
-def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
+def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionShape]]:
     """Index function bodies, calls and values for the chosen revisions and test suites."""
     with temporary_directory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
@@ -1188,16 +1160,11 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
             limits=RunLimits(budget_seconds=_ELISP_SHAPE_READER_BUDGET_SECONDS, capture_limit=None),
         )
     rows = array(load_json(_reader_output(child).decode("utf-8")), "Emacs function shape reports")
-    indexes: dict[str, FileIndex[FunctionShape]] = {}
-    references: list[CallSite] = []
-    for row in rows:
-        path, index, sites = _elisp_shape_index(row, sources.suites)
-        indexes[path] = index
-        references.extend(sites)
+    indexes = dict(_elisp_shape_index(row, sources.suites) for row in rows)
     if len(indexes) != len(rows) or indexes.keys() != sources.contents.keys():
         files = ", ".join(sources.contents)
         raise ValueError(f"expected one Emacs function shape report per requested file: {files}")
-    return ShapeIndexes(indexes, tuple(references))
+    return indexes
 
 
 type _ApiRow = tuple[str, str, int, str, str | None, bool]
@@ -1293,7 +1260,7 @@ def _elisp_mutant(source: bytes, line_starts: list[int], row: object) -> Mutatio
                 start = line_starts[first - 1] + column
                 end = line_starts[last - 1] + end_column
                 if 0 <= start < end <= len(source):
-                    return source_mutation(source, start, end, operator, replacement)
+                    return Mutation.of_source(source, start, end, operator, replacement)
     raise ValueError("invalid Emacs mutation span")
 
 
@@ -1332,4 +1299,4 @@ def _elisp_mutants(rows: Sequence[object], source: bytes, limit: int) -> Mutants
 def _elisp_entry_probe(marker: Path, *, entry: Mutation, source: bytes) -> Mutation:
     """Record a call before the first evaluated form and leave the definition as it is."""
     record = f"(write-region \"reached\" nil {lisp_string(str(marker))} nil 'silent)"
-    return source_mutation(source, entry.start, entry.end, entry.operator, f"{record} {entry.replacement}")
+    return Mutation.of_source(source, entry.start, entry.end, entry.operator, f"{record} {entry.replacement}")

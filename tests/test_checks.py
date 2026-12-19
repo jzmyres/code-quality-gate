@@ -33,12 +33,13 @@ def _ledger_rows(document: object, check_id: str) -> list[tuple[object, ...]]:
 
 
 def _mocked_lint_drivers() -> tuple[dict[str, Language], mock.Mock]:
-    from quality_gate import adapters, languages
+    from quality_gate import adapters
+    from quality_gate.files import SourceLanguage
 
     reader = mock.Mock(return_value=[])
     drivers: dict[str, Language] = dict(adapters.language_drivers())
-    drivers[languages.PYTHON] = replace(drivers[languages.PYTHON], lint=reader)
-    drivers[languages.BASH] = replace(drivers[languages.BASH], lint=None)
+    drivers[SourceLanguage.PYTHON] = replace(drivers[SourceLanguage.PYTHON], lint=reader)
+    drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], lint=None)
     return drivers, reader
 
 
@@ -381,6 +382,7 @@ class CheckHelperContractTests(unittest.TestCase):
 
     def test_run_builtins_runs_inventory_and_hygiene_and_collects_results(self) -> None:
         from quality_gate import checks
+        from quality_gate.files import Inventory
         from quality_gate.policy import Builtin
 
         inventory = mock.Mock(id=Builtin.INVENTORY)
@@ -393,7 +395,7 @@ class CheckHelperContractTests(unittest.TestCase):
             mock.patch.object(
                 checks, "inventory_check", return_value=(inventory, ["a.py"], {"a.py": "python"}, 0),
             ),
-            mock.patch.object(checks, "hygiene_result", return_value=hygiene),
+            mock.patch.object(Inventory, "hygiene", return_value=hygiene),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
@@ -411,11 +413,11 @@ class CheckHelperContractTests(unittest.TestCase):
 
     def test_run_builtins_reports_a_hygiene_failure(self) -> None:
         from quality_gate import checks
+        from quality_gate.files import Inventory, _HygieneResult
         from quality_gate.policy import Builtin, GateError
         from quality_gate.runner import EXECUTION_ERROR
 
-        error = GateError("cannot list files")
-        hygiene = mock.Mock(messages=["hygiene: cannot list files"], violations=[], error=error)
+        hygiene = _HygieneResult([], "", GateError("cannot list files"))
         config = mock.Mock()
         config.owner_allowances.return_value = []
         results: list[CheckResult] = []
@@ -424,7 +426,7 @@ class CheckHelperContractTests(unittest.TestCase):
             mock.patch.object(
                 checks, "inventory_check", return_value=(mock.Mock(id=Builtin.INVENTORY), [], {}, 1),
             ),
-            mock.patch.object(checks, "hygiene_result", return_value=hygiene),
+            mock.patch.object(Inventory, "hygiene", return_value=hygiene),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(stderr),
         ):
@@ -471,7 +473,6 @@ class CheckHelperContractTests(unittest.TestCase):
             mock.patch.object(checks, "judging_files", return_value=[]),
             mock.patch.object(checks, "load_guidance", return_value=mock.Mock()),
             mock.patch.object(checks, "_run_check_engine", return_value=(0, document)),
-            mock.patch.object(checks, "require_complete_reads", return_value=None),
             mock.patch.object(checks, "run_guidance", return_value={}),
             mock.patch.object(
                 checks.gate_result, "project_repository_map", return_value=snapshot,

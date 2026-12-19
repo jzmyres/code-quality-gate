@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from quality_gate.graph_evidence import Extraction
     from quality_gate.languages import Language
     from quality_gate.policy import AdapterSpec, CheckDef, Config
-    from quality_gate.python_lang import ShapeFunction
+    from quality_gate.python_lang import _PythonFunction
     from quality_gate.runner import RunLimits
 
 
@@ -918,12 +918,12 @@ class SharedRepoCase(FixtureCase):
 
 def shape_function(
     source: str, *, cc: int = 1, path: str = "pkg/app.py"
-) -> ShapeFunction:
+) -> _PythonFunction:
     """One shape function built from a source snippet."""
-    from quality_gate.python_lang import ShapeFunction
+    from quality_gate.python_lang import _PythonFunction
 
     node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-    return ShapeFunction(
+    return _PythonFunction(
         identity=f"{path}:{node.name}",
         path=path,
         name=node.name,
@@ -1143,7 +1143,8 @@ def fixture_context(
 
 @contextlib.contextmanager
 def cycle_traversal() -> Iterator[tuple[list[str], Extraction, mock.MagicMock]]:
-    from quality_gate import graph_evidence, module_graph, verification
+    from quality_gate import graph_evidence, module_graph
+    from quality_gate.adapter_core import AdapterContext
     from quality_gate.graph_evidence import DependencyEvidence, Edge, Extraction
 
     paths = ["a.py", "b.py", "leaf.py", "importer.py", "isolated.py"]
@@ -1156,7 +1157,7 @@ def cycle_traversal() -> Iterator[tuple[list[str], Extraction, mock.MagicMock]]:
     extraction = Extraction(paths, edges, DependencyEvidence())
     with (
         mock.patch.object(
-            verification, "registered_languages", return_value=dict.fromkeys(paths, "python"),
+            AdapterContext, "registered_languages", return_value=dict.fromkeys(paths, "python"),
         ),
         mock.patch.object(module_graph, "read_graph", return_value=extraction),
         mock.patch.object(

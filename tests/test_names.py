@@ -6,7 +6,8 @@ import unittest
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
 
-from quality_gate import adapters, languages, names
+from quality_gate import adapters, names
+from quality_gate.files import SourceLanguage
 
 __all__ = ()
 
@@ -135,9 +136,9 @@ class NamesTests(FixtureCase):
         self.assertIn("bash: not measured (no names reader)", result.stderr)
         rule = adapters.ADAPTERS["names"].profile_rule
         self.assertTrue(rule.required)
-        self.assertTrue(rule.supports(languages.PYTHON, adapters.language_drivers()))
-        self.assertTrue(rule.supports(languages.LISP, adapters.language_drivers()))
-        self.assertFalse(rule.supports(languages.BASH, adapters.language_drivers()))
+        self.assertTrue(rule.supports(SourceLanguage.PYTHON, adapters.language_drivers()))
+        self.assertTrue(rule.supports(SourceLanguage.LISP, adapters.language_drivers()))
+        self.assertFalse(rule.supports(SourceLanguage.BASH, adapters.language_drivers()))
 
     def test_python_reader_preserves_encoded_names_and_reports_syntax_errors(self) -> None:
         from quality_gate import comments, names, python_lang, runner

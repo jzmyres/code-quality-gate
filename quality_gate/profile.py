@@ -10,9 +10,7 @@ from .adapter_core import (
     ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, adapter_for, check_read_paths,
     detected_languages,
 )
-from .files import (
-    InventoryClasses, partition_languages, read_input, selection_classes, validate_inventory,
-)
+from .files import Inventory, InventoryClasses, Repository, partition_languages, selection_classes
 from .module_graph import validate_contract_selection
 from .policy import CheckDef, Config, ConfigDocument, ConfigError, RawTable
 
@@ -241,7 +239,7 @@ def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) 
     spec = check.spec
     if root is None or not isinstance(spec, lint.LintSpec):
         return
-    content = read_input(root, spec.ruff_path)
+    content = Repository(root).read_input(spec.ruff_path)
     if content is None:
         return
     settings = ConfigDocument(spec.ruff_path, content).ruff_settings()
@@ -290,8 +288,7 @@ def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.
     _validate_required_checks(config, root)
     _validate_names_standard(config)
     if root is not None and (root / ".git").exists():
-        files, inventory, _ = validate_inventory(root, config)
-        assert isinstance(inventory, InventoryClasses)
+        files, inventory, _ = Inventory(root, config).classify()
         validate_contract_selection(config, inventory)
-        _require_coverage(config, inventory, languages.profile_languages(drivers), root=root, files=files)
+        _require_coverage(config, inventory, languages.Languages(drivers).profiled(), root=root, files=files)
     return config

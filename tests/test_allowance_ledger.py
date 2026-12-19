@@ -7,6 +7,7 @@ from unittest import mock
 
 from quality_gate import gate_result, ledger
 from quality_gate.adapters import ADAPTERS, load_config
+from quality_gate.files import Inventory
 from quality_gate.policy import GateError
 from support import (
     BASE_CONFIG,
@@ -510,7 +511,7 @@ ruff_config = "pyproject.toml"
 
         with (
             mock.patch.object(ledger, "declared_reader", return_value=read_sources),
-            mock.patch.object(ledger, "check_allowances", side_effect=refuse_allowances),
+            mock.patch.object(Inventory, "check_allowances", side_effect=refuse_allowances),
         ):
             ledger.record(context, ADAPTERS[check.adapter], result, {})
         self.assertEqual(reads, ["a.py", "allowances"])

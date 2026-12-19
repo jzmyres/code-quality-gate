@@ -25,8 +25,7 @@ from .adapter_core import (
 )
 from .elisp_batch import batch_command
 from .files import (
-    ELISP_SUFFIX, PYTHON_SUFFIX, SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError,
-    partition_languages, source_languages,
+    MeasurementUnavailableError, SourceLanguage, partition_languages, source_languages,
 )
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
@@ -507,7 +506,7 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Env
 
 
 def _python_source(path: Path) -> bool:
-    if SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix) == "python":
+    if path.suffix in SourceLanguage.PYTHON.suffixes:
         return True
     if not path.is_file() or path.is_symlink():
         return False
@@ -526,7 +525,7 @@ def measure(
     elisp = []
     for path in sorted(set(files)):
         try:
-            if path.endswith(ELISP_SUFFIX):
+            if path.endswith(SourceLanguage.LISP.suffix):
                 elisp.append(path)
             elif _python_source(root / path):
                 findings.extend(_python_findings(root, path))
@@ -566,7 +565,8 @@ class _EnvSurfaceSpec:
 
     def permits(self, row: EnvironmentFinding) -> bool:
         if row.name is None:
-            return self.allow_computed_python and not row.keyed_read and row.path.endswith(PYTHON_SUFFIX)
+            python = row.path.endswith(SourceLanguage.PYTHON.suffix)
+            return self.allow_computed_python and not row.keyed_read and python
         return any(entry.matches(row.name) for entry in self.allow)
 
 

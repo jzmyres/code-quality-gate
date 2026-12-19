@@ -12,7 +12,7 @@ from pathlib import Path
 from . import shape, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
-from .files import DiffBaseOverride, read_regular
+from .files import Repository
 from .gate_result import CheckResult, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .ratchet import FindingResult
@@ -64,7 +64,7 @@ def _lines_with_paths(text: str, added: frozenset[int] | None) -> Iterator[tuple
 def _file_occurrences(
     root: Path, relative: str, added: frozenset[int] | None, *, test_file: bool,
 ) -> Iterator[static_findings.Occurrence]:
-    raw = read_regular(root, relative)
+    raw = Repository(root).read(relative)
     if raw is None or b"\x00" in raw:
         return
     for line, literal in _lines_with_paths(raw.decode("utf-8", "surrogateescape"), added):
@@ -91,7 +91,7 @@ def _occurrences(
 
 
 def _measure(context: AdapterContext, selected: list[str]) -> list[static_findings.Occurrence]:
-    choice = context.base_override or DiffBaseOverride()
+    choice = context.base_override
     if choice.error is not None:
         raise choice.error
     diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from . import tools as tools_module
-from .files import input_sha256, read_input
+from .files import Repository
 from .gate_result import RunDocument
 from .policy import Config, UsageError
 from .runner import EXECUTION_ERROR
@@ -52,9 +52,14 @@ def _gate_identity(root: Path) -> dict[str, str]:
     return files
 
 
+def _input_sha256(content: bytes | None) -> str | None:
+    """Digest the bytes of an input, or return None for an absent one."""
+    return None if content is None else hashlib.sha256(content).hexdigest()
+
+
 def _identity_sha256(read: Callable[[], bytes | None]) -> str | None:
     try:
-        return input_sha256(read())
+        return _input_sha256(read())
     except UsageError:
         return "refused"
 
@@ -84,7 +89,8 @@ class RunIdentity:
     @classmethod
     def start(cls, root: Path, config: Config, tools: RunTools, files: list[str]) -> RunIdentity:
         """Capture FILES before any check runs, refusing an unsafe file and a policy other than CONFIG's."""
-        inputs = {name: input_sha256(read_input(root, name)) for name in files}
+        repository = Repository(root)
+        inputs = {name: _input_sha256(repository.read_input(name)) for name in files}
         if problems := _section_problems({**inputs, config.path.name: config.policy_sha256}, inputs, "input"):
             raise UsageError("; ".join(problems))
         run = cls(root, files, tools, _Identity(
@@ -102,7 +108,8 @@ class RunIdentity:
         }
         captured: _Identity = {
             "inputs": {
-                name: _identity_sha256(partial(read_input, self.root, name)) for name in self.files
+                name: _identity_sha256(partial(Repository(self.root).read_input, name))
+                for name in self.files
             },
             "effective_inputs": {
                 self.lock_name(): _identity_sha256(partial(read_lock, self.tools.lock)),

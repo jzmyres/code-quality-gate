@@ -9,7 +9,7 @@ from importlib.util import resolve_name
 from pathlib import Path
 
 from .api_shape import ApiFinding, ApiSources, placeholder_docstring
-from .files import read_regular
+from .files import Repository
 from .graph_evidence import SourceReadError
 from .module_graph import PythonImports
 from .policy import GateError
@@ -94,7 +94,7 @@ def _attribute_references(tree: ast.Module, imports: dict[str, tuple[str, ...]])
 
 def _module(sources: ApiSources, paths: PythonImports, path: str) -> _Module:
     try:
-        content = read_regular(sources.root, path)
+        content = Repository(sources.root).read(path)
     except GateError as error:
         reason = str(error).removeprefix(f"cannot scan {path}: ")
         raise SourceReadError(f"{path}: {reason}", stage="preparation") from error

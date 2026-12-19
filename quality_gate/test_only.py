@@ -10,7 +10,6 @@ from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, CheckRun, ResultField
-from .languages import FunctionShape, ShapeIndexes
 from .ratchet import Finding, Location
 from .runner import mark_step
 
@@ -19,10 +18,8 @@ def _parse_spec(raw: policy.RawTable, _root: Path, path: Path, key: str) -> poli
     return policy.ParsedSpec(None, "test-only/1", ("static",), threshold=0)
 
 
-def _findings(
-    subjects: set[str], indexes: ShapeIndexes[FunctionShape],
-) -> Iterator[Finding]:
-    for function, test in shape.test_only_definitions(subjects, indexes):
+def _findings(context: AdapterContext) -> Iterator[Finding]:
+    for function, test in shape.test_only_definitions(context):
         path, line = function.path, function.signature_line
         yield Finding(
             f"TEST-ONLY {function.identity} (used by {test})",
@@ -36,8 +33,7 @@ def _run(context: AdapterContext) -> CheckResult:
     findings: list[Finding] = []
     try:
         mark_step("test-only analysis")
-        for subjects, indexes in shape.current_shape_indexes(context):
-            findings.extend(_findings(subjects, indexes))
+        findings.extend(_findings(context))
     except (policy.GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
     return run.judge(

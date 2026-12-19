@@ -4,7 +4,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, report_object, report_text, report_value
 
-from quality_gate import adapters, change_cost, checks, module_graph, python_lang
+from quality_gate import adapters, change_cost, checks, files, module_graph, python_lang
 from quality_gate.policy import Config, ConfigError
 
 __all__ = ()
@@ -82,12 +82,14 @@ class ChangeCostTests(FixtureCase):
             config = None
         self.assertIsNotNone(config)
         assert config is not None
-        scope = checks.requested_scope(full=True)
-        checks.resolve_scope(self.repo, scope, None, "HEAD^")
+        scope = files.CheckScope.requested(full=True)
+        scope.resolve(self.repo, None, "HEAD^")
         with (
             mock.patch.object(module_graph, '_extract_graph') as extract,
             mock.patch.object(module_graph, '_dependencies') as dependencies,
-            mock.patch.object(change_cost, "run_git", wraps=change_cost.run_git) as git,
+            mock.patch.object(
+                files.Repository, "run", autospec=True, side_effect=files.Repository.run,
+            ) as git,
             mock.patch("sys.stdout"),
         ):
             code, document = checks._run_check_engine(

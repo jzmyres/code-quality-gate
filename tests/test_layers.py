@@ -248,7 +248,7 @@ class RatchetArchitectureTests(unittest.TestCase):
         banned_suffixes = ("-test.el", "-tests.el", "_test.sh")
         offenders = []
         for path in sorted((GATE / "quality_gate").glob("*.py")):
-            if path.name in {"policy.py", "languages.py"}:
+            if path.name == "policy.py":
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):

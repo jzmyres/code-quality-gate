@@ -39,7 +39,7 @@ class InventoryTests(FixtureCase):
             for path in expected if path != "b.toml"
         ))
         config = load_config(self.repo)
-        _, classes, _ = files.validate_inventory(self.repo, config)
+        _, classes, _ = files.Inventory(self.repo, config).classify()
         self.assertEqual({path: classes.languages[path] for path in expected}, expected)
 
     def test_valid_inventory_passes(self) -> None:
@@ -61,7 +61,7 @@ class InventoryTests(FixtureCase):
         )
         config = load_config(self.repo)
         entries, violations = files._reject_special_files(
-            self.repo, files.enumerate_entries(self.repo)
+            self.repo, files.Repository(self.repo).entries()
         )
         validator = files._InventoryValidator(
             self.repo,
@@ -331,8 +331,8 @@ class InventoryTests(FixtureCase):
                 return f"TypeError: {error}"
             return "no error"
 
-        disk = error_text(lambda: files.source_language(self.repo / "example.py", "example.py"))
-        blob = error_text(lambda: files.blob_language("example.py", content.encode()))
+        disk = error_text(lambda: files.Source.of_file(self.repo / "example.py"))
+        blob = error_text(lambda: files.Source.of_blob("example.py", content.encode()))
         self.assertIn("'--debug'", disk)
         self.assertIn("'--debug'", blob)
         self.assertTrue(disk.startswith("GateError: "), disk)
@@ -408,7 +408,7 @@ class InventoryTests(FixtureCase):
                 config = load_config(self.repo)
             except policy.ConfigError:
                 return frozenset()
-            _, classes, _ = files.validate_inventory(self.repo, config)
+            _, classes, _ = files.Inventory(self.repo, config).classify()
             assert isinstance(classes, files.InventoryClasses)
             paths: frozenset[str] = classes.code_paths
             return paths
@@ -486,7 +486,7 @@ class InventoryTests(FixtureCase):
         (self.repo / "script-dangling").symlink_to(self.base / "missing")
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
-        entries = files.enumerate_entries(self.repo)
+        entries = files.Repository(self.repo).entries()
         links = {entry.path for entry in entries if entry.path.startswith("script-")}
         self.assertEqual(links, {"script-external", "script-dangling"})
         self.assertTrue((self.repo / "script-external").is_symlink())
@@ -526,7 +526,7 @@ class InventoryTests(FixtureCase):
     def test_an_untracked_metadata_shaped_name_is_its_own_file(self) -> None:
         name = "160000 " + "1" * 40 + " 0\tREADME.md"
         self.add_file(name, "x\n")
-        entries = files.enumerate_entries(self.repo)
+        entries = files.Repository(self.repo).entries()
         paths = [entry.path for entry in entries]
         self.assertIn(name, paths)
         self.assertEqual(paths.count("README.md"), 1)
@@ -576,7 +576,7 @@ class InventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("gone.md", [entry.path for entry in files.enumerate_entries(self.repo)])
+        self.assertIn("gone.md", [entry.path for entry in files.Repository(self.repo).entries()])
 
     def test_shebang_reads_are_bounded(self) -> None:
         path = self.repo / "long-shebang"
@@ -586,7 +586,7 @@ class InventoryTests(FixtureCase):
         )
         line = files._shebang_line(path)
         self.assertTrue(line.startswith("#!/usr/bin/env python3"))
-        self.assertLessEqual(len(line.encode("utf-8")), files.SHEBANG_LIMIT)
+        self.assertLessEqual(len(line.encode("utf-8")), files._SHEBANG_LIMIT)
 
     def test_gitlink_is_never_opened_and_needs_one_rule(self) -> None:
         self.write_config(
@@ -748,11 +748,9 @@ class InventoryTests(FixtureCase):
         subdirectory = self.repo / "sub"
         subdirectory.mkdir()
         unresolved = self.base / "gone"
-        with mock.patch.object(
-            files, "_git_toplevel", return_value=str(unresolved)
-        ):
+        with mock.patch.object(files.Repository, "_toplevel", return_value=str(unresolved)):
             with self.assertRaises(files.UsageError) as raised:
-                files.resolve_repo(str(subdirectory))
+                files.Repository.resolve(str(subdirectory))
         self.assertEqual(
             str(raised.exception),
             f"{subdirectory.resolve()}: expected the top level of a git work "
@@ -1059,10 +1057,10 @@ class ExactWorktreeLinkTests(FixtureCase):
         from quality_gate import files
 
         (self.repo / "link").symlink_to("missing")
-        self.assertEqual(files._read_link(self.repo, "link"), b"missing")
+        self.assertEqual(files.Repository(self.repo)._link("link"), b"missing")
         folder = self.repo / "dir"
         folder.mkdir()
         (folder / "inner").symlink_to("another")
         (self.repo / "alias").symlink_to("dir")
         with self.assertRaises(OSError):
-            files._read_link(self.repo, "alias/inner")
+            files.Repository(self.repo)._link("alias/inner")

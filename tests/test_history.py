@@ -21,6 +21,7 @@ from support import (
 )
 
 from quality_gate import history
+from quality_gate.files import Repository
 
 __all__ = ()
 
@@ -221,10 +222,10 @@ class Sample(unittest.TestCase):
             fixture_check(adapter="crap"), 60, measurement={"function_measurements": [row]},
             coverage_scored_functions=True,
         )]
-        evidence = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
+        evidence = Repository(self.repo).run([*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
         commits = history._parse_log(evidence, 3)
 
-        with mock.patch.object(history, "run_git", wraps=history.run_git) as run_git:
+        with mock.patch.object(Repository, "run", autospec=True, side_effect=Repository.run) as run_git:
             measured, = history._function_churn(self.repo, commits, results)
 
         self.assertIn("--full-history", run_git.call_args.args[1])
@@ -290,7 +291,9 @@ class Sample(unittest.TestCase):
                    b"\0" + sha + b"\0\0" + sha + b"\0")
         for malformed in invalid:
             with self.subTest(malformed=malformed), mock.patch.object(
-                history, "run_git", return_value=SimpleNamespace(stdout=malformed),
+                history, "Repository", return_value=mock.Mock(**{
+                    "run.return_value": SimpleNamespace(stdout=malformed, argv=("git", *history.LOG)),
+                }),
             ):
                 report = self.assert_failed_history_log()
                 self.assertIn("invalid output", report_text(report, "reason"))

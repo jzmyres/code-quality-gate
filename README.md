@@ -361,8 +361,8 @@ measurement reports the language and measurement as unmeasured.
 
 To add a language, bind one record in the language registry. Put its measurement
 functions in a language-owned module and declare that module in the gate's module
-map. Add any new suffixes or interpreter names to inventory's classification
-tables in `quality_gate/files.py`. Use `None` for unavailable measurements. Check modules
+map. Name the language in `SourceLanguage` in `quality_gate/files.py` with its suffixes
+and namespaces, and add any new interpreter name to the table beside it. Use `None` for unavailable measurements. Check modules
 receive the drivers through their run context.
 
 ### tools

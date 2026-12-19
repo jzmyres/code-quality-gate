@@ -109,7 +109,7 @@ classes = ["python"]
             rows, errors = comments._measure(
                 comments.CommentSource(self.repo, runner.remaining_budget, 30),
                 ["sample.el"], {"sample.el": "lisp"},
-                driver_for=languages.driver_lookup(adapters.language_drivers(), "comments"),
+                driver_for=languages.Languages(adapters.language_drivers()).reader("comments"),
             )
         self.assertEqual(rows, [])
         self.assertEqual(len(errors), 1)
@@ -268,7 +268,7 @@ classes = ["python"]
         self.add_file(path, source)
         config = load_config(self.repo)
         check = config.checks["comments"]
-        paths, classes, violations = inventory.validate_inventory(self.repo, config)
+        paths, classes, violations = inventory.Inventory(self.repo, config).classify()
         self.assertEqual(violations, [])
         self.assertIn(path, paths)
         context = adapters.AdapterContext(
@@ -433,7 +433,7 @@ classes = ["python"]
         self.assertIsNotNone(config)
         assert config is not None
         with mock.patch.object(inventory, "_shebang_line", wraps=inventory._shebang_line) as reads:
-            _, classes, violations = inventory.validate_inventory(self.repo, config)
+            _, classes, violations = inventory.Inventory(self.repo, config).classify()
             self.assertEqual(violations, [])
             self.assertNotIn(mock.call(link), reads.call_args_list)
             for _ in range(2):
@@ -458,9 +458,9 @@ reason = "Reference outside the repository"
         link.symlink_to(target)
 
         with mock.patch.object(inventory, "_shebang_line", wraps=inventory._shebang_line) as reads:
-            paths, classes, violations = inventory.validate_inventory(
+            paths, classes, violations = inventory.Inventory(
                 self.repo, load_config(self.repo),
-            )
+            ).classify()
         self.assertEqual(violations, [])
         self.assertIn("linked", paths)
         self.assertEqual(classes["linked"], "doc")
@@ -642,7 +642,7 @@ reason = "Unmeasured configuration"
         ], [])
         config = load_config(GATE)
         check = config.checks["comments"]
-        _, classes, _ = inventory.validate_inventory(GATE, config)
+        _, classes, _ = inventory.Inventory(GATE, config).classify()
         selected, _ = inventory.select_files(config, check, [path], classes)
         self.assertEqual(selected, [path])
         context = adapters.AdapterContext(
@@ -702,14 +702,14 @@ reason = "Unmeasured configuration"
         ]
         self.assertIn("quality_gate/history.py", files)
         classified = {
-            path: inventory.source_language(GATE / path, path).language
+            path: inventory.Source.of_file(GATE / path).language
             for path in files
         }
         findings, errors = comments._measure(
             comments.CommentSource(GATE, runner.remaining_budget, 30),
             files,
             classified,
-            driver_for=languages.driver_lookup(adapters.language_drivers(), "comments"),
+            driver_for=languages.Languages(adapters.language_drivers()).reader("comments"),
         )
         self.assertEqual(errors, [])
         self.assertEqual(findings, [])

@@ -10,10 +10,10 @@ from typing import Protocol, runtime_checkable
 from . import module_graph
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, catalog_rules
-from .files import partition_languages, ruff_exemptions, select_files
+from .files import Inventory, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
-from .languages import Suppressions, language_records, registered_languages, test_files
+from .languages import Languages, Suppressions
 from .policy import CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import Diagnostics, mark_step
@@ -91,12 +91,12 @@ def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
     language = test_check.suite_language
     if language is None or suite_driver(context.language_drivers, language) is None:
         return []
-    return test_files(context, language)
+    return context.test_files(language)
 
 
 def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[str]:
     """Return the executed files and every suite file they reach through dependency edges."""
-    sources = registered_languages(context, files)
+    sources = context.registered_languages(files)
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
     ))
@@ -225,7 +225,7 @@ def _config_ignore_findings(root: Path, config: Config) -> list[Finding]:
     ignores = {
         (name, f"{setting.removeprefix('lint.')}:{entry}")
         for check in config.checks.values()
-        for name, setting, entry in ruff_exemptions(root, check)
+        for name, setting, entry in Inventory(root, config).ruff_exemptions(check)
         if setting.removeprefix("lint.") in _COUNTED_CONFIG_IGNORES
     }
     return [
@@ -304,8 +304,8 @@ def _verification_counts(
 
 def _suppressions(context: AdapterContext, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
     """Read the suppressions of every selected file whose language has a reader."""
-    records = language_records(context.language_drivers)
-    for language, paths in partition_languages(registered_languages(context, files)).items():
+    records = Languages(context.language_drivers)
+    for language, paths in partition_languages(context.registered_languages(files)).items():
         reader = records[language].suppressions
         if reader is not None:
             yield from reader(context.root, paths)

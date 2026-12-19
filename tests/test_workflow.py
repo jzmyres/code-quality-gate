@@ -219,8 +219,8 @@ def _make_recipes(text: str) -> dict[str, str]:
 
 
 def _tracked_full_entries() -> dict[str, str]:
-    tracked = files.run_git(
-        GATE, ["ls-files", "-z", "Makefile", ".github/workflows"], "tracked gate entry discovery",
+    tracked = files.Repository(GATE).run(
+        ["ls-files", "-z", "Makefile", ".github/workflows"], "tracked gate entry discovery",
     ).stdout
     entries = {}
     for path in os.fsdecode(tracked).split("\0"):

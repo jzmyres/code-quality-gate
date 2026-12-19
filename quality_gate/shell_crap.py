@@ -15,9 +15,8 @@ from .adapter_core import (
     AdapterContext,
     adapter_selection,
 )
-from .files import bounded_shebang
+from .files import Source, SourceLanguage
 from .gate_result import CheckResult, CheckRun, measurement_payload
-from .languages import BASH, CrapSpec
 from .policy import GateError
 from .runner import mark_step
 
@@ -55,7 +54,7 @@ class _Measurements:
 
 
 def _unmeasured(content: bytes) -> str:
-    first_line = bounded_shebang(content).strip()
+    first_line = Source.first_line(content).strip()
     interpreter = first_line if first_line.startswith("#!") else "no shebang"
     return f"no Bash trace ({interpreter})"
 
@@ -103,21 +102,21 @@ def _finish(run: CheckRun, measured: _Measurements, *, changed_only: bool) -> Ch
         result = _unsupported(run, "no shell subjects measured by Bash tracing")
         result.measurement = measurement
     if untraced:
-        result.partial_evidence = {BASH: "; ".join(untraced)}
+        result.partial_evidence = {SourceLanguage.BASH: "; ".join(untraced)}
     return result
 
 
 def run_shell_crap(context: AdapterContext, *, measure: ShellMeasurement) -> CheckResult:
     """Validate the test evidence and score only selected files with Bash traces."""
-    spec, run, selected, _names = adapter_selection(context)
-    assert isinstance(spec, CrapSpec)
-    if failure := crap.instrumentation_failure(context, run, selected, spec.requires):
+    _, run, selected, _names = adapter_selection(context)
+    if failure := crap.instrumentation_failure(context, run, selected):
         return failure
-    required = context.prior.get(spec.requires)
+    requires, = context.check.required
+    required = context.prior.get(requires)
     if required is None or required.outcome != "pass":
-        return _unsupported(run, f"coverage unreliable: {spec.requires} did not pass")
+        return _unsupported(run, f"coverage unreliable: {requires} did not pass")
     try:
-        measured = _measure(context, selected, spec.requires, measure)
+        measured = _measure(context, selected, requires, measure)
     except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
         return run.failed(error)
     return _finish(run, measured, changed_only=context.changed_only)

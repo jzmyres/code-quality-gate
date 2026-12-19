@@ -38,7 +38,7 @@ from quality_gate import (
     shell_syntax,
 )
 from quality_gate.adapters import load_config
-from quality_gate.files import validate_inventory
+from quality_gate.files import Inventory
 from quality_gate.policy import GateError, _CapabilityDef
 
 __all__ = ()
@@ -256,7 +256,7 @@ class ShippedCapabilityTests(unittest.TestCase):
                     owner="python", entry_points=("quality_gate/covrun.py",),
                 ),
             })
-            paths, classes, violations = validate_inventory(repo, config)
+            paths, classes, violations = Inventory(repo, config).classify()
             self.assertEqual(violations, [])
             _, findings = module_graph.resolve_ownership(
                 config.module_contracts, paths, classes.code_paths,
@@ -614,7 +614,7 @@ adapter = "module_contracts"
 
     def test_extraction_uses_the_resolved_ownership_map(self) -> None:
         config = load_config(self.repo)
-        files, classes, violations = validate_inventory(self.repo, config)
+        files, classes, violations = Inventory(self.repo, config).classify()
         self.assertEqual(violations, [])
         owners, findings = module_graph.resolve_ownership(
             config.module_contracts, files, classes.code_paths,
@@ -909,7 +909,7 @@ reason = "Lua source"
         self.write_config(config)
         self.add_file("extra/data.lua", "return 1\n")
         loaded = load_config(self.repo)
-        _, classes, _ = validate_inventory(self.repo, loaded)
+        _, classes, _ = Inventory(self.repo, loaded).classify()
         with self.assertRaisesRegex(
             GateError, r"select every file owned by \[modules\], missing extra/data\.lua$",
         ):
@@ -928,7 +928,7 @@ reason = "Lua source"
         self.add_file("fallback/data.lua", "return 1\n")
         self.add_file("ignored.py", "value = 2\n")
         policy = load_config(self.repo)
-        paths, classes, violations = validate_inventory(self.repo, policy)
+        paths, classes, violations = Inventory(self.repo, policy).classify()
         owners, findings = module_graph.resolve_ownership(
             policy.module_contracts, paths, classes.code_paths,
         )
@@ -1554,16 +1554,14 @@ class ModuleGraphScopeTests(SharedRepoCase):
         return result
 
     def fail_inventory_enumeration(self, message: str) -> None:
-        enumerate_entries = self.enterContext(
-            mock.patch.object(files, "enumerate_entries", wraps=files.enumerate_entries)
-        )
+        original, failures = files.Repository.entries, [GateError(message)]
 
-        def fail_first_enumeration(_root: Path) -> object:
-            if enumerate_entries.call_count == 1:
-                raise GateError(message)
-            return mock.DEFAULT
+        def fail_first_enumeration(repository: files.Repository) -> list[files._GitFile]:
+            if failures:
+                raise failures.pop()
+            return original(repository)
 
-        enumerate_entries.side_effect = fail_first_enumeration
+        self.enterContext(mock.patch.object(files.Repository, "entries", fail_first_enumeration))
 
     def test_changed_paths_include_committed_staged_renamed_and_untracked_files(self) -> None:
         self.add_file("library/z.py", "import library.api\n")
@@ -1646,14 +1644,17 @@ class ModuleGraphScopeTests(SharedRepoCase):
 
     def test_unreadable_diff_is_a_command_error_with_an_unclassified_file(self) -> None:
         self.add_file("unknown.txt", "")
-        original = files.git
+        original = files.Repository.run
 
-        def unreadable_diff(root: Path, args: list[str], operation: str) -> bytes:
+        def unreadable_diff(
+            repository: files.Repository, args: list[str], operation: str, *,
+            expected: tuple[int, ...] = (0,),
+        ) -> runner.RunResult:
             if args[0] == "diff":
                 raise GateError(f"{operation} failed: unreadable diff")
-            return original(root, args, operation)
+            return original(repository, args, operation, expected=expected)
 
-        with mock.patch.object(files, "git", side_effect=unreadable_diff):
+        with mock.patch.object(files.Repository, "run", unreadable_diff):
             for args in ((), ("--base", "HEAD")):
                 with self.subTest(args=args):
                     self.assert_command_error("unreadable diff", *args)

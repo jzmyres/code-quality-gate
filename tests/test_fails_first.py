@@ -17,7 +17,7 @@ from support_pytest import create_pytest_venv
 
 from quality_gate import checks, fails_first
 from quality_gate.adapters import ADAPTERS, load_config
-from quality_gate.files import GitExecution, MeasurementUnavailableError
+from quality_gate.files import MeasurementUnavailableError, Repository
 from quality_gate.gate_result import project_repository_map, write_repository_map
 from quality_gate.runner import RunResult
 from support import (
@@ -1323,16 +1323,18 @@ new_value = 2
         self.assertEqual(document["state"], "accepted")
 
     def test_base_checkout_failure_is_not_measured(self) -> None:
-        from quality_gate import fails_first
+        from quality_gate.policy import GateError
 
-        real_git = fails_first.run_git
+        real_run = Repository.run
 
-        def git(root: Path, args: list[str], what: str, *, execution: GitExecution) -> RunResult:
+        def run(
+            repository: Repository, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+        ) -> RunResult:
             if "checkout" in args:
-                raise fails_first.GateError("base checkout failed")
-            return real_git(root, args, what, execution=execution)
+                raise GateError("base checkout failed")
+            return real_run(repository, args, what, expected=expected)
 
-        with mock.patch.object(fails_first, "run_git", side_effect=git):
+        with mock.patch.object(Repository, "run", run):
             result = self.check()
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
         self.assertIn("base checkout failed", report_text(result, "reason"))
@@ -1370,14 +1372,14 @@ new_value = 2
         from quality_gate.adapters import language_drivers, load_config
 
         config = load_config(self.repo)
-        from quality_gate.languages import suite_drivers
+        from quality_gate.languages import Languages
         from quality_gate.policy import ConfigDocument
 
         suite = config.checks["unit"]
         language = suite.suite_language
         assert language is not None
         key = (suite.id, language)
-        drivers = suite_drivers(language_drivers())
+        drivers = Languages(language_drivers()).suites()
         document = ConfigDocument.read(self.config_path)
         suites, _ = fails_first._configured_suites(config, drivers)
         discovery = fails_first._discover_base(self.repo, document, suites)
@@ -2005,14 +2007,14 @@ class FailsFirstHelperTests(unittest.TestCase):
     def test_discover_changed_translates_candidate_probe_failures(self) -> None:
         from quality_gate import fails_first
         from quality_gate.adapters import language_drivers, load_config
-        from quality_gate.languages import suite_drivers
+        from quality_gate.languages import Languages
         from quality_gate.test_results import SuiteEvidence
 
         config = load_config(GATE)
         check = config.checks["tests"]
         language = check.suite_language
         assert language is not None
-        drivers = suite_drivers(language_drivers())
+        drivers = Languages(language_drivers()).suites()
         suite = fails_first._Suite("tests", language, check.spec, drivers[language])
         root = Path("/fixture")
         historic = fails_first._HistoricDiscovery()

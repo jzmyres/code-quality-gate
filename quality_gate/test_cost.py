@@ -165,7 +165,7 @@ class _ChangedScope:
 
 
 def _changed_scope(context: AdapterContext, changed_ceiling: float | None) -> _ChangedScope:
-    base = context.base_override.base if context.base_override is not None else None
+    base = context.base_override.base
     if base is None:
         reason = "no judged diff base for the changed-test ceiling" if changed_ceiling is not None else None
         return _ChangedScope(reason=reason)

@@ -503,16 +503,15 @@ reason = "Submodule configuration"
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertIn("git status failed", report_text(document, "error"))
-        argv = files.git_argv(
-            self.repo, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none",
-        )
-        status = subprocess.run(
-            argv,
-            env=self.env(), capture_output=True, text=True, check=False,
-        )
-        self.assertEqual(status.returncode, 128, output(status))
-        self.assertTrue(status.stderr.strip())
-        self.assertIn(status.stderr.strip(), report_text(document, "error"))
+        with self.assertRaises(files.GitInspectionError) as refused:
+            files.Repository(self.repo, env=self.env()).run(
+                ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], "status",
+            )
+        status = refused.exception.result
+        assert status is not None
+        self.assertEqual(status.returncode, 128, status.stderr_text)
+        self.assertTrue(status.stderr_text.strip())
+        self.assertIn(status.stderr_text.strip(), report_text(document, "error"))
 
     def test_clean_full_text_and_json_rerun_with_enabled_builtin(self) -> None:
         self.write_config(GRAPH_BASE + self.module_policy)

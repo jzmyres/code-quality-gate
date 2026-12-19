@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import ClassVar, TypedDict, TypeGuard
 
-from . import languages, output_patterns, resources, shell_syntax, suite_probe, test_results
+from . import output_patterns, resources, shell_syntax, suite_probe, test_results
 from . import test_shards as test_shards
 from .adapter_core import (
     AdapterContext,
@@ -31,7 +31,7 @@ from .coverage_tool import (
     write_coverage_config,
     write_unexecuted_coverage,
 )
-from .files import MeasurementUnavailableError, inventoried_source_languages, select_files
+from .files import MeasurementUnavailableError, SourceLanguage, select_files, source_languages
 from .gate_result import CheckResult, CheckRun, ResultField
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
@@ -54,7 +54,7 @@ from .tools import installed_tool, python_argument_start, python_tool_args, tool
 
 @dataclass(frozen=True)
 class _PythonTestsSpec(SuiteSpec):
-    runner_language: ClassVar[str] = languages.PYTHON
+    runner_language: ClassVar[str] = SourceLanguage.PYTHON
     run: tuple[str, ...]
     tests_pattern: str
     tests_pattern_re: re.Pattern[str]
@@ -632,10 +632,10 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     assert isinstance(spec, _PythonTestsSpec)
     check_run = CheckRun(context.check, context.prefix)
     scored = context.config.scored_languages(context.check)
-    coverage = languages.PYTHON in scored
+    coverage = SourceLanguage.PYTHON in scored
     setup = _tests_setup(
         context.root, context.evidence_dir, status=_PythonTestStatus(run=check_run, spec=spec),
-        trace_shell=languages.BASH in scored, coverage=coverage,
+        trace_shell=SourceLanguage.BASH in scored, coverage=coverage,
     )
     if isinstance(setup, CheckResult):
         return setup
@@ -662,7 +662,7 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     if isinstance(runner, str):
         return f"the suite command {runner} cannot select files"
     kind, arguments = runner
-    chosen = sorted(reached.intersection(languages.test_files(context, languages.PYTHON)))
+    chosen = sorted(reached.intersection(context.test_files(SourceLanguage.PYTHON)))
     reason = (
         None if kind == suite_probe.PYTEST
         else test_shards.selection_widening(context.root, kind, arguments, chosen)
@@ -696,15 +696,15 @@ def _run_suite(
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
-    coverage = languages.PYTHON in context.config.scored_languages(check)
+    coverage = SourceLanguage.PYTHON in context.config.scored_languages(check)
     if not coverage:
         selected, _names = select_files(
             context.config, check, context.inventory_files, context.classes,
             context.language_drivers,
         )
-        kinds = inventoried_source_languages(root, selected, context.classes)
-        coverage = languages.PYTHON in kinds.values()
-    trace_shell = languages.BASH in context.config.scored_languages(check)
+        kinds = source_languages(root, selected, context.classes, resolve_links=False)
+        coverage = SourceLanguage.PYTHON in kinds.values()
+    trace_shell = SourceLanguage.BASH in context.config.scored_languages(check)
     setup = _tests_setup(
                 root,
                 evidence_dir,

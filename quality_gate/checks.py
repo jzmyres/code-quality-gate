@@ -46,36 +46,17 @@ from .adapters import (
     validate_contract_selection,
 )
 from .files import (
-    BUILTIN_RESULT_KINDS,
-    UNKNOWN_CHECK_KIND,
-    UNREADABLE_FILE,
     CheckScope,
     DiffBaseOverride,
     GitInspectionError,
+    Inventory,
     InventoryClasses,
+    ReadRecord,
+    Repository,
+    SourceLanguage,
     Violation,
-    command_inventory,
-    complete_reads,
-    failed_reads,
-    format_class_names,
-    git,
-    interpreter_language,
-    inventory_violation,
-    read_regular,
-    require_complete_reads,
-    resolve_diff_base,
     selection_classes,
     source_languages,
-    validate_inventory,
-)
-from .files import (
-    hygiene_result as hygiene_result,
-)
-from .files import (
-    requested_scope as requested_scope,
-)
-from .files import (
-    resolve_scope as resolve_scope,
 )
 from .gate_result import (
     CheckOutcome, CheckResult as CheckResult, CheckRun, measurement_payload, ResultField, tail_diagnostics,
@@ -277,7 +258,7 @@ _NO_NARROWING: Final = _ChangedOnly(checks=(), paths=frozenset())
 @dataclass(frozen=True, kw_only=True)
 class _CheckExecution:
     prior: dict[str, CheckResult] = field(default_factory=dict)
-    base_override: DiffBaseOverride | None = None
+    base_override: DiffBaseOverride = field(default_factory=DiffBaseOverride)
     graph_cache: GraphCache | None = None
     changed_only: _ChangedOnly = _NO_NARROWING
 
@@ -423,14 +404,14 @@ def _run_check(
             changed_only=check.id in narrowing.checks,
         )
         selected_descriptor = narrowing.descriptor(check.id, descriptor)
-        with runner.missing_tools(interpreter_language) as missing:
+        with runner.missing_tools(SourceLanguage.of_interpreter) as missing:
             assert selected_descriptor.run is not None
             empty = empty_class_selection(context)
             if empty is None:
                 result = selected_descriptor.run(context)
             else:
                 names, detail = empty
-                reason = f"0 files (no files selected, classes: {format_class_names(names)})"
+                reason = f"0 files (no files selected, classes: {', '.join(names) or 'none'})"
                 if detail:
                     reason = f"{reason}. {detail}"
                     if selected_descriptor.coverage_scored_functions:
@@ -720,8 +701,8 @@ def _measure_unit_in_worker(
             results = list(dispatch.measure(unit))
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
-        return _UnitDelivery(None, [], None, failed_reads(), _failure_chain(error), failing)
-    return _UnitDelivery(results, output, resolved_tools(), failed_reads())
+        return _UnitDelivery(None, [], None, ReadRecord.current().failures, _failure_chain(error), failing)
+    return _UnitDelivery(results, output, resolved_tools(), ReadRecord.current().failures)
 
 
 @dataclass(frozen=True)
@@ -842,7 +823,7 @@ def _dispatch_workers(
             for index, delivery in enumerate(deliveries):
                 deadline.check = batch[min(index + 1, len(batch) - 1)][0].id
                 collected.append(delivery)
-                failed_reads().extend(delivery.failed_reads)
+                ReadRecord.current().failures.extend(delivery.failed_reads)
                 if delivery.failure:
                     failures.append(delivery)
                     jobs.close()
@@ -955,7 +936,7 @@ def _dispatch_batch(
 
 def _pinned_diff_base(root: Path, selection: _PolicySelection) -> DiffBaseOverride:
     """Resolve what the selected checks compare with, before any of them can move a reference."""
-    judged = selection.base_override or resolve_diff_base(root)
+    judged = selection.base_override or DiffBaseOverride()
     judged.pin(root, (check.diff_reference for check in selection.selected_checks if check.diff_reference))
     return judged
 
@@ -1026,7 +1007,7 @@ def _builtin_failures(results: list[CheckResult]) -> list[str]:
     return [
         result.id
         for result in results
-        if result.kind in BUILTIN_RESULT_KINDS
+        if result.kind in Builtin
         and not result.is_satisfied()
     ]
 
@@ -1104,9 +1085,9 @@ def _inventory_row(
         row[ResultField.KIND] = "gitlink"
         return row
     try:
-        raw = read_regular(root, path)
+        raw = Repository(root).read(path)
     except GateError as error:
-        violations.append(inventory_violation(UNREADABLE_FILE, path, str(error)))
+        violations.append(Violation.unreadable(path, str(error)))
         return row
     if raw is not None:
         if b"\x00" in raw:
@@ -1128,7 +1109,7 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
     reported: Sequence[Violation | GateError] = violations
     rows = []
     try:
-        files, classified, violations = validate_inventory(root, config)
+        files, classified, violations = Inventory(root, config).classify()
         reported = violations
         classes = classified
         rows = [_inventory_row(root, path, classified, violations) for path in files]
@@ -1408,15 +1389,11 @@ def _run_builtins(
     progress.start(Builtin.HYGIENE)
     print("check: hygiene", flush=True)
     hygiene_start = time.monotonic()
-    hygiene = hygiene_result(root, config)
-    messages = hygiene.messages
-    for message in messages:
-        print(message, file=sys.stderr)
-    if not messages:
-        print(hygiene.summary)
+    hygiene = Inventory(root, config).hygiene()
+    hygiene.show()
     result = _builtin_result(
         Builtin.HYGIENE,
-        messages=messages,
+        messages=hygiene.messages,
         completion=_BuiltinCompletion(
             duration_seconds=time.monotonic() - hygiene_start,
             violations=hygiene.violations, error=hygiene.error,
@@ -1612,8 +1589,8 @@ def _publish_check(
 def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     scope = options.scope
     if scope is None:
-        scope = requested_scope(only=options.only_ids)
-        resolve_scope(root, scope, None, None)
+        scope = CheckScope.requested(only=options.only_ids)
+        scope.resolve(root, None, None)
     return _RunSelection(
         only_ids=options.only_ids, scope=scope,
         json_output=options.json_output, map_requested=options.map_path is not None,
@@ -1640,7 +1617,7 @@ def command_check(
             root, config, selection=selection, results=results, progress=progress,
         )
         code, document = identity.finish(code, document, notices)
-        require_complete_reads()
+        ReadRecord.current().require_complete()
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
         if options.map_path is not None:
             snapshot = gate_result.project_repository_map(
@@ -1770,10 +1747,10 @@ def _probe_refusal(root: Path) -> set[str]:
 
 def _probe_allowance(root: Path, rule: str) -> set[str]:
     kind = rule.rsplit("/", 1)[1]
-    config = load_config(root, allow_unknown=kind == UNKNOWN_CHECK_KIND)
+    config = load_config(root, allow_unknown=kind == Inventory.UNKNOWN_CHECK)
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        command_inventory(root, config, listing=True)
+        Inventory(root, config).command(listing=True)
     kinds = {
         line.split()[2] for line in output.getvalue().splitlines()
         if line.startswith("allowance ")
@@ -1782,7 +1759,8 @@ def _probe_allowance(root: Path, rule: str) -> set[str]:
 
 
 def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
-    git(root, ["init", "-q", "--template="], "catalog fixture repository")
+    repository = Repository(root)
+    repository.run(["init", "-q", "--template="], "catalog fixture repository")
     settings = ("user.name=catalog", "user.email=catalog@example.invalid", "commit.gpgsign=false")
     identity = [argument for setting in settings for argument in ("-c", setting)]
     for message, files in fixture.commits:
@@ -1790,11 +1768,11 @@ def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
-        git(root, ["add", "--all"], "catalog fixture files")
-        git(root, [*identity, "commit", "-q", "-m", message], "catalog fixture commit")
+        repository.run(["add", "--all"], "catalog fixture files")
+        repository.run([*identity, "commit", "-q", "-m", message], "catalog fixture commit")
     if len(fixture.commits) > 1:
-        base = git(root, ["rev-list", "--max-parents=0", "HEAD"], "catalog fixture base commit")
-        return base.decode("ascii").strip()
+        base = repository.run(["rev-list", "--max-parents=0", "HEAD"], "catalog fixture base commit")
+        return base.stdout_text.strip()
     return None
 
 
@@ -1812,9 +1790,9 @@ def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
 
 def _run_this_gate(root: Path, only: list[str] | None, base: str | None) -> str:
     """Return the result document without the run identity and guidance, which prove no rule."""
-    with contextlib.redirect_stderr(io.StringIO()), complete_reads():
+    with contextlib.redirect_stderr(io.StringIO()), ReadRecord().complete():
         selection = _check_selection(root, CheckOptions(json_output=True, only_ids=only))
-        selection.scope.judged = resolve_diff_base(root, base)
+        selection.scope.judged = DiffBaseOverride.requested(root, base)
         _code, document = _run_check_engine(
             root, load_config(root), results=[], selection=selection,
         )

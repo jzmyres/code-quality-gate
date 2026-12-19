@@ -18,17 +18,14 @@ from . import comments, compat_shims, crap
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
-from .files import DynamicEvaluation
+from .files import DynamicEvaluation, SourceLanguage
 from .graph_evidence import (
     FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
 )
 from .json_input import JsonObject
 from .languages import (
-    BASH, KIND_FUNCTION, KIND_TABLE, NAMESPACE_FUNCTION, NAMESPACE_VARIABLE, CallSite,
-    EnvironmentFinding, FileIndex, FunctionShape,
-    LiteralUse, Mutation, Mutants, NativeFunction, Owner,
-    ShapeSources, Suppressions, Surface, SurfaceRole, TableReader, VariantShapes, Wrapper,
-    has_letter, is_vocabulary_literal, source_mutation,
+    CallSite, EnvironmentFinding, FileIndex, FunctionShape, Mutation, Mutants, NativeFunction, Owner,
+    ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
 
@@ -1005,7 +1002,7 @@ def _shell_commands(fields: _ShellFields, tree: JsonObject) -> Iterator[Surface]
         if word is not None and word[1] != b"[":
             program = _source_word(word, fields, head=True)
             yield Surface(
-                fields.source, fields.read(node, "Pos.Line", int), SurfaceRole.COMMAND,
+                fields.source, fields.read(node, "Pos.Line", int), Surface.COMMAND,
                 None if program is None else program.decode(errors="replace"),
             )
 
@@ -1065,7 +1062,7 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphR
     scripts = read_shell(
         graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER, refusals=graph.evidence.reader_refusals,
     )
-    functions = graph.evidence.functions.setdefault(BASH, FunctionEvidence())
+    functions = graph.evidence.functions.setdefault(SourceLanguage.BASH, FunctionEvidence())
     all_targets = tuple(sorted(graph.paths.values()))
     for source, line, call in shell_dependencies(scripts, functions=functions):
         path = call.path
@@ -1353,7 +1350,7 @@ def _variant_shell_text(word: JsonObject, fields: _ShellFields) -> str | None:
     if value is None:
         return None
     literal = value.decode()
-    return literal if has_letter(literal) else None
+    return literal if any(map(str.isalpha, literal)) else None
 
 
 def _variant_shell_literal(word: JsonObject, fields: _ShellFields) -> str | None:
@@ -1447,9 +1444,8 @@ def _variant_shell_keys(array: JsonObject, fields: _ShellFields) -> frozenset[st
         key = _variant_shell_text(index, fields)
         if key is None:
             return frozenset()
-        if is_vocabulary_literal(key):
-            keys.add(key)
-    return frozenset(keys)
+        keys.add(key)
+    return VariantShapes.vocabulary(keys)
 
 
 def _variant_shell_declarations(tree: JsonObject, fields: _ShellFields) -> Iterator[JsonObject]:
@@ -1472,14 +1468,14 @@ def _variant_shell_declarations(tree: JsonObject, fields: _ShellFields) -> Itera
 def _variant_shell_tables(tree: JsonObject, fields: _ShellFields) -> Iterator[tuple[Owner, JsonObject]]:
     for arg in _variant_shell_declarations(tree, fields):
         if "Array" in arg and len(keys := _variant_shell_keys(fields.node(arg, "Array"), fields)) > 1:
-            owner = _variant_shell_owner(fields, arg, fields.read(arg, "Name.Value", str), KIND_TABLE, keys)
-            yield owner, fields.node(arg, "Array")
+            owner = _variant_shell_owner(fields, arg, fields.read(arg, "Name.Value", str), keys)
+            yield replace(owner, table=True), fields.node(arg, "Array")
 
 
 def _variant_shell_owner(
-    fields: _ShellFields, node: JsonObject, name: str, kind: str, literals: frozenset[str],
+    fields: _ShellFields, node: JsonObject, name: str, literals: frozenset[str],
 ) -> Owner:
-    return Owner(fields.source, name, kind, fields.read(node, "Pos.Line", int),
+    return Owner(fields.source, name, fields.read(node, "Pos.Line", int),
                  fields.read(node, "End.Line", int), literals)
 
 
@@ -1502,7 +1498,7 @@ def _variant_shell_function(node: JsonObject, fields: _ShellFields, owners: list
     _variant_shell_scope(fields.node(node, "Body"), "Stmt", fields, owners, local)
     if local:
         owners.append(_variant_shell_owner(
-            fields, node, fields.read(node, "Name.Value", str), KIND_FUNCTION, frozenset(local),
+            fields, node, fields.read(node, "Name.Value", str), frozenset(local),
         ))
 
 
@@ -1585,7 +1581,7 @@ def _variant_shell_callee(node: JsonObject, kind: str, fields: _ShellFields) -> 
 def _shell_literal_uses(
     tree: JsonObject, fields: _ShellFields, tables: list[tuple[Owner, JsonObject]],
     fixed: Mapping[str, frozenset[str]],
-) -> Iterator[LiteralUse]:
+) -> Iterator[tuple[str, int, str, tuple[str, ...]]]:
     declarations = [
         (fields.read(array, "Pos.Offset", int), fields.read(array, "End.Offset", int), owner.literals)
         for owner, array in tables
@@ -1598,10 +1594,12 @@ def _shell_literal_uses(
                 continue
             offset = fields.read(word, "Pos.Offset", int)
             if not _shell_table_contains(declarations, offset, literal):
-                yield LiteralUse(fields.source, fields.read(word, "Pos.Line", int), literal, callee)
+                yield fields.source, fields.read(word, "Pos.Line", int), literal, callee
 
 
-def _shell_table_readers(tree: JsonObject, fields: _ShellFields) -> Iterator[TableReader]:
+def _shell_table_readers(
+    tree: JsonObject, fields: _ShellFields,
+) -> Iterator[tuple[tuple[str, str], frozenset[tuple[str, ...]]]]:
     for node, kind in _shell_nodes(tree, fields):
         if kind == "FuncDecl":
             body = fields.node(node, "Body")
@@ -1609,26 +1607,25 @@ def _shell_table_readers(tree: JsonObject, fields: _ShellFields) -> Iterator[Tab
                 (fields.read(child, "Param.Value", str),)
                 for child, role in _shell_nodes(body, fields, root_kind="Stmt") if role == "ParamExp"
             )
-            yield TableReader(fields.source, fields.read(node, "Name.Value", str), reads)
+            yield (fields.source, fields.read(node, "Name.Value", str)), reads
 
 
 def measure_variant_shapes(
     root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]], *, parse_shell: ShellParser,
 ) -> VariantShapes:
     """Read shell dispatch vocabularies and literal uses through the configured parser."""
-    owners: list[Owner] = []
-    uses: list[LiteralUse] = []
-    readers: list[TableReader] = []
+    shapes = VariantShapes()
     for fields, tree in read_shell(root, paths, parse_shell).values():
         tables = list(_variant_shell_tables(tree, fields))
-        owners.extend(owner for owner, _array in tables)
-        uses.extend(_shell_literal_uses(tree, fields, tables, fixed))
-        readers.extend(_shell_table_readers(tree, fields))
+        shapes.owners.extend(owner for owner, _array in tables)
+        for use in _shell_literal_uses(tree, fields, tables, fixed):
+            shapes.add_use(*use)
+        shapes.readers.update(_shell_table_readers(tree, fields))
         literals: set[str] = set()
-        _variant_shell_scope(tree, _SHELL_FILE, fields, owners, literals)
+        _variant_shell_scope(tree, _SHELL_FILE, fields, shapes.owners, literals)
         if literals:
-            owners.append(_variant_shell_owner(fields, tree, "<module>", KIND_FUNCTION, frozenset(literals)))
-    return VariantShapes(owners, uses=tuple(uses), readers=tuple(readers))
+            shapes.owners.append(_variant_shell_owner(fields, tree, "<module>", frozenset(literals)))
+    return shapes
 
 
 _SHELL_BRANCHES = frozenset({_SHELL_IF_CLAUSE, "WhileClause", _SHELL_FOR_CLAUSE})
@@ -1769,7 +1766,7 @@ def _shell_call_sites(
     caller = next(iter(enclosing), None)
     for target in invocation.targets(callbacks):
         yield CallSite(target, target, source, invocation.line, caller,
-                       enclosing=enclosing, namespace=NAMESPACE_FUNCTION)
+                       enclosing=enclosing, namespace=SourceLanguage.BASH.call_namespace)
 
 
 def _shell_shape_argument(node: JsonObject, fields: _ShellFields) -> _ShellArgument:
@@ -1832,7 +1829,8 @@ class _ShellShape:
         if _SHELL_NAME.fullmatch(name):
             self.references.append(CallSite(
                 name, name, self.fields.source, self.fields.read(node, "Pos.Line", int),
-                next(iter(enclosing), None), enclosing=enclosing, namespace=NAMESPACE_VARIABLE,
+                next(iter(enclosing), None), enclosing=enclosing,
+                namespace=SourceLanguage.BASH.value_namespace,
             ))
 
     def walk(
@@ -2005,7 +2003,7 @@ def _shell_word_mutation(
     if literal is not None and (replacement := swaps.get(literal)) is not None:
         start = fields.read(word, "Pos.Offset", int)
         end = fields.read(word, "End.Offset", int)
-        yield source_mutation(fields.content, start, end, label + replacement, replacement)
+        yield Mutation.of_source(fields.content, start, end, label + replacement, replacement)
 
 
 def _shell_test_arguments(args: list[JsonObject], fields: _ShellFields) -> Iterator[Mutation]:
@@ -2038,7 +2036,7 @@ def _shell_bracket_test(args: list[JsonObject], fields: _ShellFields) -> bool:
 def _shell_operator_mutants(node: JsonObject, kind: str, fields: _ShellFields) -> Iterator[Mutation]:
     if kind == "Stmt" and fields.read(node, "Negated", bool, kind):
         start = fields.read(node, "Pos.Offset", int)
-        yield source_mutation(fields.content, start, start + 1, "drop !", "")
+        yield Mutation.of_source(fields.content, start, start + 1, "drop !", "")
     if kind in {_SHELL_BINARY_COMMAND, _SHELL_BINARY_TEST, "UnaryTest"}:
         yield from _shell_token_mutant(node, fields)
 
@@ -2047,9 +2045,9 @@ def _shell_token_mutant(node: JsonObject, fields: _ShellFields) -> Iterator[Muta
     operator = fields.read(node, "Op", str)
     start = fields.read(node, "OpPos.Offset", int)
     if replacement := _SHELL_LOGIC_SWAPS.get(operator) or _SHELL_TEST_SWAPS.get(operator.encode()):
-        yield source_mutation(fields.content, start, start + len(operator), replacement, replacement)
+        yield Mutation.of_source(fields.content, start, start + len(operator), replacement, replacement)
     elif operator == "!":
-        yield source_mutation(fields.content, start, start + 1, "drop !", "")
+        yield Mutation.of_source(fields.content, start, start + 1, "drop !", "")
 
 
 def _shell_body_mutants(node: JsonObject, kind: str, fields: _ShellFields) -> Iterator[Mutation]:
@@ -2065,7 +2063,7 @@ def _shell_body_mutants(node: JsonObject, kind: str, fields: _ShellFields) -> It
 
 def _shell_entry_probe(marker: Path, *, start: int, end: int, source: bytes) -> Mutation:
     replacement = "{ command printf reached > " + shlex.quote(str(marker)) + "; }"
-    return source_mutation(source, start, end, "reach", replacement)
+    return Mutation.of_source(source, start, end, "reach", replacement)
 
 
 def measure_mutants(

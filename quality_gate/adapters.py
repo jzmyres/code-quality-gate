@@ -63,7 +63,7 @@ from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .adapter_core import adapter_for as adapter_for
-from .files import read_input, read_utf8, select_files
+from .files import Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
@@ -223,13 +223,9 @@ def _required_mutation_suite(
     return python_lang.required_mutation_suite(context, check)
 
 
-def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndexes[python_lang.ShapeFunction]:
-    return python_lang.measure_shape_facts(sources)
-
-
 def _python_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, languages.Suppressions]]:
     for path in files:
-        yield path, python_lang.measure_suppressions(path, read_utf8(root, path))
+        yield path, python_lang.measure_suppressions(path, Repository(root).read_text(path))
 
 
 _NOT_IMPLEMENTED = 'def {name}(*args, **kwargs):\n    raise NotImplementedError("not implemented")\n'
@@ -262,8 +258,8 @@ def _elisp_suite_definitions(
             yield test_results.Definition(name, "", path, stub)
 
 
-LANGUAGE_DRIVERS = MappingProxyType({
-    languages.LISP: languages.Language(
+LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
+    SourceLanguage.LISP: languages.Language(
         elisp_lang.measure_comments,
         elisp_lang.measure_edges,
         elisp_crap.DRIVER,
@@ -295,7 +291,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
             run=elisp_tests.run_tests,
             run_alone=elisp_tests.run_alone,
             run_selection=None,
-            instrumented_languages=frozenset({languages.LISP}),
+            instrumented_languages=frozenset({SourceLanguage.LISP}),
             missing_test_cpu_reason=(
                 "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
             ),
@@ -313,16 +309,17 @@ LANGUAGE_DRIVERS = MappingProxyType({
         dynamic_evaluations=elisp_lang.measure_dynamic_evaluations,
         private_name=elisp_lang.is_private_name,
     ),
-    languages.BASH: languages.Language(
+    SourceLanguage.BASH: languages.Language(
         shell_lang.measure_comments,
         shell_lang.measure_edges,
-        languages.CrapDriver(
-            requires_suite_coverage=languages.BASH,
-            metric_version="shell-xtrace/1",
-            measure=partial(
+        replace(
+            crap.ADAPTER,
+            run=partial(
                 shell_crap.run_shell_crap,
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
             ),
+            requires_suite_coverage=SourceLanguage.BASH,
+            metric_version=lambda _suite: "shell-xtrace/1",
         ),
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
@@ -335,7 +332,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
             "message": frozenset({"echo", "printf", "logger"}),
             "command": frozenset({"command", "exec"}),
         },
-        table_scope=languages.TableScope.SOURCED,
+        sourced_tables=True,
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
         mutation_runner=languages.MutationRunner(required_suite=_required_mutation_suite),
@@ -344,7 +341,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         surfaces=partial(shell_lang.measure_surfaces, parse_shell=GRAPH_SHELL_PARSER),
         dynamic_evaluations=partial(shell_lang.measure_dynamic_evaluations, parse_shell=GRAPH_SHELL_PARSER),
     ),
-    languages.PYTHON: languages.Language(
+    SourceLanguage.PYTHON: languages.Language(
         comments.measure_python,
         python_lang.measure_edges,
         python_crap.DRIVER,
@@ -370,7 +367,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
             run=python_tests.run_python_tests,
             run_alone=python_tests.run_alone,
             run_selection=python_tests.run_selection,
-            instrumented_languages=frozenset({languages.PYTHON, languages.BASH}),
+            instrumented_languages=frozenset({SourceLanguage.PYTHON, SourceLanguage.BASH}),
             missing_test_cpu_reason="suite driver provided no per-test CPU evidence",
             probe=python_tests.probe_suite,
             definitions=_python_suite_definitions,
@@ -378,7 +375,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
             full_measurement_reason="Python suite runtime dependencies have no measurement contract",
         ),
         names=python_lang.measure_names,
-        shape_facts=_python_shape_facts,
+        shape_facts=python_lang.measure_shape_facts,
         mutants=python_lang.measure_mutants,
         mutation_runner=replace(python_lang.MUTATION_RUNNER, required_suite=_required_mutation_suite),
         types=python_types.measure,
@@ -390,20 +387,21 @@ LANGUAGE_DRIVERS = MappingProxyType({
         dynamic_evaluations=python_lang.measure_dynamic_evaluations,
         private_name=python_syntax.is_private_name,
     ),
-    languages.MAKE: languages.Language(
+    SourceLanguage.MAKE: languages.Language(
         comments.measure_make, None, None, None, profile=False,
     ),
-    languages.TOML: languages.Language(
+    SourceLanguage.TOML: languages.Language(
         comments.measure_toml, None, None, None, profile=False,
     ),
-    languages.YAML: languages.Language(
+    SourceLanguage.YAML: languages.Language(
         comments.measure_yaml, None, None, None, profile=False,
     ),
 })
 
 
 _register_adapter = partial(
-    adapter_core.register_adapter, capabilities=languages.CAPABILITIES, language_drivers=LANGUAGE_DRIVERS,
+    adapter_core.register_adapter,
+    capabilities=languages.Language.capabilities(), language_drivers=LANGUAGE_DRIVERS,
 )
 
 
@@ -530,16 +528,16 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
         return names, None
     rule = descriptor.profile_rule
     language = descriptor.requires_suite_coverage
-    drivers = languages.profile_languages(
+    drivers = languages.Languages(
         LANGUAGE_DRIVERS if language is None else {language: LANGUAGE_DRIVERS[language]},
-    )
+    ).profiled()
     return names, rule.empty_selection_reason(context.inventory_files, context.classes, drivers)
 
 
 def candidate_policy(root: Path) -> policy.ConfigDocument:
     """Read the repository policy once, so its digest survives a later refusal."""
     path = root / policy.ConfigDocument.POLICY_NAME
-    raw = read_input(root, path.name)
+    raw = Repository(root).read_input(path.name)
     if raw is None:
         raise policy.ConfigError(f"{path}: expected a configuration file, got missing")
     return policy.ConfigDocument(path, raw)

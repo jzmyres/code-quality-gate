@@ -73,7 +73,7 @@ class ImplicitCleanHeadTests(FixtureCase):
         head = self.git("rev-parse", "HEAD").stdout.strip()
 
         with mock.patch.dict(os.environ, {"QG_DIFF_BASE": head}):
-            self.assertIsNone(files.resolve_diff_base(self.repo).base)
+            self.assertIsNone(files.DiffBaseOverride.requested(self.repo, None).base)
         self.assertTrue(files.DiffBase(head, "base").is_implicit_clean_head(self.repo))
         for commit, source in ((previous, "base"), (head, "--diff-base")):
             with self.subTest(commit=commit, source=source):
@@ -123,13 +123,13 @@ class OneResolutionTests(FixtureCase):
         return measurements
 
     def test_a_run_with_both_diffing_adapters_resolves_the_variable_once(self) -> None:
-        original = files._verified_commit
         with mock.patch.object(
-            files, "_verified_commit", wraps=original
+            files.Repository, "commit", autospec=True, side_effect=files.Repository.commit,
         ) as checked:
             result, document = self.run_all(self.base_commit)
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(checked.call_count, 1)
+        resolved = [call.args[1] for call in checked.call_args_list]
+        self.assertEqual(resolved.count(self.base_commit), 1, resolved)
         self.assertEqual(
             {item["commit"] for item in self.measurements(document)},
             {self.base_commit},
@@ -174,8 +174,8 @@ class OneResolutionTests(FixtureCase):
             workspace: checks.CheckInventory, dependencies: checks._DispatchDependencies,
         ) -> CheckResult:
             if check.id == "source-chars":
-                files.run_git(
-                    workspace.root, ["branch", "-f", "judged", "HEAD"], "move fixture's judged branch"
+                files.Repository(workspace.root).run(
+                    ["branch", "-f", "judged", "HEAD"], "move fixture's judged branch",
                 )
             return dispatch(check, directory, prior, workspace=workspace, dependencies=dependencies)
 
@@ -221,17 +221,15 @@ class OneResolutionTests(FixtureCase):
 
     def test_a_branch_that_moves_after_resolution_keeps_one_commit(self) -> None:
         self.git("branch", "moving", self.base_commit)
-        original = files._verified_commit
+        original = files.Repository.commit
 
-        def verify_then_move(root: Path, value: str) -> tuple[str | None, str]:
-            commit, problem = original(root, value)
+        def verify_then_move(repository: files.Repository, value: str) -> tuple[str | None, str]:
+            commit, problem = original(repository, value)
             if value == "moving":
-                files.run_git(root, ["branch", "-f", "moving", "HEAD"], "move fixture's branch")
+                repository.run(["branch", "-f", "moving", "HEAD"], "move fixture's branch")
             return commit, problem
 
-        with mock.patch.object(
-            files, "_verified_commit", side_effect=verify_then_move
-        ):
+        with mock.patch.object(files.Repository, "commit", verify_then_move):
             result, document = self.run_all("moving")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(

@@ -805,7 +805,7 @@ error_root = "app.errors.AppError"
                 selected, names = files.select_files(loaded, loaded.checks[identifier], paths, classes)
                 self.assertEqual((selected, names), selected_expected)
         self.add_file("tests/test_tool.py", "")
-        inventory, recorded, violations = files.validate_inventory(self.repo, loaded)
+        inventory, recorded, violations = files.Inventory(self.repo, loaded).classify()
         self.assertEqual(violations, [])
         tests, toml, source = "tests/test_tool.py", "quality-gate.toml", "a.py"
         for identifier, judged in {

@@ -23,9 +23,6 @@ from .adapter_core import (
     source_selection,
     catalog_rules,
 )
-from .files import MAKE as MAKE
-from .files import TOML as TOML
-from .files import YAML as YAML
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import CheckResult, ResultField
 from .python_syntax import read_python

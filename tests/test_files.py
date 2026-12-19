@@ -42,7 +42,7 @@ class InterpreterLanguageTests(unittest.TestCase):
         )
         for command, expected in cases:
             with self.subTest(command=command):
-                self.assertEqual(files.interpreter_language(command), expected)
+                self.assertEqual(files.SourceLanguage.of_interpreter(command), expected)
 
 
 class ShebangParserTests(unittest.TestCase):
@@ -95,7 +95,7 @@ class ShebangInventoryTests(FixtureCase):
     def test_env_shebang_overrides_python_suffix(self) -> None:
         self.add_file("a.py", "#!/usr/bin/env -S -u NAME bash\ntrue\n")
         config = load_config(self.repo)
-        _, classes, violations = files.validate_inventory(self.repo, config)
+        _, classes, violations = files.Inventory(self.repo, config).classify()
         self.assertEqual(violations, [])
         self.assertEqual(classes.languages["a.py"], "bash")
 
@@ -113,7 +113,7 @@ class ShebangInventoryTests(FixtureCase):
             config = None
         self.assertIsNotNone(config)
         assert config is not None
-        paths, classes, _ = files.validate_inventory(self.repo, config)
+        paths, classes, _ = files.Inventory(self.repo, config).classify()
         self.assertEqual(
             files.select_files(config, config.checks["clones"], paths, classes), (["a.py"], ["doc"]),
         )
@@ -195,9 +195,9 @@ class ModuleDirectoryInventoryTests(FixtureCase):
 
 
 class FileHelperContractTests(unittest.TestCase):
-    def test_format_class_names_joins_names_or_reports_none(self) -> None:
-        self.assertEqual(files.format_class_names(["python", "test"]), "python, test")
-        self.assertEqual(files.format_class_names([]), "none")
+    def test_known_names_joins_names_or_reports_none(self) -> None:
+        self.assertEqual(files._known_names(["python", "test"]), "python, test")
+        self.assertEqual(files._known_names([]), "none")
 
     def test_read_regular_at_reads_bytes_and_reports_invalid_entries(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -238,7 +238,7 @@ class FileHelperContractTests(unittest.TestCase):
             mock.patch.object(files.os, "fstat", return_value=mock.Mock(st_mode=stat.S_IFREG)),
             mock.patch.object(files.os, "fdopen", return_value=stream),
             self.assertRaisesRegex(files._InputError, "expected a readable file, got "),
-            files.complete_reads(),
+            files.ReadRecord().complete(),
         ):
             with self.assertRaisesRegex(files._InputError, "expected a readable file, got "):
                 files._read_regular_at(
@@ -253,45 +253,46 @@ class FileHelperContractTests(unittest.TestCase):
             script.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
             link = root / "link"
             link.symlink_to(script)
-            selection = files._selected_link_source(link)
+            selection = files.Source._of_link(link)
             self.assertEqual((selection.language, selection.code), ("python", True))
             dangling = root / "dangling"
             dangling.symlink_to(root / "missing")
-            missing = files._selected_link_source(dangling)
+            missing = files.Source._of_link(dangling)
             self.assertEqual((missing.language, missing.code), (None, False))
             (root / "folder").mkdir()
             directory_link = root / "folder-link"
             directory_link.symlink_to(root / "folder")
-            folder = files._selected_link_source(directory_link)
+            folder = files.Source._of_link(directory_link)
             self.assertEqual((folder.language, folder.code), (None, False))
 
     def test_resolve_preflight_scope_sets_commit_and_changed_paths_or_requires_a_base(self) -> None:
         root = Path("/fixture")
         scope = files.CheckScope(
-            files.PREFLIGHT_SCOPE,
+            files.CheckScope.PREFLIGHT,
             judged=files.DiffBaseOverride(base=files.DiffBase("abc123", "--diff-base")),
         )
         with mock.patch.object(files, "_scope_paths", return_value=frozenset({"a.py"})) as scope_paths:
-            files._resolve_preflight_scope(root, scope, "abc123")
+            scope._resolve_preflight(files.Repository(root), "abc123")
         self.assertEqual(scope.commit, "abc123")
         self.assertEqual(scope.changed, frozenset({"a.py"}))
         scope_paths.assert_called_once_with(
-            root, "abc123", "check: --preflight --diff-base 'abc123': changed-file selection",
+            files.Repository(root), "abc123",
+            "check: --preflight --diff-base 'abc123': changed-file selection",
         )
         broken = files.CheckScope(
-            files.PREFLIGHT_SCOPE, judged=files.DiffBaseOverride(error=ConfigError("bad base")),
+            files.CheckScope.PREFLIGHT, judged=files.DiffBaseOverride(error=ConfigError("bad base")),
         )
         with self.assertRaisesRegex(UsageError, "bad base"):
-            files._resolve_preflight_scope(root, broken, None)
+            broken._resolve_preflight(files.Repository(root), None)
 
     def test_unresolved_scope_sets_the_reason_or_reports_an_explicit_base(self) -> None:
-        automatic = files.CheckScope(files.TARGETED_SCOPE, "missing-ref")
-        files._unresolved_scope(automatic, None, "got no such revision")
+        automatic = files.CheckScope(files.CheckScope.TARGETED, "missing-ref")
+        automatic._unresolved(None, "got no such revision")
         self.assertEqual(
             automatic.reason, "scope base unavailable: 'missing-ref' got no such revision",
         )
-        explicit = files.CheckScope(files.TARGETED_SCOPE, "main")
+        explicit = files.CheckScope(files.CheckScope.TARGETED, "main")
         with self.assertRaisesRegex(
             UsageError, "check: --base 'bad': expected an existing commit, got no such revision",
         ):
-            files._unresolved_scope(explicit, "bad", "got no such revision")
+            explicit._unresolved("bad", "got no such revision")

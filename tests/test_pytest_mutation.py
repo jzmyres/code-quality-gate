@@ -17,14 +17,14 @@ from support import DrivenClock, RunOptions, output, report_text, report_strings
 from support_mutation import MutationCase, mutation_config
 from support_pytest import create_pytest_venv
 
-from quality_gate import pytest_mutation_run, python_lang, mutation as engine
+from quality_gate import languages, pytest_mutation_run, python_lang, mutation as engine
 from quality_gate.policy import GateError
 from quality_gate.runner import RunResult
 
 from quality_gate.languages import Mutation
 
 if TYPE_CHECKING:
-    from quality_gate.languages import CohortEvidence, CohortResult
+    from quality_gate.languages import CohortResult
 
 __all__ = ()
 
@@ -716,11 +716,15 @@ class ReceiptTests(PytestMutationCase):
         function = shape_function(APP)
         cohort = ("tests/test_first.py", "tests/test_second.py")
         reverse = cohort[::-1]
-        receipt = python_lang._PytestEvidence(("one",), ("one",), ())
-        other = python_lang._PytestEvidence(("two",), ("two",), ())
+        receipt, other = (
+            languages.CohortResult(
+                completed=True, evidence=python_lang._PytestEvidence((test,), (test,), ()),
+            )
+            for test in ("one", "two")
+        )
         copies_used = [0]
 
-        def original(tests: tuple[str, ...]) -> bool | CohortEvidence:
+        def original(tests: tuple[str, ...]) -> CohortResult | None:
             return engine._original_baseline(
                 function,
                 tests,
@@ -733,15 +737,15 @@ class ReceiptTests(PytestMutationCase):
 
         with (
             mock.patch.object(engine, "_remaining", return_value=5),
-            mock.patch.object(engine, "_baseline", side_effect=[False, receipt, other]) as runs,
+            mock.patch.object(engine, "_baseline", side_effect=[None, receipt, other]) as runs,
         ):
-            self.assertFalse(original(cohort))
+            self.assertIsNone(original(cohort))
             self.assertIs(original(cohort), receipt)
             self.assertIs(original(cohort), receipt)
             self.assertIs(original(reverse), other)
         self.assertEqual([call.args[1] for call in runs.call_args_list], [cohort, cohort, reverse])
         with mock.patch.object(engine, "_remaining", return_value=0):
-            self.assertFalse(original(cohort))
+            self.assertIsNone(original(cohort))
 
     def test_changed_measured_source_after_snapshot_rejects(self) -> None:
         self.prepare("def test_flag():\n    assert flag()\n")
@@ -808,11 +812,11 @@ class ReceiptTests(PytestMutationCase):
         self.assertEqual((killed["outcome"], killed["tests"]), ("killed", full))
 
         def cutoff(
-            function: python_lang.ShapeFunction, tests: tuple[str, ...],
+            function: python_lang._PythonFunction, tests: tuple[str, ...],
             copies: engine._Copies, number: int, *, session: engine._BaselineSession,
-        ) -> bool | CohortEvidence:
+        ) -> CohortResult | None:
             if list(tests) != preferred:
-                return False
+                return None
             return real_baseline(function, tests, copies, number, session=session)
 
         invocations.clear()
@@ -891,13 +895,14 @@ class ReceiptTests(PytestMutationCase):
         function = shape_function(APP)
         collected = ("one", "two")
         executed = ("one",)
-        baseline = python_lang._PytestEvidence(collected, executed, ())
+        survived = python_lang._PytestEvidence(collected, executed, ())
+        baseline = languages.CohortResult(completed=True, evidence=survived)
         killed = python_lang._PytestEvidence(collected, executed, executed)
         self.assertEqual(
             python_lang._pytest_outcome(function, baseline=baseline, evidence=None), "timed out"
         )
         self.assertEqual(
-            python_lang._pytest_outcome(function, baseline=baseline, evidence=baseline), "survived"
+            python_lang._pytest_outcome(function, baseline=baseline, evidence=survived), "survived"
         )
         self.assertEqual(
             python_lang._pytest_outcome(function, baseline=baseline, evidence=killed), "killed"

@@ -31,59 +31,38 @@ COVERED_BRANCHES: Final = "covered_branches"
 
 
 def _parse(
-    raw: RawTable, root: Path, path: Path, key: str, *,
-    drivers: Mapping[str, languages.CrapDriver],
+    raw: RawTable, root: Path, path: Path, key: str, *, drivers: Mapping[str, AdapterDescriptor],
 ) -> ParsedSpec:
     table = PolicyTable(raw, path, key)
     language, fields = table.language(drivers, kind="CRAP language", shared_keys=ADAPTER.keys)
+    fields.check_keys(())
     driver = drivers[language]
-    fields.check_keys(driver.keys)
-    requires = table.string("requires")
-    spec = (languages.CrapSpec(requires) if driver.parse is None
-            else driver.parse(fields.fields, path, fields.key, requires))
-    threshold = table.number("threshold", DEFAULT_CRAP_THRESHOLD, minimum=0)
-    version = driver.metric_version
+    assert driver.metric_version is not None
     return ParsedSpec(
-        spec,
-        version(None) if callable(version) else version,
+        None,
+        driver.metric_version(None),
         ("crap",),
-        threshold=threshold,
-        requires=requires,
-        descriptor=_with_driver(ADAPTER, driver),
-    )
-
-
-def _with_driver(
-    descriptor: AdapterDescriptor, driver: languages.CrapDriver,
-) -> AdapterDescriptor:
-    """Resolve the capabilities used to validate or run a particular CRAP check."""
-    version = driver.metric_version
-    return replace(
-        descriptor,
-        requires_suite_coverage=driver.requires_suite_coverage,
-        provides_suite_coverage=driver.provides_suite_coverage,
-        declaration_evidence=driver.declaration_evidence,
-        metric_version=version if callable(version) else None,
-        can_skip_empty_selection=driver.can_skip_empty_selection,
+        threshold=table.number("threshold", DEFAULT_CRAP_THRESHOLD, minimum=0),
+        requires=table.string("requires"),
+        descriptor=driver,
     )
 
 
 def _with_language(
-    descriptor: AdapterDescriptor, language: str, *, drivers: Mapping[str, languages.CrapDriver],
+    _descriptor: AdapterDescriptor, language: str, *, drivers: Mapping[str, AdapterDescriptor],
 ) -> AdapterDescriptor:
-    return _with_driver(descriptor, drivers[language])
+    return drivers[language]
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    language = context.check.crap_language
-    driver: languages.CrapDriver | None = adapter_core.declared_reader(
-        context.language_drivers, "crap", language,
+    driver: AdapterDescriptor | None = adapter_core.declared_reader(
+        context.language_drivers, "crap", context.check.crap_language,
     )
-    if driver is None:
+    if driver is None or driver.run is None:
         return CheckRun(context.check, context.prefix).result(
             "unsupported", execution="not_run", satisfied=False,
         )
-    return driver.measure(context)
+    return driver.run(context)
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
@@ -91,9 +70,10 @@ def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]
 
 
 def instrumentation_failure(
-    context: AdapterContext, run: CheckRun, selected: list[str], requires: str,
+    context: AdapterContext, run: CheckRun, selected: list[str],
 ) -> CheckResult | None:
     """Reject the first selected file whose class the prerequisite suite does not select."""
+    requires, = context.check.required
     required = context.config.checks[requires]
     selected_classes = set(selection_classes(context.config, required, context.classes))
     for path in selected:
@@ -299,9 +279,9 @@ ADAPTER = AdapterDescriptor(
 
 
 def bind(registry: LanguageRegistry) -> AdapterDescriptor:
-    """Bind policy parsing to the available CRAP drivers."""
+    """Bind policy parsing to the CRAP driver of each language: this adapter with the language's own run."""
     drivers = {
-        name: record.crap for name, record in languages.language_records(registry).items()
+        name: record.crap for name, record in languages.Languages(registry).items()
         if record.crap is not None
     }
     for language, driver in drivers.items():

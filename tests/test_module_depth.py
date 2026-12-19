@@ -16,6 +16,7 @@ from support import (
 
 from quality_gate import adapters, checks, graph_evidence, languages, shell_syntax, tools
 from quality_gate.adapters import load_config
+from quality_gate.files import SourceLanguage
 from quality_gate.policy import ConfigError
 
 __all__ = ()
@@ -193,9 +194,9 @@ allowed_dependencies = ["a"]
         self.assertEqual(interface, {"a": 1, "b": 0, "c": 0})
 
     def test_a_language_without_a_graph_driver_is_not_measured(self) -> None:
+        python = adapters.language_drivers()[SourceLanguage.PYTHON]
         registry = {
-            **adapters.language_drivers(),
-            languages.PYTHON: replace(adapters.language_drivers()[languages.PYTHON], module_edges=None),
+            **adapters.language_drivers(), SourceLanguage.PYTHON: replace(python, module_edges=None),
         }
         files = {
             "a/defs.py": "def shared():\n    pass\n",
@@ -451,7 +452,7 @@ allowed_dependencies = ["lib"]
     def _python_shape_reader(
         self, refuses: Callable[[Mapping[str, bytes | None]], bool],
     ) -> dict[str, languages.Language]:
-        python = adapters.language_drivers()[languages.PYTHON]
+        python = adapters.language_drivers()[SourceLanguage.PYTHON]
         read = python.shape_facts
         assert read is not None
 
@@ -462,7 +463,9 @@ allowed_dependencies = ["lib"]
                 raise ValueError("refused by the test reader")
             return read(sources)
 
-        return {**adapters.language_drivers(), languages.PYTHON: replace(python, shape_facts=shape_facts)}
+        return {
+            **adapters.language_drivers(), SourceLanguage.PYTHON: replace(python, shape_facts=shape_facts),
+        }
 
     def test_a_file_only_the_shape_reader_refuses_leaves_only_its_module_unmeasured(self) -> None:
         files = {

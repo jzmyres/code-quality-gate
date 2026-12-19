@@ -7,6 +7,7 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
+    PYTHON_TEST_HEADER,
     FixtureCase,
     _FixtureSources,
     fixture_check,
@@ -20,8 +21,9 @@ from support import (
 )
 
 from quality_gate import adapters, elisp_lang, languages, runner, shape, shell_lang
+from quality_gate.files import SourceLanguage
 from quality_gate.json_input import JsonObject
-from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes
+from quality_gate.languages import CallSite, FileIndex, FunctionShape
 from quality_gate.policy import _ClassDef
 from quality_gate.ratchet import FindingResult
 
@@ -231,7 +233,7 @@ class SharedShapeTests(FixtureCase):
         helper = shape_function("def helper():\n    helper()\n", path=source)
         used = shape_function("def used():\n    pass\n", path=source)
         unused = shape_function("def unused():\n    pass\n", path=source)
-        indexes: ShapeIndexes[FunctionShape] = ShapeIndexes({
+        indexes: shape._ShapeIndexes[FunctionShape] = shape._ShapeIndexes({
             source: FileIndex((helper, used, unused), (
                 CallSite("helper", "helper", source, 2, helper.identity),
             ), frozenset()),
@@ -239,8 +241,29 @@ class SharedShapeTests(FixtureCase):
             "consumer.py": FileIndex((), (), frozenset()),
         }, (CallSite("used", "used", "consumer.py", 1, None, definition=used.identity),))
 
-        self.assertEqual(list(shape.test_only_definitions({source, suite}, indexes)), [(helper, suite)])
-        self.assertEqual(list(shape.test_only_definitions({suite}, indexes)), [])
+        self.assertEqual(list(shape._test_only({source, suite}, indexes)), [(helper, suite)])
+        self.assertEqual(list(shape._test_only({suite}, indexes)), [])
+
+    def test_test_only_definitions_read_the_selected_files_and_their_suite(self) -> None:
+        self.add_file("sample.py", "def helper():\n    return 1\n\n\ndef used():\n    return 2\n\n\nused()\n")
+        self.add_file("suite.py", PYTHON_TEST_HEADER + (
+            "from sample import helper\n\n\nclass Sample(unittest.TestCase):\n"
+            "    def test_helper(self):\n        self.assertEqual(helper(), 1)\n"
+        ))
+        classes = {
+            "source": _ClassDef("source", "Source", code=True),
+            "suite": _ClassDef("suite", "Suite", code=True, test=True),
+        }
+        context = fixture_context(
+            root=self.repo,
+            check=fixture_check("test-only", "test_only"),
+            config=replace(fixture_config(self.repo), classes=classes),
+            sources=_FixtureSources(
+                files=["sample.py", "suite.py"], classes={"sample.py": "source", "suite.py": "suite"},
+            ),
+        )
+        reached = [(function.identity, test) for function, test in shape.test_only_definitions(context)]
+        self.assertEqual(reached, [("sample.py:helper", "suite.py")])
 
     def test_current_indexes_include_references_from_other_classes(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n")
@@ -261,7 +284,7 @@ class SharedShapeTests(FixtureCase):
             ),
         )
 
-        (subjects, indexes), = shape.current_shape_indexes(context)
+        (subjects, indexes), = shape._current_shape_indexes(context)
         self.assertEqual(subjects, {"sample.py"})
         self.assertEqual(set(indexes), {"sample.py", "consumer.py"})
         self.assertEqual([function.name for function in indexes["sample.py"].functions], ["helper"])
@@ -453,9 +476,7 @@ description = "Native suite flagged as tests, naming no tests check"
                 },
             ),
         )
-        self.assertEqual(
-            languages.shape_test_paths(context), frozenset({"tests/one.el", "tests/two.el"}),
-        )
+        self.assertEqual(context.test_paths, frozenset({"tests/one.el", "tests/two.el"}))
 
         result, document = self.run_json("--only", "shape", env=self.default_tool_env())
 
@@ -617,7 +638,7 @@ description = "Native suite flagged as tests, naming no tests check"
     def test_shell_reader_uses_only_declared_suite_references(self) -> None:
         path = "suite.sh"
         content = {path: b"check_sample() { run sample; }\n"}
-        driver = shape._shape_driver(adapters.language_drivers())(languages.BASH)
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
         with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
             unregistered = driver(languages.ShapeSources(self.repo, content))
             registered = driver(languages.ShapeSources(self.repo, content, suites=frozenset({path})))
@@ -635,7 +656,7 @@ description = "Native suite flagged as tests, naming no tests check"
     case $1 in *) :;; active|ready) :;; esac
 }
 """
-        driver = shape._shape_driver(adapters.language_drivers())(languages.BASH)
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
         with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
             index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
         function, = index.functions
@@ -652,7 +673,7 @@ description = "Native suite flagged as tests, naming no tests check"
 
     def test_elisp_shape_reader_requires_one_report_per_source(self) -> None:
         path = "sample.el"
-        driver = shape._shape_driver(adapters.language_drivers())(languages.LISP)
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.LISP)
         row: list[object] = [path, [], [], [], None, [], []]
         reports: tuple[list[list[object]], ...] = ([], [row, row], [["unrequested.el", *row[1:]]])
         for rows in reports:
@@ -668,8 +689,8 @@ description = "Native suite flagged as tests, naming no tests check"
 
     def test_native_calls_can_follow_a_definition_on_the_same_line(self) -> None:
         cases = (
-            (languages.LISP, "sample.el", b"(defun sample () 1) (sample)\n"),
-            (languages.BASH, "sample.sh", b"sample() { :; }; sample\n"),
+            (SourceLanguage.LISP, "sample.el", b"(defun sample () 1) (sample)\n"),
+            (SourceLanguage.BASH, "sample.sh", b"sample() { :; }; sample\n"),
         )
         with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
             for language, path, source in cases:

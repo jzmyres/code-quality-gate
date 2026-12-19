@@ -550,7 +550,7 @@ class DriverHelperTests(unittest.TestCase):
 
     def test_over_budget_and_cohort_baseline_outcomes(self) -> None:
         function = shape_function("def work():\n    return 1\n")
-        self.assertFalse(engine._over_budget_baseline(
+        self.assertIsNone(engine._baseline_cohort(
             function, languages.CohortResult(completed=False, over_budget=True), 5, 10,
         ))
         with self.assertRaisesRegex(GateError, "over budget"):
@@ -561,13 +561,10 @@ class DriverHelperTests(unittest.TestCase):
             engine._baseline_cohort(
                 function, languages.CohortResult(completed=False, reason="0 tests ran"), 10, 10,
             )
-        self.assertTrue(engine._baseline_cohort(
-            function, languages.CohortResult(completed=True), 10, 10,
-        ))
-        evidence = python_lang._PytestEvidence((), (), ())
-        self.assertIs(engine._baseline_cohort(
-            function, languages.CohortResult(completed=True, evidence=evidence), 10, 10,
-        ), evidence)
+        for evidence in (None, python_lang._PytestEvidence((), (), ())):
+            passed = languages.CohortResult(completed=True, evidence=evidence)
+            with self.subTest(evidence=evidence):
+                self.assertIs(engine._baseline_cohort(function, passed, 10, 10), passed)
 
     def test_unrun_error_refusal_branches(self) -> None:
         function = shape_function("def work():\n    return 1\n")

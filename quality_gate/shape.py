@@ -28,32 +28,20 @@ from .files import (
     GitInspectionError,
     DiffBase,
     MeasurementUnavailableError,
-    blob_language,
-    compare_hidden_paths,
-    diff_base,
-    git,
-    live_diff_paths,
-    matching_rules,
+    Repository,
+    Source,
     partition_languages,
     select_files,
-    split_nul,
-    untracked_files,
 )
 from .gate_result import CheckResult, CheckRun, Measurement, ResultField
 from .languages import (
-    NAMESPACE_BOTH,
-    NAMESPACE_FUNCTION,
-    NAMESPACE_MODULE,
     CallSite,
     FileIndex,
     FunctionShape,
+    Languages,
     ShapeDriver,
-    ShapeIndexes,
     ShapeSources,
-    namespace_reaches,
-    shape_test_paths,
 )
-from .languages import driver_lookup, registered_languages
 from .policy import Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable
 from .ratchet import Finding, Location
 from .runner import mark_step, temporary_directory
@@ -138,6 +126,16 @@ class Diff:
     whole: frozenset[str]
 
 
+class _ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
+    """Carry function value references alongside a batch of file indexes."""
+
+    def __init__(
+        self, files: Mapping[str, FileIndex[Function]], references: tuple[CallSite, ...],
+    ) -> None:
+        super().__init__(files)
+        self.references = references
+
+
 @dataclass(frozen=True)
 class _ShapeUses:
     calls: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
@@ -199,35 +197,34 @@ def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
     return paths, added
 
 
-def _base_blob(root: Path, base: str, path: str) -> bytes:
+def _base_blob(repository: Repository, base: str, path: str) -> bytes:
     try:
-        return git(root, ["show", f"{base}:{path}"], "git show")
+        return repository.run(["show", f"{base}:{path}"], "git show").stdout
     except GitInspectionError as error:
         raise GateError(f"python-shape: base content for {path}: {error}") from error
 
 
-def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> set[int]:
-    previous = _base_blob(root, base, path)
+def _live_added_lines(repository: Repository, base: str, path: str, source_bytes: bytes) -> set[int]:
+    previous = _base_blob(repository, base, path)
     with temporary_directory(prefix="qg-live-diff-") as directory:
         before, after = Path(directory) / "before", Path(directory) / "after"
         before.write_bytes(previous)
         after.write_bytes(source_bytes)
-        patch = git(
-            root,
+        patch = repository.run(
             ["diff", "--no-index", "--unified=0", "--no-color", "--no-ext-diff", "--",
              str(before), str(after)],
-            "shape live diff", success=(0, 1),
+            "shape live diff", expected=(0, 1),
         )
     return {
-        number for line in patch.decode("utf-8", "surrogateescape").split("\n")
+        number for line in patch.stdout.decode("utf-8", "surrogateescape").split("\n")
         if line.startswith("@@") for number in _added_lines(line)
     }
 
 
 def diff_lines(root: Path, base: str) -> Diff:
     """The added line numbers of every changed path, and new whole files."""
-    raw = git(
-        root,
+    repository = Repository(root)
+    patch = repository.run(
         [
             "-c", "core.quotePath=false",
             "diff", "--unified=0", "--no-color", "--no-ext-diff",
@@ -236,9 +233,9 @@ def diff_lines(root: Path, base: str) -> Diff:
         ],
         "shape diff",
     )
-    paths, added = _hunks(raw)
+    paths, added = _hunks(patch.stdout)
     new_live_paths = set()
-    for path, live in compare_hidden_paths(root, base, "shape live diff").items():
+    for path, live in repository.compare_hidden_paths(base, "shape live diff").items():
         paths.discard(path)
         added.pop(path, None)
         if live.changed and live.content is not None:
@@ -246,8 +243,8 @@ def diff_lines(root: Path, base: str) -> Diff:
             if live.base_mode in (None, "160000"):
                 new_live_paths.add(path)
             else:
-                added[path] = _live_added_lines(root, base, path, live.content)
-    untracked = frozenset(untracked_files(root, "shape untracked-file selection"))
+                added[path] = _live_added_lines(repository, base, path, live.content)
+    untracked = frozenset(repository.untracked_files("shape untracked-file selection"))
     changed_paths = frozenset(paths) | untracked
     return Diff(
         changed_paths,
@@ -260,11 +257,9 @@ class BaseSources:
     """Git tree entries and their parsed indexes, loaded on demand."""
 
     def __init__(self, root: Path, base: str) -> None:
-        self.root = root
+        self.repository = Repository(root)
         self.base = base
-        entries = split_nul(git(
-            root, ["ls-tree", "-r", "-z", base, "--"], "shape base tree",
-        ))
+        entries = self.repository.records(["ls-tree", "-r", "-z", base, "--"], "shape base tree")
         self.paths: set[str] = set()
         self.regular_paths: set[str] = set()
         for entry in entries:
@@ -275,14 +270,14 @@ class BaseSources:
 
     def blob(self, relative: str) -> bytes:
         """Read a file from the pinned base tree without using working-tree contents."""
-        return _base_blob(self.root, self.base, relative)
+        return _base_blob(self.repository, self.base, relative)
 
 
 def _base_inputs(sources: BaseSources, paths: set[str]) -> dict[str, dict[str, bytes]]:
     groups: dict[str, dict[str, bytes]] = {}
     for path in sorted(paths & sources.regular_paths):
         content = sources.blob(path)
-        if (language := blob_language(path, content)) is not None:
+        if (language := Source.of_blob(path, content).language) is not None:
             groups.setdefault(language, {})[path] = content
     return groups
 
@@ -403,14 +398,7 @@ def _sites_by_name(
     return {name: tuple(matches) for name, matches in grouped.items()}
 
 
-def _is_test_reference(site: CallSite, test_paths: set[str]) -> bool:
-    return site.path in test_paths and (
-        namespace_reaches(site.namespace, NAMESPACE_FUNCTION)
-        or namespace_reaches(site.namespace, NAMESPACE_MODULE)
-    )
-
-
-def _uses[Function: FunctionShape](indexes: ShapeIndexes[Function], names: set[str] | None) -> _ShapeUses:
+def _uses[Function: FunctionShape](indexes: _ShapeIndexes[Function], names: set[str] | None) -> _ShapeUses:
     """Group production calls, direct-test names and function value references by name."""
     files = indexes.values()
     calls = (site for index in files if not index.is_test for site in index.calls)
@@ -480,24 +468,20 @@ class _ShapeReader:
     suites: frozenset[str]
     python_import_roots: tuple[str, ...] = Config.python_import_roots
 
-    def read(self, root: Path, sources: Mapping[str, bytes | None]) -> ShapeIndexes[FunctionShape]:
+    def read(self, root: Path, sources: Mapping[str, bytes | None]) -> _ShapeIndexes[FunctionShape]:
         request = ShapeSources(
             root, sources, suites=self.suites, python_import_roots=self.python_import_roots,
         )
         files = self.driver(request) if sources else {}
-        references = (
-            files.references if isinstance(files, ShapeIndexes)
-            else tuple(site for index in files.values() for site in index.references)
-        )
-        return ShapeIndexes(files, references)
+        return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
 
 
 @dataclass(frozen=True, kw_only=True)
 class _ShapeCorpus:
     production: list[str]
     inputs: set[str]
-    current: ShapeIndexes[FunctionShape]
-    historical: ShapeIndexes[FunctionShape]
+    current: _ShapeIndexes[FunctionShape]
+    historical: _ShapeIndexes[FunctionShape]
     sources: _ShapeReader
     language: str
 
@@ -550,13 +534,13 @@ def _shape_input(
                       _selected_functions(selected, lambda item: True))
 
 
-def _unresolved_sites(indexes: ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
+def _unresolved_sites(indexes: _ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
     sites = itertools.chain.from_iterable(index.calls for index in indexes.values())
     return tuple(site for site in sites if site.unresolved)
 
 
 def _prior_uses(
-    previous: ShapeIndexes[FunctionShape], spec: _ShapeSpec,
+    previous: _ShapeIndexes[FunctionShape], spec: _ShapeSpec,
 ) -> dict[str, tuple[CallSite, ...]]:
     if spec.scope != CHANGED_SCOPE:
         return {}
@@ -587,7 +571,7 @@ def _shape_orphans(
         if not index.is_test and (matches := _orphan_candidates(index, reference_evidence)):
             candidates[path] = matches
     unread = _base_inputs(base, candidates.keys() - previous.keys())
-    previous.update(corpus.sources.read(base.root, unread.get(corpus.language, {})))
+    previous.update(corpus.sources.read(base.repository.root, unread.get(corpus.language, {})))
     return _orphaned_functions(candidates, previous, prior)
 
 
@@ -640,10 +624,10 @@ def _literal_targets(
 
 
 def _with_string_references(
-    indexes: ShapeIndexes[FunctionShape],
-    corpus: Mapping[str, ShapeIndexes[FunctionShape]],
+    indexes: _ShapeIndexes[FunctionShape],
+    corpus: Mapping[str, _ShapeIndexes[FunctionShape]],
     *, fallback: Mapping[str, FileIndex[FunctionShape]] | None = None,
-) -> ShapeIndexes[FunctionShape]:
+) -> _ShapeIndexes[FunctionShape]:
     targets = indexes if fallback is None else {**fallback, **indexes}
     files = dict(itertools.chain.from_iterable(group.items() for group in corpus.values()))
     names = _string_targets(targets)
@@ -653,10 +637,8 @@ def _with_string_references(
         for value, line in index.strings:
             matches = _literal_targets(value, names, punctuated)
             for identity, name in sorted(matches.items()):
-                references.append(CallSite(
-                    name, name, path, line, None, definition=identity, namespace=NAMESPACE_BOTH,
-                ))
-    return ShapeIndexes(indexes, indexes.references + tuple(references))
+                references.append(CallSite.from_string(name, path, line, identity))
+    return _ShapeIndexes(indexes, indexes.references + tuple(references))
 
 
 def _current_paths(kinds: Mapping[str, str], readable: Container[str | None]) -> dict[str, list[str]]:
@@ -667,15 +649,15 @@ def _current_paths(kinds: Mapping[str, str], readable: Container[str | None]) ->
     }
 
 
-def current_shape_indexes(
+def _current_shape_indexes(
     context: AdapterContext,
-) -> Iterator[tuple[set[str], ShapeIndexes[FunctionShape]]]:
+) -> Iterator[tuple[set[str], _ShapeIndexes[FunctionShape]]]:
     """Read the selected languages across the current source and test corpus."""
     selected_paths, _ = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
     selected = set(selected_paths)
-    kinds = registered_languages(context, context.inventory_files)
+    kinds = context.registered_languages(context.inventory_files)
     if not selected.intersection(kinds):
         return
     readers = _shape_readers(context, _shape_drivers(kinds.values(), _shape_driver(context.language_drivers)))
@@ -698,7 +680,7 @@ def _shape_drivers(
 
 
 def _shape_readers(context: AdapterContext, drivers: Mapping[str, ShapeDriver]) -> dict[str, _ShapeReader]:
-    suites = shape_test_paths(context)
+    suites = context.test_paths
     roots = context.config.python_import_roots
     return {language: _ShapeReader(driver, suites, roots) for language, driver in drivers.items()}
 
@@ -706,13 +688,13 @@ def _shape_readers(context: AdapterContext, drivers: Mapping[str, ShapeDriver]) 
 def _read_shape_revision(
     root: Path, readers: Mapping[str, _ShapeReader],
     sources: Mapping[str, Mapping[str, bytes | None]],
-) -> dict[str, ShapeIndexes[FunctionShape]]:
+) -> dict[str, _ShapeIndexes[FunctionShape]]:
     return {language: reader.read(root, sources.get(language, {})) for language, reader in readers.items()}
 
 
 def _read_current_shape(
     root: Path, readers: Mapping[str, _ShapeReader], paths: Mapping[str, list[str]],
-) -> dict[str, ShapeIndexes[FunctionShape]]:
+) -> dict[str, _ShapeIndexes[FunctionShape]]:
     sources = {language: dict.fromkeys(files) for language, files in paths.items()}
     return _read_shape_revision(root, readers, sources)
 
@@ -725,9 +707,9 @@ def _include_historical_paths(
     added = sorted(paths.difference(context.inventory_files))
     classes = dict(context.classes)
     for path in added:
-        rules = matching_rules(path, context.config.rules)
-        if len(rules) == 1:
-            classes[path] = rules[0][1].class_name
+        names = [rule.class_name for rule in context.config.matching_rules(path)]
+        if len(names) == 1:
+            classes[path] = names[0]
     return replace(context, inventory_files=[*context.inventory_files, *added], classes=classes)
 
 
@@ -744,13 +726,13 @@ def _shape_inputs(
         context.config, context.check, context.inventory_files, context.classes,
         context.language_drivers,
     )
-    kinds = registered_languages(context, context.inventory_files)
-    selected_kinds = registered_languages(context, selected)
+    kinds = context.registered_languages(context.inventory_files)
+    selected_kinds = context.registered_languages(selected)
     sources = BaseSources(context.root, base.commit)
     before_paths = selected_kinds.keys() & diff.paths
     if spec.scope == CHANGED_SCOPE:
-        before_paths.update(live_diff_paths(
-            sources.root, sources.base, "shape base caller selection", include_deleted=True,
+        before_paths.update(sources.repository.live_diff_paths(
+            sources.base, "shape base caller selection", include_deleted=True,
         ))
     historical = _base_inputs(sources, before_paths)
     drivers = _shape_drivers({*kinds.values(), *historical}, driver_for)
@@ -809,7 +791,7 @@ def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite |
 
 
 def _outside(site: CallSite, function: FunctionShape) -> bool:
-    if not namespace_reaches(site.namespace, function.namespace):
+    if not site.reaches(function.namespace):
         return False
     if site.use_key not in (function.identity, function.final_name):
         return False
@@ -837,8 +819,12 @@ def _test_call_keys(index: FileIndex[FunctionShape]) -> Iterator[str]:
             yield key
 
 
+def _is_test_reference(site: CallSite, test_paths: set[str]) -> bool:
+    return site.path in test_paths and site.reaches_callable
+
+
 def _test_consumers[Function: FunctionShape](
-    indexes: ShapeIndexes[Function], paths: set[str],
+    indexes: _ShapeIndexes[Function], paths: set[str],
 ) -> dict[str, set[str]]:
     consumers: dict[str, set[str]] = defaultdict(set)
     for path in paths:
@@ -851,11 +837,11 @@ def _test_consumers[Function: FunctionShape](
 
 
 def _production_uses(
-    indexes: ShapeIndexes[FunctionShape], production: dict[str, FileIndex[FunctionShape]],
+    indexes: _ShapeIndexes[FunctionShape], production: dict[str, FileIndex[FunctionShape]],
 ) -> _ShapeUses:
     tests = indexes.keys() - production.keys()
     references = tuple(site for site in indexes.references if site.path not in tests)
-    return _uses(ShapeIndexes(production, references), None)
+    return _uses(_ShapeIndexes(production, references), None)
 
 
 def _caller_sets(
@@ -972,10 +958,15 @@ def _production_callers(
     return {function.identity: _caller_sets(function, uses, known) for function in candidates}
 
 
-def test_only_definitions(
-    subjects: set[str], indexes: ShapeIndexes[FunctionShape],
+def test_only_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape, str]]:
+    """Name each selected production definition that only tests reach, with one of those tests."""
+    for subjects, indexes in _current_shape_indexes(context):
+        yield from _test_only(subjects, indexes)
+
+
+def _test_only(
+    subjects: set[str], indexes: _ShapeIndexes[FunctionShape],
 ) -> Iterator[tuple[FunctionShape, str]]:
-    """Identify production definitions reached from a test file alone."""
     production = dict(_production_indexes(indexes))
     test_paths = indexes.keys() - production.keys()
     consumers = _test_consumers(indexes, test_paths)
@@ -1382,7 +1373,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _ShapeSpec)
     try:
         limit = _crap_limit(context.config, spec)
-        base = diff_base(context.root, spec.base, resolved=context.base_override)
+        base = context.base_override.for_scope(context.root, spec.base)
         if spec.scope == CHANGED_SCOPE and base.is_implicit_clean_head(context.root):
             return run.not_measured("no change from HEAD to judge on a clean tree; pass --diff-base")
         mark_step("shape analysis")
@@ -1432,7 +1423,7 @@ def _shape_measurement(shapes: list[_ShapeInput], base: DiffBase, count: int, pr
 
 def _shape_driver(registry: LanguageRegistry) -> Callable[[str | None], ShapeDriver]:
     """Bind shape measurement to the supplied language records."""
-    return driver_lookup(registry, "shape_facts")
+    return Languages(registry).reader("shape_facts")
 
 
 _SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"

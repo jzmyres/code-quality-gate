@@ -69,10 +69,12 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"subject": "quiet", "value": 1, "blocking": False, "location": "src/b.py:1"},
         ]
         result = gate_result.CheckRun(check, "check: fixture").result("fail", findings=findings)
-        with mock.patch.object(gate_result, "worklist_file_churn", return_value=7) as churn:
+        measure = gate_result._file_churn
+        with mock.patch.object(gate_result, "_file_churn", spec=measure, return_value=7) as churn:
             evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
         self.assertEqual(evidence, {"files": {"src/a.py": 7}, "errors": {}})
-        churn.assert_called_once_with(GATE, "src/a.py", "revision")
+        churn.assert_called_once_with(mock.ANY, "src/a.py", "revision")
+        self.assertEqual(churn.call_args.args[0].root, GATE)
 
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
         document: dict[str, object] = {
@@ -455,11 +457,8 @@ class CheckedGitTests(unittest.TestCase):
             with self.subTest(execution=execution):
                 child = runner.RunResult(argv, execution, code, stderr=diagnostic.encode(), error=error)
                 with self.assertRaises(files.GitInspectionError) as caught:
-                    files.run_git(
-                        GATE,
-                        ["status"],
-                        "status sample",
-                        execution=files.GitExecution(execute=mock.Mock(return_value=child)),
+                    files.Repository(GATE, execute=mock.Mock(return_value=child)).run(
+                        ["status"], "status sample",
                     )
                 self.assertIn(detail, str(caught.exception))
                 self.assertIn(diagnostic, str(caught.exception))
@@ -476,11 +475,10 @@ class CheckedGitTests(unittest.TestCase):
             with self.subTest(diagnostic=diagnostic):
                 launch = mock.Mock(return_value=child)
                 with self.assertRaises(files.GitInspectionError) as caught:
-                    files.run_git(
-                        GATE, args, "index inspection", execution=files.GitExecution(execute=launch)
-                    )
+                    files.Repository(GATE, execute=launch).run(args, "index inspection")
                 self.assertEqual(str(caught.exception), f"index inspection failed: {diagnostic}")
-                self.assertEqual(caught.exception.argv, files.git_argv(GATE, *args))
+                self.assertEqual(caught.exception.argv, launch.call_args.args[0])
+                self.assertEqual(caught.exception.argv[-len(args):], args)
 
 
 if __name__ == "__main__":

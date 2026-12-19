@@ -18,18 +18,17 @@ from .adapter_core import (
 from .files import (
     DiffBase,
     MeasurementUnavailableError,
-    diff_base,
     partition_languages,
     select_files,
     source_languages,
 )
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .languages import (
-    CohortEvidence,
     CohortResult,
     FileIndex,
     FunctionShape,
     Language,
+    Languages,
     MutantDriver,
     Mutation,
     MutationAttempt,
@@ -37,9 +36,6 @@ from .languages import (
     MutationSuite,
     ShapeDriver,
     ShapeSources,
-    language_records,
-    mutation_modes,
-    test_files,
 )
 from .policy import (
     CheckDef,
@@ -202,7 +198,7 @@ def _changed_functions(
     groups = partition_languages(source_languages(context.root, scoped, context.classes))
     for language, paths in groups.items():
         if language is not None:
-            sources = _LanguageSources(context, language, frozenset(test_files(context, language)))
+            sources = _LanguageSources(context, language, frozenset(context.test_files(language)))
             generate: MutantDriver = language_measurement(drivers, "mutants", language)
             read: ShapeDriver = language_measurement(drivers, "shape_facts", language)
             definitions = _read_changed(sources, paths, historical, read=read, selected=selected)
@@ -283,7 +279,7 @@ class _SelectedSources:
 class _Copies:
     directory: Path
     source: Path
-    originals: dict[tuple[str, tuple[str, ...]], bool | CohortEvidence] = field(
+    originals: dict[tuple[str, tuple[str, ...]], CohortResult] = field(
         default_factory=dict
     )
 
@@ -427,10 +423,10 @@ def _attempt(
 
 def _over_budget_baseline(
     function: FunctionShape, result: CohortResult, allowance: float, mutant_seconds: int,
-) -> bool:
-    """Report an original cohort cut by the aggregate budget inside a mutant allowance."""
+) -> None:
+    """Refuse an original cohort that outran a whole mutant allowance, not the aggregate budget."""
     if allowance < mutant_seconds:
-        return False
+        return
     raise GateError(
         f"mutation: the original tests do not pass for {function.identity} "
         f"in the allowlisted mutation environment within {allowance:g} s: "
@@ -467,16 +463,17 @@ def _baseline_failure(
 
 def _baseline_cohort(
     function: FunctionShape, result: CohortResult, allowance: float, mutant_seconds: int,
-) -> bool | CohortEvidence:
+) -> CohortResult | None:
     if result.over_budget:
-        return _over_budget_baseline(function, result, allowance, mutant_seconds)
+        _over_budget_baseline(function, result, allowance, mutant_seconds)
+        return None
     _baseline_failure(function, result, allowance)
     if not result.completed:
         raise MeasurementUnavailableError(
             f"mutation: no completed tests in the original suite for "
             f"{function.identity}: {result.reason}"
         )
-    return result.evidence if result.evidence is not None else True
+    return result
 
 
 def _baseline(
@@ -486,14 +483,15 @@ def _baseline(
     number: int,
     *,
     session: _BaselineSession | _MutationSession,
-) -> bool | CohortEvidence:
+) -> CohortResult | None:
+    """Run the original tests, or return None when the run's budget cut them."""
     spec = session.spec
     if _remaining(session.start, spec) <= 0:
-        return False
+        return None
     copy_root = _fresh_copy(copies.source, copies.directory, number)
     remaining = _remaining(session.start, spec)
     if remaining <= 0:
-        return False
+        return None
     allowance = min(spec.mutant_seconds, remaining)
     if session.suite is not None:
         return _baseline_required(function, copy_root, allowance, session=session)
@@ -501,7 +499,7 @@ def _baseline(
     attempt = _attempt(function, tests, copy_root, stage="original tests", session=session)
     result = session.runner.run_cohort(attempt)
     if _remaining(session.start, spec) <= 0:
-        return False
+        return None
     return _baseline_cohort(function, result, allowance, spec.mutant_seconds)
 
 
@@ -511,24 +509,24 @@ def _baseline_required(
     allowance: float,
     *,
     session: _BaselineSession | _MutationSession,
-) -> bool:
+) -> CohortResult | None:
     assert session.suite is not None
     result = _run_required(session.suite, copy_root, allowance, session=session)
     _baseline_refusal(function, result)
     remaining = _remaining(session.start, session.spec)
     if remaining <= 0:
-        return False
+        return None
     if not _baseline_passed(function, result, allowance, session.spec.mutant_seconds):
-        return False
+        return None
     reason = _suite_reason(session.suite, result, remaining)
     if _remaining(session.start, session.spec) <= 0:
-        return False
+        return None
     if reason is not None:
         raise MeasurementUnavailableError(
             f"mutation: no completed tests in the original suite for "
             f"{function.identity}: {reason}"
         )
-    return True
+    return CohortResult(completed=True)
 
 
 def _original_baseline(
@@ -538,9 +536,9 @@ def _original_baseline(
     numbers: list[int],
     *,
     session: _BaselineSession | _MutationSession,
-) -> bool | CohortEvidence:
+) -> CohortResult | None:
     if _remaining(session.start, session.spec) <= 0:
-        return False
+        return None
     key = (function.path, tests)
     if key in copies.originals:
         return copies.originals[key]
@@ -551,7 +549,7 @@ def _original_baseline(
                    numbers[0],
                    session=session)
     numbers[0] += 1
-    if not isinstance(baseline, bool) or (session.suite is not None and baseline):
+    if baseline is not None and (session.suite is not None or baseline.evidence is not None):
         copies.originals[key] = baseline
     return baseline
 
@@ -743,7 +741,7 @@ def _run_mutant(
     mutation: Mutation,
     tests: tuple[str, ...],
     *,
-    baseline: bool | CohortEvidence = True,
+    baseline: CohortResult | None = None,
     session: _MutationSession,
 ) -> tuple[str, bool]:
     spec = session.spec
@@ -768,7 +766,7 @@ def _mutant_outcome(
     tests: tuple[str, ...],
     copy_root: Path,
     *,
-    baseline: bool | CohortEvidence,
+    baseline: CohortResult | None,
     session: _MutationSession,
 ) -> str:
     if session.suite is not None:
@@ -794,7 +792,7 @@ def _mutant_outcome(
 
 @dataclass(frozen=True, kw_only=True)
 class _FallbackCohorts:
-    baseline: bool | CohortEvidence
+    baseline: CohortResult | None
     fallback: tuple[str, ...]
 
 
@@ -829,7 +827,7 @@ def _run_with_fallback(
         session.numbers,
         session=session,
     )
-    if not original:
+    if original is None:
         return tests, outcome, True
     outcome, over_budget = _run_mutant(
         function,
@@ -843,7 +841,7 @@ def _run_with_fallback(
 
 @dataclass(frozen=True, kw_only=True)
 class _MutantCohorts:
-    baseline: bool | CohortEvidence = True
+    baseline: CohortResult | None = None
     fallback: tuple[str, ...] = ()
 
 
@@ -938,7 +936,7 @@ def _test_generated(
         session.numbers,
         session=session,
     )
-    if not baseline:
+    if baseline is None:
         return output.records + _not_run_records(function, output.mutations, initial), [], False
     reached = _reference_reached(function, probe, session=session, cohort=cohort)
     if reached is None:
@@ -1091,11 +1089,19 @@ def _mutation_result(run: CheckRun, *, measurement: _MutationSummary) -> CheckRe
     return result
 
 
+def _mutation_modes(registry: Languages) -> tuple[str, ...]:
+    """List every discovery mode declared by the registered mutation runners."""
+    return tuple(dict.fromkeys(
+        mode for record in registry.values() if record.mutation_runner is not None
+        for mode in record.mutation_runner.modes
+    ))
+
+
 def _validate_mode(
     context: AdapterContext, spec: _MutationSpec, required: tuple[CheckDef, ...],
-    *, drivers: Mapping[str, Language],
+    *, drivers: Languages,
 ) -> None:
-    modes = mutation_modes(drivers)
+    modes = _mutation_modes(drivers)
     if required or (not modes and not spec.test_runner):
         return
     if (reason := _runner_refusal(spec.test_runner, modes)) is not None:
@@ -1194,7 +1200,7 @@ def _required_suite_tests(
 
 
 def _select_mutations(
-    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: Mapping[str, Language],
+    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: Languages,
 ) -> tuple[_MutationInputs, list[str]]:
     mark_step("mutation selection")
     required = tuple(context.config.checks[name] for name in context.check.required)
@@ -1229,11 +1235,9 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
     assert isinstance(original_spec, _MutationSpec)
     run = CheckRun(context.check, context.prefix, time.monotonic())
     try:
-        base = diff_base(
-            context.root, original_spec.base, resolved=context.base_override
-        )
+        base = context.base_override.for_scope(context.root, original_spec.base)
         selection, test_files = _select_mutations(
-            context, original_spec, base, drivers=language_records(context.language_drivers),
+            context, original_spec, base, drivers=Languages(context.language_drivers),
         )
         mark_step("mutation execution")
         spec = replace(original_spec, import_roots=context.config.python_import_roots)
@@ -1302,5 +1306,5 @@ ADAPTER = AdapterDescriptor(
 
 def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     """Bind policy parsing to the discovery modes declared by the supplied runners."""
-    modes = mutation_modes(language_records(registry))
+    modes = _mutation_modes(Languages(registry))
     return replace(ADAPTER, parse=partial(_parse_spec, modes=modes))

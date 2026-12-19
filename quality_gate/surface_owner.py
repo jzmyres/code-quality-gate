@@ -18,7 +18,7 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 
 
 def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Finding]:
-    grouped: dict[tuple[languages.SurfaceRole, str], dict[str, set[int]]] = defaultdict(
+    grouped: dict[tuple[str, str], dict[str, set[int]]] = defaultdict(
         lambda: defaultdict(set),
     )
     for row in rows:
@@ -53,7 +53,7 @@ def _duplicate_finding(
         f"{ratchet.DUPLICATE_LAUNCH} {spelling}", len(locations) - 1,
         f"{', '.join(map(str, locations))}; {recommendation}",
         {
-            "role": languages.SurfaceRole.COMMAND, "literal": program, "vector": list(vector),
+            "role": languages.Surface.COMMAND, "literal": program, "vector": list(vector),
             "recommendation": recommendation,
         },
         locations,
@@ -62,7 +62,7 @@ def _duplicate_finding(
 
 
 def _shared_finding(
-    role: languages.SurfaceRole, literal: str, owners: dict[str, set[int]],
+    role: str, literal: str, owners: dict[str, set[int]],
 ) -> ratchet.Finding:
     locations = tuple(
         ratchet.Location(path, line, line)
@@ -83,7 +83,7 @@ def _run(context: AdapterContext) -> CheckResult:
     """Report one finding for each surface used by multiple production files."""
     _spec, run, selected, _classes = adapter_selection(context)
     try:
-        driver_for: _DriverLookup = languages.driver_lookup(context.language_drivers, "surfaces")
+        driver_for: _DriverLookup = languages.Languages(context.language_drivers).reader("surfaces")
         classified = source_languages(context.root, selected, context.classes)
         rows: list[languages.Surface] = []
         for language, paths in partition_languages(classified).items():
@@ -125,6 +125,6 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=catalog_rules(
-        ("python", "lisp", "bash"), *languages.SurfaceRole, ratchet.DUPLICATE_LAUNCH,
+        ("python", "lisp", "bash"), *languages.Surface.ROLES, ratchet.DUPLICATE_LAUNCH,
     ),
 )

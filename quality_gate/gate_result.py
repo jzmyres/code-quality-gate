@@ -27,18 +27,7 @@ from typing import (
 )
 
 from . import guidance, runner
-from .files import (
-    BUILTIN_RESULT_KINDS,
-    CheckSelectionReport,
-    DynamicEvaluation,
-    FULL_SCOPE,
-    PARTIAL_SCOPE,
-    PREFLIGHT_SCOPE,
-    ScopeReport,
-    TARGETED_SCOPE,
-    run_git,
-    worklist_file_churn as worklist_file_churn,
-)
+from .files import CheckScope, DynamicEvaluation, Repository
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, Extraction, SourceReadError
 from .guidance import Guidance
 from .json_input import field as json_field
@@ -200,8 +189,15 @@ class _SuiteReportFields(TypedDict, total=False):
     test_resources: Measurement
 
 
+class _CheckSelection(TypedDict):
+    selected: dict[str, str]
+    left_out: dict[str, str]
+    reason: str
+    selected_count: NotRequired[int]
+
+
 class _CheckReportFields(_SuiteReportFields, total=False):
-    selection: CheckSelectionReport
+    selection: _CheckSelection
     definitions: Sequence[EdebugDefinition]
 
 
@@ -223,7 +219,7 @@ class _CheckReport(_SuiteReportFields):
     location_coverage: str
     tool: NotRequired[dict[str, str]]
     measurement: NotRequired[Measurement]
-    selection: NotRequired[CheckSelectionReport]
+    selection: NotRequired[_CheckSelection]
     definitions: NotRequired[Sequence[EdebugDefinition]]
 
 
@@ -739,14 +735,15 @@ def _gate_version() -> str:
 
 
 def _consumer_head(root: Path) -> str | None:
-    head = run_git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], "git rev-parse", expected=(0, 1))
+    command = ["rev-parse", "--verify", "--quiet", "HEAD"]
+    head = Repository(root).run(command, "git rev-parse", expected=(0, 1))
     return head.stdout_text.strip() or None
 
 
 def run_document(root: Path, policy_sha256: str | None) -> RunDocument:
     """Initialize a check or survey report with one sample of the consumer checkout."""
     revision = _consumer_head(root)
-    status = run_git(root, ["status", "--porcelain"], "git status")
+    status = Repository(root).run(["status", "--porcelain"], "git status")
     return RunDocument(
         schema=RESULT_SCHEMA,
         gate_version=_gate_version(),
@@ -761,7 +758,7 @@ def _builtins_pass(results: list[CheckResult]) -> bool:
     return all(
         result.is_satisfied()
         for result in results
-        if result.kind in BUILTIN_RESULT_KINDS
+        if result.kind in Builtin
     )
 
 
@@ -802,7 +799,7 @@ class _ClassReport(TypedDict):
     description: str
 
 
-class RunDocument(ScopeReport, total=False):
+class RunDocument(CheckScope.Report, total=False):
     """Represent the versioned JSON payload emitted after checks or policy errors."""
     schema: int
     gate_version: str
@@ -860,10 +857,6 @@ def _finding_locations[Value, EdgeValue](
     return [_range(path, line, line)]
 
 
-MAP_SCOPES = {
-    FULL_SCOPE: "full",
-    PARTIAL_SCOPE: "targeted", TARGETED_SCOPE: "targeted", PREFLIGHT_SCOPE: "targeted",
-}
 
 
 def _require(*, condition: bool, field: str) -> None:
@@ -944,7 +937,7 @@ def _map_check_shape(row: JsonObject) -> TypeGuard[_MapCheck]:
 def _map_validate_header(document: JsonObject) -> None:
     _require(condition=document.get(_SCHEMA_FIELD) == RESULT_SCHEMA, field="check result schema")
     scope = document.get("scope")
-    _require(condition=isinstance(scope, str) and scope in MAP_SCOPES, field="scope")
+    _require(condition=isinstance(scope, str) and scope in CheckScope.MAP_NAMES, field="scope")
     _require(condition=isinstance(document.get("decision"), str), field="decision")
     for key in ("revision", "policy_sha256"):
         value = document[key]
@@ -1161,13 +1154,31 @@ def _worklist_paths(checks: Iterable[CheckResult]) -> set[str]:
     return paths
 
 
+_WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
+
+
+def _file_churn(repository: Repository, file: str, revision: str | None) -> int | None:
+    """Count complete rename-following Git history for one literal path."""
+    command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
+    result = repository.run(
+        ["--literal-pathspecs", "log", "--follow", "--format=%H",
+         *([revision] if revision else []), "--", file], command,
+    )
+    if result.output_truncated:
+        raise GateError(f"{command}: expected complete output, got truncated output")
+    return len(result.stdout_text.splitlines()) or None
+
+
 def measure_worklist_churn(root: Path, revision: str | None, checks: Iterable[CheckResult]) -> _WorklistChurn:
     """Save the same file churn used by worklist for later standalone map projection."""
+    repository = Repository(root, limits=runner.RunLimits(
+        budget_seconds=_WORKLIST_HISTORY_BUDGET_SECONDS, capture_limit=None,
+    ))
     files: dict[str, int | None] = {}
     errors: dict[str, str] = {}
     for path in sorted(_worklist_paths(checks)):
         try:
-            files[path] = worklist_file_churn(root, path, revision)
+            files[path] = _file_churn(repository, path, revision)
         except GateError as error:
             errors[path] = str(error)
     return {"files": files, "errors": errors}
@@ -1680,7 +1691,7 @@ def _map_run_fields(document: JsonObject) -> _Record:
     run: _Record = {
         **{field: document.get(field) for field in fields},
         "result_scope": scope,
-        "scope": MAP_SCOPES[scope],
+        "scope": CheckScope.MAP_NAMES[scope],
     }
     if _GUIDANCE_FIELD in document:
         run[_GUIDANCE_FIELD] = document[_GUIDANCE_FIELD]

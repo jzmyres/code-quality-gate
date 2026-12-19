@@ -27,7 +27,7 @@ from quality_gate import (
 __all__ = ()
 
 
-_CHECKED_GIT_CODE = files.run_git.__code__
+_CHECKED_GIT_CODE = files.Repository.run.__code__
 _TEST_CASE_CODE = unittest.TestCase.run.__code__
 _SHARED_REPO_SETUP_CODE = SharedRepoCase.setUpClass.__code__
 _GIT_PROGRAM_INDEX = {"subprocess.Popen": 0, "os.posix_spawn": 0, "os.exec": 0, "os.spawn": 1}
@@ -71,7 +71,7 @@ def _check_git_launch(event: str, args: tuple[object, ...]) -> None:
         frame = frame.f_back
     if source is not None:
         command = args[:3] if event == "os.spawn" else args[:2]
-        raise UncheckedGitLaunchError(f"Git launch outside run_git from {source}: {command!r}")
+        raise UncheckedGitLaunchError(f"Git launch outside Repository.run from {source}: {command!r}")
 
 
 sys.addaudithook(_check_git_launch)
@@ -258,8 +258,8 @@ reasons.commits = "include the commits in the fixture history"
                 findings = self.check_by_id(report, "chars")["findings"]
                 self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/b.py:U+001B"])
                 self.add_file("pkg/b.py", "import pkg.a\n")
-                self.assertEqual(files.live_diff_paths(
-                    self.repo, self.delta.revision, "fixture change selection", include_deleted=False,
+                self.assertEqual(files.Repository(self.repo).live_diff_paths(
+                    self.delta.revision, "fixture change selection", include_deleted=False,
                 ), [])
                 self.git("update-index", f"--no-{flag}", "pkg/b.py")
 
@@ -300,7 +300,7 @@ reasons.commits = "include the commits in the fixture history"
 
     def assert_git_launch_refused(self, launch: Callable[[], None]) -> None:
         launch.__code__ = launch.__code__.replace(co_filename=files.__file__)
-        with self.assertRaisesRegex(AssertionError, r"Git launch outside run_git.*files.py.*git"):
+        with self.assertRaisesRegex(AssertionError, r"Git launch outside Repository.run.*files.py.*git"):
             launch()
 
     def test_git_audit_hook_rejects_split_argv_subprocess(self) -> None:
@@ -309,8 +309,8 @@ reasons.commits = "include the commits in the fixture history"
 
         bypass.__code__ = bypass.__code__.replace(co_filename=files.__file__)
         with (
-            mock.patch("quality_gate.cli.resolve_repo", side_effect=bypass),
-            self.assertRaisesRegex(AssertionError, r"Git launch outside run_git.*files.py.*status"),
+            mock.patch.object(files.Repository, "resolve", side_effect=bypass),
+            self.assertRaisesRegex(AssertionError, r"Git launch outside Repository.run.*files.py.*status"),
         ):
             self.run_qg("check")
 
@@ -356,7 +356,7 @@ reasons.commits = "include the commits in the fixture history"
         label.__code__ = label.__code__.replace(co_filename=files.__file__)
         self.assertEqual(label(), "git")
         self.assertIsInstance(self.git("status").stdout, str)
-        self.assertEqual(files.run_git(self.repo, ["status"], "audit test status").returncode, 0)
+        self.assertEqual(files.Repository(self.repo).run(["status"], "audit test status").returncode, 0)
 
     def test_unavailable_default_reference_preserves_targeted_scope(self) -> None:
         self.delta.source_policy()

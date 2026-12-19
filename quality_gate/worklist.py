@@ -17,7 +17,7 @@ from .checks import (
     require_distinct,
     run_policy_checks,
 )
-from .files import require_complete_reads
+from .files import ReadRecord
 from .gate_result import CheckResult, LayerLedger, ResultField
 from .policy import CheckDef, Config, GateError, Layer, RULE_FIELD, UsageError
 from .runner import COMPLETED
@@ -166,6 +166,6 @@ def command_worklist(
     except (GateError, OSError) as error:
         print(f"worklist: {error}", file=sys.stderr)
         return 1
-    require_complete_reads()
+    ReadRecord.current().require_complete()
     _print_report(report, status, json_output=json_output)
     return 0

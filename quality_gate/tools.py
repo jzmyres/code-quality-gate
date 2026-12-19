@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, Literal, NamedTuple, TypeVar
 
-from .files import read_input
+from .files import Repository
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
 from .policy import GateError, PolicyTable, UnsupportedError, UsageError
@@ -195,7 +195,7 @@ def read_lock(lock: Path) -> bytes:
     """Read a tool lock, refusing one that is missing, special or behind a symlinked directory."""
     path = lock.absolute()
     try:
-        raw_lock = read_input(Path(path.anchor), str(path.relative_to(path.anchor)))
+        raw_lock = Repository(Path(path.anchor)).read_input(str(path.relative_to(path.anchor)))
     except UsageError as error:
         raise UsageError(f"{lock}: expected a readable tool lock file, got {error}") from error
     if raw_lock is None:

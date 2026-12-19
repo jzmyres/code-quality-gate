@@ -9,13 +9,8 @@ from pathlib import Path
 from typing import Hashable
 
 from . import module_graph, policy
-from .files import (
-    MeasurementUnavailableError as MeasurementUnavailableError,
-    split_nul,
-    matching_rules,
-    run_git as run_git,
-    source_language,
-)
+from .files import MeasurementUnavailableError as MeasurementUnavailableError
+from .files import Repository, Source
 from .runner import temporary_directory
 from .tools import load_tools
 
@@ -42,28 +37,27 @@ class _ChangedPath:
 
 
 def _changed_paths(root: Path, base: str, head: str) -> list[_ChangedPath]:
-    raw = run_git(root, [*_DIFF, "--raw", base, head, "--"], "change-cost paths").stdout
-    records = iter(split_nul(raw))
+    records = iter(Repository(root).records([*_DIFF, "--raw", base, head, "--"], "change-cost paths"))
     return [_ChangedPath(path, *header[1:].split()[:2])
             for header, path in zip(records, records, strict=True)]
 
 
 class _Endpoint:
     def __init__(self, repo: Path, revision: str, stage: Path, modes: dict[str, str]) -> None:
-        self.repo = repo
+        self.repository = Repository(repo)
         self.revision = revision
         self.stage = stage
         self.modes = modes
 
     def blob(self, path: str) -> bytes:
-        return run_git(self.repo, ["show", f"{self.revision}:{path}"], f"change cost of {path}").stdout
+        return self.repository.run(["show", f"{self.revision}:{path}"], f"change cost of {path}").stdout
 
     @cached_property
     def policy_document(self) -> policy.ConfigDocument:
         mode = self.modes.get(_POLICY)
         if mode is None:
-            raw = run_git(self.repo, ["ls-tree", self.revision, "--", _POLICY], "change-cost policy").stdout
-            mode = raw.decode("ascii").partition(" ")[0]
+            listing = self.repository.run(["ls-tree", self.revision, "--", _POLICY], "change-cost policy")
+            mode = listing.stdout.decode("ascii").partition(" ")[0]
         if mode in {"", "000000"}:
             return policy.ConfigDocument(_POLICY, b"")
         if not mode.startswith("100"):
@@ -80,8 +74,8 @@ class _Endpoint:
 
     @cached_property
     def tree_paths(self) -> set[str]:
-        raw = run_git(self.repo, ["ls-tree", "-r", "-z", self.revision], "change-cost module paths").stdout
-        return {record.partition("\t")[2] for record in split_nul(raw) if record.startswith("100")}
+        records = self.repository.records(["ls-tree", "-r", "-z", self.revision], "change-cost module paths")
+        return {record.partition("\t")[2] for record in records if record.startswith("100")}
 
     def stage_blob(self, path: str) -> Path:
         target = self.stage / path
@@ -96,7 +90,7 @@ class _Endpoint:
             if not mode.startswith("100") or path in {_POLICY, _LOCK}:
                 continue
             target = self.stage_blob(path)
-            source = source_language(target, path)
+            source = Source.of_file(target)
             if source.code:
                 sources[path] = source.language
         return sources
@@ -115,7 +109,9 @@ class _Endpoint:
             return set()
         contracts = self.policy_document.module_contracts()
         patterns = self.policy_document.code_rules()
-        paths = frozenset(path for path in self.tree_paths if matching_rules(path, patterns))
+        paths = frozenset(
+            path for path in self.tree_paths if any(rule.matches(path) for rule in patterns)
+        )
         owners, _ = module_graph.resolve_ownership(contracts, paths, paths)
         return set(owners.values())
 
@@ -145,9 +141,8 @@ def _compare(before: Iterable[Hashable], after: Iterable[Hashable]) -> Counts:
 
 
 def _lines(root: Path, base: str, head: str) -> Counts:
-    raw = run_git(root, [*_DIFF, "--numstat", base, head, "--"], "change-cost lines").stdout
     added, removed = 0, 0
-    for row in split_nul(raw):
+    for row in Repository(root).records([*_DIFF, "--numstat", base, head, "--"], "change-cost lines"):
         plus, minus, path = row.split("\t", 2)
         if plus == "-":
             raise MeasurementUnavailableError(f"{path}: Git numstat reports binary content")

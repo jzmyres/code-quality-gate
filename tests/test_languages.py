@@ -30,7 +30,7 @@ from quality_gate import (
     variant_dispatch,
 )
 from quality_gate.adapter_core import language_measurement
-from quality_gate.files import MeasurementUnavailableError
+from quality_gate.files import MeasurementUnavailableError, SourceLanguage
 
 __all__ = ()
 
@@ -40,17 +40,21 @@ class LanguageRegistryTests(unittest.TestCase):
         self.drivers = dict(adapters.language_drivers())
 
     def test_language_namespaces_pair_call_and_value_names(self) -> None:
-        self.assertEqual(languages.language_namespaces(languages.PYTHON), ("module", "module"))
-        self.assertEqual(languages.language_namespaces(languages.LISP), ("function", "value"))
-        self.assertEqual(languages.language_namespaces(languages.BASH), ("function", "variable"))
+        for language, namespaces in (
+            (SourceLanguage.PYTHON, ("module", "module")),
+            (SourceLanguage.LISP, ("function", "value")),
+            (SourceLanguage.BASH, ("function", "variable")),
+        ):
+            with self.subTest(language=language):
+                self.assertEqual((language.call_namespace, language.value_namespace), namespaces)
 
     def test_language_private_name_is_a_driver_fact(self) -> None:
-        self.assertIs(self.drivers[languages.PYTHON].private_name, python_syntax.is_private_name)
-        self.assertIs(self.drivers[languages.LISP].private_name, elisp_lang.is_private_name)
+        self.assertIs(self.drivers[SourceLanguage.PYTHON].private_name, python_syntax.is_private_name)
+        self.assertIs(self.drivers[SourceLanguage.LISP].private_name, elisp_lang.is_private_name)
         self.assertTrue(elisp_lang.is_private_name("sample--secret"))
         self.assertFalse(elisp_lang.is_private_name("sample-fetch"))
-        self.assertIsNone(self.drivers[languages.BASH].private_name)
-        self.assertIsNone(self.drivers[languages.MAKE].private_name)
+        self.assertIsNone(self.drivers[SourceLanguage.BASH].private_name)
+        self.assertIsNone(self.drivers[SourceLanguage.MAKE].private_name)
 
     def test_missing_measurements_are_explicit(self) -> None:
         shell = self.drivers["bash"]
@@ -62,19 +66,19 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertEqual(
             self.drivers.keys(),
             {
-                languages.PYTHON, languages.LISP, languages.BASH,
-                languages.MAKE, languages.TOML, languages.YAML,
+                SourceLanguage.PYTHON, SourceLanguage.LISP, SourceLanguage.BASH,
+                SourceLanguage.MAKE, SourceLanguage.TOML, SourceLanguage.YAML,
             },
         )
-        yaml = self.drivers[languages.YAML]
+        yaml = self.drivers[SourceLanguage.YAML]
         self.assertIs(yaml.comments, comments.measure_yaml)
         self.assertIsNone(yaml.module_edges)
-        for name in (languages.PYTHON, languages.LISP, languages.BASH):
+        for name in (SourceLanguage.PYTHON, SourceLanguage.LISP, SourceLanguage.BASH):
             with self.subTest(language=name):
                 self.assertIsNotNone(self.drivers[name].comments)
                 self.assertIsNotNone(self.drivers[name].module_edges)
         with self.assertRaisesRegex(TypeError, "bash: expected a language record, got NoneType"):
-            module_graph.edge_driver({languages.BASH: None})
+            module_graph.edge_driver({SourceLanguage.BASH: None})
 
     def test_comments_refuse_a_registered_language_without_a_driver(self) -> None:
         shell = replace(self.drivers["bash"], comments=None)
@@ -112,16 +116,16 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertEqual(graph.evidence.reader_refusals, [])
 
     def test_registered_language_without_variant_shapes_is_unmeasured(self) -> None:
-        shell = replace(self.drivers[languages.BASH], variant_shapes=None)
-        with mock.patch.dict(self.drivers, {languages.BASH: shell}):
+        shell = replace(self.drivers[SourceLanguage.BASH], variant_shapes=None)
+        with mock.patch.dict(self.drivers, {SourceLanguage.BASH: shell}):
             with self.assertRaisesRegex(MeasurementUnavailableError, "bash: variant shapes not measured"):
-                variant_dispatch._variant_language(self.drivers, languages.BASH)
+                variant_dispatch._variant_language(self.drivers, SourceLanguage.BASH)
 
     def test_crap_refuses_an_unavailable_measurement(self) -> None:
         shell = replace(self.drivers["bash"], crap=None)
         with (mock.patch.dict(self.drivers, {"bash": shell}),
               self.assertRaisesRegex(MeasurementUnavailableError, "bash: crap not measured")):
-            languages.driver_lookup(self.drivers, "crap")("bash")
+            languages.Languages(self.drivers).reader("crap")("bash")
 
     def test_crap_checks_leave_missing_reader_reporting_to_the_runner(self) -> None:
         from support_crap import crap_descriptor
@@ -143,24 +147,24 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIs(descriptor.run, shape._run_shape)
 
     def test_an_invalid_capability_is_not_reported_as_an_unavailable_measurement(self) -> None:
-        for name in ("table_scope", "surface_owner"):
+        for name in ("sourced_tables", "surface_owner"):
             with self.subTest(capability=name):
                 with self.assertRaises((ValueError, MeasurementUnavailableError)) as caught:
-                    language_measurement(self.drivers, name, languages.BASH)
+                    language_measurement(self.drivers, name, SourceLanguage.BASH)
                 self.assertNotIsInstance(caught.exception, MeasurementUnavailableError)
                 self.assertIn(f"'{name}' is not a measurement, expected one of", str(caught.exception))
 
     def test_missing_shape_driver_is_unmeasured(self) -> None:
-        shell = replace(self.drivers[languages.BASH], shape_facts=None)
-        with mock.patch.dict(self.drivers, {languages.BASH: shell}):
+        shell = replace(self.drivers[SourceLanguage.BASH], shape_facts=None)
+        with mock.patch.dict(self.drivers, {SourceLanguage.BASH: shell}):
             with self.assertRaisesRegex(MeasurementUnavailableError, "bash: shape facts not measured"):
-                shape._shape_driver(self.drivers)(languages.BASH)
+                shape._shape_driver(self.drivers)(SourceLanguage.BASH)
 
     def test_registry_exposes_the_measurement_entry_points(self) -> None:
         for language, implementation, comment_driver in (
-            (languages.PYTHON, python_lang, comments.measure_python),
-            (languages.LISP, elisp_lang, elisp_lang.measure_comments),
-            (languages.BASH, shell_lang, shell_lang.measure_comments),
+            (SourceLanguage.PYTHON, python_lang, comments.measure_python),
+            (SourceLanguage.LISP, elisp_lang, elisp_lang.measure_comments),
+            (SourceLanguage.BASH, shell_lang, shell_lang.measure_comments),
         ):
             with self.subTest(language=language):
                 self.assertIs(language_measurement(self.drivers, "comments", language), comment_driver)
@@ -172,19 +176,12 @@ class LanguageRegistryTests(unittest.TestCase):
                     self.assertIs(variants.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
                     variants = variants.func
                 self.assertIs(variants, implementation.measure_variant_shapes)
-                scope = languages.TableScope.REPOSITORY
-                if language == languages.BASH:
-                    scope = languages.TableScope.SOURCED
-                self.assertIs(record.table_scope, scope)
+                self.assertIs(record.sourced_tables, language == SourceLanguage.BASH)
                 facts = shape._shape_driver(self.drivers)(language)
                 if isinstance(facts, partial):
                     self.assertIs(facts.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
                     facts = facts.func
-                expected_facts = (
-                    adapters._python_shape_facts
-                    if language == languages.PYTHON else implementation.measure_shape_facts
-                )
-                self.assertIs(facts, expected_facts)
+                self.assertIs(facts, implementation.measure_shape_facts)
                 mutants = self.drivers[language].mutants
                 if isinstance(mutants, partial):
                     self.assertIs(mutants.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
@@ -193,8 +190,8 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIs(self.drivers["python"].crap, python_crap.DRIVER)
         self.assertIs(self.drivers["lisp"].crap, elisp_crap.DRIVER)
         shell_driver = self.drivers["bash"].crap
-        assert shell_driver is not None and isinstance(shell_driver.measure, partial)
-        measure = shell_driver.measure.keywords["measure"]
+        assert shell_driver is not None and isinstance(shell_driver.run, partial)
+        measure = shell_driver.run.keywords["measure"]
         self.assertIs(measure.func, shell_lang.measure_coverage)
         self.assertIs(measure.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
         with self.assertRaisesRegex(ValueError, "'suite_translation' is not a measurement"):
@@ -294,7 +291,5 @@ class TestFilesTests(unittest.TestCase):
             historical ={"lisp": {"tests/gone.el": b"(ert-deftest gone () t)\n"}}
             with_history = shape._include_historical_paths(live, historical)
 
-            self.assertEqual(
-                languages.shape_test_paths(with_history), frozenset({"tests/gone.el", "tests/live_test.py"}),
-            )
-            self.assertEqual(languages.test_files(live, "python"), ["tests/live_test.py"])
+            self.assertEqual(with_history.test_paths, frozenset({"tests/gone.el", "tests/live_test.py"}))
+            self.assertEqual(live.test_files("python"), ["tests/live_test.py"])

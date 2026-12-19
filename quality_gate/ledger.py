@@ -11,8 +11,8 @@ from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
 from .files import (
-    DynamicEvaluation, InventoryClasses, check_allowances, inventoried_source_languages,
-    partition_languages, selection_classes,
+    DynamicEvaluation, Inventory, InventoryClasses, partition_languages, selection_classes,
+    source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
 from .policy import Allowance, GateError, UnsupportedError
@@ -44,7 +44,9 @@ def _by_name(language: str | None) -> tuple[bool, str]:
 
 
 def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, list[str]]:
-    return partition_languages(inventoried_source_languages(context.root, paths, context.classes))
+    return partition_languages(
+        source_languages(context.root, paths, context.classes, resolve_links=False),
+    )
 
 
 def _judged_code(context: AdapterContext) -> _Paths:
@@ -280,7 +282,7 @@ def record(
     )
     check = context.check
     try:
-        allowances = check_allowances(context.root, context.config, check)
+        allowances = Inventory(context.root, context.config).check_allowances(check)
     except GateError as error:
         allowance_entries: tuple[LedgerEntry, ...] = (
             _entry(context, None, (_NOT_MEASURED, f"allowances not read ({error})"), []),
