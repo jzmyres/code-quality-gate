@@ -94,7 +94,7 @@ def _measure(context: AdapterContext, selected: list[str]) -> list[static_findin
     if choice.error is not None:
         raise choice.error
     diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)
-    return list(_occurrences(context, selected, policy.test_class_names(context.config), diff))
+    return list(_occurrences(context, selected, policy.Reader.test_class_names(context.config), diff))
 
 
 def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -> None:
@@ -146,7 +146,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=True,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=19),
-    layer=policy.DETAIL_LAYER,
+    layer=policy.Model.DETAIL_LAYER,
     guidance=AdapterGuidance(
         principle="Tracked files must work independently of anyone's home directory or checkout location.",
         fixes=(

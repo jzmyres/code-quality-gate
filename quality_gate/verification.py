@@ -24,16 +24,7 @@ from .gate_result import (
     ratchet_result,
 )
 from .languages import Suppressions, language_records, registered_languages, test_files
-from .policy import (
-    CheckDef,
-    Config,
-    GateError,
-    ParsedSpec,
-    RawTable,
-    string,
-    suite_language,
-    test_check_dependencies,
-)
+from .policy import CheckDef, Config, GateError, ParsedSpec, RawTable, Reader, suite_language
 from .ratchet import Finding, Location
 from .runner import Diagnostics, mark_step
 from .test_results import suite_driver
@@ -50,7 +41,7 @@ def _parse_spec(
     """Validate the required suite evidence from policy."""
     requires: str | None = None
     if "requires" in raw:
-        requires = string(raw, "requires", path, f"{full_key}.requires")
+        requires = Reader.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
         _VerificationSpec(requires),
         "verification/1",
@@ -148,7 +139,7 @@ def _suite_sources(context: AdapterContext) -> dict[str, frozenset[str] | None]:
     spec = context.check.spec
     assert isinstance(spec, _VerificationSpec)
     sources: dict[str, frozenset[str] | None] = {}
-    for identifier in test_check_dependencies(spec.requires, context.prior.values()):
+    for identifier in Reader.test_check_dependencies(spec.requires, context.prior.values()):
         result = context.prior.get(identifier)
         if result is not None and result.outcome == PASS:
             sources[identifier] = result.test_sources
@@ -298,7 +289,7 @@ def _verification_counts(
 ) -> tuple[list[tuple[str, int, int]] | None, str | None]:
     spec = check.spec
     assert isinstance(spec, _VerificationSpec)
-    identifiers = test_check_dependencies(spec.requires, prior.values())
+    identifiers = Reader.test_check_dependencies(spec.requires, prior.values())
     if not identifiers:
         return None, "no test adapter check to measure"
     counts: list[tuple[str, int, int]] = []
@@ -390,7 +381,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
-    layer=policy.DETAIL_LAYER,
+    layer=policy.Model.DETAIL_LAYER,
     declared_after="excluded_lines",
     can_skip_empty_selection=lambda _context: False,
     declaration_order_reason=(

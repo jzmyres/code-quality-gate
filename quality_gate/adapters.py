@@ -70,10 +70,10 @@ from .graph_evidence import GraphCache as GraphCache
 from .json_input import JsonValue
 from .languages import EnvironmentFinding
 from .module_graph import validate_contract_selection as validate_contract_selection
-from .policy import Config
+from .policy import Config, RATCHET_BUDGET_SECONDS
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
-from .policy import RATCHET_BUDGET_SECONDS, GateError
+from .policy import GateError
 from .run_state import RunState
 from .runner import COMPLETED, RunLimits, run, temporary_directory
 from .shell_syntax import GRAPH_SHELL_PARSER
@@ -417,7 +417,7 @@ def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:
     descriptor = adapter_for(check.adapter)
     if descriptor is None or descriptor.run is None:
         raise GateError(f"unsupported adapter {check.adapter!r}")
-    language = policy.check_language(check)
+    language = policy.Reader.check_language(check)
     if language is not None and descriptor.with_language is not None:
         return descriptor.with_language(descriptor, language)
     return descriptor
@@ -537,16 +537,16 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
 
 
 def load_config(
-    root: Path, record: policy.PolicyRecord | None = None, *, allow_unknown: bool = False,
+    root: Path, record: policy.Model.PolicyRecord | None = None, *, allow_unknown: bool = False,
 ) -> Config:
     """Read the repository policy once and enforce the standard profile against the candidate inventory.
 
     RECORD keeps the digest of the bytes read, so it survives a later refusal.
     """
-    record = record or policy.PolicyRecord()
-    raw_policy = read_input(root, policy.POLICY_NAME)
+    record = record or policy.Model.PolicyRecord()
+    raw_policy = read_input(root, policy.Model.POLICY_NAME)
     record.sha256 = input_sha256(raw_policy)
-    config = policy.load_config(
+    config = policy.Reader.load_config(
         root, raw_policy, adapters=ADAPTERS, allow_unknown=allow_unknown,
     )
     return profile.validate(root, config, LANGUAGE_DRIVERS)
@@ -558,4 +558,4 @@ def judging_files(config: Config) -> list[str]:
         check.spec.ruff_path for check in config.checks.values()
         if isinstance(check.spec, lint.LintSpec)
     }
-    return [policy.POLICY_NAME, *sorted(ruff_configs)]
+    return [policy.Model.POLICY_NAME, *sorted(ruff_configs)]

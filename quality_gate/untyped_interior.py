@@ -27,14 +27,7 @@ from .gate_result import (
     finish_ratchet,
     ratchet_error,
 )
-from .policy import (
-    GateError,
-    ParsedSpec,
-    RawTable,
-    config_error,
-    string_list,
-    validate_exact_path,
-)
+from .policy import GateError, ParsedSpec, RawTable, Reader
 
 _FAMILY = "untyped-interior"
 
@@ -84,18 +77,18 @@ type Driver = Callable[[Path, list[str], frozenset[str]], list[Finding]]
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Require both policy lists and validate exact paths and dotted call targets."""
-    boundary = string_list(raw, "boundary", path, f"{key}.boundary")
-    sources = string_list(raw, "sources", path, f"{key}.sources")
+    boundary = Reader.string_list(raw, "boundary", path, f"{key}.boundary")
+    sources = Reader.string_list(raw, "sources", path, f"{key}.sources")
     allowances = []
     for index, filename in enumerate(boundary):
-        validate_exact_path(path, f"{key}.boundary[{index}]", filename)
-        allowances.append(policy.Allowance(
+        Reader.validate_exact_path(path, f"{key}.boundary[{index}]", filename)
+        allowances.append(policy.Model.Allowance(
             "untyped-boundary", f"{key}.boundary", filename, paths=(filename,),
         ))
     for index, source in enumerate(sources):
         parts = source.split(".")
         if len(parts) < 2 or not all(part.isidentifier() for part in parts):
-            raise config_error(
+            raise Reader.config_error(
                 path, f"{key}.sources[{index}]", "a dotted Python function name", repr(source),
             )
     return ParsedSpec(
@@ -167,7 +160,7 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "untyped_interior", required=True, coverage_priority=26),
-    layer=policy.INTERFACE_LAYER,
+    layer=policy.Model.INTERFACE_LAYER,
     guidance=AdapterGuidance(
         principle=(
             "Validate untyped input at the boundary and carry a precise type through the implementation."

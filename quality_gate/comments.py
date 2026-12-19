@@ -512,7 +512,7 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "comments", required=True, coverage_priority=4),
-    layer=policy.DETAIL_LAYER,
+    layer=policy.Model.DETAIL_LAYER,
     guidance=AdapterGuidance(
         principle="Express intent through code, names, types or tests so it stays tied to behavior.",
         fixes=(

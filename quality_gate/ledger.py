@@ -15,7 +15,7 @@ from .files import (
     partition_languages, selection_classes,
 )
 from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
-from .policy import TOOLS_FETCH, Allowance, GateError
+from .policy import GateError, Model
 from .runner import COMPLETED
 from .tools import PINNED_TOOL_LANGUAGES
 
@@ -78,7 +78,7 @@ class _Gaps:
         """Name each tool that was not found and the language it reads."""
         for tool, language in missing.items():
             self._notice(language, f"missing {tool}")
-            remedy = f"; run '{TOOLS_FETCH}'" if tool in PINNED_TOOL_LANGUAGES else ""
+            remedy = f"; run '{Model.TOOLS_FETCH}'" if tool in PINNED_TOOL_LANGUAGES else ""
             self.causes.setdefault(language, f"missing {tool}{remedy}")
         return [_MissingTool(language=language, tool=tool) for tool, language in missing.items()]
 
@@ -190,7 +190,7 @@ def unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
 
 
 def allowance_rows(
-    check_id: str, rule: str, allowances: Sequence[Allowance],
+    check_id: str, rule: str, allowances: Sequence[Model.Allowance],
 ) -> tuple[LedgerEntry, ...]:
     """Record every policy allowance as an excluded ledger row."""
     return tuple(

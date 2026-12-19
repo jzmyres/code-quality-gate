@@ -36,15 +36,7 @@ from .gate_result import (
     finish_ratchet,
     ratchet_error,
 )
-from .policy import (
-    ConfigError,
-    GateError,
-    ParsedSpec,
-    RawTable,
-    optional_boolean,
-    optional_string,
-    string_list,
-)
+from .policy import ConfigError, GateError, ParsedSpec, RawTable, Reader
 from .ratchet import Finding, Location
 from .runner import mark_step
 
@@ -78,7 +70,7 @@ def _validated_names(
     """Read a name array and reject missing, duplicate or blank entries."""
     if key not in raw:
         return
-    values = string_list(raw, key, path, f"{full_key}.{key}")
+    values = Reader.string_list(raw, key, path, f"{full_key}.{key}")
     if set(values) != set(expected) or len(values) != len(expected):
         raise ConfigError(
             f"{path}: {full_key}.{key}: expected exactly "
@@ -92,13 +84,13 @@ def _parse_spec(
     """Validate source selection controls and any allowed code points in policy."""
     _validated_names(raw, "allow", ALLOW_NAMES, path, full_key)
     _validated_names(raw, "deny", DENY_NAMES, path, full_key)
-    scope = optional_string(raw, "scope", "all", path, full_key)
+    scope = Reader.optional_string(raw, "scope", "all", path, full_key)
     if scope not in ("all", "changed"):
         raise ConfigError(f"{path}: {full_key}.scope: expected one of all, changed; got {scope!r}")
     spec = _SourceCharsSpec(
         scope,
-        optional_string(raw, "base", "HEAD^", path, full_key),
-        optional_boolean(raw, "include_untracked", default=True, path=path, full_key=full_key),
+        Reader.optional_string(raw, "base", "HEAD^", path, full_key),
+        Reader.optional_boolean(raw, "include_untracked", default=True, path=path, full_key=full_key),
     )
     return ParsedSpec(
         spec,
@@ -291,7 +283,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=20),
     can_skip_empty_selection=lambda _context: True,
-    layer=policy.DETAIL_LAYER,
+    layer=policy.Model.DETAIL_LAYER,
     guidance=AdapterGuidance(
         principle=(
             "Keep source text readable and use visible, deliberate representations of special characters."

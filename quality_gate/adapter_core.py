@@ -17,28 +17,19 @@ from .gate_result import CheckResult
 from .graph_evidence import GraphCache
 from .guidance import AdapterGuidance, validate_advice
 from .policy import (
-    COMMON_CHECK_KEYS,
-    HYGIENE,
-    INVENTORY,
-    PROFILE,
-    PROFILE_RULES,
-    RATCHET_BUDGET_SECONDS,
-    REQUIRED_STRING,
     AdapterSpec,
     CheckDef,
     Config,
     ConfigError,
-    DuplicateKey,
+    HYGIENE,
+    INVENTORY,
     MeasurementSource,
+    Model,
     ParsedSpec,
     PolicyParser,
+    RATCHET_BUDGET_SECONDS,
     RawTable,
-    SuiteSpec,
-    config_error,
-    read_scalar,
-    test_check_dependencies,
-    test_class_names,
-    unique,
+    Reader,
 )
 from .runner import mark_step
 
@@ -74,7 +65,7 @@ BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
         *catalog_rules((), CLASSIFICATION_KIND, UNKNOWN_CHECK_KIND, kind=ALLOWANCE_RULE),
     ),
     HYGIENE: catalog_rules((), *HYGIENE_RULES),
-    PROFILE: catalog_rules((), *PROFILE_RULES, kind=REFUSAL_RULE),
+    Model.PROFILE: catalog_rules((), *Model.PROFILE_RULES, kind=REFUSAL_RULE),
 }
 
 
@@ -217,7 +208,7 @@ class AdapterDescriptor:
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
-        return (*COMMON_CHECK_KEYS, *self.keys)
+        return (*Model.COMMON_CHECK_KEYS, *self.keys)
 
     def budget_seconds(self, spec: AdapterSpec) -> int:
         """Return the configured execution limit or the standard budget."""
@@ -228,8 +219,8 @@ class AdapterDescriptor:
     ) -> tuple[str, ...]:
         """Return the required check ids from the validated earlier checks."""
         if not self.requires_tests or self.explicit_suite_only:
-            return tuple(test_check_dependencies(requires, ()))
-        dependencies = test_check_dependencies(requires, earlier)
+            return tuple(Reader.test_check_dependencies(requires, ()))
+        dependencies = Reader.test_check_dependencies(requires, earlier)
         if self.depends_on_prior_suite_coverage:
             for check in earlier:
                 descriptor = check.descriptor
@@ -343,16 +334,16 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
 def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> bool:
     if not isinstance(keys, tuple):
         return False
-    seen = set(COMMON_CHECK_KEYS)
+    seen = set(Model.COMMON_CHECK_KEYS)
     try:
         for index, key in enumerate(keys):
             field = f"keys[{index}]"
-            read_scalar(label, field, key, REQUIRED_STRING)
-            unique(
+            Reader.read_scalar(label, field, key, Reader.REQUIRED_STRING)
+            Reader.unique(
                 seen,
                 key,
-                config_error,
-                problem=DuplicateKey(
+                Reader.config_error,
+                problem=Model.DuplicateKey(
                     path=label,
                     where=field,
                     expected="a distinct adapter key",
@@ -447,7 +438,7 @@ class AdapterContext:
     @property
     def test_paths(self) -> frozenset[str]:
         """List the inventory files that a test-flagged class holds."""
-        flagged = test_class_names(self.config)
+        flagged = Reader.test_class_names(self.config)
         return frozenset(path for path in self.inventory_files if self.classes.get(path) in flagged)
 
 
@@ -492,7 +483,7 @@ def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[st
 
 
 @dataclass(frozen=True)
-class ElispTestsSpec(SuiteSpec):
+class ElispTestsSpec(Model.SuiteSpec):
     """Keep the suite, load directories and execution budget from policy."""
     runner_language: ClassVar[str] = "lisp"
     suite: str

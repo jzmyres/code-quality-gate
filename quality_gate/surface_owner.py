@@ -115,7 +115,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "surfaces", required=True, coverage_priority=21),
-    layer=policy.ARCHITECTURE_LAYER,
+    layer=policy.Model.ARCHITECTURE_LAYER,
     guidance=AdapterGuidance(
         principle="Give each externally visible surface one owner that can maintain its contract.",
         fixes=(

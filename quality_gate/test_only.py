@@ -16,7 +16,7 @@ from .runner import mark_step
 
 
 def _parse_spec(raw: policy.RawTable, _root: Path, path: Path, key: str) -> policy.ParsedSpec:
-    return policy.zero_ceiling_spec(raw, path, key, "test-only/1")
+    return policy.Reader.zero_ceiling_spec(raw, path, key, "test-only/1")
 
 
 def _findings(
@@ -60,7 +60,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "shape_facts", required=True, coverage_priority=17),
-    layer=policy.ELIMINATION_LAYER,
+    layer=policy.Model.ELIMINATION_LAYER,
     guidance=AdapterGuidance(
         principle="Keep a definition when it has a production consumer.",
         fixes=(

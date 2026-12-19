@@ -13,7 +13,7 @@ from quality_gate import adapters
 from quality_gate.adapters import load_config
 from quality_gate.command import CommandSpec
 from quality_gate.python_tests import _PythonTestsSpec
-from quality_gate.policy import Config
+from quality_gate.policy import Config, Model, Reader
 
 __all__ = ()
 
@@ -109,7 +109,7 @@ commits = 17
 reasons.commits = "exercise a custom history window"
 """)
         history = load_config(self.repo).history
-        self.assertEqual(history, policy.HistorySpec(17, 5, 5, 30, 30))
+        self.assertEqual(history, Model.HistorySpec(17, 5, 5, 30, 30))
 
     def test_history_policy_rejects_invalid_fields(self) -> None:
         for table, key in (
@@ -586,53 +586,53 @@ allowed_dependencies = []
     def test_scalar_reader_messages_match_the_pre_table_readers(self) -> None:
         path = Path("/policy.toml")
         cases: tuple[tuple[Callable[..., object], dict[str, object], dict[str, object], str], ...] = (
-            (policy.integer, {}, {},
+            (Reader.integer, {}, {},
              "/policy.toml: value: expected an integer, got missing"),
-            (policy.integer, {"value": "x"}, {},
+            (Reader.integer, {"value": "x"}, {},
              "/policy.toml: value: expected an integer, got str 'x'"),
-            (policy.integer, {"value": True}, {},
+            (Reader.integer, {"value": True}, {},
              "/policy.toml: value: expected an integer, got bool True"),
-            (policy.integer, {"value": 1.5}, {},
+            (Reader.integer, {"value": 1.5}, {},
              "/policy.toml: value: expected an integer, got float 1.5"),
-            (policy.integer, {"value": float("inf")}, {},
+            (Reader.integer, {"value": float("inf")}, {},
              "/policy.toml: value: expected an integer, got float inf"),
-            (policy.integer, {"value": 0}, {"bounds": policy.IntegerBounds(minimum=1)},
+            (Reader.integer, {"value": 0}, {"bounds": Model.IntegerBounds(minimum=1)},
              "/policy.toml: value: expected an integer >= 1, got 0"),
-            (policy.integer, {"value": 5}, {"bounds": policy.IntegerBounds(maximum=4)},
+            (Reader.integer, {"value": 5}, {"bounds": Model.IntegerBounds(maximum=4)},
              "/policy.toml: value: expected an integer <= 4, got 5"),
-            (policy.policy_number, {}, {},
+            (Reader.policy_number, {}, {},
              "/policy.toml: value: expected a number, got missing"),
-            (policy.policy_number, {"value": "x"}, {},
+            (Reader.policy_number, {"value": "x"}, {},
              "/policy.toml: value: expected a finite number, got str 'x'"),
-            (policy.policy_number, {"value": True}, {},
+            (Reader.policy_number, {"value": True}, {},
              "/policy.toml: value: expected a finite number, got bool True"),
-            (policy.policy_number, {"value": float("inf")}, {},
+            (Reader.policy_number, {"value": float("inf")}, {},
              "/policy.toml: value: expected a finite number, got float inf"),
-            (policy.policy_number, {"value": float("nan")}, {},
+            (Reader.policy_number, {"value": float("nan")}, {},
              "/policy.toml: value: expected a finite number, got float nan"),
-            (policy.policy_number, {"value": 0.5}, {"bounds": policy.NumberBounds(minimum=1)},
+            (Reader.policy_number, {"value": 0.5}, {"bounds": Model.NumberBounds(minimum=1)},
              "/policy.toml: value: expected a finite number >= 1, got 0.5"),
-            (policy.string, {}, {},
+            (Reader.string, {}, {},
              "/policy.toml: value: expected a non-empty string, got missing"),
-            (policy.string, {"value": 1}, {},
+            (Reader.string, {"value": 1}, {},
              "/policy.toml: value: expected a string, got int 1"),
-            (policy.string, {"value": ""}, {},
+            (Reader.string, {"value": ""}, {},
              "/policy.toml: value: expected a non-empty string, got str ''"),
-            (policy.string, {"value": "   "}, {},
+            (Reader.string, {"value": "   "}, {},
              "/policy.toml: value: expected a non-empty string, got str '   '"),
-            (policy.string, {"value": float("inf")}, {},
+            (Reader.string, {"value": float("inf")}, {},
              "/policy.toml: value: expected a string, got float inf"),
-            (policy.string_list, {}, {},
+            (Reader.string_list, {}, {},
              "/policy.toml: value: expected a list of strings, got missing"),
-            (policy.string_list, {"value": "x"}, {},
+            (Reader.string_list, {"value": "x"}, {},
              "/policy.toml: value: expected a list of strings, got str 'x'"),
-            (policy.string_list, {"value": [1]}, {},
+            (Reader.string_list, {"value": [1]}, {},
              "/policy.toml: value[0]: expected a string, got int 1"),
-            (policy.string_list, {"value": [float("inf")]}, {},
+            (Reader.string_list, {"value": [float("inf")]}, {},
              "/policy.toml: value[0]: expected a string, got float inf"),
-            (policy._read_value, {}, {"rule": policy.POLICY_TABLE},
+            (policy._read_value, {}, {"rule": Reader.POLICY_TABLE},
              "/policy.toml: value: expected a table, got missing"),
-            (policy._read_value, {"value": 1}, {"rule": policy.POLICY_TABLE},
+            (policy._read_value, {"value": 1}, {"rule": Reader.POLICY_TABLE},
              "/policy.toml: value: expected a table, got int 1"),
             (policy._read_value, {}, {"rule": policy._BOOLEAN},
              "/policy.toml: value: expected a boolean, got missing"),
@@ -652,7 +652,7 @@ allowed_dependencies = []
                         reader(parent, "value", path, "value", **options)
                 self.assertEqual(str(raised.exception), expected)
         self.assertEqual(
-            policy.string_list({"value": []}, "value", path, "value"), ()
+            Reader.string_list({"value": []}, "value", path, "value"), ()
         )
 
     def test_readers_accept_subclasses_as_before(self) -> None:
@@ -674,20 +674,20 @@ allowed_dependencies = []
         path = Path("/policy.toml")
         integer = IntSubclass(2)
         self.assertIs(
-            policy.integer({"value": integer}, "value", path, "value"),
+            Reader.integer({"value": integer}, "value", path, "value"),
             integer,
         )
         number = FloatSubclass(2.5)
-        converted = policy.policy_number({"value": number}, "value", path, "value")
+        converted = Reader.policy_number({"value": number}, "value", path, "value")
         self.assertEqual(converted, 2.5)
         self.assertIs(type(converted), float)
         string = StringSubclass("text")
         self.assertIs(
-            policy.string({"value": string}, "value", path, "value"),
+            Reader.string({"value": string}, "value", path, "value"),
             string,
         )
         members = [StringSubclass("a"), StringSubclass("b")]
-        strings = policy.string_list(
+        strings = Reader.string_list(
             {"value": ListSubclass(members)}, "value", path, "value"
         )
         self.assertEqual(strings, ("a", "b"))
@@ -698,7 +698,7 @@ allowed_dependencies = []
             policy._read_value(
                 {"value": table},
                 "value",
-                policy.POLICY_TABLE,
+                Reader.POLICY_TABLE,
                 location=policy._PolicyLocation(path=path, full_key="value")
             ),
             table,

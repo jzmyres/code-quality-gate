@@ -22,25 +22,20 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Final, NamedTuple, NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
-    ADAPTER_FIELD,
-    HYGIENE,
-    INVENTORY,
-    RULE_FIELD,
-    STANDALONE_BUILTINS,
-    Allowance,
     CheckDef,
     ClassDef,
     Config,
     ConfigError,
     GateError,
+    HYGIENE,
+    INVENTORY,
+    Model,
     PolicyAdapter,
     RawTable,
+    Reader,
     Rule,
     UnsupportedError,
     UsageError,
-    evidence_languages,
-    ordered_allowances,
-    ruff_settings,
 )
 from .runner import RunLimits, RunResult, execution_outcome
 from .runner import run as run
@@ -171,7 +166,7 @@ def _is_programming_language(language: str | None) -> bool:
     return language is not None and language not in DATA_LANGUAGES
 
 
-BUILTIN_RESULT_KINDS = STANDALONE_BUILTINS
+BUILTIN_RESULT_KINDS = Model.STANDALONE_BUILTINS
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
     stat.S_IFIFO: "FIFO",
@@ -640,7 +635,7 @@ def _language_selected(
     if not isinstance(classes, InventoryClasses) or path not in classes.languages:
         return True
     language = classes.languages[path]
-    bound = evidence_languages(config, check)
+    bound = Reader.evidence_languages(config, check)
     return (not bound or language in bound) and _driver_supported(check, language, drivers)
 
 
@@ -1047,36 +1042,38 @@ def ruff_exemptions(root: Path, check: CheckDef) -> Iterator[tuple[str, str, str
     name = check.spec.ruff_path
     content = read_input(root, name)
     if content is not None:
-        for setting, entry in _ruff_table_exemptions(ruff_settings(content, name)):
+        for setting, entry in _ruff_table_exemptions(Reader.ruff_settings(content, name)):
             yield name, setting, entry
 
 
-def _inventory_allowances(config: Config) -> tuple[Allowance, ...]:
+def _inventory_allowances(config: Config) -> tuple[Model.Allowance, ...]:
     rows = [
-        Allowance(
-            CLASSIFICATION_KIND, RULE_FIELD, f"{rule.pattern}:{rule.class_name}", INVENTORY,
+        Model.Allowance(
+            CLASSIFICATION_KIND, Model.RULE_FIELD, f"{rule.pattern}:{rule.class_name}", INVENTORY,
         )
         for rule in config.rules
         if (definition := config.classes.get(rule.class_name)) is not None
         and (definition.test or not definition.code)
     ]
     rows.extend(
-        Allowance(UNKNOWN_CHECK_KIND, f"checks.{name}.{ADAPTER_FIELD}", f"{name}:{adapter}", INVENTORY)
+        Model.Allowance(
+            UNKNOWN_CHECK_KIND, f"checks.{name}.{Model.ADAPTER_FIELD}", f"{name}:{adapter}", INVENTORY,
+        )
         for name, adapter in config.unknown_checks
     )
     return tuple(rows)
 
 
-def check_allowances(root: Path, config: Config, check: CheckDef) -> tuple[Allowance, ...]:
+def check_allowances(root: Path, config: Config, check: CheckDef) -> tuple[Model.Allowance, ...]:
     """List the allowances owned by one configured check or built-in."""
     ruff_allowances = tuple(
-        Allowance(
+        Model.Allowance(
             "ruff-exemption", f"checks.{check.id}.ruff_config", f"{name}:{setting}:{entry}",
             check.id, (name,),
         )
         for name, setting, entry in ruff_exemptions(root, check)
     )
-    return ordered_allowances((*config.owner_allowances(check.id), *ruff_allowances))
+    return Model.ordered_allowances((*config.owner_allowances(check.id), *ruff_allowances))
 
 
 def input_sha256(content: bytes | None) -> str | None:
@@ -1526,7 +1523,7 @@ def _allowance_lines(root: Path, config: Config, list_class: str | None) -> tupl
     for check in config.checks.values():
         rows.extend(check_allowances(root, config, check))
     return tuple(
-        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in ordered_allowances(rows)
+        f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in Model.ordered_allowances(rows)
     )
 
 

@@ -56,7 +56,7 @@ from .languages import (
 )
 from .files import DynamicEvaluation
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
-from .policy import DEFAULT_TESTS_BUDGET_SECONDS, RATCHET_BUDGET_SECONDS, GateError
+from .policy import GateError, Model, RATCHET_BUDGET_SECONDS
 from .run_state import RunState, read_result
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
 
@@ -1275,7 +1275,7 @@ def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
     """Read positioned Lisp definitions and references in an isolated batch Emacs."""
     paths = [path for path in sources.paths if path not in sources.tests]
     command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.API_READER)
-    report = _run_reader(sources.root, paths, command, DEFAULT_TESTS_BUDGET_SECONDS)
+    report = _run_reader(sources.root, paths, command, Model.DEFAULT_TESTS_BUDGET_SECONDS)
     reports = _form_reports(report, paths)
     rows = [_api_row(path, row) for path in paths for row in _form_rows(reports, path)]
     return _api_findings(rows, sources.selected)

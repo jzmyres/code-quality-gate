@@ -111,7 +111,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "compat_shims", required=True, coverage_priority=5),
-    layer=policy.INTERFACE_LAYER,
+    layer=policy.Model.INTERFACE_LAYER,
     guidance=AdapterGuidance(
         principle="Keep one current contract and remove obsolete compatibility paths.",
         fixes=(

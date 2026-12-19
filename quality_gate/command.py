@@ -27,19 +27,7 @@ from .gate_result import (
     tests_result,
 )
 from .languages import MutationSuite
-from .policy import (
-    DEFAULT_BUDGET_SECONDS,
-    RULE_FIELD,
-    CheckDef,
-    IntegerBounds,
-    ParsedSpec,
-    RawTable,
-    UnsupportedError,
-    UsageError,
-    config_error,
-    integer,
-    string,
-)
+from .policy import CheckDef, Model, ParsedSpec, RawTable, Reader, UnsupportedError, UsageError
 from .runner import (
     COMPLETED,
     EXECUTION_ERROR,
@@ -75,24 +63,24 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the argument template and compile output patterns with their policy locations."""
-    run = policy.command_argv(raw, path, full_key)
+    run = policy.Reader.command_argv(raw, path, full_key)
     if not run:
-        raise config_error(path, f"{full_key}.run", "a non-empty argument list", "an empty list")
-    budget = integer(
+        raise Reader.config_error(path, f"{full_key}.run", "a non-empty argument list", "an empty list")
+    budget = Reader.integer(
         raw,
         "budget_seconds",
         path,
         f"{full_key}.budget_seconds",
-        bounds=IntegerBounds(default=DEFAULT_BUDGET_SECONDS, minimum=1),
+        bounds=Model.IntegerBounds(default=Model.DEFAULT_BUDGET_SECONDS, minimum=1),
     )
     must_match: str | None = None
     pattern: re.Pattern[str] | None = None
     if "must_match" in raw:
-        must_match = string(raw, "must_match", path, f"{full_key}.must_match")
+        must_match = Reader.string(raw, "must_match", path, f"{full_key}.must_match")
         try:
             pattern = re.compile(must_match)
         except re.error as error:
-            raise config_error(
+            raise Reader.config_error(
                 path,
                 f"{full_key}.must_match",
                 "a valid regular expression",
@@ -136,7 +124,7 @@ def _expand_argument(
 ) -> tuple[list[str], str | None]:
     if _is_files_argument(argument):
         return file_arguments, None
-    if argument == policy.WORKERS_TOKEN:
+    if argument == policy.Model.WORKERS_TOKEN:
         assert workers is not None
         return [workers], None
     match = _TOOL_ARGUMENT.fullmatch(argument)
@@ -152,7 +140,7 @@ def _expand_run(
     spec: CommandSpec, files: list[str]
 ) -> tuple[list[str], str | None]:
     file_arguments = [f"./{name}" if name.startswith("-") else name for name in files]
-    workers = str(default_workers()) if policy.WORKERS_TOKEN in spec.run else None
+    workers = str(default_workers()) if policy.Model.WORKERS_TOKEN in spec.run else None
     expanded: list[str] = []
     for argument in spec.run:
         parts, unsupported = _expand_argument(argument, file_arguments, workers)
@@ -220,7 +208,10 @@ def _command_failure(
     if "rule" in fields:
         rule = f"{ADAPTER.name}/{fields['rule']}"
         prefix = f"{prefix}: {rule}"
-        findings.append({SUBJECT_FIELD: "check", RULE_FIELD: rule, "message": reason, BLOCKING_FIELD: True})
+        findings.append({
+            SUBJECT_FIELD: "check", Model.RULE_FIELD: rule,
+            "message": reason, BLOCKING_FIELD: True,
+        })
     return tests_result(
         reason, source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix), evidence=evidence,
         tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"), findings=findings,

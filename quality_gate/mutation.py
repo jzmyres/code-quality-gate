@@ -49,20 +49,8 @@ from .languages import (
     mutation_modes,
     test_files,
 )
-from .policy import (
-    DEFAULT_PYTHON_IMPORT_ROOTS,
-    CheckDef,
-    ConfigError,
-    IntegerBounds,
-    ParsedSpec,
-    RawTable,
-    integer,
-    optional_string,
-    string,
-)
-from .policy import (
-    GateError as GateError,
-)
+from .policy import CheckDef, ConfigError, Model, ParsedSpec, RawTable, Reader
+from .policy import GateError as GateError
 from .ratchet import Finding, Location
 from .runner import (
     RunLimits,
@@ -93,7 +81,7 @@ class _MutationSpec:
     function_mutants: int
     run_seconds: int
     test_runner: str = ""
-    import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
+    import_roots: tuple[str, ...] = Model.DEFAULT_PYTHON_IMPORT_ROOTS
 
 
 def _budget(spec: _MutationSpec) -> int:
@@ -117,10 +105,10 @@ def _parse_runner(
             f"{path}: {key}.{suite_key} and {key}.{runner_key} must not both be set; "
             f"got {suite_key}={raw[suite_key]!r}, {runner_key}={raw[runner_key]!r}"
         )
-    runner = optional_string(raw, runner_key, modes[0] if modes else "", path, key)
+    runner = Reader.optional_string(raw, runner_key, modes[0] if modes else "", path, key)
     if runner_key in raw and (reason := _runner_refusal(runner, modes)) is not None:
         raise ConfigError(f"{path}: {key}.{reason}")
-    suite = string(raw, suite_key, path, f"{key}.{suite_key}") if suite_key in raw else None
+    suite = Reader.string(raw, suite_key, path, f"{key}.{suite_key}") if suite_key in raw else None
     return runner, suite
 
 
@@ -129,7 +117,7 @@ def _parse_spec(
     modes: tuple[str, ...] = (),
 ) -> ParsedSpec:
     """Parse the changed-scope base and the three mutation budgets."""
-    scope = optional_string(raw, "scope", "changed", path, full_key)
+    scope = Reader.optional_string(raw, "scope", "changed", path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
             f"{path}: {full_key}.scope: expected changed; got {scope!r}"
@@ -137,27 +125,27 @@ def _parse_spec(
     test_runner, requires = _parse_runner(raw, path, full_key, modes)
     spec = _MutationSpec(
         scope,
-        string(raw, "base", path, f"{full_key}.base"),
-        integer(
+        Reader.string(raw, "base", path, f"{full_key}.base"),
+        Reader.integer(
             raw,
             "mutant_seconds",
             path,
             f"{full_key}.mutant_seconds",
-            bounds=IntegerBounds(default=DEFAULT_MUTANT_SECONDS, minimum=1),
+            bounds=Model.IntegerBounds(default=DEFAULT_MUTANT_SECONDS, minimum=1),
         ),
-        integer(
+        Reader.integer(
             raw,
             "function_mutants",
             path,
             f"{full_key}.function_mutants",
-            bounds=IntegerBounds(default=DEFAULT_FUNCTION_MUTANTS, minimum=1),
+            bounds=Model.IntegerBounds(default=DEFAULT_FUNCTION_MUTANTS, minimum=1),
         ),
-        integer(
+        Reader.integer(
             raw,
             "run_seconds",
             path,
             f"{full_key}.run_seconds",
-            bounds=IntegerBounds(default=DEFAULT_RUN_SECONDS, minimum=1),
+            bounds=Model.IntegerBounds(default=DEFAULT_RUN_SECONDS, minimum=1),
         ),
         test_runner,
     )
@@ -1326,7 +1314,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "mutants", required=False),
-    layer=policy.DETAIL_LAYER,
+    layer=policy.Model.DETAIL_LAYER,
     guidance=AdapterGuidance(
         principle="A behavioral test should detect a meaningful change to the behavior it claims to protect.",
         fixes=(

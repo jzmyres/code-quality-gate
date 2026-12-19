@@ -22,11 +22,7 @@ from .files import DynamicEvaluation, source_languages
 from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import (
-    DEFAULT_PYTHON_IMPORT_ROOTS,
-    CheckDef,
-    RawTable,
-)
+from .policy import CheckDef, Model, RawTable
 from .runner import RunResult
 from .test_results import SuiteDriver, suite_driver
 from .type_check import TypesSpec
@@ -452,7 +448,7 @@ class ShapeSources:
     root: Path
     contents: Mapping[str, bytes | None]
     suites: frozenset[str] = frozenset()
-    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
+    python_import_roots: tuple[str, ...] = Model.DEFAULT_PYTHON_IMPORT_ROOTS
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]

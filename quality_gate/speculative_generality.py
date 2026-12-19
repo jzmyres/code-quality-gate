@@ -19,13 +19,7 @@ from .adapter_core import (
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import KIND_FIELD, LINE_FIELD, PATH_FIELD, CheckResult
-from .policy import (
-    ParsedSpec,
-    RawTable,
-    config_error,
-    optional_string_list,
-    validate_exact_path,
-)
+from .policy import ParsedSpec, RawTable, Reader
 from .runner import remaining_budget
 
 
@@ -189,19 +183,19 @@ def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | No
 
 
 def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
-    public = optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
-    settings = optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
+    public = Reader.optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
+    settings = Reader.optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
     allowances = []
     for entry in public:
         filename, separator, definition = entry.rpartition(":")
         if not separator or not definition.strip():
-            raise config_error(path, f"{key}.public_entry_points", "'path:definition'", repr(entry))
-        validate_exact_path(path, f"{key}.public_entry_points", filename)
-        allowances.append(policy.Allowance(
+            raise Reader.config_error(path, f"{key}.public_entry_points", "'path:definition'", repr(entry))
+        Reader.validate_exact_path(path, f"{key}.public_entry_points", filename)
+        allowances.append(policy.Model.Allowance(
             "public-entry-point", f"{key}.public_entry_points", entry, paths=(filename,),
         ))
     for filename in settings:
-        validate_exact_path(path, f"{key}.settings_files", filename)
+        Reader.validate_exact_path(path, f"{key}.settings_files", filename)
     return ParsedSpec(
         Policy(public, settings), "speculative-generality/1", ("static",), threshold=0,
         allowances=tuple(allowances),
@@ -243,7 +237,7 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(
         0, "speculative_generality", required=True, coverage_priority=23,
     ),
-    layer=policy.SHAPE_LAYER,
+    layer=policy.Model.SHAPE_LAYER,
     guidance=AdapterGuidance(
         principle="Choose the simplest implementation that fully meets current requirements.",
         fixes=(

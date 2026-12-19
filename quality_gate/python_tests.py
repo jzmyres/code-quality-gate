@@ -34,21 +34,8 @@ from .coverage_tool import (
 from .files import MeasurementUnavailableError, inventoried_source_languages, select_files
 from .gate_result import TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
-from .policy import (
-    DEFAULT_TESTS_BUDGET_SECONDS,
-    AdapterSpec,
-    CheckDef,
-    IntegerBounds,
-    RawTable,
-    SuiteSpec,
-    UnsupportedError,
-    UsageError,
-    config_error,
-    integer,
-)
-from .policy import (
-    GateError as GateError,
-)
+from .policy import AdapterSpec, CheckDef, Model, RawTable, Reader, UnsupportedError, UsageError
+from .policy import GateError as GateError
 from .run_state import RunState
 from .runner import (
     EXECUTION_ERROR, Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step,
@@ -59,7 +46,7 @@ from .tools import installed_tool, python_argument_start, python_tool_args, tool
 
 
 @dataclass(frozen=True)
-class _PythonTestsSpec(SuiteSpec):
+class _PythonTestsSpec(Model.SuiteSpec):
     runner_language: ClassVar[str] = languages.PYTHON
     run: tuple[str, ...]
     tests_pattern: str
@@ -79,31 +66,31 @@ def parse_spec(
     raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
     """Validate the suite command, count patterns and time budget for Python coverage."""
-    run = policy.command_argv(raw, path, full_key)
+    run = policy.Reader.command_argv(raw, path, full_key)
     if not run:
-        raise config_error(
+        raise Reader.config_error(
             path, f"{full_key}.run", "a non-empty argument list", "an empty list"
         )
     pattern_text, pattern, skipped_pattern_text, skipped_pattern = output_patterns.test_patterns(
         raw, path, full_key
     )
     if pattern_text is None or pattern is None:
-        raise config_error(
+        raise Reader.config_error(
             path,
             f"{full_key}.tests_pattern",
             "a regular expression with one capture group",
             "missing",
         )
-    budget = integer(
+    budget = Reader.integer(
         raw,
         "budget_seconds",
         path,
         f"{full_key}.budget_seconds",
-        bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
+        bounds=Model.IntegerBounds(default=Model.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
     )
     mode = raw.get("coverage", CoverageMode.LINE)
     if mode not in CoverageMode:
-        raise config_error(
+        raise Reader.config_error(
             path, f"{full_key}.coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
         )
     assert isinstance(mode, str)
@@ -141,10 +128,10 @@ def _coverage_prefix(root: Path, data_dir: Path, mode: CoverageMode) -> list[str
 
 
 def _expand_workers(arguments: tuple[str, ...]) -> tuple[str, ...]:
-    if policy.WORKERS_TOKEN not in arguments:
+    if policy.Model.WORKERS_TOKEN not in arguments:
         return arguments
     count = str(default_workers())
-    return tuple(count if argument == policy.WORKERS_TOKEN else argument for argument in arguments)
+    return tuple(count if argument == policy.Model.WORKERS_TOKEN else argument for argument in arguments)
 
 
 def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> list[str]:
@@ -686,7 +673,7 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     check, spec = context.check, context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     status = _PythonTestStatus(check=check, spec=spec, start=time.monotonic(), prefix=context.prefix)
-    scored = policy.scored_languages(context.config, check)
+    scored = policy.Reader.scored_languages(context.config, check)
     coverage = languages.PYTHON in scored
     setup = _tests_setup(
         context.root, context.evidence_dir, status=status,
@@ -755,7 +742,7 @@ def _run_suite(
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
-    coverage = languages.PYTHON in policy.scored_languages(context.config, check)
+    coverage = languages.PYTHON in policy.Reader.scored_languages(context.config, check)
     if not coverage:
         selected, _names = select_files(
             context.config, check, context.inventory_files, context.classes,
@@ -763,7 +750,7 @@ def _run_suite(
         )
         kinds = inventoried_source_languages(root, selected, context.classes)
         coverage = languages.PYTHON in kinds.values()
-    trace_shell = languages.BASH in policy.scored_languages(context.config, check)
+    trace_shell = languages.BASH in policy.Reader.scored_languages(context.config, check)
     setup = _tests_setup(
                 root,
                 evidence_dir,

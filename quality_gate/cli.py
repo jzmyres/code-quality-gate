@@ -24,7 +24,7 @@ from .files import (
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
 from .identity import RunIdentity
 from .outline import command_outline
-from .policy import HYGIENE, INVENTORY, Config, GateError, PolicyRecord, UsageError
+from .policy import Config, GateError, HYGIENE, INVENTORY, Model, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
@@ -194,7 +194,7 @@ class _Options:
 @dataclass
 class _Invocation:
     scope: CheckScope | None = None
-    policy: PolicyRecord = field(default_factory=PolicyRecord)
+    policy: Model.PolicyRecord = field(default_factory=Model.PolicyRecord)
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:

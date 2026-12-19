@@ -30,7 +30,7 @@ from .files import (
 )
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
-from .policy import GateError, ParsedSpec, RawTable, check_keys, config_error, describe, string
+from .policy import GateError, ParsedSpec, RawTable, Reader
 from .python_syntax import (
     DICT_GET,
     PYTHON_EVALUATORS,
@@ -575,15 +575,15 @@ _ALLOW_OWNER = "owner"
 
 def _env_allow_entry[Value](raw: Value, path: Path, key: str) -> _AllowEntry:
     if not isinstance(raw, dict):
-        raise config_error(path, key, "an allowlist table", describe(raw))
-    check_keys(raw, ("name", "prefix", _ALLOW_OWNER), path, key)
+        raise Reader.config_error(path, key, "an allowlist table", Reader.describe(raw))
+    Reader.check_keys(raw, ("name", "prefix", _ALLOW_OWNER), path, key)
     selectors = raw.keys() & {"name", "prefix"}
     if len(selectors) != 1:
-        raise config_error(path, key, "exactly one of name or prefix", repr(raw))
+        raise Reader.config_error(path, key, "exactly one of name or prefix", repr(raw))
     selector, = selectors
     return _AllowEntry(
-        string(raw, _ALLOW_OWNER, path, f"{key}.owner"),
-        **{selector: string(raw, selector, path, f"{key}.{selector}")},
+        Reader.string(raw, _ALLOW_OWNER, path, f"{key}.owner"),
+        **{selector: Reader.string(raw, selector, path, f"{key}.{selector}")},
     )
 
 
@@ -591,19 +591,21 @@ def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
     """Parse an allowlist, defaulting to no allowed names."""
     entries = raw.get("allow", [])
     if not isinstance(entries, list):
-        raise config_error(path, f"{key}.allow", "an array of tables", describe(entries))
+        raise Reader.config_error(path, f"{key}.allow", "an array of tables", Reader.describe(entries))
     allowed = tuple(
         _env_allow_entry(entry, path, f"{key}.allow[{index}]")
         for index, entry in enumerate(entries)
     )
     computed = raw.get("allow_computed_python", False)
     if not isinstance(computed, bool):
-        raise config_error(path, f"{key}.allow_computed_python", "a boolean", describe(computed))
+        raise Reader.config_error(
+            path, f"{key}.allow_computed_python", "a boolean", Reader.describe(computed),
+        )
     allowances = [
-        policy.Allowance("env-allow", f"{key}.allow", entry.subject) for entry in allowed
+        policy.Model.Allowance("env-allow", f"{key}.allow", entry.subject) for entry in allowed
     ]
     if computed:
-        allowances.append(policy.Allowance(
+        allowances.append(policy.Model.Allowance(
             "env-computed", f"{key}.allow_computed_python", "allow_computed_python=true",
         ))
     return ParsedSpec(
@@ -670,7 +672,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "env_surface", required=True, coverage_priority=8),
-    layer=policy.INTERFACE_LAYER,
+    layer=policy.Model.INTERFACE_LAYER,
     guidance=AdapterGuidance(
         principle=(
             "Give callers explicit choices through arguments or flags and keep the environment to "

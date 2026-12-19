@@ -43,7 +43,7 @@ from .gate_result import (
 from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
-from .policy import RULE_FIELD, AdapterSpec, CheckDef, RawTable, SuiteSpec, UsageError, suite_language
+from .policy import AdapterSpec, CheckDef, Model, RawTable, UsageError, suite_language
 from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
@@ -439,7 +439,10 @@ def _print_output_tail(prefix: str, result: CheckResult) -> None:
 
 
 def _finding_lines(result: CheckResult) -> list[str]:
-    return [f"{row[RULE_FIELD]}: {row[SUBJECT_FIELD]}" for row in map(finding_json, result.findings)]
+    return [
+        f"{row[Model.RULE_FIELD]}: {row[SUBJECT_FIELD]}"
+        for row in map(finding_json, result.findings)
+    ]
 
 
 def _print_resources(prefix: str, result: CheckResult, summary: TestResourceReport) -> None:
@@ -665,7 +668,7 @@ class Definition(NamedTuple):
 class SuiteDriver:
     """Supply policy parsing, execution and discovery for one native suite runner."""
     keys: tuple[str, ...]
-    parse: Callable[[RawTable, Path | None, Path, str], SuiteSpec]
+    parse: Callable[[RawTable, Path | None, Path, str], Model.SuiteSpec]
     run: Callable[[AdapterContext], CheckResult]
     run_alone: Callable[[AdapterContext, str], CheckResult] | None
     run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None

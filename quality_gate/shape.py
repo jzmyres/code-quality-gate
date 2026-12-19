@@ -65,21 +65,7 @@ from .languages import (
     shape_test_paths,
 )
 from .languages import driver_lookup, registered_languages
-from .policy import (
-    RULE_FIELD,
-    DEFAULT_PYTHON_IMPORT_ROOTS,
-    Config,
-    ConfigError,
-    GateError,
-    IntegerBounds,
-    NumberBounds,
-    ParsedSpec,
-    RawTable,
-    integer,
-    optional_string,
-    policy_number,
-    string,
-)
+from .policy import Config, ConfigError, GateError, Model, ParsedSpec, RawTable, Reader
 from .ratchet import Finding, Location
 from .runner import mark_step, temporary_directory
 
@@ -130,18 +116,18 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the comparison scope, complexity prerequisite and structural cutoffs."""
-    scope = optional_string(raw, "scope", CHANGED_SCOPE, path, full_key)
+    scope = Reader.optional_string(raw, "scope", CHANGED_SCOPE, path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
             f"{path}: {full_key}.scope: expected one of changed, tree; "
             f"got {scope!r}"
         )
-    similarity = policy_number(
+    similarity = Reader.policy_number(
         raw,
         "clone_similarity",
         path,
         f"{full_key}.clone_similarity",
-        bounds=NumberBounds(default=DEFAULT_CLONE_SIMILARITY, minimum=0.5),
+        bounds=Model.NumberBounds(default=DEFAULT_CLONE_SIMILARITY, minimum=0.5),
     )
     if similarity > 1.0:
         raise ConfigError(
@@ -150,23 +136,25 @@ def _parse_spec(
         )
     spec = _ShapeSpec(
         scope,
-        string(raw, "base", path, f"{full_key}.base"),
-        integer(
+        Reader.string(raw, "base", path, f"{full_key}.base"),
+        Reader.integer(
             raw,
             "max_chain",
             path,
             f"{full_key}.max_chain",
-            bounds=IntegerBounds(default=DEFAULT_MAX_CHAIN, minimum=1),
+            bounds=Model.IntegerBounds(default=DEFAULT_MAX_CHAIN, minimum=1),
         ),
-        integer(
+        Reader.integer(
             raw,
             "clone_min_tokens",
             path,
             f"{full_key}.clone_min_tokens",
-            bounds=IntegerBounds(default=DEFAULT_CLONE_MIN_TOKENS, minimum=20, maximum=CLONE_MAX_TOKENS),
+            bounds=Model.IntegerBounds(
+                default=DEFAULT_CLONE_MIN_TOKENS, minimum=20, maximum=CLONE_MAX_TOKENS,
+            ),
         ),
         similarity,
-        string(raw, "crap_check", path, f"{full_key}.crap_check"),
+        Reader.string(raw, "crap_check", path, f"{full_key}.crap_check"),
     )
     return ParsedSpec(spec, METRIC_VERSION, ("duplication",), threshold=0, diff_reference=spec.base)
 
@@ -520,7 +508,7 @@ def _shape_functions(
 class _ShapeReader:
     driver: ShapeDriver
     suites: frozenset[str]
-    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
+    python_import_roots: tuple[str, ...] = Model.DEFAULT_PYTHON_IMPORT_ROOTS
 
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> ShapeIndexes[FunctionShape]:
         request = ShapeSources(
@@ -834,7 +822,7 @@ def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
     if descriptor is None or not descriptor.coverage_scored_functions or check.threshold is None:
         raise GateError(
             f"crap_check {spec.crap_check!r}: {expected}, "
-            f"got {policy.check_adapter_label(check)} check {check.id!r}"
+            f"got {policy.Reader.check_adapter_label(check)} check {check.id!r}"
         )
     return check.threshold
 
@@ -1087,7 +1075,7 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
             "or the decision kept as data in its one owner)"
         )
         measurement = {
-            RULE_FIELD: "UNCALLED",
+            Model.RULE_FIELD: "UNCALLED",
             "file": function.path,
             NAME_FIELD: function.name,
             CALL_SITES_FIELD: 0,
@@ -1114,7 +1102,7 @@ def _same_file_cpf_findings(
                 "never rename it or move it to another file)"
             )
             measurement = {
-                RULE_FIELD: "CPF",
+                Model.RULE_FIELD: "CPF",
                 CALL_SITES_FIELD: 1,
                 DIRECT_TEST_FIELD: False,
                 "file": helper.path,
@@ -1152,7 +1140,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
                 "test or a second caller, or the function to stay unsplit)"
             )
             measurement = {
-                RULE_FIELD: "CPF",
+                Model.RULE_FIELD: "CPF",
                 CALL_SITES_FIELD: 1,
                 DIRECT_TEST_FIELD: False,
                 "file": function.path,
@@ -1179,7 +1167,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
             "test, a second caller, or the function to stay with its caller)"
         )
         measurement = {
-            RULE_FIELD: "CPF",
+            Model.RULE_FIELD: "CPF",
             CALL_SITES_FIELD: 1,
             DIRECT_TEST_FIELD: False,
             "file": helper.path,
@@ -1213,7 +1201,7 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
                 "test; expected a direct test, a second caller, or no wrapper)"
             )
             measurement = {
-                RULE_FIELD: "PTW-SU",
+                Model.RULE_FIELD: "PTW-SU",
                 "file": function.path,
                 NAME_FIELD: function.name,
                 CALLEE_FIELD: wrapper.callee,
@@ -1272,7 +1260,7 @@ def _scc_findings(shape: _ShapeInput) -> list[Finding]:
                 "single-caller functions)"
             )
             measurement = {
-                RULE_FIELD: "SCC",
+                Model.RULE_FIELD: "SCC",
                 CHAIN_DEPTH_FIELD: len(chain),
                 CHAIN_FIELD: list(chain),
                 "limit": limit,
@@ -1362,7 +1350,7 @@ def _clone_finding(
         "run below the clone detector's 50-token minimum)"
     )
     measurement = {
-        RULE_FIELD: "LTC",
+        Model.RULE_FIELD: "LTC",
         FIRST_FIELD: first.identity,
         SECOND_FIELD: second.identity,
         LONGEST_FIELD: run,
@@ -1514,7 +1502,7 @@ ADAPTER = AdapterDescriptor(
             "clone_similarity": _SHAPE_REASON,
         },
     ),
-    layer=policy.SHAPE_LAYER,
+    layer=policy.Model.SHAPE_LAYER,
     guidance=AdapterGuidance(
         principle=(
             "Improve the shape of a change by removing duplication and giving each abstraction a real "

@@ -54,6 +54,7 @@ from quality_gate import (
 from quality_gate.adapter_core import AdapterContext, occurrence_spec
 from quality_gate.coverage_tool import CoverageMode
 from quality_gate.adapters import load_config
+from quality_gate.policy import Model, Reader
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -136,7 +137,7 @@ requires = "bridge"
 def parse_coverage_bridge(
     raw: dict[str, object], _root: Path, path: Path, full_key: str,
 ) -> adapters.ParsedSpec:
-    requires = policy.string(raw, "requires", path, f"{full_key}.requires")
+    requires = Reader.string(raw, "requires", path, f"{full_key}.requires")
     return adapters.ParsedSpec(StubSpec(1), "stub/1", ("tests",), requires=requires)
 
 
@@ -544,7 +545,7 @@ requires = "python-suite"
         self.assertIsNotNone(measured.ratchet, measured.reason)
         self.assert_no_cover_findings(measured, {})
         without_crap = dataclasses.replace(config, checks={
-            name: check for name, check in config.checks.items() if policy.crap_language(check) != "python"
+            name: check for name, check in config.checks.items() if Reader.crap_language(check) != "python"
         })
         prior["python-measure"] = dataclasses.replace(
             prior["python-measure"], excluded_lines={"outside.py": (2,)},
@@ -749,7 +750,7 @@ class AdapterRegistrationTests(unittest.TestCase):
             ("keys", ("count", "")),
             ("keys", ("count", " \t")),
             ("keys", ("count", "count")),
-            *(("keys", ("count", key)) for key in policy.COMMON_CHECK_KEYS),
+            *(("keys", ("count", key)) for key in Model.COMMON_CHECK_KEYS),
             ("budget", 10),
         ]
         for field, value in cases:
@@ -832,13 +833,13 @@ class CheckDependencyTests(unittest.TestCase):
 
     def test_test_dependencies_use_the_configured_check(self) -> None:
         self.assertEqual(
-            policy.test_check_dependencies("tests", self.earlier()),
+            Reader.test_check_dependencies("tests", self.earlier()),
             ["tests"],
         )
 
     def test_test_dependencies_take_each_earlier_test_producer(self) -> None:
         self.assertEqual(
-            policy.test_check_dependencies(None, self.earlier()),
+            Reader.test_check_dependencies(None, self.earlier()),
             ["unit", "acceptance"],
         )
 

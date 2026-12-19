@@ -108,25 +108,31 @@ class _Endpoint:
                 raise MeasurementUnavailableError(f"{path}: {reason}") from error
 
     @cached_property
-    def module_map(self) -> dict[str, policy.ModuleDef]:
-        if policy.MODULES_KEY in self.policy_data:
-            return policy.parse_modules(self.policy_data, Path(_POLICY))
+    def module_map(self) -> dict[str, policy.Model.ModuleDef]:
+        if policy.Model.MODULES_KEY in self.policy_data:
+            return policy.Reader.parse_modules(self.policy_data, Path(_POLICY))
         return {}
 
     @cached_property
     def code_rules(self) -> tuple[policy.Rule, ...]:
         path = Path(_POLICY)
         document = self.policy_data
-        rules = policy.parse_rules(document, path)
-        classes = policy.read_scalar(
-            path, policy.CLASSES_KEY, document.get(policy.CLASSES_KEY, {}), policy.POLICY_TABLE
+        rules = policy.Reader.parse_rules(document, path)
+        classes = policy.Reader.read_scalar(
+            path,
+            policy.Model.CLASSES_KEY,
+            document.get(policy.Model.CLASSES_KEY, {}),
+            policy.Reader.POLICY_TABLE,
         )
         code_rules = []
         for rule in rules:
-            row = policy.read_scalar(
-                path, f"classes.{rule.class_name}", classes.get(rule.class_name, {}), policy.POLICY_TABLE,
+            row = policy.Reader.read_scalar(
+                path,
+                f"classes.{rule.class_name}",
+                classes.get(rule.class_name, {}),
+                policy.Reader.POLICY_TABLE,
             )
-            if row.get(policy.CODE_KEY) is True:
+            if row.get(policy.Model.CODE_KEY) is True:
                 code_rules.append(rule)
         return tuple(code_rules)
 

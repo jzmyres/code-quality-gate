@@ -78,18 +78,16 @@ from .graph_evidence import (
     GraphSource as GraphSource,
 )
 from .policy import (
-    DEFAULT_PYTHON_IMPORT_ROOTS,
-    RATCHET_BUDGET_SECONDS,
-    CapabilityDef,
     CheckDef,
     Config,
     ConfigError,
     GateError,
-    UsageError,
-    ModuleDef,
+    Model,
     ParsedSpec,
+    RATCHET_BUDGET_SECONDS,
     RawTable,
-    optional_string_list,
+    Reader,
+    UsageError,
 )
 from .python_syntax import read_python
 from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budget
@@ -199,7 +197,7 @@ class _DirectoryLayer:
 
 
 def _pattern_owners(
-    modules: Mapping[str, ModuleDef], code_paths: frozenset[str], findings: list[OwnershipFinding],
+    modules: Mapping[str, Model.ModuleDef], code_paths: frozenset[str], findings: list[OwnershipFinding],
 ) -> dict[str, list[str]]:
     matches: dict[str, list[str]] = {path: [] for path in sorted(code_paths)}
     for name, module in sorted(modules.items()):
@@ -243,7 +241,7 @@ def _entry_point_findings(
             )
 
 
-def _assign_residual_ownership(modules: Mapping[str, ModuleDef], matches: dict[str, list[str]]) -> None:
+def _assign_residual_ownership(modules: Mapping[str, Model.ModuleDef], matches: dict[str, list[str]]) -> None:
     for name, module in modules.items():
         if not module.residual:
             continue
@@ -254,8 +252,8 @@ def _assign_residual_ownership(modules: Mapping[str, ModuleDef], matches: dict[s
 
 
 def resolve_ownership(
-    modules: Mapping[str, ModuleDef], files: Iterable[str], code_paths: frozenset[str],
-    capabilities: Iterable[tuple[str, CapabilityDef]] = (),
+    modules: Mapping[str, Model.ModuleDef], files: Iterable[str], code_paths: frozenset[str],
+    capabilities: Iterable[tuple[str, Model.CapabilityDef]] = (),
 ) -> tuple[dict[str, str], list[OwnershipFinding]]:
     """Resolve ownership for inventoried paths and report missing, overlapping or invalid module declarations.
     """
@@ -295,7 +293,7 @@ def _ordered_distinct_edges(edges: Iterable[Edge], kinds: frozenset[str] | None)
 
 
 def _module_interface_failures(
-    modules: Mapping[str, ModuleDef], source: str, target: str, edge: Edge, test_suites: frozenset[str],
+    modules: Mapping[str, Model.ModuleDef], source: str, target: str, edge: Edge, test_suites: frozenset[str],
 ) -> list[str]:
     failures = []
     if target not in modules[source].allowed_dependencies:
@@ -307,7 +305,7 @@ def _module_interface_failures(
 
 
 def _module_interface_findings(
-    modules: Mapping[str, ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
+    modules: Mapping[str, Model.ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
     test_suites: frozenset[str] = frozenset(),
 ) -> list[_InterfaceFinding]:
     """Check resolved intermodule edges against allowed dependencies and public entry files."""
@@ -333,7 +331,7 @@ _SOURCER_LOAD_KINDS = _CAPABILITY_CALL_KINDS - {"execute"}
 
 
 def _capability_findings(
-    capabilities: Mapping[str, CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
+    capabilities: Mapping[str, Model.CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
 ) -> Iterator[_CapabilityFinding]:
     """Report consumers that bypass the declared entry points of owned capabilities."""
     by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -375,7 +373,7 @@ class UnresolvedReference:
 @dataclass(frozen=True, kw_only=True)
 class _DependencyInputs:
     """Supply the Python lookup roots for graph extraction."""
-    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
+    python_import_roots: tuple[str, ...] = Model.DEFAULT_PYTHON_IMPORT_ROOTS
 
 
 _DEFAULT_DEPENDENCY_INPUTS = _DependencyInputs()
@@ -748,7 +746,7 @@ def _conventional_interfaces(
 
 
 def _declared_interfaces(
-    folders: set[str], modules: Mapping[str, ModuleDef],
+    folders: set[str], modules: Mapping[str, Model.ModuleDef],
 ) -> dict[str, set[str]]:
     declared: dict[str, set[str]] = defaultdict(set)
     for name, module in modules.items():
@@ -1030,9 +1028,9 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
 
 
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    programs = optional_string_list(raw, "programs", path, f"{key}.programs")
+    programs = Reader.optional_string_list(raw, "programs", path, f"{key}.programs")
     spec = _GraphSpec(programs)
-    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/4")
+    ceiling = policy.Reader.zero_ceiling_spec(raw, path, key, "module-graph/4")
     return replace(ceiling, spec=spec)
 
 
@@ -1441,7 +1439,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "module_edges", required=True, coverage_priority=11),
-    layer=policy.ARCHITECTURE_LAYER,
+    layer=policy.Model.ARCHITECTURE_LAYER,
     map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
     read_only_graph=True,
     enforces_module_contracts=True,

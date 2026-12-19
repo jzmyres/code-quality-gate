@@ -172,14 +172,14 @@ def _parse_spec(
     raw: policy.RawTable, root: Path, path: Path, key: str,
 ) -> policy.ParsedSpec:
     """Read the bound, and the measuring stage that only the gate's own tree may declare."""
-    measuring = policy.optional_boolean(raw, "measuring_stage", default=False, path=path, full_key=key)
+    measuring = policy.Reader.optional_boolean(raw, "measuring_stage", default=False, path=path, full_key=key)
     if measuring and not (root / _OWN_SOURCE).is_file():
-        raise policy.config_error(
+        raise policy.Reader.config_error(
             path, f"{key}.measuring_stage", f"the gate's own tree, which holds {_OWN_SOURCE}", str(root),
         )
-    threshold = policy.integer(
+    threshold = policy.Reader.integer(
         raw, "threshold", path, f"{key}.threshold",
-        bounds=policy.IntegerBounds(default=_STANDARD_BOUND, minimum=0),
+        bounds=policy.Model.IntegerBounds(default=_STANDARD_BOUND, minimum=0),
     )
     return policy.ParsedSpec(_DepthSpec(measuring), "module-depth/1", ("static",), threshold=threshold)
 
@@ -488,7 +488,7 @@ def _gap_rows(
 def _base_blobs(context: AdapterContext, changed: AbstractSet[str], base: str) -> dict[str, bytes]:
     """Read the changed files that the base tree held, deleted files included, without its test files."""
     sources = BaseSources(context.root, base)
-    suites = policy.test_class_names(context.config)
+    suites = policy.Reader.test_class_names(context.config)
     return {
         path: sources.blob(path) for path in sorted(changed & sources.regular_paths)
         if not any(rule.class_name in suites for _, rule in matching_rules(path, context.config.rules))
@@ -691,7 +691,7 @@ ADAPTER = AdapterDescriptor(
     ),
     read_languages=_read_languages,
     can_skip_empty_selection=lambda _context: False,
-    layer=policy.INTERFACE_LAYER,
+    layer=policy.Model.INTERFACE_LAYER,
     guidance=AdapterGuidance(
         principle="Keep the names other files must know few, and each declared module connected.",
         fixes=(

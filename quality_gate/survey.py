@@ -42,14 +42,14 @@ def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str])
     check = survey_graph_check(root, path, languages)
     digest = hashlib.sha256(json.dumps([check.metric_version, classified], sort_keys=True).encode())
     return policy.Config(
-        path=path, root=root, schema=policy.SUPPORTED_SCHEMA,
+        path=path, root=root, schema=policy.Model.SUPPORTED_SCHEMA,
         classes=classes, rules=tuple(
             policy.Rule(index, name.translate(_GLOB_LITERALS), language, "tracked file")
             for index, (name, language) in enumerate(classified.items())
         ),
-        max_bytes=policy.DEFAULT_MAX_BYTES, checks={_GRAPH: check},
+        max_bytes=policy.Model.DEFAULT_MAX_BYTES, checks={_GRAPH: check},
         modules={}, modules_declared=False,
-        capabilities={}, policy_sha256=digest.hexdigest(), history=policy.survey_history(path),
+        capabilities={}, policy_sha256=digest.hexdigest(), history=policy.Reader.survey_history(path),
     )
 
 

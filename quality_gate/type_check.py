@@ -30,7 +30,7 @@ MYPY = "mypy"
 class TypesSpec:
     """Set the time allowance and import roots for the pinned type checker process."""
     budget_seconds: int
-    python_import_roots: tuple[str, ...] = policy.DEFAULT_PYTHON_IMPORT_ROOTS
+    python_import_roots: tuple[str, ...] = policy.Model.DEFAULT_PYTHON_IMPORT_ROOTS
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -48,12 +48,14 @@ def _run(context: AdapterContext) -> CheckResult:
 
 def _types_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(
-        TypesSpec(policy.integer(
+        TypesSpec(policy.Reader.integer(
             raw,
             "budget_seconds",
             path,
             f"{key}.budget_seconds",
-            bounds=policy.IntegerBounds(default=policy.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
+            bounds=policy.Model.IntegerBounds(
+                default=policy.Model.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1,
+            ),
         )),
         "types/1", ("static",), threshold=0,
     )
@@ -72,7 +74,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "types", required=True, coverage_priority=25),
-    layer=policy.INTERFACE_LAYER,
+    layer=policy.Model.INTERFACE_LAYER,
     full_measurement_reason="mypy requires the full Python batch and its imports",
     guidance=AdapterGuidance(
         principle="Use precise types to make the actual contract and possible failures visible.",

@@ -97,30 +97,19 @@ from .guidance import fix_lines, load_guidance, run_guidance
 from .identity import RunIdentity
 from .json_input import JsonObject, array, field as json_field, load_json, mapping
 from .policy import (
-    ADAPTER_FIELD,
-    HYGIENE,
     CheckDef,
     Config,
     ConfigError,
+    HYGIENE,
     INVENTORY,
-    POLICY_NAME,
-    PROFILE,
+    Model,
     RATCHET_BUDGET_SECONDS,
-    RULE_FIELD,
-    PolicyRecord,
     RawTable,
+    Reader,
     UsageError,
-    check_keys,
-    config_error,
-    optional_table,
-    policy_order,
     read_policy,
-    string,
-    validate_exact_path,
 )
-from .policy import (
-    GateError as GateError,
-)
+from .policy import GateError as GateError
 from .runner import (
     COMPLETED,
     EXECUTION_ERROR,
@@ -177,7 +166,7 @@ def needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
     needed = {check.id for check in selected}
     for check in selected:
         needed.update(closures.get(check.id, ()))
-    return policy_order(config, needed)
+    return Reader.policy_order(config, needed)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -479,7 +468,10 @@ def _builtin_result(
         duration_seconds=completion.duration_seconds,
         budget_seconds=None,
         findings=[
-            {SUBJECT_FIELD: row.subject, RULE_FIELD: row.rule, "message": row.message, BLOCKING_FIELD: True}
+            {
+                SUBJECT_FIELD: row.subject, Model.RULE_FIELD: row.rule,
+                "message": row.message, BLOCKING_FIELD: True,
+            }
             for row in completion.violations
         ],
         satisfied=ok,
@@ -1179,7 +1171,7 @@ def _rule_ran(rule: CatalogRule, results: Sequence[CheckResult]) -> bool:
 def _require_catalog_rules(result: CheckResult, catalog: Sequence[CatalogRule]) -> None:
     rules = [f"{result.adapter}/{rule.id}" for rule in catalog]
     for finding in map(gate_result.finding_json, result.findings):
-        rule = finding.get(RULE_FIELD)
+        rule = finding.get(Model.RULE_FIELD)
         if rule not in rules:
             raise GateError(
                 f"{result.id}: finding {finding.get(SUBJECT_FIELD)!r} names rule {rule!r}, "
@@ -1651,37 +1643,40 @@ class _CatalogFixture:
 
 
 def _fixture_files(raw: RawTable, path: Path, key: str) -> dict[str, str]:
-    files = optional_table(raw, _FILES_MEASURED, path, key)
+    files = Reader.optional_table(raw, _FILES_MEASURED, path, key)
     if not files:
-        raise config_error(path, key, "a table of paths and contents", "none")
+        raise Reader.config_error(path, key, "a table of paths and contents", "none")
     for relative in files:
-        validate_exact_path(path, key, relative)
+        Reader.validate_exact_path(path, key, relative)
     return {
-        relative: string(files, relative, path, f"{key}.{relative}", allow_empty=True) for relative in files
+        relative: Reader.string(files, relative, path, f"{key}.{relative}", allow_empty=True)
+        for relative in files
     }
 
 
 def _read_fixture(path: Path) -> _CatalogFixture:
     document = read_policy(path).document
-    check_keys(document, (RULE_FIELD, "language", "expect", _FILES_MEASURED, "commits"), path, "")
-    expect = string(document, "expect", path, "expect")
+    Reader.check_keys(
+        document, (Model.RULE_FIELD, "language", "expect", _FILES_MEASURED, "commits"), path, "",
+    )
+    expect = Reader.string(document, "expect", path, "expect")
     if expect not in _VERDICTS:
-        raise config_error(path, "expect", " or ".join(_VERDICTS), repr(expect))
-    rule = string(document, RULE_FIELD, path, RULE_FIELD)
-    language = string(document, "language", path, "language")
+        raise Reader.config_error(path, "expect", " or ".join(_VERDICTS), repr(expect))
+    rule = Reader.string(document, Model.RULE_FIELD, path, Model.RULE_FIELD)
+    language = Reader.string(document, "language", path, "language")
     commits: list[tuple[str, dict[str, str]]] = [
         ("fixture base", _fixture_files(document, path, _FILES_MEASURED))
     ]
     raw_commits = document.get("commits", [])
     if not isinstance(raw_commits, list):
-        raise config_error(path, "commits", "an array of tables", repr(raw_commits))
+        raise Reader.config_error(path, "commits", "an array of tables", repr(raw_commits))
     for index, raw in enumerate(raw_commits):
         key = f"commits[{index}]"
         if not isinstance(raw, dict):
-            raise config_error(path, key, "a table", repr(raw))
-        check_keys(raw, ("message", _FILES_MEASURED), path, key)
+            raise Reader.config_error(path, key, "a table", repr(raw))
+        Reader.check_keys(raw, ("message", _FILES_MEASURED), path, key)
         commits.append(
-            (string(raw, "message", path, f"{key}.message"), _fixture_files(raw, path, f"{key}.files"))
+            (Reader.string(raw, "message", path, f"{key}.message"), _fixture_files(raw, path, f"{key}.files"))
         )
     return _CatalogFixture(rule=rule, language=language, expect=expect, commits=tuple(commits))
 
@@ -1704,17 +1699,17 @@ def _catalog_languages() -> dict[str, tuple[str, ...]]:
 
 def _probe_refusal(root: Path) -> set[str]:
     try:
-        load_config(root, PolicyRecord())
+        load_config(root, Model.PolicyRecord())
     except ConfigError as error:
         if not error.rule:
             raise
-        return {f"{PROFILE}/{error.rule}"}
+        return {f"{Model.PROFILE}/{error.rule}"}
     return set()
 
 
 def _probe_allowance(root: Path, rule: str) -> set[str]:
     kind = rule.rsplit("/", 1)[1]
-    config = load_config(root, PolicyRecord(), allow_unknown=kind == UNKNOWN_CHECK_KIND)
+    config = load_config(root, Model.PolicyRecord(), allow_unknown=kind == UNKNOWN_CHECK_KIND)
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         command_inventory(root, config, listing=True)
@@ -1746,10 +1741,15 @@ def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
     """Name the adapter's one check and its selection, which is none for a check that every run includes."""
     if adapter in BUILTIN_RULES:
         return adapter, None
-    checks = mapping(read_policy(root / POLICY_NAME).document.get(CHECKS_FIELD), CHECKS_FIELD)
-    matches = [name for name, table in checks.items() if mapping(table, name).get(ADAPTER_FIELD) == adapter]
+    checks = mapping(read_policy(root / Model.POLICY_NAME).document.get(CHECKS_FIELD), CHECKS_FIELD)
+    matches = [
+        name for name, table in checks.items()
+        if mapping(table, name).get(Model.ADAPTER_FIELD) == adapter
+    ]
     if len(matches) != 1:
-        raise config_error(POLICY_NAME, CHECKS_FIELD, f"one check of adapter {adapter!r}", repr(matches))
+        raise Reader.config_error(
+            Model.POLICY_NAME, CHECKS_FIELD, f"one check of adapter {adapter!r}", repr(matches),
+        )
     return matches[0], matches
 
 
@@ -1759,7 +1759,7 @@ def _run_this_gate(root: Path, only: list[str] | None, base: str | None) -> str:
         selection = _check_selection(root, CheckOptions(json_output=True, only_ids=only))
         selection.scope.judged = resolve_diff_base(root, base)
         _code, document = _run_check_engine(
-            root, load_config(root, PolicyRecord()), results=[], selection=selection,
+            root, load_config(root, Model.PolicyRecord()), results=[], selection=selection,
         )
     return json.dumps(document, allow_nan=False)
 
@@ -1794,7 +1794,9 @@ def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
     failed = row.get("outcome") == gate_result.FAIL
     findings = array(row.get("findings"), f"{identifier}: findings")
     rules = {
-        json_field(mapping(finding, identifier).get(RULE_FIELD), str, f"{identifier}: finding rule")
+        json_field(
+            mapping(finding, identifier).get(Model.RULE_FIELD), str, f"{identifier}: finding rule",
+        )
         for finding in findings
         if json_field(
             mapping(finding, identifier).get(BLOCKING_FIELD, failed), bool,

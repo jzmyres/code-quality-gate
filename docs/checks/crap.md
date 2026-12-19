@@ -51,7 +51,7 @@ getter is `PATH:Class.x`, and its `@x.setter` and `@x.deleter` functions are
 Declarations decorated with `typing.overload`, an `overload` imported from `typing` or
 `typing_extensions`, or `typing.overload` are skipped only when the body is `...`; a decorator with
 that spelling and a runtime body keeps its subject. Every other function's identity is
-`PATH:Qualified.name`, for example `quality_gate/policy.py:load_config` or
+`PATH:Qualified.name`, for example `quality_gate/policy.py:Reader.load_config` or
 `quality_gate/files.py:Rule.matches`; two remaining functions with the same identity in one file fail
 the check, naming both lines.
 

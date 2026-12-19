@@ -46,6 +46,7 @@ from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult
+from quality_gate.policy import Reader
 from quality_gate.runner import TAIL_LIMIT
 
 __all__ = ()
@@ -84,7 +85,7 @@ class _EvidenceConsumer:
 def _evidence_consumer_parse(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> policy.ParsedSpec:
-    requires = policy.string(raw, "requires", path, f"{full_key}.requires")
+    requires = Reader.string(raw, "requires", path, f"{full_key}.requires")
     return policy.ParsedSpec(_EvidenceConsumer(requires), "fixture/1", (), requires=requires)
 
 

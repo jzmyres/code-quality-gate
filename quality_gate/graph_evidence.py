@@ -8,7 +8,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Final, NamedTuple, NotRequired, TypedDict
 
-from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, GateError, RawTable
+from .policy import GateError, Model, RawTable
 
 
 type EdgeRow = dict[str, str | int | list[str]]
@@ -138,7 +138,7 @@ class DependencyEvidence:
     unresolved: list[UnresolvedDiagnostic] = field(default_factory=list)
     reader_refusals: list[ReaderRefusal] = field(default_factory=list)
     providers: list[Provider] = field(default_factory=list)
-    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
+    python_import_roots: tuple[str, ...] = Model.DEFAULT_PYTHON_IMPORT_ROOTS
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
     bindings: list[ImportBinding] = field(default_factory=list)
 
@@ -153,7 +153,8 @@ class DependencyEvidence:
     def report(self) -> _DependencyReport:
         """Serialize source resolution facts that remain available after incomplete extraction."""
         roots = (
-            list(self.python_import_roots) if self.python_import_roots != DEFAULT_PYTHON_IMPORT_ROOTS else []
+            list(self.python_import_roots)
+            if self.python_import_roots != Model.DEFAULT_PYTHON_IMPORT_ROOTS else []
         )
         unresolved = []
         for row in sorted(self.unresolved, key=_LOCATED_ORDER):

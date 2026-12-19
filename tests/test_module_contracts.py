@@ -39,7 +39,7 @@ from quality_gate import (
 )
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
-from quality_gate.policy import CapabilityDef, GateError
+from quality_gate.policy import GateError, Model
 
 __all__ = ()
 
@@ -250,8 +250,8 @@ class ShippedCapabilityTests(unittest.TestCase):
             self.assertEqual(owners, ["app"])
             self.assertNotIn(survey, config.modules["app"].entry_points)
             self.assertEqual(config.capabilities, {
-                "run-quality-gate": CapabilityDef(owner="app", entry_points=("qg.py",)),
-                "run-coverage-driver": CapabilityDef(
+                "run-quality-gate": Model.CapabilityDef(owner="app", entry_points=("qg.py",)),
+                "run-coverage-driver": Model.CapabilityDef(
                     owner="python", entry_points=("quality_gate/covrun.py",),
                 ),
             })

@@ -21,7 +21,7 @@ from .adapter_core import (
 from .comments import CommentDriver, CommentSource
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement_payload, ratchet_error
-from .policy import GateError, NamesPolicy, ParsedSpec, RawTable
+from .policy import GateError, Model, ParsedSpec, RawTable
 from .runner import remaining_budget
 
 STANDARD_BANNED_NAMES = tuple("x tmp temp data obj res val ret foo bar baz l s".split())
@@ -65,7 +65,7 @@ def _prefix_finding(binding: Binding) -> _Finding | None:
     return None
 
 
-def _name_finding(binding: Binding, policy: NamesPolicy) -> _Finding | None:
+def _name_finding(binding: Binding, policy: Model.NamesPolicy) -> _Finding | None:
     path, line, name = binding.path, binding.line, binding.name
     if name == "_":
         return None
@@ -77,7 +77,7 @@ def _name_finding(binding: Binding, policy: NamesPolicy) -> _Finding | None:
     return None
 
 
-def _findings(bindings: list[Binding], policy: NamesPolicy) -> list[_Finding]:
+def _findings(bindings: list[Binding], policy: Model.NamesPolicy) -> list[_Finding]:
     return sorted({
         row for binding in bindings
         for row in (_prefix_finding(binding), _name_finding(binding, policy))
@@ -172,8 +172,8 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "names", required=True, coverage_priority=12),
-    layer=policy.INTERFACE_LAYER,
-    required_policy_table=policy.NAMES_KEY,
+    layer=policy.Model.INTERFACE_LAYER,
+    required_policy_table=policy.Model.NAMES_KEY,
     guidance=AdapterGuidance(
         principle=(
             "Names should reveal a binding's role and follow the language's public and private conventions."

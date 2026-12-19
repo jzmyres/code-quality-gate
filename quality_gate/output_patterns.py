@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
-from .policy import RawTable, config_error, string
+from .policy import RawTable, Reader
 from .runner import BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, mark_step, run, temporary_directory
 
 
@@ -43,18 +43,18 @@ def _one_group_pattern(
 ) -> tuple[str | None, re.Pattern[str] | None]:
     if key not in raw:
         return None, None
-    text = string(raw, key, path, full_key)
+    text = Reader.string(raw, key, path, full_key)
     try:
         pattern = re.compile(text, re.MULTILINE)
     except re.error as error:
-        raise config_error(
+        raise Reader.config_error(
             path,
             full_key,
             "a valid regular expression",
             str(error),
         ) from error
     if pattern.groups != 1:
-        raise config_error(
+        raise Reader.config_error(
             path,
             full_key,
             "a regular expression with one capture group",
@@ -73,7 +73,7 @@ def test_patterns(
 ]:
     """Validate and compile the executed and skipped count patterns from policy."""
     if "skipped_pattern" in raw and "tests_pattern" not in raw:
-        raise config_error(
+        raise Reader.config_error(
             path,
             f"{full_key}.skipped_pattern",
             "tests_pattern in the same check",

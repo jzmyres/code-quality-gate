@@ -23,14 +23,16 @@ def _parse(
     drivers: Mapping[str, SuiteDriver],
 ) -> policy.ParsedSpec:
     """Parse the single language table with the driver for that language."""
-    language, fields = policy.check_language_table(raw, (path, key), languages=drivers, kind="suite runner")
+    language, fields = policy.Reader.check_language_table(
+        raw, (path, key), languages=drivers, kind="suite runner",
+    )
     driver = drivers[language]
     runner_key = f"{key}.{language}"
-    policy.check_keys(fields, (*driver.keys, "reasons"), path, runner_key)
+    policy.Reader.check_keys(fields, (*driver.keys, "reasons"), path, runner_key)
     spec = driver.parse(fields, root, path, runner_key)
     if spec.runner_language != language:
         raise ValueError(f"{runner_key}: driver returned suite policy for {spec.runner_language}")
-    policy.validate_threshold_reasons(fields, path, runner_key)
+    policy.Reader.validate_threshold_reasons(fields, path, runner_key)
     return policy.ParsedSpec(
         spec, "test-count/1", ("tests",), suite_coverage=driver.instrumented_languages,
     )
@@ -46,7 +48,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
     """Read the runner's language and every language whose code the suite is traced through."""
-    return dict.fromkeys(sorted(policy.evidence_languages(context.config, context.check)), ())
+    return dict.fromkeys(sorted(policy.Reader.evidence_languages(context.config, context.check)), ())
 
 
 def _with_language(

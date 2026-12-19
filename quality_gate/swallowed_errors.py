@@ -93,7 +93,7 @@ ADAPTER = AdapterDescriptor(
     file_local=True,
     measures="tree",
     profile_rule=ProfileRule(0, "swallowed_errors", required=True, coverage_priority=24),
-    layer=policy.DETAIL_LAYER,
+    layer=policy.Model.DETAIL_LAYER,
     guidance=AdapterGuidance(
         principle=(
             "Make missing or invalid inputs explicit failures and exercise deliberate degraded behavior."

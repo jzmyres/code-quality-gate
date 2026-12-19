@@ -17,6 +17,7 @@ from support import GATE
 
 from quality_gate.adapter_core import Measurement, Reporting
 from quality_gate.gate_result import CheckResult
+from quality_gate.policy import Model
 
 __all__ = ()
 
@@ -76,7 +77,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
         document: dict[str, object] = {
-            **gate_result.error_document("fixture", policy.PolicyRecord()), "scope": "full",
+            **gate_result.error_document("fixture", Model.PolicyRecord()), "scope": "full",
         }
         skipped = {
             "id": "graph", "adapter": "module_graph", "execution": "not_run", "outcome": "unsupported",
@@ -120,7 +121,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
     def _error_snapshot(self) -> dict[str, object]:
         document = {
-            **gate_result.error_document("fixture failed", policy.PolicyRecord()),
+            **gate_result.error_document("fixture failed", Model.PolicyRecord()),
             **files.CheckScope("targeted", "main").report(),
         }
         return fixture_mapping(gate_result.project_repository_map(
@@ -145,7 +146,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
     def test_projection_requires_state(self) -> None:
         document: dict[str, object] = {
-            **gate_result.error_document("fixture failed", policy.PolicyRecord()), "scope": "full",
+            **gate_result.error_document("fixture failed", Model.PolicyRecord()), "scope": "full",
         }
         document.pop("state", None)
         with self.assertRaisesRegex(ValueError, "invalid or missing state"):
@@ -155,7 +156,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             )
 
     def test_projection_rejects_unknown_scope(self) -> None:
-        document = {**gate_result.error_document("fixture failed", policy.PolicyRecord()), "scope": "unknown"}
+        document = {**gate_result.error_document("fixture failed", Model.PolicyRecord()), "scope": "unknown"}
         with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
             gate_result.project_repository_map(
                 _result_file(self, document).read_text(encoding="utf-8"),
@@ -180,7 +181,7 @@ class RepoMapVerdictTests(unittest.TestCase):
 class RepoMapHistoryTests(unittest.TestCase):
     def result(self) -> dict[str, object]:
         document: dict[str, object] = {
-            **gate_result.error_document("fixture", policy.PolicyRecord()), "scope": "full",
+            **gate_result.error_document("fixture", Model.PolicyRecord()), "scope": "full",
         }
         check = {"execution": "completed", "outcome": "pass", "satisfied": True,
                  "reason": None, "findings": []}
@@ -405,7 +406,7 @@ class DecisionHelperTests(unittest.TestCase):
             "detail", "detail", "detail/1", (), None, None, required=("tests",),
         )
         config = policy.Config(
-            path=Path("quality-gate.toml"), root=Path("."), schema=policy.SUPPORTED_SCHEMA,
+            path=Path("quality-gate.toml"), root=Path("."), schema=Model.SUPPORTED_SCHEMA,
             classes={}, rules=(), max_bytes=1024,
             checks={"inventory": inventory, "tests": tests, "detail": detail},
             modules={}, capabilities={}, policy_sha256="0" * 64,

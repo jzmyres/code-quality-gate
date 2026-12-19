@@ -32,15 +32,14 @@ from .gate_result import (
 )
 from .json_input import JsonObject, JsonValue, load_json
 from .policy import (
-    DEFAULT_MAX_BYTES,
-    RATCHET_BUDGET_SECONDS,
     CheckDef,
     GateError,
-    IntegerBounds,
+    Model,
     ParsedSpec,
+    RATCHET_BUDGET_SECONDS,
     RawTable,
+    Reader,
     UnsupportedError,
-    integer,
 )
 from .ratchet import Finding, Location, RatchetResult
 from .runner import (
@@ -81,12 +80,12 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the clone threshold before invoking the detector."""
-    min_tokens = integer(
+    min_tokens = Reader.integer(
         raw,
         _MIN_TOKENS_FIELD,
         path,
         f"{full_key}.min_tokens",
-        bounds=IntegerBounds(default=DEFAULT_MIN_TOKENS, minimum=1),
+        bounds=Model.IntegerBounds(default=DEFAULT_MIN_TOKENS, minimum=1),
     )
     return ParsedSpec(
         _CloneSpec(min_tokens),
@@ -709,7 +708,7 @@ def _measure_clones(
     root: Path,
     languages: dict[str, str | None],
     min_tokens: int,
-    max_bytes: int = DEFAULT_MAX_BYTES,
+    max_bytes: int = Model.DEFAULT_MAX_BYTES,
 ) -> _CloneMeasurement:
     files = list(languages)
     try:
@@ -853,7 +852,7 @@ ADAPTER = AdapterDescriptor(
             ),
         },
     ),
-    layer=policy.INTERFACE_LAYER,
+    layer=policy.Model.INTERFACE_LAYER,
     reports_clone_groups=True,
     selects_inventory_code=True,
     can_skip_empty_selection=lambda _context: True,

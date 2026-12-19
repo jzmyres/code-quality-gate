@@ -93,7 +93,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import WORKERS_TOKEN, CheckDef, GateError, RawTable, suite_language
+from .policy import CheckDef, GateError, Model, RawTable, suite_language
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -5773,8 +5773,8 @@ def _required_command_argv(
 ) -> tuple[str, ...]:
     prefix = (sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve()))
     parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
-    if WORKERS_TOKEN in run:
-        parts[WORKERS_TOKEN] = (str(default_workers()),)
+    if Model.WORKERS_TOKEN in run:
+        parts[Model.WORKERS_TOKEN] = (str(default_workers()),)
     argv = tuple(arg for token in run for arg in parts.get(token, (token,)))
     script_index = len(prefix)
     if _uses_unittest_shards(root, run):

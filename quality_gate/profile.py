@@ -14,10 +14,7 @@ from .files import (
     InventoryClasses, partition_languages, read_input, selection_classes, validate_inventory,
 )
 from .module_graph import validate_contract_selection
-from .policy import (
-    NAMES_FLOOR_RULE, RUFF_FLOOR_RULE, CheckDef, Config, ConfigError, RawTable,
-    evidence_languages, ruff_settings, test_class_names,
-)
+from .policy import CheckDef, Config, ConfigError, Model, RawTable, Reader
 
 
 def _threshold_error(
@@ -41,7 +38,7 @@ def _configured_coverage(
     adapters: dict[str, dict[str | None, set[str]]] = {}
     for check in config.checks.values():
         selections = adapters.setdefault(check.adapter, {})
-        for language in evidence_languages(config, check) or {None}:
+        for language in Reader.evidence_languages(config, check) or {None}:
             selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
     return adapters
 
@@ -114,7 +111,7 @@ def _unmeasured_code(descriptor: AdapterDescriptor, sources: _LanguageFiles) -> 
     language, so narrowing every check never lets unreadable code load.
     """
     inventory, rule = sources.inventory, descriptor.profile_rule
-    tests = test_class_names(sources.config)
+    tests = Reader.test_class_names(sources.config)
     candidates = (_read_files(descriptor, sources) | sources.unreadable) & inventory.code_paths
     supported = {language for language in sources.groups if rule.supports(language, sources.drivers)}
     return partition_languages({
@@ -168,7 +165,7 @@ def _require_language_coverage(
     rule = descriptor.profile_rule
     inventory = inventory_sources.inventory
     shared = selected.get(None, set())
-    tests = test_class_names(inventory_sources.config)
+    tests = Reader.test_class_names(inventory_sources.config)
     for language, paths in inventory_sources.groups.items():
         if not rule.supports(language, drivers):
             continue
@@ -220,7 +217,7 @@ def _validate_ruff_selection(
         raise ConfigError(
             f"{config.path}: checks.{check.id}.ruff_config: {name}: select omits "
             f"{', '.join(missing)}, standard requires {', '.join(lint.RUFF_FLOOR_RULES)}",
-            rule=RUFF_FLOOR_RULE,
+            rule=Model.RUFF_FLOOR_RULE,
         )
 
 
@@ -233,7 +230,7 @@ def _validate_ruff_limits(
             raise ConfigError(
                 f"{config.path}: checks.{check.id}.ruff_config: {name}: "
                 f"{key} {value}, standard is at most {standard}",
-                rule=RUFF_FLOOR_RULE,
+                rule=Model.RUFF_FLOOR_RULE,
             )
 
 
@@ -244,7 +241,7 @@ def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) 
     content = read_input(root, spec.ruff_path)
     if content is None:
         return
-    settings = ruff_settings(content, spec.ruff_path)
+    settings = Reader.ruff_settings(content, spec.ruff_path)
     selection = _ruff_selection(settings)
     if selection is not None:
         _validate_ruff_selection(config, check, spec.ruff_path, selection)
@@ -260,13 +257,13 @@ def _validate_names_standard(config: Config) -> None:
         raise ConfigError(
             f"{config.path}: names.banned: missing {', '.join(missing)}, "
             f"standard requires {', '.join(names.STANDARD_BANNED_NAMES)}",
-            rule=NAMES_FLOOR_RULE,
+            rule=Model.NAMES_FLOOR_RULE,
         )
     if policy.min_length < names.STANDARD_MIN_NAME_LENGTH:
         raise ConfigError(
             f"{config.path}: names.min_length: {policy.min_length}, "
             f"standard is {names.STANDARD_MIN_NAME_LENGTH}",
-            rule=NAMES_FLOOR_RULE,
+            rule=Model.NAMES_FLOOR_RULE,
         )
 
 

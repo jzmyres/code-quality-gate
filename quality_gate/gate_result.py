@@ -55,23 +55,17 @@ from .map_derived import (
 )
 from .map_rows import board_column_definitions, build_map_rows
 from .policy import (
-    CHECKS_KEY,
-    HYGIENE,
-    INVENTORY,
-    SCHEMA_KEY,
-    LAYER_ORDER,
-    REASON_FIELD,
-    RATCHET_BUDGET_SECONDS,
-    RULE_FIELD,
-    TOOLS_FETCH,
     CheckDef,
     Config,
     GateError,
+    HYGIENE,
+    INVENTORY,
+    Model,
     PolicyAdapter,
-    PolicyRecord,
+    RATCHET_BUDGET_SECONDS,
+    Reader,
     UnsupportedError,
     UsageError,
-    policy_order,
 )
 from .ratchet import (
     Finding,
@@ -98,8 +92,8 @@ ERROR = EXECUTION_ERROR
 _NOT_MEASURED = "not measured"
 _SEVERITY = (ERROR, _NOT_MEASURED, FAIL)
 NOT_APPLICABLE = "not_applicable"
-SCHEMA_FIELD = SCHEMA_KEY
-CHECKS_FIELD = CHECKS_KEY
+SCHEMA_FIELD = Model.SCHEMA_KEY
+CHECKS_FIELD = Model.CHECKS_KEY
 _GUIDANCE_FIELD = "guidance"
 OUTCOME_FIELD: Final = "outcome"
 TESTS_FIELD = "tests"
@@ -377,8 +371,8 @@ class CheckResult:
 
     def _remedy(self) -> str:
         """Return the command the cause names, or the one that repeats the check once the cause is gone."""
-        if TOOLS_FETCH in self.cause():
-            return TOOLS_FETCH
+        if Model.TOOLS_FETCH in self.cause():
+            return Model.TOOLS_FETCH
         scope = f"--only {self.id}" if self.kind == "check" else "--full"
         return f"python3 -I qg.py check {scope}"
 
@@ -570,7 +564,7 @@ def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[_LayerDebt
         accepted={result.id: _accepted_count(result) for result in measured},
         unmeasured=assigned.keys() - found.keys(), failing=_failed_with_findings(results),
     )
-    return tuple(_layer_row(name, counts=counts) for name in LAYER_ORDER)
+    return tuple(_layer_row(name, counts=counts) for name in Model.LAYER_ORDER)
 
 
 def _failed_with_findings(results: list[CheckResult]) -> set[str]:
@@ -970,7 +964,7 @@ def _root_causes(
             roots.update(_root_causes(config, required, by_id))
     if not roots:
         return [identifier]
-    return policy_order(config, roots)
+    return Reader.policy_order(config, roots)
 
 
 def _check_causes(
@@ -1163,7 +1157,7 @@ def add_scope(document: RunDocument, scope: CheckScope) -> None:
     document["widening_reasons"] = report["widening_reasons"]
 
 
-def error_document(message: str, policy: PolicyRecord) -> RunDocument:
+def error_document(message: str, policy: Model.PolicyRecord) -> RunDocument:
     """Construct a standard report for failures that prevent check evaluation."""
     return RunDocument(
         schema=RESULT_SCHEMA,
@@ -1298,7 +1292,7 @@ def _map_check_shape(row: JsonObject) -> TypeGuard[_MapCheck]:
     )
     _map_list(row.get("findings"), dict, "checks.findings")
     _require(condition=isinstance(row.get("measurement", {}), dict), field="checks.measurement")
-    reason = row.get(REASON_FIELD)
+    reason = row.get(Model.REASON_FIELD)
     _require(condition=reason is None or isinstance(reason, str), field="checks.reason")
     return True
 
@@ -1363,7 +1357,7 @@ def _declares_measurement(check: _MapCheck, field: str) -> bool:
 
 
 def _map_missing(reason: str) -> _Record:
-    return {"status": "not measured", REASON_FIELD: reason}
+    return {"status": "not measured", Model.REASON_FIELD: reason}
 
 
 def _check_reason(check: _MapCheck) -> str:
@@ -1607,7 +1601,10 @@ def _inapplicable_crap(
     if name is None or name not in classes:
         return {}
     return {
-        check: {"status": "not applicable", REASON_FIELD: f"class {name} does not take check {check}"}
+        check: {
+            "status": "not applicable",
+            Model.REASON_FIELD: f"class {name} does not take check {check}",
+        }
         for check in checks if check not in classes[name]["checks"]
     }
 
@@ -1651,11 +1648,11 @@ def _churn_overlay[Value](row: Mapping[str, Value]) -> _Record:
 
 def _history_measurement(document: JsonObject) -> JsonObject:
     if "history" not in document:
-        return {"status": "not measured", REASON_FIELD: "no history measurement in result"}
+        return {"status": "not measured", Model.REASON_FIELD: "no history measurement in result"}
     report = mapping(document["history"], "history report")
     _require(condition=report.get("status") in ("measured", "not measured"), field="history status")
     if report["status"] == "not measured":
-        _require(condition=isinstance(report.get(REASON_FIELD), str), field="history reason")
+        _require(condition=isinstance(report.get(Model.REASON_FIELD), str), field="history reason")
     return report
 
 
@@ -1694,7 +1691,7 @@ def _finish_history(file: MapFile, functions: list[_FunctionNode], history: Json
         file.setdefault("churn", _churn_overlay(dict.fromkeys(CHURN_FIELDS, 0)))
         missing = _map_missing("no function history in result for this node")
     else:
-        missing = _map_missing(_map_text(history, REASON_FIELD))
+        missing = _map_missing(_map_text(history, Model.REASON_FIELD))
         file["churn"] = missing
     complexities = []
     for node in functions:
@@ -1757,7 +1754,7 @@ def _history_edges(measurement: JsonObject) -> list[_Record]:
     return edges
 
 
-_DERIVED_OWNERSHIP: Final[_Record] = {"status": "derived", RULE_FIELD: "top-level folder"}
+_DERIVED_OWNERSHIP: Final[_Record] = {"status": "derived", Model.RULE_FIELD: "top-level folder"}
 
 
 def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
@@ -2394,8 +2391,11 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
             _require(condition=_map_integer(size, key) >= 0, field=f"module size {key}")
         interface = mapping(module.get(_MODULE_INTERFACE_FIELD), "module interface")
         if interface.get("status") == "not measured":
-            _require(condition=interface.keys() == {"status", REASON_FIELD}, field="module interface fields")
-            _map_text(interface, REASON_FIELD)
+            _require(
+                condition=interface.keys() == {"status", Model.REASON_FIELD},
+                field="module interface fields",
+            )
+            _map_text(interface, Model.REASON_FIELD)
         else:
             _require(
                 condition=interface.keys() == {"status", "entry_files", "files"},
@@ -2406,8 +2406,10 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
             _require(condition=0 <= entry_files <= files, field="module interface counts")
         fan_in = mapping(module.get("fan_in"), "module fan_in")
         if fan_in.get("status") == "not measured":
-            _require(condition=fan_in.keys() == {"status", REASON_FIELD}, field="module fan_in fields")
-            _map_text(fan_in, REASON_FIELD)
+            _require(
+                condition=fan_in.keys() == {"status", Model.REASON_FIELD}, field="module fan_in fields",
+            )
+            _map_text(fan_in, Model.REASON_FIELD)
         else:
             _require(condition=fan_in.keys() == {"status", "modules"}, field="module fan_in fields")
             _require(condition=fan_in["status"] == "measured", field="module fan_in status")
@@ -2415,9 +2417,9 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
             _require(condition=modules == sorted(set(modules)), field="module fan_in module order")
         public_definitions = mapping(module.get("public_definitions"), "module public_definitions")
         if public_definitions.get("status") == "not measured":
-            _require(condition=public_definitions.keys() == {"status", REASON_FIELD},
+            _require(condition=public_definitions.keys() == {"status", Model.REASON_FIELD},
                      field="module public_definitions fields")
-            _map_text(public_definitions, REASON_FIELD)
+            _map_text(public_definitions, Model.REASON_FIELD)
         else:
             _require(condition=public_definitions.keys() == {"status", "names", "count"},
                      field="module public_definitions fields")

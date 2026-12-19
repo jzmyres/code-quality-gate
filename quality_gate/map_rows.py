@@ -10,7 +10,7 @@ from typing import Literal, NamedTuple, TypedDict
 
 from .json_input import JsonObject, JsonValue, array, field, mapping
 from .map_derived import NEAR_FRACTION
-from .policy import ARCHITECTURE_LAYER, DETAIL_LAYER, INTERFACE_LAYER, LAYER_ORDER, SHAPE_LAYER
+from .policy import Model
 from .runner import EXECUTION_ERROR, REJECTED
 
 _MISSING = "not measured"
@@ -83,20 +83,23 @@ _UNLOCATED_FINDINGS_LABEL = "Unlocated findings"
 
 _LAYER_ORDER_REASON = ", and fixing higher layers first often removes problems below."
 _LAYER_CONCERNS = {
-    LAYER_ORDER[0]: "duplicate or unnecessary code",
-    ARCHITECTURE_LAYER: "tangled dependencies between parts of the project",
-    INTERFACE_LAYER: "parts of the code that expose too much to callers",
-    SHAPE_LAYER: "files or functions that have grown too large",
-    DETAIL_LAYER: "hard-to-follow or poorly tested code",
+    Model.LAYER_ORDER[0]: "duplicate or unnecessary code",
+    Model.ARCHITECTURE_LAYER: "tangled dependencies between parts of the project",
+    Model.INTERFACE_LAYER: "parts of the code that expose too much to callers",
+    Model.SHAPE_LAYER: "files or functions that have grown too large",
+    Model.DETAIL_LAYER: "hard-to-follow or poorly tested code",
 }
 _GLOSSARY = (
     *((None, name, f"These checks look for {_LAYER_CONCERNS[name]}{_LAYER_ORDER_REASON}")
-      for name in LAYER_ORDER),
+      for name in Model.LAYER_ORDER),
     (_LINES, "Lines", "Total lines in the module's text files."),
     (_API, "API", "Public definitions out of the module's recorded function rows."),
     (_USES, "Uses", "Number of other modules this module depends on."),
     (_USED_BY, "By", "Number of other modules that depend on this module."),
-    *((name, name[0].upper(), f"Number of {name} problems in this module.") for name in LAYER_ORDER),
+    *(
+        (name, name[0].upper(), f"Number of {name} problems in this module.")
+        for name in Model.LAYER_ORDER
+    ),
     (_AT, "At", "Number of measurements exactly at a check's limit."),
     (_NEAR, "Near",
      f"Number of measurements below a maximum by at most {round((1 - NEAR_FRACTION) * 100)}%."),
@@ -686,7 +689,7 @@ def _board(module: _Data, layers: dict[str, list[str]], unmeasured: dict[str, st
         used_by=_measured_count(_related_count(module.get(_USED_BY)), unmeasured.get(_USED_BY)),
         problems=tuple(
             _layer_problems(module.get(_FINDINGS), layers.get(name), unmeasured.get(name))
-            for name in LAYER_ORDER
+            for name in Model.LAYER_ORDER
         ),
         unchecked_layers=frozenset(name for name, checks in layers.items() if not checks),
         at=_integer_or_none(headroom.get(_AT)),
@@ -704,7 +707,7 @@ def _layer_checks(snapshot: _Data) -> dict[str, list[str]]:
     ledger = _index(snapshot.get(_LAYERS), "name")
     return {
         name: [check.text() for check in checks.items()]
-        for name in LAYER_ORDER
+        for name in Model.LAYER_ORDER
         if name in ledger and (checks := ledger[name].get(_CHECKS)).value is not None
     }
 
@@ -837,7 +840,7 @@ def _module(view: _View, module: _Data, board: _Board | None, snapshot: _Data) -
                                            omission=board.unmeasured.get(key))
         board_cells.update({
             name: _layer_cell(name, count, board)
-            for name, count in zip(LAYER_ORDER, board.problems, strict=True)
+            for name, count in zip(Model.LAYER_ORDER, board.problems, strict=True)
         })
         for key, value in ((_AT, board.at), (_NEAR, board.near), (_UNTESTED, board.untested)):
             board_cells[key] = _board_cell(_number(value), value, headroom.get(key), label=f"{key} ",
@@ -1070,7 +1073,7 @@ def _status_next(view: _View, plan: _Data) -> None:
 
 def _layer_check_texts(states: _Data, members: dict[str, list[str]]) -> list[str]:
     texts = []
-    for name in LAYER_ORDER:
+    for name in Model.LAYER_ORDER:
         checks = members.get(name)
         if not checks:
             summary = _MISSING if checks is None else "no checks"
@@ -1142,7 +1145,7 @@ def _status(view: _View, snapshot: _Data) -> None:
     _status_line(view, "Checks by layer", *_layer_check_texts(states, members))
     totals = snapshot.get(_FINDING_TOTALS)
     problems: list[str] = []
-    for name in LAYER_ORDER:
+    for name in Model.LAYER_ORDER:
         member_checks = members.get(name, [])
         counts = [
             None if check in omissions else totals.get(check).get(_BLOCKING).integer()

@@ -21,18 +21,7 @@ from .gate_result import (
     finish_ratchet,
     not_measured,
 )
-from .policy import (
-    CheckDef,
-    DETAIL_LAYER,
-    GateError,
-    NumberBounds,
-    ParsedSpec,
-    RawTable,
-    config_error,
-    policy_number,
-    string,
-    suite_language,
-)
+from .policy import CheckDef, GateError, Model, ParsedSpec, RawTable, Reader, suite_language
 from .ratchet import Finding, RatchetCriteria, evaluate
 from .runner import temporary_directory
 from .test_results import Outcome, reported_test_rows, suite_driver
@@ -44,22 +33,22 @@ class _TestCostSpec:
 
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    ceiling = policy_number(
+    ceiling = Reader.policy_number(
         raw, "max_test_cost_medians", path, f"{key}.max_test_cost_medians",
-        bounds=NumberBounds(minimum=0),
+        bounds=Model.NumberBounds(minimum=0),
     )
     changed_ceiling = None
     if "max_changed_test_cost_medians" in raw:
-        changed_ceiling = policy_number(
+        changed_ceiling = Reader.policy_number(
             raw, "max_changed_test_cost_medians", path, f"{key}.max_changed_test_cost_medians",
-            bounds=NumberBounds(minimum=0),
+            bounds=Model.NumberBounds(minimum=0),
         )
         if changed_ceiling > ceiling:
-            raise config_error(
+            raise Reader.config_error(
                 path, f"{key}.max_changed_test_cost_medians",
                 f"a number at most {ceiling}", repr(changed_ceiling),
             )
-    requires = string(raw, "requires", path, f"{key}.requires") if "requires" in raw else None
+    requires = Reader.string(raw, "requires", path, f"{key}.requires") if "requires" in raw else None
     return ParsedSpec(
         _TestCostSpec(changed_ceiling), "test-cost/4", ("static",),
         threshold=ceiling, requires=requires,
@@ -449,7 +438,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(required=False, repository_wide=True),
     can_skip_empty_selection=lambda _context: True,
-    layer=DETAIL_LAYER,
+    layer=Model.DETAIL_LAYER,
     sampled=True,
     guidance=AdapterGuidance(
         principle="Reduce the work required to prove the same test guarantee.",

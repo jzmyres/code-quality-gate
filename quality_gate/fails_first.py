@@ -34,21 +34,16 @@ from .gate_result import (
 from .graph_evidence import SourceReadError
 from .languages import suite_drivers
 from .policy import (
-    Allowance,
     AdapterSpec,
     CheckDef,
-    CHECKS_KEY,
     Config,
+    Model,
     ParsedSpec,
     RawTable,
+    Reader,
     Rule,
-    config_error,
-    optional_string_list,
-    parse_rules,
     read_policy,
     suite_language,
-    test_check_dependencies,
-    test_class_names,
 )
 from .policy import GateError as GateError
 from .runner import mark_step, temporary_directory
@@ -209,8 +204,8 @@ def _classified_test_paths(
 
 
 def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
-    test_classes = test_class_names(context.config)
-    historic_rules = parse_rules(_base_policy(policy_path), policy_path)
+    test_classes = Reader.test_class_names(context.config)
+    historic_rules = Reader.parse_rules(_base_policy(policy_path), policy_path)
     base_files = {entry.path for entry in enumerate_entries(base) if not entry.gitlink}
     removed = base_files.difference(context.inventory_files)
     for path in sorted(_classified_test_paths(context, removed, historic_rules, test_classes)):
@@ -639,7 +634,7 @@ def _exempt_characterizations(
 def _discover_base(
     root: Path, raw: RawTable, candidate: Mapping[str, _Suite],
 ) -> _HistoricDiscovery:
-    checks = raw.get(CHECKS_KEY, {})
+    checks = raw.get(Model.CHECKS_KEY, {})
     if not isinstance(checks, dict):
         raise MeasurementUnavailableError("expected a table of base check declarations")
     discovery = _HistoricDiscovery()
@@ -654,7 +649,7 @@ def _discover_base(
 
 
 def _test_checks(config: Config, names: tuple[str, ...] | None = None) -> Iterable[CheckDef]:
-    selected = test_check_dependencies(None, config.checks.values()) if names is None else names
+    selected = Reader.test_check_dependencies(None, config.checks.values()) if names is None else names
     return (config.checks[name] for name in selected)
 
 
@@ -746,11 +741,11 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             _checkout(context.root, sha, base)
             policy_path = base / context.config.path.name
             raw = _base_policy(policy_path)
-            historic_rules = parse_rules(raw, policy_path)
+            historic_rules = Reader.parse_rules(raw, policy_path)
             operation = "fails-first changed files"
             paths = changed_paths(context.root, sha, operation)
             paths.update(untracked_files(context.root, operation))
-            test_classes = test_class_names(context.config)
+            test_classes = Reader.test_class_names(context.config)
             evidence.test_only = _test_only_change(context, paths, test_classes, historic_rules)
             historic = _discover_base(base, raw, suites)
             evidence.errors.extend(historic.errors)
@@ -812,8 +807,8 @@ def _run(
 ) -> CheckResult:
     """Compare changed tests with their executions on a disposable checkout of the judged base."""
     start = time.monotonic()
-    if not test_class_names(context.config):
-        raise config_error(
+    if not Reader.test_class_names(context.config):
+        raise Reader.config_error(
             context.config.path, "classes",
             f"at least one class with test = true for check {context.check.id}", "none",
         )
@@ -835,12 +830,14 @@ def _run(
 
 def _fails_first_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     field = f"{key}.preserving_subjects"
-    prefixes = optional_string_list(raw, "preserving_subjects", path, field)
+    prefixes = Reader.optional_string_list(raw, "preserving_subjects", path, field)
     if "" in prefixes:
-        raise config_error(path, field, "a list of non-empty commit subject prefixes", repr(list(prefixes)))
+        raise Reader.config_error(
+            path, field, "a list of non-empty commit subject prefixes", repr(list(prefixes)),
+        )
     return ParsedSpec(
         _FailsFirstSpec(prefixes), "fails-first/1", ("static",), threshold=0,
-        allowances=tuple(Allowance("preserving-subject", field, prefix) for prefix in prefixes),
+        allowances=tuple(Model.Allowance("preserving-subject", field, prefix) for prefix in prefixes),
     )
 
 

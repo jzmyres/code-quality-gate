@@ -53,7 +53,7 @@ from quality_gate.checks import (
 from quality_gate.files import DiffBaseOverride, InventoryClasses
 from quality_gate.gate_result import CheckResult
 from quality_gate.lint import LintSpec
-from quality_gate.policy import CheckDef, ParsedSpec
+from quality_gate.policy import CheckDef, ParsedSpec, Reader
 from quality_gate.type_check import TypesSpec
 
 __all__ = ()
@@ -74,7 +74,7 @@ class _RequiresSpec:
 
 
 def _parse_requires(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
-    required = policy.string(raw, "requires", path, f"{full_key}.requires")
+    required = Reader.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
         _RequiresSpec(requires=required), "requires/1", ("static",),
         requires=required,

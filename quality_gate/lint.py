@@ -32,17 +32,7 @@ from .gate_result import (
     tests_result,
 )
 from .graph_evidence import SourceReadError
-from .policy import (
-    DEFAULT_TESTS_BUDGET_SECONDS,
-    GateError,
-    IntegerBounds,
-    ParsedSpec,
-    RawTable,
-    config_error,
-    integer,
-    optional_string_list,
-    string,
-)
+from .policy import GateError, Model, ParsedSpec, RawTable, Reader
 
 
 @dataclass(frozen=True)
@@ -96,7 +86,7 @@ def validate_ruff_config(root: Path, name: str) -> RawTable:
     content = read_regular(root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
-    settings = policy.ruff_settings(content, name)
+    settings = policy.Reader.ruff_settings(content, name)
     if "extend" in settings:
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
     tables = (settings, settings.get("lint"))
@@ -223,30 +213,30 @@ def validate_relative_path(
     kind = _PATH_TYPE_LABELS[matches]
     target = Path(value)
     if not _safe_relative(value, target):
-        raise config_error(path, key, f"a repository-relative {kind}", repr(value))
+        raise Reader.config_error(path, key, f"a repository-relative {kind}", repr(value))
     try:
         resolved = (root / target).resolve()
     except (OSError, RuntimeError) as error:
-        raise config_error(path, key, f"a repository-relative {kind}", str(error)) from error
+        raise Reader.config_error(path, key, f"a repository-relative {kind}", str(error)) from error
     if not resolved.is_relative_to(root.resolve()):
-        raise config_error(path, key, f"a repository-relative {kind}", repr(value))
+        raise Reader.config_error(path, key, f"a repository-relative {kind}", repr(value))
     if not matches(resolved):
-        raise config_error(path, key, f"a {kind}", f"{value!r} is missing or not a {kind}")
+        raise Reader.config_error(path, key, f"a {kind}", f"{value!r} is missing or not a {kind}")
 
 
 def common_spec(
     raw: RawTable, root: Path | None, path: Path, key: str
 ) -> tuple[tuple[str, ...], int]:
     """Read normalized Emacs load directories and budget shared by lint and test checks."""
-    load_path = optional_string_list(raw, "load_path", path, f"{key}.load_path")
+    load_path = Reader.optional_string_list(raw, "load_path", path, f"{key}.load_path")
     for index, directory in enumerate(load_path):
         validate_relative_path(root, directory, path, f"{key}.load_path[{index}]", Path.is_dir)
-    budget = integer(
+    budget = Reader.integer(
                  raw,
                  "budget_seconds",
                  path,
                  f"{key}.budget_seconds",
-                 bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1))
+                 bounds=Model.IntegerBounds(default=Model.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1))
     return load_path, budget
 
 
@@ -255,10 +245,10 @@ def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     ruff_config = None
     if "ruff_config" in raw:
         field = f"{key}.ruff_config"
-        name = string(raw, "ruff_config", path, field)
+        name = Reader.string(raw, "ruff_config", path, field)
         if name not in _RUFF_CONFIG_NAMES:
             choices = ", ".join(_RUFF_CONFIG_NAMES)
-            raise config_error(path, field, f"a repository-root config ({choices})", repr(name))
+            raise Reader.config_error(path, field, f"a repository-root config ({choices})", repr(name))
         ruff_config = name
     return ParsedSpec(
         LintSpec(load_path, budget, ruff_config=ruff_config), "lint/1", ("static",), threshold=0,
@@ -278,7 +268,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, "lint", required=True, coverage_priority=10),
-    layer=policy.DETAIL_LAYER,
+    layer=policy.Model.DETAIL_LAYER,
     full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
     guidance=AdapterGuidance(
         principle="Resolve the source issue reported by the language tool while preserving behavior.",

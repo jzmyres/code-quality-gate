@@ -27,7 +27,7 @@ from .gate_result import (
 )
 from .json_input import array, mapping
 from .json_input import field as json_field
-from .policy import HistorySpec
+from .policy import Model
 from .runner import mark_step
 
 HISTORY_DIFF_OPTIONS = (*GIT_DIFF_OPTIONS, "--no-relative", "--no-color")
@@ -112,7 +112,7 @@ def _shared_revisions(
     )
 
 
-def _coupling(eligible: list[_Commit], spec: HistorySpec) -> list[HistoryCoupling]:
+def _coupling(eligible: list[_Commit], spec: Model.HistorySpec) -> list[HistoryCoupling]:
     revisions: Counter[str] = Counter()
     for commit in eligible:
         revisions.update(commit.files.keys())
@@ -412,7 +412,7 @@ def _function_churn(
 
 
 def _measure(
-    root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult],
+    root: Path, spec: Model.HistorySpec, revision: str, results: Iterable[CheckResult],
 ) -> HistoryMeasurement:
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
     commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
@@ -434,7 +434,7 @@ def _measure(
 
 
 def measure(
-    root: Path, spec: HistorySpec | None, revision: str | None, results: Iterable[CheckResult],
+    root: Path, spec: Model.HistorySpec | None, revision: str | None, results: Iterable[CheckResult],
 ) -> HistoryMeasurement | HistoryUnavailable:
     """Measure file churn, function churn, and change coupling."""
     if spec is None:
