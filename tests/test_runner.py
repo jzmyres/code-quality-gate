@@ -728,7 +728,7 @@ def _interrupt(pid_file: Path, program: str) -> KeyboardInterrupt:
     previous = signal.signal(signal.SIGALRM, interrupt_after_pid)
     try:
         signal.setitimer(signal.ITIMER_REAL, 1.0)
-        runner.run(["sh", "-c", program], limits=runner.RunLimits(budget_seconds=60))
+        runner.run(["sh", "-c", program], limits=runner.RunLimits(budget_seconds=math.inf))
     except KeyboardInterrupt as error:
         return error
     finally:

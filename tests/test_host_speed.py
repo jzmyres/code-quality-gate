@@ -10,7 +10,10 @@ import sys
 import unittest
 from collections.abc import Iterator
 
-from support import GATE
+from support import GATE, FixtureCase
+
+from quality_gate import runner
+from quality_gate.tools import python_tool_args, tool_cache_dir
 
 __all__ = ()
 
@@ -64,11 +67,21 @@ def _wall_clock_limits(source: str) -> Iterator[int]:
                 )
 
 
+class FixtureClockTests(FixtureCase):
+    def test_a_fixture_child_slower_than_its_budget_completes(self) -> None:
+        """Only a test that moves the clock can spend a budget in a fixture."""
+        result = runner.run(["sleep", "0.3"], limits=runner.RunLimits(budget_seconds=0.1))
+        self.assertEqual((result.execution, result.returncode), ("completed", 0), result)
+
+
 class HostSpeedTests(unittest.TestCase):
     def verdicts(self, *, launch_delay: float, start_delay: float) -> object:
         """Run the two cases that failed on a loaded host in a child and return the failures of each."""
         result = subprocess.run(
-            [sys.executable, "-I", "-c", _RUN_CASES, str(GATE), str(launch_delay), str(start_delay), *_CASES],
+            [
+                sys.executable, "-I", *python_tool_args(tool_cache_dir().resolve()), "-c", _RUN_CASES,
+                str(GATE), str(launch_delay), str(start_delay), *_CASES,
+            ],
             capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)

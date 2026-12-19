@@ -81,12 +81,7 @@ class UnittestSelectionTests(unittest.TestCase):
             [sys.executable, "-B", str(SCRIPT), *arguments],
             cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         ) as process:
-            try:
-                output, _ = process.communicate()
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
+            output, _ = process.communicate()
         return process.returncode, output, process.pid
 
     def run_shard_selection(self, test_id: str) -> tuple[int, str, int]:

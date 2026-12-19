@@ -24,6 +24,7 @@ from support import (
     BASE_CONFIG,
     GATE,
     PYTHON_TEST_HEADER,
+    DrivenClock,
     FixtureCase,
     fixture_context,
     report_field,
@@ -151,7 +152,8 @@ class FailsFirstTests(FixtureCase):
         return self.check_by_id(document, "fails-first")
 
     def assert_passes(self, count: int) -> dict[str, object]:
-        result = self.check()
+        with DrivenClock(step=1e-6).driving():
+            result = self.check()
         self.assertEqual(result["outcome"], "pass", result)
         self.assertEqual(report_value(result, "measurement", "new_tests"), count)
         self.assertGreater(report_field(result, float, "duration_seconds"), 0)

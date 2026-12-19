@@ -411,6 +411,7 @@ class FixtureCase(unittest.TestCase):
 
         if not self.enforce_profile:
             self.enterContext(mock.patch.object(profile, "validate", side_effect=self.adapter_policy))
+        self.enterContext(DrivenClock().driving())
         temporary = tempfile.TemporaryDirectory(prefix="qg-test-")
         self.addCleanup(temporary.cleanup)
         self._create_workspace(Path(temporary.name))

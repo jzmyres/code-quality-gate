@@ -99,8 +99,10 @@ _READER_SOURCE = """\
 _NO_DETECTOR_PROBE = """\
 import json
 import sys
+import time
 from pathlib import Path
 
+time.monotonic = lambda: 0.0
 sys.path.insert(0, sys.argv[1])
 from quality_gate import (
     adapters, compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface,
