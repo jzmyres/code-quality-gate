@@ -92,7 +92,6 @@ from .tools import (
     ResolvedTool,
     RunTools,
     default_lock_path,
-    pinned_tools,
     resolved_tools,
     tool_cache_dir,
 )
@@ -1917,7 +1916,7 @@ def command_catalog(directory: str | None, gate: str | None, *, complete: bool) 
     catalog = _catalog_languages()
     failures = _catalog_gaps(catalog, fixtures.values()) if complete else []
     run = _run_this_gate if gate is None else partial(_run_gate_at, gate=Path(gate).resolve())
-    with pinned_tools(default_lock_path()):
+    with RunTools.pinned(default_lock_path()):
         for name, fixture in fixtures.items():
             outcome, problem = _judge_fixture(fixture, catalog, run)
             print(f"{fixture.rule} {fixture.language} {fixture.expect} {outcome}")

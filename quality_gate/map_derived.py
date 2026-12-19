@@ -43,7 +43,7 @@ class _Metric(TypedDict):
     reason: NotRequired[str]
 
 
-class MapNode(TypedDict):
+class _MapNode(TypedDict):
     """Projected evidence common to files and functions."""
 
     crap: dict[str, _Record]
@@ -55,7 +55,7 @@ class MapNode(TypedDict):
     headroom: NotRequired[_Record]
 
 
-class MapFunction(MapNode):
+class MapFunction(_MapNode):
     """A function identified by subject and inclusive source span."""
 
     subject: str
@@ -67,7 +67,7 @@ class MapFunction(MapNode):
 _InventoryFields = TypedDict("_InventoryFields", {"class": str | None, "lines": int | None}, total=False)
 
 
-class MapFile(MapNode, _InventoryFields):
+class MapFile(_MapNode, _InventoryFields):
     """A file with functions indexed by span until the file projection is complete."""
 
     path: str
@@ -304,7 +304,7 @@ def _overlay_rows(overlays: Mapping[str, _FindingOverlay]) -> Iterator[MapFindin
     return (row for overlay in overlays.values() for row in overlay["items"])
 
 
-def node_finding_counts(node: MapNode) -> dict[str, int]:
+def node_finding_counts(node: _MapNode) -> dict[str, int]:
     """Count the findings attributed to a file or function."""
     return finding_counts(_overlay_rows(node["findings"]))
 
@@ -406,7 +406,7 @@ def _headroom(rows: Iterable[MapFinding], functions: Sequence[MapFunction], labe
     return {"at": bands["at"], "near": bands["near"], "untested": _untested(functions, label)}
 
 
-def _node_overlays(node: MapNode) -> dict[str, _Metric]:
+def _node_overlays(node: _MapNode) -> dict[str, _Metric]:
     return {
         "churn": _overlay_metric(node.get("churn", {}), "revisions", "churn revisions"),
         "hotspot": _overlay_metric(node.get("hotspot", {}), "score", "hotspot score"),

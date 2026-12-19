@@ -16,6 +16,32 @@
 (defvar qg-elisp-generality--call-heads nil
   "Positions of evaluated form heads in the current file.")
 
+(defun qg-elisp-generality--container-elements (form)
+  "Return the elements of a vector, record or hash table FORM."
+  (cond
+   ((vectorp form) (append form nil))
+   ((recordp form) (cl-loop for index below (length form) collect (aref form index)))
+   ((hash-table-p form) (append (hash-table-keys form) (hash-table-values form)))))
+
+(defun qg-elisp-generality--source-symbol-p (form unpositioned)
+  "Identify a source symbol in FORM, allowing bare symbols if UNPOSITIONED."
+  (or (symbol-with-pos-p form) (and unpositioned form (symbolp form))))
+
+(defun qg-elisp-generality--map-symbols (form definitions visit &optional enclosing unpositioned)
+  "Visit source symbols in FORM, including symbols in data.
+DEFINITIONS maps definition forms to names.  Call VISIT with each symbol
+and its ENCLOSING definition names.  UNPOSITIONED allows for containers
+whose read syntax strips symbol positions."
+  (let* ((name (gethash form definitions))
+         (enclosing (if name (cons name enclosing) enclosing)))
+    (while (consp form)
+      (qg-elisp-generality--map-symbols (pop form) definitions visit enclosing unpositioned))
+    (if (qg-elisp-generality--source-symbol-p form unpositioned)
+        (funcall visit form enclosing)
+      (let ((unpositioned (if (vectorp form) unpositioned t)))
+        (dolist (element (qg-elisp-generality--container-elements form))
+          (qg-elisp-generality--map-symbols element definitions visit enclosing unpositioned))))))
+
 (defun qg-elisp-generality--symbol (item)
   "Return the bare symbol for ITEM when it is a symbol."
   (and (symbolp item) (bare-symbol item)))
@@ -326,7 +352,7 @@
 
 (defun qg-elisp-generality--value-sites (form references)
   "Record symbol values from FORM in the REFERENCES table."
-  (qg-elisp-list-map-symbols
+  (qg-elisp-generality--map-symbols
    form qg-elisp-generality--definitions
    (lambda (symbol enclosing)
      (let ((name (symbol-name symbol)))

@@ -37,7 +37,7 @@ class Edge:
         return row
 
 
-class LocatedDiagnostic(TypedDict):
+class _LocatedDiagnostic(TypedDict):
     """Locate a dependency reader diagnostic in the original source."""
 
     file: str
@@ -45,7 +45,7 @@ class LocatedDiagnostic(TypedDict):
     message: str
 
 
-class UnresolvedDiagnostic(LocatedDiagnostic):
+class UnresolvedDiagnostic(_LocatedDiagnostic):
     """Retain the lookup operand and why it could not be resolved."""
 
     kind: str
@@ -56,10 +56,7 @@ class UnresolvedDiagnostic(LocatedDiagnostic):
     uses_names: NotRequired[bool]
 
 
-READER_STAGE_FIELD: Final = "stage"
-
-
-class ReaderRefusal(LocatedDiagnostic):
+class ReaderRefusal(_LocatedDiagnostic):
     """Identify the graph reader stage that could not complete."""
 
     kind: str
@@ -103,7 +100,7 @@ class _DependencyReport(TypedDict):
     reader_refusals: list[ReaderRefusal]
     providers: list[Provider]
     python_import_roots: list[str]
-    outside_extractor: NotRequired[list[LocatedDiagnostic]]
+    outside_extractor: NotRequired[list[_LocatedDiagnostic]]
     modules: NotRequired[list[str]]
     edges: NotRequired[list[EdgeRow]]
 
@@ -142,11 +139,11 @@ class DependencyEvidence:
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
     bindings: list[ImportBinding] = field(default_factory=list)
 
-    def diagnostics(self) -> list[LocatedDiagnostic]:
+    def diagnostics(self) -> list[_LocatedDiagnostic]:
         """Render unresolved dependencies and reader refusals as human-readable messages."""
         rows: list[ReaderDiagnostic] = [*self.unresolved, *self.reader_refusals]
         return [
-            LocatedDiagnostic(file=row["file"], line=row["line"], message=row["message"])
+            _LocatedDiagnostic(file=row["file"], line=row["line"], message=row["message"])
             for row in sorted(rows, key=_LOCATED_ORDER)
         ]
 

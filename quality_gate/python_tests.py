@@ -639,7 +639,7 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     )
     if isinstance(setup, CheckResult):
         return setup
-    result = test_results.no_selected_test(check_run)
+    result = check_run.no_selected_test()
     if coverage:
         configuration = coverage_config_path(setup[0])
         settings = coverage_config_text(context.root, spec.coverage)
@@ -871,7 +871,7 @@ def probe_suite(
     executable, kind, arguments = _probe_command(root, spec.run)
     arguments = PolicyTable.expand_workers(arguments, default_workers)
     if historical and _missing_suite_input(root, kind, arguments):
-        return test_results.MISSING_SUITE_INPUT
+        return test_results.SuiteEvidence.missing_input()
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)

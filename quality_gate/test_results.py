@@ -13,10 +13,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol, TypedDict, runtime_checkable
 
-from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
+from .adapter_core import AdapterContext, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    CheckOutcome, CheckResult, CheckRun, CoverageEvidence as CoverageEvidence, EdebugDefinition,
+    CheckResult, CheckRun, CoverageEvidence as CoverageEvidence, EdebugDefinition,
     ResultField, TestResultRow, measurement_payload,
 )
 from .json_input import (
@@ -140,8 +140,10 @@ class SuiteEvidence:
     collection_failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
     input_missing: bool = False
 
-
-MISSING_SUITE_INPUT = SuiteEvidence({}, {}, {}, {}, input_missing=True)
+    @classmethod
+    def missing_input(cls) -> SuiteEvidence:
+        """Record a historical tree without the suite inputs needed to collect tests."""
+        return cls({}, {}, {}, {}, input_missing=True)
 
 
 def _suite_probe_error(child: RunResult) -> str:
@@ -463,7 +465,9 @@ def report_resources(
     rows = reported_test_rows(result)
     cpu_reason = None
     if not any(row.get("cpu_seconds") is not None for row in rows):
-        runner = suite_driver(context.language_drivers, context.check.suite_language)
+        runner: SuiteDriver | None = declared_reader(
+            context.language_drivers, "suite", context.check.suite_language,
+        )
         cpu_reason = runner.missing_test_cpu_reason if runner is not None else None
         if cpu_reason is None:
             cpu_reason = "suite driver provided no per-test CPU evidence"
@@ -488,15 +492,6 @@ def _zero_tests_reason(counts: _Counts) -> str | None:
     if counts.executed == 0:
         return f"no test executed: {counts.ran} ran, {counts.skipped} skipped; zero tests is not a pass"
     return None
-
-
-def no_selected_test(run: CheckRun) -> CheckResult:
-    """Pass a file selection that holds no test, since no test file imports the change."""
-    return run.stopped(
-        "no test file imports the change: no test ran", outcome=CheckOutcome.PASS,
-        measurement={ResultField.TESTS: 0},
-        tests_ran=0, tests_skipped=0, test_sources=frozenset(),
-    )
 
 
 def _selection_collected_no_test(
@@ -638,12 +633,6 @@ class SuiteDriver:
     full_measurement_reason: str | None = None
 
 
-def suite_driver(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
-    """Look up the native suite runner declared for a configured suite language."""
-    driver: SuiteDriver | None = declared_reader(registry, "suite", language)
-    return driver
-
-
 def _python_summary_reason(
     returncode: int | None, count_error: str | None, counts: _Counts | None,
 ) -> tuple[str | None, str]:
@@ -736,7 +725,7 @@ def _verdict_before_summary(
         return run.finish(failure, temporary_reason, child.combined_text)
     records, error = translator(report_files.report)
     if _selection_collected_no_test(child, records, report_files):
-        return no_selected_test(run)
+        return run.no_selected_test()
     return records, error
 
 

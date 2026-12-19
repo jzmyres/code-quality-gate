@@ -963,7 +963,7 @@ def probe_suite(
     """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
     assert isinstance(spec, ElispTestsSpec)
     if historical and any(not (root / path).exists() for path in (spec.suite, *spec.load_path)):
-        return test_results.MISSING_SUITE_INPUT
+        return test_results.SuiteEvidence.missing_input()
     state = RunState(directory)
     report = state.result
     stage = directory / STAGE_FILENAME

@@ -9,7 +9,9 @@ from typing import Protocol, runtime_checkable
 
 from . import module_graph
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, catalog_rules
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, catalog_rules, declared_reader,
+)
 from .files import Inventory, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
@@ -17,7 +19,6 @@ from .languages import Languages, Suppressions
 from .policy import CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import Diagnostics, mark_step
-from .test_results import suite_driver
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ class _DeclaredSuite(Protocol):
 def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
     """List the test-flagged files in the language the test check's runner runs."""
     language = test_check.suite_language
-    if language is None or suite_driver(context.language_drivers, language) is None:
+    if language is None or declared_reader(context.language_drivers, "suite", language) is None:
         return []
     return context.test_files(language)
 

@@ -654,7 +654,7 @@ gate's instrumentation."
          (definitions (make-hash-table :test 'eq))
          sites)
     (puthash (aref form 0) "owner" definitions)
-    (qg-elisp-list-map-symbols
+    (qg-elisp-generality--map-symbols
      form definitions
      (lambda (symbol enclosing)
        (when (eq symbol 'callback)

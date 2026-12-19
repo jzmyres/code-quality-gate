@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import compat_shims, elisp_batch, graph_evidence, module_graph
+from . import compat_shims, elisp_batch, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
@@ -466,6 +466,7 @@ class GraphField:
     NAME = "name"
     REASON = "reason"
     TARGET = "target"
+    STAGE = "stage"
 
 
 def _elisp_feature_key(record: Mapping[str, object]) -> bool:
@@ -493,7 +494,7 @@ def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, sin
         case {
             GraphField.KIND: "reader-error",
             "message": str(),
-            graph_evidence.READER_STAGE_FIELD: "preparation" | "reader",
+            GraphField.STAGE: "preparation" | "reader",
         }:
             return single
         case (
@@ -654,7 +655,7 @@ def _elisp_reader_errors(elisp: ElispGraphRows) -> list[ReaderRefusal]:
     return [
         ReaderRefusal(
             file=source, line=_line(row), kind=_text(row, GraphField.KIND),
-            stage=_text(row, graph_evidence.READER_STAGE_FIELD), message=_text(row, "message"),
+            stage=_text(row, GraphField.STAGE), message=_text(row, "message"),
         )
         for source, row in _elisp_records(elisp, "reader-error")
     ]

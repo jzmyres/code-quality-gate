@@ -9,14 +9,16 @@ from statistics import median
 from typing import NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules, declared_reader,
+)
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload, TestResultRow
 from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, RatchetCriteria, evaluate
 from .runner import temporary_directory
-from .test_results import Outcome, reported_test_rows, suite_driver
+from .test_results import Outcome, SuiteDriver, reported_test_rows
 
 
 @dataclass(frozen=True)
@@ -235,7 +237,7 @@ def _alone_timing(result: CheckResult, name: str, language: str | None) -> tuple
 
 def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | None]:
     suite = context.config.checks[row["suite"]]
-    driver = suite_driver(context.language_drivers, row["language"])
+    driver: SuiteDriver | None = declared_reader(context.language_drivers, "suite", row["language"])
     run_alone = driver.run_alone if driver is not None else None
     if run_alone is None:
         raise MeasurementUnavailableError(

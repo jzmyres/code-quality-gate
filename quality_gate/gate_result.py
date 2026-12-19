@@ -35,7 +35,6 @@ from .json_input import JsonObject, JsonValue, load_json, mapping, optional_fiel
 from .map_derived import LocationRange as _LocationRange
 from .map_derived import MapFinding as _MapFinding
 from .map_derived import MapFunction as _FunctionNode
-from .map_derived import MapNode as _Node
 from .map_derived import (
     CheckOmission, MapChecks, MapEdges, MapFile, MapModule, MapRelationInput, ModuleGraphEdges,
     PlanCheck, PlanLayer, PlanReason, RankedMapRow, derive_map,
@@ -705,6 +704,14 @@ class CheckRun:
             outcome, execution=execution, budget_seconds=self.budget_seconds, reason=reason, **fields,
         )
 
+    def no_selected_test(self) -> CheckResult:
+        """Pass a file selection that holds no test, since no test file imports the change."""
+        return self.stopped(
+            "no test file imports the change: no test ran", outcome=CheckOutcome.PASS,
+            measurement={ResultField.TESTS: 0},
+            tests_ran=0, tests_skipped=0, test_sources=frozenset(),
+        )
+
     def refuse_sources(self, result: CheckResult, refusals: Sequence[str]) -> None:
         """Make a check whose reader refused a source file an error, keeping what it did measure."""
         if not refusals:
@@ -1190,7 +1197,7 @@ def _attach_findings(files: dict[str, MapFile], check: str, findings: list[_MapF
             _finding_rows(_file_node(files, path), check).append(located_row(row, locations))
 
 
-def _finding_rows(node: _Node, check: str) -> list[_MapFinding]:
+def _finding_rows(node: MapFile | _FunctionNode, check: str) -> list[_MapFinding]:
     return node["findings"].setdefault(check, {"status": "measured", "items": []})["items"]
 
 
@@ -1228,7 +1235,7 @@ def _unknown_crap(checks: list[_MapCheck]) -> dict[str, _Record]:
     return missing
 
 
-def _node_overlays(node: _Node, adapters: dict[str, PolicyAdapter | None]) -> None:
+def _node_overlays(node: MapFile | _FunctionNode, adapters: dict[str, PolicyAdapter | None]) -> None:
     clones: list[_Record] = [
         {"check": check, **item}
         for check, overlay in node["findings"].items()

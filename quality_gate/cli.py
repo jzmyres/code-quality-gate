@@ -30,7 +30,6 @@ from .tools import (
     command_tools_path,
     default_lock_path,
     deferred_tools,
-    pinned_tools,
     tool_cache_override,
 )
 from .worklist import command_worklist
@@ -328,7 +327,7 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
     allow_unknown = args.command == Builtin.INVENTORY and args.listing
     invocation.policy = candidate_policy(root)
     config = load_config(root, invocation.policy, allow_unknown=allow_unknown)
-    with pinned_tools(default_lock_path()) as tools:
+    with RunTools.pinned(default_lock_path()) as tools:
         identified = _IDENTIFIED_COMMANDS.get(args.command)
         if identified is not None:
             return identified(root, config, tools, args, invocation)

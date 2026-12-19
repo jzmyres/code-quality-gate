@@ -190,7 +190,7 @@ def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
     })
 
 
-def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
+def _measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
     """Find each place where Python calls, reads or imports the eval and exec builtins."""
     return [row for path in sorted(files) for row in _python_dynamic_file(root / path, path)]
 
@@ -411,7 +411,7 @@ def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[unty
     return [*annotations, *calls.findings]
 
 
-def measure_untyped_interior(
+def _measure_untyped_interior(
     root: Path, files: list[str], sources: frozenset[str],
 ) -> list[untyped_interior.Finding]:
     """Find Python annotations and configured calls that use untyped data."""
@@ -704,7 +704,7 @@ def _python_swallowed(source: Path, path: str) -> list[swallowed_errors.Finding]
     return sorted(rows, key=lambda row: (row.line, row.construct))
 
 
-def measure_swallowed_errors(
+def _measure_swallowed_errors(
     context: comments.CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
     """Report exception handlers that discard failures the gate expects code to retain."""
@@ -1952,7 +1952,7 @@ def _shim_python_target(
     return binding
 
 
-def measure_compat_shims(
+def _measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[comments.ReadError]]:
     """Find forwarding imports, assignments, and direct type aliases by static inspection."""
@@ -2511,7 +2511,7 @@ def _generality_unpacked(call: ast.Call) -> bool:
     )
 
 
-def measure_speculative_generality(
+def _measure_speculative_generality(
     context: generality.Source, files: list[str], result: generality.Measurement,
 ) -> None:
     """Collect Python definitions and calls that indicate whether generality is exercised."""
@@ -5821,4 +5821,31 @@ MUTATION_RUNNER = MutationRunner(
     run_cohort=_run_mutation_cohort,
     test_files=_mutation_test_files,
     cohorts=_mutation_test_cohorts,
+)
+
+
+@dataclass(frozen=True)
+class _PythonMeasurements:
+    """Hold the Python measurements the language driver composes."""
+
+    compat_shims: Callable[
+        [compat_shims.Source, list[str]], tuple[list[compat_shims.Finding], list[comments.ReadError]]
+    ]
+    dynamic_evaluations: Callable[[Path, list[str]], list[DynamicEvaluation]]
+    speculative_generality: Callable[
+        [generality.Source, list[str], generality.Measurement], None
+    ]
+    swallowed_errors: Callable[
+        [comments.CommentSource, list[str]],
+        tuple[list[swallowed_errors.Finding], list[comments.ReadError]],
+    ]
+    untyped_interior: Callable[[Path, list[str], frozenset[str]], list[untyped_interior.Finding]]
+
+
+PYTHON_MEASUREMENTS = _PythonMeasurements(
+    compat_shims=_measure_compat_shims,
+    dynamic_evaluations=_measure_dynamic_evaluations,
+    speculative_generality=_measure_speculative_generality,
+    swallowed_errors=_measure_swallowed_errors,
+    untyped_interior=_measure_untyped_interior,
 )

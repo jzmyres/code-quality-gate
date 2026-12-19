@@ -95,6 +95,11 @@ class RunTools:
     pins: Mapping[str, Tool]
     resolved: dict[str, ResolvedTool] = field(default_factory=dict)
 
+    @staticmethod
+    def pinned(lock: Path) -> contextlib.AbstractContextManager[RunTools]:
+        """Resolve every tool of the block from the pins LOCK holds on entry."""
+        return _run_tools(_snapshot(lock))
+
 
 _CACHE_OVERRIDE: ContextVar[Path | None] = ContextVar("tool_cache_override", default=None)
 _RUN_TOOLS: ContextVar[RunTools | UsageError | None] = ContextVar("run_tools", default=None)
@@ -233,13 +238,8 @@ def _run_tools[Snapshot: RunTools | UsageError](run: Snapshot) -> Iterator[Snaps
         _RUN_TOOLS.reset(token)
 
 
-def pinned_tools(lock: Path) -> contextlib.AbstractContextManager[RunTools]:
-    """Resolve every tool of the block from the pins LOCK holds on entry."""
-    return _run_tools(_snapshot(lock))
-
-
 def deferred_tools(lock: Path) -> contextlib.AbstractContextManager[RunTools | UsageError]:
-    """Resolve tools as pinned_tools does, but refuse an unusable LOCK only when a tool is resolved."""
+    """Resolve tools as RunTools.pinned does, but refuse an unusable LOCK only when a tool is resolved."""
     try:
         return _run_tools(_snapshot(lock))
     except UsageError as error:

@@ -49,7 +49,6 @@ from .graph_evidence import (
     GRAPH_MODULES_FIELD,
     EdgeRow,
     FunctionEvidence,
-    LocatedDiagnostic,
     ReaderDiagnostic,
     SourceReadError,
     UnresolvedDiagnostic,
@@ -81,6 +80,12 @@ from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budge
 class _GraphSpec:
     """Record the program files the graph check reads, beyond the classes it selects."""
     programs: tuple[str, ...] = ()
+
+
+class _DiagnosticRow(TypedDict):
+    file: str
+    line: int
+    message: str
 
 
 class _FileRow(TypedDict):
@@ -1107,13 +1112,13 @@ def _extract_graph(
     return extraction
 
 
-def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[LocatedDiagnostic]) -> None:
+def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[_DiagnosticRow]) -> None:
     for row in rows:
         print(f"{context.prefix}: {row['file']}:{row[ResultField.LINE]}: {row['message']}", file=sys.stderr)
 
 
 def _report_graph_diagnostics(
-    context: AdapterContext, graph: Extraction, rows: Iterable[LocatedDiagnostic],
+    context: AdapterContext, graph: Extraction, rows: Iterable[_DiagnosticRow],
 ) -> None:
     """Emit reader diagnostics once for each cached complete graph."""
     cache = context.graph_cache
