@@ -124,12 +124,11 @@ class _ParseCalls(ast.NodeVisitor):
 
 class ParseBoundaryTests(unittest.TestCase):
     def test_non_python_source_read_error_is_a_read_error(self) -> None:
-        from quality_gate.gate_result import configuration_error
+        from quality_gate.gate_result import CheckRun
         from quality_gate.graph_evidence import SourceReadError
         from support import fixture_check
 
-        result = configuration_error(
-            fixture_check("fixture"), 0.0, "check: fixture",
+        result = CheckRun(fixture_check("fixture"), "check: fixture").misconfigured(
             SourceReadError("bad.sh: broken shell"),
         )
         self.assertEqual(result.outcome, "error")

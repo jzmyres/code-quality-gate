@@ -13,7 +13,7 @@ from . import shape, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
 from .files import DiffBaseOverride, read_regular
-from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult, check_result, configuration_error, ratchet_error
+from .gate_result import CheckResult, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .ratchet import FindingResult
 
@@ -70,7 +70,8 @@ def _file_occurrences(
     for line, literal in _lines_with_paths(raw.decode("utf-8", "surrogateescape"), added):
         if _violates_scope(root, relative, literal, test_file=test_file):
             yield static_findings.Occurrence.from_line(
-                relative, line, literal, {PATH_FIELD: relative, LINE_FIELD: line, "literal": literal},
+                relative, line, literal,
+                {ResultField.PATH: relative, ResultField.LINE: line, "literal": literal},
                 rule=f"{ADAPTER.name}/path-scope",
             )
 
@@ -108,15 +109,14 @@ def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -
 
 
 def _run_path_scope(context: AdapterContext) -> CheckResult:
-    _spec, start, selected, selected_classes = adapter_selection(context)
-    check = context.check
+    _spec, run, selected, selected_classes = adapter_selection(context)
     _report_exempt_files(context, selected_classes)
     try:
         occurrences = _measure(context, selected)
     except GateError as error:
         if isinstance(error, ConfigError):
-            return configuration_error(check, start, context.prefix, error)
-        return ratchet_error(check, start, context.prefix, error)
+            return run.misconfigured(error)
+        return run.failed(error)
     for row in occurrences:
         print(
             f"{context.prefix}: {row.rule}: {row.locations[0]}: {row.identity!r}: expected {_EXPECTED}",
@@ -132,7 +132,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
         for row in static_findings.aggregate("path-scope", occurrences)
     ]
     outcome, reason = ("fail", f"{len(findings)} path scope findings") if findings else ("pass", None)
-    return check_result(check, start, outcome, findings=findings, reason=reason)
+    return run.result(outcome, findings=findings, reason=reason)
 
 
 ADAPTER = AdapterDescriptor(

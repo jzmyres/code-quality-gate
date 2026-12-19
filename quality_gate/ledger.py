@@ -14,7 +14,7 @@ from .files import (
     DynamicEvaluation, InventoryClasses, check_allowances, inventoried_source_languages,
     partition_languages, selection_classes,
 )
-from .gate_result import ERROR, NOT_APPLICABLE, CheckResult, LedgerEntry, measurement_payload
+from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
 from .policy import Allowance, GateError, UnsupportedError
 from .runner import COMPLETED
 from .tools import PINNED_TOOL_LANGUAGES
@@ -124,9 +124,9 @@ def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Ga
     """Give the status and reason of a language the check read."""
     if language in gaps.causes:
         return _NOT_MEASURED, gaps.causes[language]
-    if result.execution != COMPLETED or result.outcome in (ERROR, "unsupported"):
+    if result.execution != COMPLETED or result.outcome in (CheckOutcome.ERROR, "unsupported"):
         return _NOT_MEASURED, result.cause()
-    if result.outcome == NOT_APPLICABLE:
+    if result.outcome == CheckOutcome.NOT_APPLICABLE:
         return "excluded", result.cause()
     reason = f"read by checks.{check_id}"
     return MEASURED, f"{reason}, except {gaps.partial[language]}" if language in gaps.partial else reason

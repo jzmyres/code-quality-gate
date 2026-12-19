@@ -497,7 +497,7 @@ ruff_config = "pyproject.toml"
             root=self.repo, config=config, check=check,
             sources=_FixtureSources(files=["a.py"], classes={"a.py": "python"}),
         )
-        result = gate_result.check_result(check, None, "pass")
+        result = gate_result.CheckRun(check, "check: smoke").result("pass")
         reads: list[str] = []
 
         def read_sources(_root: Path, paths: list[str]) -> list[object]:

@@ -21,7 +21,7 @@ from support import (
 from support_elisp_tests import MODULE, SUITE, config
 
 from quality_gate import adapters, elisp_crap
-from quality_gate.gate_result import check_result
+from quality_gate.gate_result import CheckRun
 
 __all__ = ()
 
@@ -508,7 +508,7 @@ reason = "another path to the instrumented file"
 
     def test_crap_adapter_leaves_an_empty_selection_to_dispatch(self) -> None:
         config = adapters.load_config(self.repo)
-        suite = check_result(config.checks["legacy-tests"], None, "pass", adapter_data=[])
+        suite = CheckRun(config.checks["legacy-tests"], "check: legacy-tests").result("pass", adapter_data=[])
         context = adapters.AdapterContext(
             self.repo, config, config.checks["crap"], [], {}, "check: crap",
             {"legacy-tests": suite}, self.base,

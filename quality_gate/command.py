@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import re
+import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Final, TypedDict, Unpack
@@ -14,18 +15,7 @@ from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection, catalog_rules,
 )
 from .files import select_files
-from .gate_result import (
-    BLOCKING_FIELD,
-    FAIL,
-    NAME_FIELD,
-    SUBJECT_FIELD,
-    CheckResult,
-    FindingDocument,
-    TestEvidence,
-    TimedCheck,
-    check_result,
-    tests_result,
-)
+from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
 from .languages import MutationSuite
 from .policy import CheckDef, ParsedSpec, PolicyTable, RULE_FIELD, RawTable, UnsupportedError, UsageError
 from .runner import (
@@ -101,7 +91,7 @@ def _uses_file_selection(context: AdapterContext) -> bool:
     return any(map(_is_files_argument, spec.run))
 
 
-_TOOL_ARGUMENT = re.compile(rf"\{{tool:(?P<{NAME_FIELD}>[^{{}}]+)\}}")
+_TOOL_ARGUMENT = re.compile(r"\{tool:(?P<name>[^{}]+)\}")
 _OUTCOME_FIELD: Final = "outcome"
 _TEST_COUNT = "tests"
 
@@ -113,7 +103,7 @@ def _expand_argument(argument: str, file_arguments: list[str]) -> tuple[list[str
     if match is None:
         return [argument], None
     try:
-        return [str(tool_binary(match.group(NAME_FIELD)))], None
+        return [str(tool_binary(match.group("name")))], None
     except UnsupportedError as error:
         return [], str(error)
 
@@ -170,58 +160,36 @@ class _FailureFields(_TestCounts, total=False):
     rule: str
 
 
-def _command_failure(
-    check: CheckDef,
-    spec: CommandSpec,
-    start: float,
-    prefix: str,
-    reason: str,
-    **fields: Unpack[_FailureFields],
-) -> CheckResult:
-    evidence = TestEvidence(
-        outcome=fields.get(_OUTCOME_FIELD, FAIL),
-        execution=fields.get("execution", COMPLETED),
-        diagnostics=fields.get("diagnostics"),
-        measurement=fields.get("measurement"),
-        combined=fields.get("combined"),
-    )
+def _command_failure(check_run: CheckRun, reason: str, **fields: Unpack[_FailureFields]) -> CheckResult:
     findings: list[FindingDocument] = []
     if "rule" in fields:
         rule = f"{ADAPTER.name}/{fields['rule']}"
-        prefix = f"{prefix}: {rule}"
-        findings.append({SUBJECT_FIELD: "check", RULE_FIELD: rule, "message": reason, BLOCKING_FIELD: True})
-    return tests_result(
-        reason, source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix), evidence=evidence,
-        tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"), findings=findings,
+        check_run = replace(check_run, prefix=f"{check_run.prefix}: {rule}")
+        findings.append({
+            ResultField.SUBJECT: "check", RULE_FIELD: rule, "message": reason, ResultField.BLOCKING: True,
+        })
+    result = check_run.stopped(
+        reason, outcome=fields.get(_OUTCOME_FIELD, CheckOutcome.FAIL),
+        execution=fields.get("execution", COMPLETED),
+        diagnostics=fields["diagnostics"], measurement=fields.get("measurement"), findings=findings,
+        tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"),
     )
-
-
-@dataclass(frozen=True, kw_only=True)
-class _CommandStart:
-    check: CheckDef
-    spec: CommandSpec
-    start: float
-    prefix: str
+    if combined := fields.get("combined", "").rstrip():
+        print(combined, file=sys.stderr)
+    return result
 
 
 def _termination_failure(
     result: RunResult,
     diagnostics: Diagnostics,
     *,
-    status: _CommandStart,
+    check_run: CheckRun,
 ) -> CheckResult | None:
-    check = status.check
-    spec = status.spec
-    start = status.start
-    prefix = status.prefix
     combined = result.combined_text
     outcome = execution_outcome(result.execution)
     if outcome.error:
         return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
+            check_run,
             result.error or "cannot run command",
             outcome=EXECUTION_ERROR,
             execution=outcome.name,
@@ -229,11 +197,8 @@ def _termination_failure(
         )
     if outcome.budget:
         return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
-            f"command exceeded its {spec.budget_seconds} second budget",
+            check_run,
+            f"command exceeded its {check_run.budget_seconds} second budget",
             execution=outcome.name,
             diagnostics=diagnostics,
             combined=combined,
@@ -241,10 +206,7 @@ def _termination_failure(
     if outcome.signal:
         assert result.returncode is not None
         return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
+            check_run,
             f"command terminated by signal {-result.returncode}",
             execution=outcome.name,
             diagnostics=diagnostics,
@@ -252,10 +214,7 @@ def _termination_failure(
         )
     if result.returncode != 0:
         return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
+            check_run,
             f"command exited {result.returncode}",
             rule=_EXIT_RULE,
             diagnostics=diagnostics,
@@ -268,23 +227,17 @@ def _pattern_failure(
     diagnostics: Diagnostics,
     evaluation: RunResult | None,
     *,
-    status: _CommandStart,
+    check_run: CheckRun,
 ) -> CheckResult:
     if evaluation is not None and execution_outcome(evaluation.execution).budget:
         return _command_failure(
-            status.check,
-            status.spec,
-            status.start,
-            status.prefix,
+            check_run,
             "output matching exceeded the remaining budget",
             execution=evaluation.execution,
             diagnostics=diagnostics,
         )
     return _command_failure(
-        status.check,
-        status.spec,
-        status.start,
-        status.prefix,
+        check_run,
         "output matching failed",
         outcome=EXECUTION_ERROR,
         execution=EXECUTION_ERROR,
@@ -297,9 +250,9 @@ def _command_test_fields(
     diagnostics: Diagnostics,
     result: RunResult,
     *,
-    status: _CommandStart,
+    spec: CommandSpec,
+    check_run: CheckRun,
 ) -> tuple[_TestCounts, CheckResult | None]:
-    spec = status.spec
     if spec.tests_pattern_re is None:
         return {}, None
     mark_step("test count analysis")
@@ -310,10 +263,7 @@ def _command_test_fields(
         reason = output_patterns.capture_reason(result, count_error)
         assert reason is not None
         return {}, _command_failure(
-            status.check,
-            spec,
-            status.start,
-            status.prefix,
+            check_run,
             reason,
             outcome="unsupported",
             diagnostics=diagnostics,
@@ -323,10 +273,7 @@ def _command_test_fields(
     executed = ran - skipped
     if executed == 0:
         return {}, _command_failure(
-            status.check,
-            spec,
-            status.start,
-            status.prefix,
+            check_run,
             f"no test executed: {ran} ran, {skipped} skipped; "
             "zero tests is not a pass",
             rule=_NO_TEST_RULE,
@@ -346,9 +293,9 @@ def _command_evidence(
     diagnostics: Diagnostics,
     deadline: float,
     *,
-    status: _CommandStart,
+    spec: CommandSpec,
+    check_run: CheckRun,
 ) -> CheckResult:
-    spec = status.spec
     combined = result.combined_text
     patterns = output_patterns.command_patterns(spec, spec.must_match)
     matches: output_patterns.PatternMatches = {}
@@ -362,39 +309,35 @@ def _command_evidence(
             return _pattern_failure(
                 diagnostics,
                 evaluation,
-                status=status
+                check_run=check_run,
             )
         matches = matched
     fields, failure = _command_test_fields(
         matches,
         diagnostics,
         result,
-        status=status
+        spec=spec,
+        check_run=check_run,
     )
     if failure is not None:
         return failure
     if spec.must_match_pattern is not None and not matches.get("must_match"):
         return _command_failure(
-            status.check,
-            spec,
-            status.start,
-            status.prefix,
+            check_run,
             f"output did not match must_match {spec.must_match!r}",
             rule=_OUTPUT_RULE,
             diagnostics=diagnostics,
             combined=combined,
             **fields,
         )
-    outcome = check_result(
-        status.check,
-        status.start,
+    outcome = check_run.result(
         "pass",
         budget_seconds=spec.budget_seconds,
         diagnostics=diagnostics,
         **fields,
     )
     print(
-        f"{status.prefix}: passed (exit 0, {outcome.duration_seconds:.2f}s)",
+        f"{check_run.prefix}: passed (exit 0, {outcome.duration_seconds:.2f}s)",
         flush=True,
     )
     return outcome
@@ -402,18 +345,14 @@ def _command_evidence(
 
 def _run_command(context: AdapterContext) -> CheckResult:
     """Expand the policy command, execute it and convert its output into check evidence."""
-    root, check, prefix = context.root, context.check, context.prefix
-    spec, start, selected, _names = adapter_selection(context)
+    spec, check_run, selected, _names = adapter_selection(context)
     assert isinstance(spec, CommandSpec)
     try:
         mark_step("command preparation")
         expanded, unsupported = _expand_run(spec, selected)
     except (OSError, UsageError) as error:
         return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
+            check_run,
             str(error),
             outcome=EXECUTION_ERROR,
             execution=EXECUTION_ERROR,
@@ -421,33 +360,29 @@ def _run_command(context: AdapterContext) -> CheckResult:
         )
     if unsupported is not None:
         return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
+            check_run,
             unsupported,
             outcome="unsupported",
             execution=EXECUTION_ERROR,
             diagnostics=Diagnostics(error=unsupported),
         )
-    deadline = start + spec.budget_seconds
+    deadline = check_run.start + spec.budget_seconds
     mark_step("command")
     result = run(
         expanded,
-        cwd=root,
+        cwd=context.root,
         limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
     )
     diagnostics = result.diagnostics()
-    failure = _termination_failure(
-        result, diagnostics, status=_CommandStart(check=check, spec=spec, start=start, prefix=prefix)
-    )
+    failure = _termination_failure(result, diagnostics, check_run=check_run)
     if failure is not None:
         return failure
     return _command_evidence(
         result,
         diagnostics,
         deadline,
-        status=_CommandStart(check=check, spec=spec, start=start, prefix=prefix)
+        spec=spec,
+        check_run=check_run,
     )
 
 

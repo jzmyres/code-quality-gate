@@ -20,28 +20,18 @@ from .adapter_core import (
     catalog_rules,
 )
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, read_regular, source_languages
-from .gate_result import (
-    NAME_FIELD,
-    PATH_FIELD,
-    CheckResult,
-    RatchetEvidence,
-    budget_detail,
-    evaluate_ratchet,
-    ratchet_result,
-)
+from .gate_result import CheckResult, ResultField
 from .json_input import JsonObject, JsonValue, load_json
 from .policy import (
-    CheckDef,
     Config,
     GateError,
     Layer,
     ParsedSpec,
     PolicyTable,
-    RATCHET_BUDGET_SECONDS,
     RawTable,
     UnsupportedError,
 )
-from .ratchet import Finding, Location, RatchetResult
+from .ratchet import Finding, Location
 from .runner import (
     COMPLETED,
     EXECUTION_ERROR,
@@ -229,7 +219,7 @@ def _sarif_results(run: JsonObject, report: Path) -> list[JsonValue]:
     driver = tool.get("driver") if isinstance(tool, dict) else None
     if (
         not isinstance(driver, dict)
-        or driver.get(NAME_FIELD) != _JSCPD
+        or driver.get(ResultField.NAME) != _JSCPD
     ):
         raise _no_completed(report, "run was not produced by jscpd")
     results = run.get("results")
@@ -359,15 +349,6 @@ class _CloneLimits:
     max_bytes: int
 
 
-@dataclass(frozen=True, kw_only=True)
-class _CloneCompletion:
-    outcome: str
-    execution: str = COMPLETED
-    ratchet: RatchetResult | None = None
-    diagnostics: Diagnostics | None = None
-    reason: str | None = None
-
-
 def _raise_jscpd_termination(
     result: RunResult, diagnostics: Diagnostics
 ) -> None:
@@ -413,7 +394,7 @@ def _eligibility_tokens[Value](
     missing = object()
     for row in files:
         item = _required_object(row, report, "source eligibility row is not an object")
-        match item.get(PATH_FIELD), item.get(_TOKENS_FIELD):
+        match item.get(ResultField.PATH), item.get(_TOKENS_FIELD):
             case str() as path, int() as count if type(count) is int and count >= 0:
                 pass
             case _:
@@ -742,25 +723,6 @@ def _clone_outcome(measurement: _CloneMeasurement) -> str:
     return "unsupported" if measurement.unsupported else "error"
 
 
-def _clone_result(
-    check: CheckDef,
-    start: float,
-    *,
-    completion: _CloneCompletion,
-) -> CheckResult:
-    return ratchet_result(
-        check,
-        start,
-        completion.outcome,
-        evidence=RatchetEvidence(
-            execution=completion.execution,
-            ratchet=completion.ratchet,
-            diagnostics=completion.diagnostics,
-            reason=completion.reason,
-        ),
-    )
-
-
 def _print_clone_summary(prefix: str, findings: list[Finding]) -> None:
     if findings:
         noun = "clone" if len(findings) == 1 else "clones"
@@ -775,8 +737,8 @@ def _print_clone_summary(prefix: str, findings: list[Finding]) -> None:
 def _run_clones(context: AdapterContext) -> CheckResult:
     """Run the pinned detector over selected files and evaluate its complete clone report."""
     root, config = context.root, context.config
-    check, prefix = context.check, context.prefix
-    spec, start, selected, _names = adapter_selection(context)
+    prefix = context.prefix
+    spec, run, selected, _names = adapter_selection(context)
     assert isinstance(spec, _CloneSpec)
     measurement = _measure_clones(
         root,
@@ -785,43 +747,16 @@ def _run_clones(context: AdapterContext) -> CheckResult:
         config.max_bytes,
     )
     if measurement.error is not None:
-        reason = measurement.error
-        if execution_outcome(measurement.execution).budget:
-            reason = budget_detail(reason, start, RATCHET_BUDGET_SECONDS)
-        print(f"{prefix}: {reason}", file=sys.stderr)
-        return _clone_result(
-            check,
-            start,
-            completion=_CloneCompletion(
-                outcome=_clone_outcome(measurement),
-                execution=measurement.execution,
-                diagnostics=measurement.diagnostics,
-                reason=reason,
-            ),
+        result = run.measured(
+            _clone_outcome(measurement), execution=measurement.execution,
+            diagnostics=measurement.diagnostics, reason=measurement.error,
         )
-    ratchet, failure = evaluate_ratchet(
-        measurement.findings,
-        check,
-        prefix,
-    )
+        print(f"{prefix}: {result.reason}", file=sys.stderr)
+        return result
+    ratchet, failure = run.evaluate(measurement.findings)
     if ratchet is None:
-        return _clone_result(
-            check,
-            start,
-            completion=_CloneCompletion(
-                outcome=failure or EXECUTION_ERROR,
-                execution=COMPLETED,
-                diagnostics=measurement.diagnostics,
-                reason=failure,
-            ),
-        )
-    result = _clone_result(
-        check,
-        start,
-        completion=_CloneCompletion(
-            outcome=ratchet.outcome, ratchet=ratchet, diagnostics=measurement.diagnostics
-        ),
-    )
+        return run.measured(failure or EXECUTION_ERROR, diagnostics=measurement.diagnostics, reason=failure)
+    result = run.measured(ratchet.outcome, ratchet=ratchet, diagnostics=measurement.diagnostics)
     if ratchet.satisfied:
         _print_clone_summary(prefix, measurement.findings)
     return result

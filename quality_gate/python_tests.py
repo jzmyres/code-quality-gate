@@ -32,11 +32,10 @@ from .coverage_tool import (
     write_unexecuted_coverage,
 )
 from .files import MeasurementUnavailableError, inventoried_source_languages, select_files
-from .gate_result import TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
+from .gate_result import CheckResult, CheckRun, ResultField
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
     AdapterSpec,
-    CheckDef,
     GateError as GateError,
     PolicyTable,
     RawTable,
@@ -260,10 +259,8 @@ _DEFAULT_TEST_OCCURRENCE = _TestOccurrence()
 
 @dataclass(frozen=True, kw_only=True)
 class _PythonTestStatus:
-    check: CheckDef
+    run: CheckRun
     spec: _PythonTestsSpec
-    start: float
-    prefix: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -487,14 +484,9 @@ def _tests_summary(
                 None,
                 None,
                 reason,
-                tests_result(
+                status.run.stopped(
                     reason,
-                    evidence=TestEvidence(
-                        execution=evaluation.execution, diagnostics=diagnostics, report=False,
-                    ),
-                    source=TimedCheck(
-                        check=status.check, spec=spec, start=status.start, prefix=status.prefix
-                    ),
+                    execution=evaluation.execution, diagnostics=diagnostics, report=False,
                 ),
             )
         reason = "test summary matching failed"
@@ -502,17 +494,14 @@ def _tests_summary(
             None,
             None,
             reason,
-            tests_result(
+            status.run.stopped(
                 reason,
-                evidence=TestEvidence(
-                    outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=diagnostics, report=False
-                ),
-                source=TimedCheck(check=status.check, spec=spec, start=status.start, prefix=status.prefix),
+                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=diagnostics, report=False,
             ),
         )
     mark_step("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get(TESTS_FIELD, []), matches.get(test_results.Outcome.SKIPPED.value, []),
+        spec, matches.get(ResultField.TESTS, []), matches.get(test_results.Outcome.SKIPPED.value, []),
     )
     return ran, skipped, output_patterns.capture_reason(child, error), None
 
@@ -535,10 +524,7 @@ def _tests_setup(
     trace_shell: bool = False,
     coverage: bool = True,
 ) -> tuple[Path, list[str]] | CheckResult:
-    check = status.check
-    spec = status.spec
-    start = status.start
-    prefix = status.prefix
+    check_run, spec = status.run, status.spec
     data_dir = evidence_dir / "data"
     operation = "create coverage data directory"
     try:
@@ -552,30 +538,21 @@ def _tests_setup(
             shutil.copyfile(startup, evidence_dir / startup.name)
             (evidence_dir / shell_syntax.TRACE_LOG).touch()
     except UnsupportedError as error:
-        return tests_result(
+        return check_run.stopped(
             str(error),
-            evidence=TestEvidence(
-                outcome="unsupported", execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error))
-            ),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
+            outcome="unsupported", execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error)),
         )
     except UsageError as error:
-        return tests_result(
+        return check_run.stopped(
             str(error),
             configuration_error=True,
-            evidence=TestEvidence(
-                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error))
-            ),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
+            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error)),
         )
     except OSError as error:
         message = f"cannot {operation}: {error}"
-        return tests_result(
+        return check_run.stopped(
             message,
-            evidence=TestEvidence(
-                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=message),
-            ),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
+            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=message),
         )
     return data_dir, python_prefix
 
@@ -594,14 +571,11 @@ def _tests_evidence(
     mark_step("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
-        return tests_result(
+        return status.run.stopped(
             problem,
             configuration_error=True,
-            evidence=TestEvidence(
-                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR,
-                diagnostics=Diagnostics(error=problem), report=False,
-            ),
-            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
+            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR,
+            diagnostics=Diagnostics(error=problem), report=False,
         )
     combined_file = evidence_dir / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
@@ -609,10 +583,9 @@ def _tests_evidence(
         mark_step("coverage combination")
         combine_coverage(data_dir, combined_file, settings)
     except (UnsupportedError, GateError) as error:
-        return tests_result(
+        return status.run.stopped(
             f"coverage combination failed: {error}",
-            evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
-            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
+            outcome="unsupported", diagnostics=diagnostics, report=False,
         )
     return test_results.CoverageEvidence(combined_file, config_file, settings)
 
@@ -655,19 +628,18 @@ def run_alone(context: AdapterContext, name: str) -> CheckResult:
 
 def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResult:
     """Pass a selection without test files, recording evidence that no line of REACHED was executed."""
-    check, spec = context.check, context.check.spec
+    spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
-    status = _PythonTestStatus(check=check, spec=spec, start=time.monotonic(), prefix=context.prefix)
-    scored = context.config.scored_languages(check)
+    check_run = CheckRun(context.check, context.prefix)
+    scored = context.config.scored_languages(context.check)
     coverage = languages.PYTHON in scored
     setup = _tests_setup(
-        context.root, context.evidence_dir, status=status,
+        context.root, context.evidence_dir, status=_PythonTestStatus(run=check_run, spec=spec),
         trace_shell=languages.BASH in scored, coverage=coverage,
     )
     if isinstance(setup, CheckResult):
         return setup
-    source = TimedCheck(check=check, spec=spec, start=status.start, prefix=context.prefix)
-    result = test_results.no_selected_test(source)
+    result = test_results.no_selected_test(check_run)
     if coverage:
         configuration = coverage_config_path(setup[0])
         settings = coverage_config_text(context.root, spec.coverage)
@@ -705,24 +677,21 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
 def _run_suite(
     context: AdapterContext, sampler: resources.Sampler, *, selection: tuple[str, ...] = (),
 ) -> CheckResult:
-    root, check, prefix = context.root, context.check, context.prefix
+    root, check = context.root, context.check
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
-    start = time.monotonic()
-    deadline = start + spec.budget_seconds
+    check_run = CheckRun(check, context.prefix)
+    deadline = check_run.start + spec.budget_seconds
     evidence_dir = context.evidence_dir
     try:
         argv, result_report = _test_command(root, spec.run, evidence_dir / "data", selection=selection)
         argv = PolicyTable.expand_workers(argv, default_workers)
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
-        return tests_result(
+        return check_run.stopped(
             reason,
             configuration_error=True,
-            evidence=TestEvidence(
-                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
-            ),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
+            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
         )
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
@@ -739,7 +708,7 @@ def _run_suite(
     setup = _tests_setup(
                 root,
                 evidence_dir,
-                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+                status=_PythonTestStatus(run=check_run, spec=spec),
                 trace_shell=trace_shell, coverage=coverage)
     if isinstance(setup, CheckResult):
         return setup
@@ -764,9 +733,9 @@ def _run_suite(
     temporary_reason = read_cleanup_errors(temporary_paths)
 
     return _finish_python_tests(
-        context,
+        check_run,
         run_result,
-        start,
+        context,
         translate=_suite_translator(result_report, selection=selection, coverage=coverage),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
@@ -794,20 +763,18 @@ def _suite_translator(
 
 
 def _finish_python_tests(
-    context: AdapterContext,
+    check_run: CheckRun,
     child: RunResult,
-    start: float,
+    context: AdapterContext,
     *,
     translate: _Translator = _result_report,
     evidence: _CollectedTestEvidence,
 ) -> CheckResult:
-    check, prefix = context.check, context.prefix
-    spec = check.spec
+    spec = check_run.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     diagnostics = child.diagnostics()
     return test_results.finish_python(
-        context,
-        start,
+        check_run,
         child,
         report_tools=test_results.PythonReportTools(
             translator=(
@@ -819,7 +786,7 @@ def _finish_python_tests(
                 _tests_summary,
                 child,
                 evidence.deadline,
-                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+                status=_PythonTestStatus(run=check_run, spec=spec),
             ),
             collect_coverage=(
                 lambda: _tests_evidence(
@@ -827,7 +794,7 @@ def _finish_python_tests(
                     context.root,
                     evidence.data_dir,
                     diagnostics,
-                    status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+                    status=_PythonTestStatus(run=check_run, spec=spec),
                 )
             ) if evidence.coverage else None,
             sampler=evidence.sampler,

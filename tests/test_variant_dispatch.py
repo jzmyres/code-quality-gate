@@ -26,7 +26,7 @@ from support_json import report_object, report_rows
 from quality_gate import adapters, elisp_lang, languages, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase
-from quality_gate.gate_result import CheckResult
+from quality_gate.gate_result import CheckResult, CheckRun
 from quality_gate.graph_evidence import Edge, GraphSource, ImportBinding
 from quality_gate.json_input import JsonObject
 from quality_gate.runner import RunResult
@@ -1316,15 +1316,12 @@ class FinishTests(unittest.TestCase):
     ) -> tuple[CheckResult, CheckResult, mock.MagicMock, mock.MagicMock]:
         candidates, count, base = self.measured()
         result = stub_check_result(fixture_check(), 60)
-        with mock.patch(
-            "quality_gate.variant_dispatch.evaluate_ratchet",
-            return_value=evaluated,
-        ) as evaluate, mock.patch(
-            "quality_gate.variant_dispatch.ratchet_result", return_value=result
-        ) as finish:
+        with (
+            mock.patch.object(CheckRun, "evaluate", return_value=evaluated) as evaluate,
+            mock.patch.object(CheckRun, "measured", return_value=result) as finish,
+        ):
             returned = variant_dispatch._finish(
-                fixture_context(prefix="pkg"), fixture_check(), 1.0,
-                (candidates, count, base),
+                CheckRun(fixture_check(), "pkg"), (candidates, count, base),
             )
         return returned, result, evaluate, finish
 
@@ -1339,22 +1336,21 @@ class FinishTests(unittest.TestCase):
             ["first", "second"],
         )
         self.assertEqual(
-            finish.call_args.kwargs["evidence"].measurement,
+            finish.call_args.kwargs["measurement"],
             {
                 "owners": 3,
                 "base": {"commit": "abc", "source": "base"},
             },
         )
-        self.assertEqual(finish.call_args.args[2], "pass")
+        self.assertEqual(finish.call_args.args[0], "pass")
 
     def test_finish_returns_the_ratchet_failure_as_the_reason(self) -> None:
         returned, result, _evaluate, finish = self.run_finish(
             (None, "measured reason")
         )
         self.assertIs(returned, result)
-        evidence = finish.call_args.kwargs["evidence"]
-        self.assertEqual(evidence.reason, "measured reason")
-        self.assertIsNone(evidence.ratchet)
+        self.assertEqual(finish.call_args.kwargs["reason"], "measured reason")
+        self.assertNotIn("ratchet", finish.call_args.kwargs)
 
 
 class HelperTests(VariantCase):

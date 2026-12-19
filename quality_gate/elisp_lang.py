@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import compat_shims, elisp_batch, gate_result, graph_evidence, module_graph
+from . import compat_shims, elisp_batch, graph_evidence, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
@@ -471,8 +471,10 @@ class GraphField:
     """Shared field names in the Emacs graph reader protocol."""
 
     KIND = "kind"
+    LINE = "line"
     NAME = "name"
     REASON = "reason"
+    TARGET = "target"
 
 
 def _elisp_feature_key(record: Mapping[str, object]) -> bool:
@@ -486,7 +488,7 @@ def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, sin
             return True
         case {
             GraphField.KIND: "require" | module_graph.PATH_LOAD,
-            gate_result.TARGET_FIELD: str() as target,
+            GraphField.TARGET: str() as target,
         }:
             return target in modules
         case (
@@ -519,7 +521,7 @@ def _graph_elisp_records(records: object, path: str, modules: set[str]) -> list[
     for index, record in enumerate(records):
         match record:
             case dict() as row if (
-                type(line := row.get(gate_result.LINE_FIELD)) is int and line > 0
+                type(line := row.get(GraphField.LINE)) is int and line > 0
                 and _valid_elisp_payload(row, modules, single=single)
             ):
                 rows.append(row)
@@ -570,7 +572,7 @@ def _text(row: Mapping[str, object], key: str) -> str:
 
 
 def _line(row: Mapping[str, object]) -> int:
-    return json_field(row[gate_result.LINE_FIELD], int, gate_result.LINE_FIELD)
+    return json_field(row[GraphField.LINE], int, GraphField.LINE)
 
 
 def feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
@@ -595,12 +597,12 @@ def _elisp_binding(
             kind = module_graph.DEFERRED_PATH_LOAD if deferred else module_graph.PATH_LOAD
         return {
             GraphField.KIND: kind,
-            gate_result.LINE_FIELD: row[gate_result.LINE_FIELD],
-            gate_result.TARGET_FIELD: next(iter(candidates)),
+            GraphField.LINE: row[GraphField.LINE],
+            GraphField.TARGET: next(iter(candidates)),
         }
     reason = f'{row["description"]} {ambiguous if candidates else missing}'
     return {
-        GraphField.KIND: "outside", gate_result.LINE_FIELD: row[gate_result.LINE_FIELD],
+        GraphField.KIND: "outside", GraphField.LINE: row[GraphField.LINE],
         "form": head, "operand": row["operand"], "possible": sorted(candidates),
         GraphField.REASON: reason, "message": f"{reason} and is outside the extractor",
     }
@@ -710,7 +712,7 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
     for source, row in _elisp_records(
         elisp, "require", "deferred-require", module_graph.PATH_LOAD, module_graph.DEFERRED_PATH_LOAD,
     ):
-        yield Edge(source, _text(row, gate_result.TARGET_FIELD), _line(row), _text(row, GraphField.KIND))
+        yield Edge(source, _text(row, GraphField.TARGET), _line(row), _text(row, GraphField.KIND))
 
 
 type _GeneralityRow = tuple[str, int, str, tuple[object, ...]]

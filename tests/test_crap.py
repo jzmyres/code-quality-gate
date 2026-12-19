@@ -1,10 +1,14 @@
 """Test the shared CRAP score and finding conversion."""
+import contextlib
+import io
 import unittest
+from dataclasses import replace
 
-from support import BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, output, report_rows
+from support import BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, fixture_check, output, report_rows
 from support_elisp_tests import MODULE
 
 from quality_gate import crap
+from quality_gate.gate_result import CheckRun
 from quality_gate.ratchet import Location
 
 from quality_gate.adapter_core import Measurement, Reporting
@@ -144,6 +148,22 @@ class CrapTests(unittest.TestCase):
                     "locations": (Location("example.py", 2, 7),), "kind": "metric",
                     "threshold": 0.0 if hits == 0 else None, "rule": "crap/score",
                 }])
+
+    def test_a_subject_without_points_fails_the_check_and_keeps_its_measurement(self) -> None:
+        record = Measurement("a.sh:empty", "a.sh", 1, 3, 1, 0, 0, Reporting("points", "hits", "no commands"))
+        run = CheckRun(replace(fixture_check("crap", "crap"), threshold=6), "check: crap")
+        stderr, stdout = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
+            failed = crap.judge_scores(run, crap.score([record]), ("subjects", "subject"), {"functions": 0})
+            scores = crap.score([replace(record, points=2, hits=2)])
+            passed = crap.judge_scores(run, scores, ("subjects", "subject"), {"functions": 1})
+        failure = "a.sh:empty: unmeasured (no commands at a.sh:1-3)"
+        self.assertEqual(
+            (failed.outcome, failed.reason, failed.measurement), ("fail", failure, {"functions": 0}),
+        )
+        self.assertEqual(stderr.getvalue(), f"check: crap: {failure}\n")
+        self.assertEqual((passed.outcome, passed.measurement), ("pass", {"functions": 1}))
+        self.assertEqual(stdout.getvalue(), "check: crap: 1 subject within threshold\n")
 
     def test_zero_points_never_produce_a_finding(self) -> None:
         records = [

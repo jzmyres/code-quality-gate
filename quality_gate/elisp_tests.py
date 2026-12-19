@@ -6,7 +6,6 @@ import os
 import re
 import sys
 import tempfile
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from itertools import zip_longest
@@ -19,15 +18,7 @@ from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import STAGE_FILENAME, selected_worker_count, stage_worker
 from quality_gate.files import select_files
-from quality_gate.gate_result import (
-    CheckResult,
-    EdebugDefinition,
-    TestEvidence,
-    TimedCheck,
-    check_result,
-    finish_test_result,
-    tests_result,
-)
+from quality_gate.gate_result import CheckResult, CheckRun, EdebugDefinition
 from quality_gate.json_input import JsonObject, load_json
 from quality_gate.languages import MutationRunner, MutationSuite
 from quality_gate.policy import (
@@ -115,7 +106,7 @@ def version_reason(child: RunResult, minimum: str) -> str | None:
 
 def probe_version(context: AdapterContext) -> tuple[str | None, CheckResult | None]:
     """Return the accepted Emacs version or a preflight failure before loading measured code."""
-    start = time.monotonic()
+    check_run = CheckRun(context.check, context.prefix)
     descriptor = context.check.descriptor
     assert descriptor is not None
     budget = descriptor.budget_seconds(context.check.spec)
@@ -127,8 +118,8 @@ def probe_version(context: AdapterContext) -> tuple[str | None, CheckResult | No
         return child.combined_text.strip(), None
     print(f"{context.prefix}: {reason}", file=sys.stderr)
     outcome = "fail" if execution_outcome(child.execution).budget else "unsupported"
-    return None, check_result(context.check, start, outcome, execution=child.execution,
-                              budget_seconds=budget, reason=reason, diagnostics=child.diagnostics())
+    return None, check_run.result(outcome, execution=child.execution, budget_seconds=budget, reason=reason,
+                                  diagnostics=child.diagnostics())
 
 
 def validate_report_version[Value](document: Value, version: str) -> None:
@@ -592,7 +583,9 @@ def ert_temporary_directory() -> tempfile.TemporaryDirectory[str]:
     return temporary_directory(prefix="qg-elisp-")
 
 
-def _suite_collision(context: AdapterContext, selected: list[str], start: float) -> CheckResult | None:
+def _suite_collision(
+    check_run: CheckRun, context: AdapterContext, selected: list[str],
+) -> CheckResult | None:
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
     suite = context.root / spec.suite
@@ -603,11 +596,7 @@ def _suite_collision(context: AdapterContext, selected: list[str], start: float)
             same = False
         if same:
             reason = f"check {context.check.id}: suite {spec.suite} is also instrumented as {name}"
-            return tests_result(
-                       reason,
-                       configuration_error=True,
-                       evidence=TestEvidence(outcome=_EXECUTION_ERROR),
-                       source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix))
+            return check_run.stopped(reason, configuration_error=True, outcome=_EXECUTION_ERROR)
     return None
 
 
@@ -751,8 +740,7 @@ def _shard_reports(
 
 
 def _finish_shards(
-    context: AdapterContext,
-    start: float,
+    check_run: CheckRun,
     shards: _Shards,
     group: RunResult,
     *,
@@ -768,22 +756,17 @@ def _finish_shards(
         _, _, outcome, child = max(
             failures, key=lambda item: (execution_outcome(item[3].execution).budget, item[2] == "fail"),
         )
-        result = tests_result(
-            reason,
-            evidence=TestEvidence(
-                outcome=outcome, execution=child.execution, diagnostics=child.diagnostics(), report=False
-            ),
-            source=TimedCheck(check=context.check, spec=shards.spec, start=start, prefix=context.prefix),
+        result = check_run.stopped(
+            reason, outcome=outcome, execution=child.execution, diagnostics=child.diagnostics(), report=False,
         )
-        return finish_test_result(result, completion.temporary_reason, context.prefix)
+        return check_run.finish(result, completion.temporary_reason)
     document = _merge_documents(documents)
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
     records = _ert_records(document["test_results"])
     return test_results.finish_ert(
-        context,
-        start,
+        check_run,
         _child_status(shards, 0, group),
         evidence=test_results.ErtEvidence(
             records=records,
@@ -828,7 +811,7 @@ def run_alone(context: AdapterContext, name: str) -> CheckResult:
 def _run_suite(
     context: AdapterContext, sampler: resources.Sampler, *, only: str | None = None,
 ) -> CheckResult:
-    start = time.monotonic()
+    check_run = CheckRun(context.check, context.prefix)
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
     version, failure = probe_version(context)
@@ -838,20 +821,17 @@ def _run_suite(
     selected, _classes = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
-    collision = _suite_collision(context, selected, start)
+    collision = _suite_collision(check_run, context, selected)
     if collision is not None:
         return collision
     try:
         limit = default_workers() if only is None else 1
     except OSError as error:
         reason = str(error)
-        return tests_result(
+        return check_run.stopped(
             reason,
             configuration_error=True,
-            evidence=TestEvidence(
-                outcome=_EXECUTION_ERROR, execution=_EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
-            ),
-            source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
+            outcome=_EXECUTION_ERROR, execution=_EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
         )
     temporary = temporary_test_directory()
     shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, only)
@@ -869,8 +849,7 @@ def _run_suite(
     finally:
         temporary_reason = _finish_shard_temporary(temporary)
     return _finish_shards(
-        context,
-        start,
+        check_run,
         shards,
         group,
         completion=_ErtCompletion(

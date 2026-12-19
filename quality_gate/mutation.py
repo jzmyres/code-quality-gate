@@ -23,15 +23,7 @@ from .files import (
     select_files,
     source_languages,
 )
-from .gate_result import (
-    CheckResult,
-    RatchetEvidence,
-    configuration_error,
-    evaluate_ratchet,
-    not_measured,
-    ratchet_result,
-    measurement_payload,
-)
+from .gate_result import CheckResult, CheckRun, measurement_payload
 from .languages import (
     CohortEvidence,
     CohortResult,
@@ -1075,36 +1067,25 @@ def _measure_one(
     )
 
 
-def _mutation_result(
-    context: AdapterContext,
-    check: CheckDef,
-    start: float,
-    *,
-    measurement: _MutationSummary,
-) -> CheckResult:
-    ratchet, failure = evaluate_ratchet(measurement.findings, check, context.prefix)
+def _mutation_result(run: CheckRun, *, measurement: _MutationSummary) -> CheckResult:
+    ratchet, failure = run.evaluate(measurement.findings)
     if ratchet is None:
         assert failure is not None
-        result = ratchet_result(check, start, failure, evidence=RatchetEvidence(reason=failure))
+        result = run.measured(failure, reason=failure)
     else:
         if ratchet.satisfied:
             print(
-                f"{context.prefix}: {len(measurement.functions)} functions measured, "
+                f"{run.prefix}: {len(measurement.functions)} functions measured, "
                 f"{len(measurement.records)} mutants",
                 flush=True,
             )
-        result = ratchet_result(
-            check,
-            start,
-            ratchet.outcome,
-            evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement_payload({
-                "functions": len(measurement.functions),
-                "mutants": measurement.records,
-                "test_files": measurement.test_files,
-                "base": measurement.base.measurement(),
-            })),
-        )
-    spec = check.spec
+        result = run.measured(ratchet.outcome, ratchet=ratchet, measurement=measurement_payload({
+            "functions": len(measurement.functions),
+            "mutants": measurement.records,
+            "test_files": measurement.test_files,
+            "base": measurement.base.measurement(),
+        }))
+    spec = run.check.spec
     assert isinstance(spec, _MutationSpec)
     result.budget_seconds = spec.run_seconds
     return result
@@ -1244,10 +1225,9 @@ def _select_mutations(
 
 def _run_mutation(context: AdapterContext) -> CheckResult:
     """Generate mutants for changed functions and measure whether matching tests kill them."""
-    check = context.check
-    original_spec = check.spec
+    original_spec = context.check.spec
     assert isinstance(original_spec, _MutationSpec)
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix, time.monotonic())
     try:
         base = diff_base(
             context.root, original_spec.base, resolved=context.base_override
@@ -1257,24 +1237,22 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
         )
         mark_step("mutation execution")
         spec = replace(original_spec, import_roots=context.config.python_import_roots)
-        records, findings, unfinished = _measure(context, spec, start, selection=selection)
+        records, findings, unfinished = _measure(context, spec, run.start, selection=selection)
         findings.extend(
             _over_budget_finding(function, original_spec)
             for function in unfinished
         )
     except MeasurementUnavailableError as error:
-        result = not_measured(check, start, context.prefix, str(error))
+        result = run.not_measured(str(error))
         result.budget_seconds = original_spec.run_seconds
         return result
     except (GateError, OSError, ValueError, SyntaxError) as error:
-        result = configuration_error(check, start, context.prefix, error)
+        result = run.misconfigured(error)
         result.budget_seconds = original_spec.run_seconds
         return result
     mark_step("mutation rules")
     return _mutation_result(
-        context,
-        check,
-        start,
+        run,
         measurement=_MutationSummary(
             functions=selection.functions,
             records=records,

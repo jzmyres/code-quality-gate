@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import itertools
 import re
-import time
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -40,16 +39,7 @@ from .files import (
     split_nul,
     untracked_files,
 )
-from .gate_result import (
-    ADDED_FIELD,
-    NAME_FIELD,
-    CheckResult,
-    Measurement,
-    RatchetRecord,
-    configuration_error,
-    finish_ratchet,
-    not_measured,
-)
+from .gate_result import CheckResult, CheckRun, Measurement, ResultField
 from .languages import (
     NAMESPACE_BOTH,
     NAMESPACE_FUNCTION,
@@ -1057,7 +1047,7 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
         measurement = {
             RULE_FIELD: "UNCALLED",
             "file": function.path,
-            NAME_FIELD: function.name,
+            ResultField.NAME: function.name,
             CALL_SITES_FIELD: 0,
             DIRECT_TEST_FIELD: False,
         }
@@ -1086,7 +1076,7 @@ def _same_file_cpf_findings(
                 CALL_SITES_FIELD: 1,
                 DIRECT_TEST_FIELD: False,
                 "file": helper.path,
-                NAME_FIELD: helper.name,
+                ResultField.NAME: helper.name,
                 CALLER_FIELD: caller.identity,
                 HELPER_FIELD: helper.identity,
                 HELPER_FILE_FIELD: helper.path,
@@ -1124,7 +1114,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
                 CALL_SITES_FIELD: 1,
                 DIRECT_TEST_FIELD: False,
                 "file": function.path,
-                NAME_FIELD: function.name,
+                ResultField.NAME: function.name,
                 CALLER_FIELD: function.identity,
                 HELPER_FIELD: helper.identity,
                 HELPER_FILE_FIELD: helper.path,
@@ -1151,7 +1141,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
             CALL_SITES_FIELD: 1,
             DIRECT_TEST_FIELD: False,
             "file": helper.path,
-            NAME_FIELD: helper.name,
+            ResultField.NAME: helper.name,
             CALLER_FIELD: site.caller,
             HELPER_FIELD: helper.identity,
             HELPER_FILE_FIELD: helper.path,
@@ -1183,7 +1173,7 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
             measurement = {
                 RULE_FIELD: "PTW-SU",
                 "file": function.path,
-                NAME_FIELD: function.name,
+                ResultField.NAME: function.name,
                 CALLEE_FIELD: wrapper.callee,
                 FORWARDED_FIELD: list(wrapper.forwarded),
                 CONSTANTS_FIELD: wrapper.constants,
@@ -1385,22 +1375,16 @@ def _findings(shape: _ShapeInput) -> list[Finding]:
     return findings
 
 
-def _run_shape(
-    context: AdapterContext,
-) -> CheckResult:
+def _run_shape(context: AdapterContext) -> CheckResult:
     """Measure selected definitions and evaluate function structure against the judged base and callers."""
-    check = context.check
-    start = time.monotonic()
-    spec = check.spec
+    run = CheckRun(context.check, context.prefix)
+    spec = context.check.spec
     assert isinstance(spec, _ShapeSpec)
     try:
         limit = _crap_limit(context.config, spec)
         base = diff_base(context.root, spec.base, resolved=context.base_override)
         if spec.scope == CHANGED_SCOPE and base.is_implicit_clean_head(context.root):
-            return not_measured(
-                check, start, context.prefix,
-                "no change from HEAD to judge on a clean tree; pass --diff-base",
-            )
+            return run.not_measured("no change from HEAD to judge on a clean tree; pass --diff-base")
         mark_step("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(
@@ -1410,36 +1394,30 @@ def _run_shape(
                      base,
                      driver_for=driver_for)
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
-        return configuration_error(check, start, context.prefix, error)
-    return _finish_shape(context, start, shapes, base, spec)
+        return run.misconfigured(error)
+    return _finish_shape(run, shapes, base, spec)
 
 
 def _finish_shape(
-    context: AdapterContext, start: float, shapes: list[_ShapeInput], base: DiffBase, spec: _ShapeSpec,
+    run: CheckRun, shapes: list[_ShapeInput], base: DiffBase, spec: _ShapeSpec,
 ) -> CheckResult:
     mark_step("shape rules")
     functions = set(itertools.chain.from_iterable(shape.functions + shape.orphans for shape in shapes))
     findings = sorted(
         itertools.chain.from_iterable(map(_findings, shapes)), key=lambda item: item.subject,
     )
-    measurement = _shape_measurement(shapes, base, len(functions), context.prefix)
+    measurement = _shape_measurement(shapes, base, len(functions), run.prefix)
     if spec.scope == CHANGED_SCOPE and base.source != "base" and len(functions) == 0:
         summary = f"judged {base.commit}: no changed definitions"
     else:
         summary = f"{len(functions)} functions measured"
-    return finish_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        summary,
-        record=RatchetRecord(findings=findings, measurement=measurement),
-    )
+    return run.judge(findings, summary, measurement)
 
 
 def _shape_measurement(shapes: list[_ShapeInput], base: DiffBase, count: int, prefix: str) -> Measurement:
     measurement: Measurement = {
         "functions": count,
-        ADDED_FIELD: sum(len(shape.added) for shape in shapes),
+        ResultField.ADDED: sum(len(shape.added) for shape in shapes),
         "base": base.measurement(),
     }
     sites = itertools.chain.from_iterable(shape.unresolved_calls for shape in shapes)

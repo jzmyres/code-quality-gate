@@ -17,16 +17,7 @@ from .adapter_core import (
 from .elisp_rules import DEFAULT_RULES
 from .elisp_tests import BATCH_PREFIX, ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    CrapRecord,
-    RatchetEvidence,
-    finish_crap_ratchet,
-    ratchet_error,
-    ratchet_result,
-    tail_diagnostics,
-)
+from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, load_json
 from .languages import LISP, CrapDriver, CrapSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
@@ -88,7 +79,7 @@ def _positive_integer[Value](value: Value) -> TypeGuard[int]:
 
 def _definition_numbers(item: JsonObject) -> bool:
     match item:
-        case {gate_result.LINE_FIELD: int(line), "end_line": int(end_line),
+        case {gate_result.ResultField.LINE: int(line), "end_line": int(end_line),
               "start": int(start), "end": int(end)}:
             numbers = (line, end_line, start, end, item["cc"])
             return all(map(_positive_integer, numbers)) and line <= end_line and start < end
@@ -264,64 +255,37 @@ def _is_private_name(name: str) -> bool:
     return "--" in name
 
 
-def _failed_measurement(
-    context: AdapterContext, start: float, messages: list[str], *,
-    scores: crap.Scores | None = None,
-) -> CheckResult:
-    for message in messages:
-        print(f"{context.prefix}: {message}", file=sys.stderr)
-    diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
-    measurement = crap.partial_report(scores.findings, _is_private_name) if scores is not None else None
-    return ratchet_result(
-        context.check,
-        start,
-        "fail",
-        evidence=RatchetEvidence(
-            measurement=measurement_payload(measurement),
-            diagnostics=diagnostics,
-            reason=diagnostics.output_tail,
-        ),
-    )
-
-
-def _child_failure(context: AdapterContext, start: float, child: RunResult) -> CheckResult:
+def _child_failure(run: CheckRun, child: RunResult) -> CheckResult:
     if execution_outcome(child.execution).budget:
         reason, outcome = "Emacs complexity command exceeded its budget", "fail"
     else:
         detail = child.error or child.output_tail.decode("utf-8", "replace") or f"exit {child.returncode}"
         reason, outcome = f"Emacs complexity command failed: {detail}", "unsupported"
-    print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return ratchet_result(
-        context.check,
-        start,
-        outcome,
-        evidence=RatchetEvidence(execution=child.execution, diagnostics=child.diagnostics(), reason=reason),
-    )
+    print(f"{run.prefix}: {reason}", file=sys.stderr)
+    return run.measured(outcome, execution=child.execution, diagnostics=child.diagnostics(), reason=reason)
 
 
 def _complexity(
-    context: AdapterContext, selected: list[str], start: float,
+    check_run: CheckRun, root: Path, selected: list[str],
 ) -> tuple[list[_Definition] | None, CheckResult | None]:
-    spec = context.check.spec
-    assert isinstance(spec, CrapSpec)
     with ert_temporary_directory() as temporary:
         result = RunState(Path(temporary)).result
         mark_step("Emacs complexity command")
-        child = run(_command(context.root, selected, result, DEFAULT_RULES),
-                    cwd=context.root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
+        child = run(_command(root, selected, result, DEFAULT_RULES),
+                    cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if child.execution != COMPLETED:
-            return None, _child_failure(context, start, child)
+            return None, _child_failure(check_run, child)
         try:
             mark_step("Emacs complexity result")
             definitions, reason = _read_result(result, selected)
         except GateError as error:
             if child.returncode != 0:
-                return None, _child_failure(context, start, child)
-            return None, ratchet_error(context.check, start, context.prefix, error)
+                return None, _child_failure(check_run, child)
+            return None, check_run.failed(error)
         if reason is not None:
-            return None, _failed_measurement(context, start, [reason])
+            return None, check_run.rejected([reason])
         if child.returncode != 0:
-            return None, _child_failure(context, start, child)
+            return None, _child_failure(check_run, child)
         return definitions, None
 
 
@@ -360,11 +324,14 @@ def _has_edebug_evidence(context: AdapterContext) -> bool:
     spec = context.check.spec
     assert isinstance(spec, CrapSpec)
     suite = context.prior.get(spec.requires)
-    return suite is not None and suite.outcome == gate_result.PASS and suite.adapter_data is not None
+    return (
+        suite is not None and suite.outcome == gate_result.CheckOutcome.PASS
+        and suite.adapter_data is not None
+    )
 
 
 def _required(
-    context: AdapterContext, start: float,
+    context: AdapterContext, check_run: CheckRun,
 ) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
     spec = context.check.spec
     assert isinstance(spec, CrapSpec)
@@ -380,10 +347,7 @@ def _required(
             return definitions, None
         reason = f"coverage unreliable: {name} produced invalid Edebug evidence"
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return None, ratchet_result(context.check,
-                     start,
-                     "unsupported",
-                     evidence=RatchetEvidence(reason=reason))
+    return None, check_run.measured("unsupported", reason=reason)
 
 
 def _run_elisp_crap(context: AdapterContext) -> CheckResult:
@@ -395,33 +359,26 @@ def _run_elisp_crap(context: AdapterContext) -> CheckResult:
 
 
 def _run_crap(context: AdapterContext) -> CheckResult:
-    spec, start, selected, _names = adapter_selection(context)
+    spec, check_run, selected, _names = adapter_selection(context)
     assert isinstance(spec, CrapSpec)
     mark_step("Elisp coverage selection")
-    if failure := crap.instrumentation_failure(context, start, selected, spec.requires):
+    if failure := crap.instrumentation_failure(context, check_run, selected, spec.requires):
         return failure
     mark_step("Edebug evidence validation")
-    evidence, failure = _required(context, start)
+    evidence, failure = _required(context, check_run)
     if failure is not None:
         return failure
     assert evidence is not None
-    definitions, failure = _complexity(context, selected, start)
+    definitions, failure = _complexity(check_run, context.root, selected)
     if failure is not None:
         return failure
     assert definitions is not None
     mark_step("Elisp attribution")
     scores = _analyse(context.root, definitions, evidence)
-    if scores.failures:
-        return _failed_measurement(context, start, scores.failures, scores=scores)
-    return finish_crap_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        record=CrapRecord(
-            findings=scores.findings,
-            nouns=("functions", "functions"),
-            measurement=measurement_payload(crap.report(scores.findings, _is_private_name)),
-        ),
+    report = crap.partial_report if scores.failures else crap.report
+    return crap.judge_scores(
+        check_run, scores, ("functions", "functions"),
+        measurement_payload(report(scores.findings, _is_private_name)),
     )
 
 

@@ -7,12 +7,12 @@ import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from types import NoneType
 from typing import (
     Final,
     Iterable,
-    Literal,
     Mapping,
     NamedTuple,
     NotRequired,
@@ -29,7 +29,6 @@ from typing import (
 from . import guidance, runner
 from .files import (
     BUILTIN_RESULT_KINDS,
-    CheckScope,
     CheckSelectionReport,
     DynamicEvaluation,
     FULL_SCOPE,
@@ -85,54 +84,42 @@ from .runner import (
     mark_step,
 )
 
-PASS = "pass"
-FAIL = "fail"
-ERROR = EXECUTION_ERROR
+
+class CheckOutcome(StrEnum):
+    """Name the verdicts a check can reach and the error of one that could not judge."""
+    PASS = "pass"
+    FAIL = "fail"
+    ERROR = EXECUTION_ERROR
+    NOT_APPLICABLE = "not_applicable"
+
+
+class ResultField:
+    """Name the result fields that checks write and the repository map reads."""
+
+    ADDED: Final = "added"
+    BLOCKING: Final = "blocking"
+    CHECKS: Final = "checks"
+    FUNCTION_MEASUREMENTS: Final = "function_measurements"
+    KIND: Final = "kind"
+    LINE: Final = "line"
+    MODULE_INTERFACES: Final = "module_interfaces"
+    NAME: Final = "name"
+    OWNERS: Final = "owners"
+    PATH: Final = "path"
+    SUBJECT: Final = "subject"
+    TESTS: Final = "tests"
+    UNRESOLVED: Final = "unresolved"
+
+
 _NOT_MEASURED = "not measured"
-_SEVERITY = (ERROR, _NOT_MEASURED, FAIL)
-NOT_APPLICABLE = "not_applicable"
-SCHEMA_FIELD = "schema"
-CHECKS_FIELD = "checks"
-REASON_FIELD = "reason"
+_SEVERITY = (CheckOutcome.ERROR, _NOT_MEASURED, CheckOutcome.FAIL)
+_SCHEMA_FIELD = "schema"
+_REASON_FIELD = "reason"
 _GUIDANCE_FIELD = "guidance"
-OUTCOME_FIELD: Final = "outcome"
-TESTS_FIELD = "tests"
 _GRAPH_SOURCE_FIELD = "source"
 _MODULE_GRAPH_SOURCE = "module_graph"
 _COMPLEXITY_FIELD = "cc"
-OWNERS_FIELD = "owners"
-MODULE_INTERFACES_FIELD = "module_interfaces"
 _MODULE_INTERFACE_FIELD: Final = "interface"
-
-
-def change_cost_base(scope: CheckScope) -> str | None:
-    """Serialize the reference used by change-cost measurements from a resolved check scope."""
-    if scope.judged.base is not None:
-        return scope.judged.base.commit
-    policy_commits = {commit for commit, _ in scope.judged.policy_bases.values() if commit}
-    if len(policy_commits) == 1 and scope.judged.error is None:
-        return next(iter(policy_commits))
-    return scope.commit
-
-
-def change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
-    """Render the measured nonzero counts on a single check output line."""
-    fields = ", ".join(f"{name}={value}" for name, value in cost.items() if isinstance(value, int) and value)
-    return f"check: change cost: {fields}".rstrip()
-
-
-def budget_detail(
-    reason: str,
-    start: float,
-    budget: float,
-    *,
-    already_detailed: bool = False,
-) -> str:
-    """Annotate an elapsed deadline failure with its configured and observed time."""
-    if already_detailed and "deadline:" in reason:
-        return reason
-    elapsed = time.monotonic() - start
-    return f"{reason} (timeout; deadline: {budget:g} seconds; elapsed: {elapsed:.3f} seconds)"
 
 
 type MeasurementValue = (
@@ -172,11 +159,6 @@ type FindingDocument = dict[str, object]
 type ResultFinding = FindingResult | FindingDocument
 
 
-def finding_json(finding: ResultFinding) -> FindingDocument:
-    """Serialize a finding of either form."""
-    return finding if isinstance(finding, dict) else finding.to_json()
-
-
 @dataclass(frozen=True)
 class CoverageEvidence:
     """Carry the combined dataset path and the exact settings used to interpret it."""
@@ -196,30 +178,6 @@ class EdebugDefinition(TypedDict):
     entered: bool
 
 
-class TestMemory(TypedDict):
-    """Record the process-memory observation for one test case."""
-    peak_rss_mib: float | None
-    samples: int
-    memory_reason: str | None
-
-
-class WorkerMemory(TypedDict):
-    """Record the memory observation for a single test worker."""
-    worker_pid: int
-    peak_rss_mib: float | None
-    memory_reason: str | None
-
-
-class MemorySummary(TypedDict):
-    """Record a suite's peak measurements and participating processes."""
-    peak_pss_mib: float | None
-    peak_rss_mib: float | None
-    processes_at_peak_pss: int | None
-    processes_at_peak_rss: int | None
-    memory_reason: str | None
-    workers: list[WorkerMemory]
-
-
 class TestResultRow(TypedDict):
     """Carry one test's native outcome and resource measurements in the suite report."""
     position: int | None
@@ -237,22 +195,9 @@ class TestResultRow(TypedDict):
     memory_reason: str | None
 
 
-class TestResourceReport(TypedDict):
-    """Report suite resources with the highest-cost test cases."""
-    peak_pss_mib: float | None
-    peak_rss_mib: float | None
-    processes_at_peak_pss: int | None
-    processes_at_peak_rss: int | None
-    memory_reason: str | None
-    workers: list[WorkerMemory]
-    slowest_tests: list[TestResultRow]
-    highest_memory_tests: list[TestResultRow]
-    cpu_reason: str | None
-
-
 class _SuiteReportFields(TypedDict, total=False):
     test_results: list[TestResultRow]
-    test_resources: TestResourceReport
+    test_resources: Measurement
 
 
 class _CheckReportFields(_SuiteReportFields, total=False):
@@ -282,7 +227,7 @@ class _CheckReport(_SuiteReportFields):
     definitions: NotRequired[Sequence[EdebugDefinition]]
 
 
-class ReaderGap(NamedTuple):
+class _ReaderGap(NamedTuple):
     """Name a language whose evidence an adapter found unreadable while measuring."""
     language: str
     driver: str
@@ -337,7 +282,7 @@ class CheckResult:
     declared_location_coverage: str = "none"
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
-    reader_gaps: tuple[ReaderGap, ...] = ()
+    reader_gaps: tuple[_ReaderGap, ...] = ()
     partial_evidence: Mapping[str, str] = field(default_factory=dict)
     unmeasured_sites: tuple[DynamicEvaluation, ...] = ()
     ledger: tuple[LedgerEntry, ...] = ()
@@ -347,11 +292,11 @@ class CheckResult:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""
         if self.satisfied is not None:
             return self.satisfied
-        return self.outcome in (PASS, NOT_APPLICABLE)
+        return self.outcome in (CheckOutcome.PASS, CheckOutcome.NOT_APPLICABLE)
 
     def completed_with_verdict(self) -> bool:
         """Indicate whether execution produced a usable pass or fail measurement."""
-        return self.execution == COMPLETED and self.outcome in (PASS, FAIL)
+        return self.execution == COMPLETED and self.outcome in (CheckOutcome.PASS, CheckOutcome.FAIL)
 
     def cause(self) -> str:
         """Name why the check reached its outcome, or the bare outcome when nothing else is recorded."""
@@ -361,9 +306,9 @@ class CheckResult:
 
     def _standing(self) -> str:
         """Tell a judge that could not run apart from one without evidence and one with a finding."""
-        if self.outcome == ERROR or self.execution not in (COMPLETED, "not_run"):
-            return ERROR
-        return FAIL if self.outcome == FAIL else _NOT_MEASURED
+        if self.outcome == CheckOutcome.ERROR or self.execution not in (COMPLETED, "not_run"):
+            return CheckOutcome.ERROR
+        return CheckOutcome.FAIL if self.outcome == CheckOutcome.FAIL else _NOT_MEASURED
 
     def severity(self) -> tuple[bool, int]:
         """Order failures: roots before consequences, then errors, unmeasured checks and findings."""
@@ -379,13 +324,39 @@ class CheckResult:
     def gap_lines(self) -> list[str]:
         """Give a check without a verdict its cause and the one command to resolve it."""
         standing = self._standing()
-        if standing == FAIL:
+        if standing == CheckOutcome.FAIL:
             return []
         return [f"{self.id}: {standing}: {self.cause()}", f"  Command: {self._remedy()}"]
 
     def is_measured(self) -> bool:
         """Indicate whether the check judged its inputs or had none to judge."""
-        return self.completed_with_verdict() or self.outcome == NOT_APPLICABLE
+        return self.completed_with_verdict() or self.outcome == CheckOutcome.NOT_APPLICABLE
+
+    def finding_documents(self) -> list[FindingDocument]:
+        """Serialize the findings, whichever form the check recorded them in."""
+        return [item if isinstance(item, dict) else item.to_json() for item in self.findings]
+
+    def remaining_findings(self) -> list[FindingDocument]:
+        """Count measured debt without treating failed execution as a pass."""
+        remaining = [
+            finding for finding in self.finding_documents()
+            if _finding_kind(finding, self.outcome) == ResultField.BLOCKING
+        ]
+        if not remaining and (self.execution, self.outcome) == (COMPLETED, CheckOutcome.FAIL):
+            return [{ResultField.SUBJECT: "check", "message": self.reason}]
+        return remaining
+
+    def add_failure(self, reason: str | None) -> None:
+        """Fold a problem found after the verdict into the result, keeping the earlier reason first."""
+        if reason is None:
+            return
+        self.reason = f"{self.reason}; {reason}" if self.reason else reason
+        if self.outcome == CheckOutcome.PASS:
+            self.outcome = CheckOutcome.FAIL
+
+    def add_reader_gap(self, language: str, driver: str) -> None:
+        """Record a language whose evidence the adapter found unreadable while measuring."""
+        self.reader_gaps = (*self.reader_gaps, _ReaderGap(language, driver))
 
     def to_json(self) -> _CheckReport:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
@@ -402,7 +373,7 @@ class CheckResult:
             duration_seconds=round(self.duration_seconds, 6),
             budget_seconds=self.budget_seconds,
             diagnostics=self.diagnostics.to_json(),
-            findings=[finding_json(item) for item in self.findings],
+            findings=self.finding_documents(),
             reason=self.reason,
             location_coverage=self._location_coverage(),
         )
@@ -411,7 +382,7 @@ class CheckResult:
         document = {**document, **self.report_fields}
         measurement = self.measurement
         if self.reports_function_measurements:
-            measurement = {"function_measurements": [], **(measurement or {})}
+            measurement = {ResultField.FUNCTION_MEASUREMENTS: [], **(measurement or {})}
         if measurement is not None:
             document["measurement"] = measurement
         return document
@@ -428,17 +399,6 @@ class CheckResult:
 def _configured_layers(config: Config) -> dict[str, str]:
     """Index effective layer assignments for configured checks."""
     return {check.id: check.layer for check in config.checks.values() if check.layer is not None}
-
-
-def remaining_findings(result: CheckResult) -> list[FindingDocument]:
-    """Count measured debt in a result without treating failed execution as a pass."""
-    remaining = [
-        finding for finding in map(finding_json, result.findings)
-        if _finding_kind(finding, result.outcome) == BLOCKING_FIELD
-    ]
-    if not remaining and (result.execution, result.outcome) == (COMPLETED, FAIL):
-        return [{SUBJECT_FIELD: "check", "message": result.reason}]
-    return remaining
 
 
 def _accepted_count(result: CheckResult) -> int:
@@ -497,48 +457,6 @@ class _LayerCounts:
     failing: set[str]
 
 
-@dataclass(frozen=True, kw_only=True)
-class RatchetEvidence:
-    """Carry completion metadata and source evidence alongside a ratchet decision."""
-    execution: str = "completed"
-    ratchet: RatchetResult | None = None
-    measurement: Measurement | None = None
-    diagnostics: Diagnostics | None = None
-    reason: str | None = None
-
-
-_DEFAULT_RATCHET_EVIDENCE = RatchetEvidence()
-
-
-@dataclass(frozen=True, kw_only=True)
-class RatchetRecord:
-    """Bundle measured findings for threshold evaluation."""
-    findings: list[Finding]
-    measurement: Measurement | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class CrapRecord:
-    """Provide coverage findings for reporting and threshold evaluation."""
-    findings: list[Finding]
-    nouns: tuple[str, str]
-    measurement: Measurement
-
-
-@dataclass(frozen=True, kw_only=True)
-class TestEvidence:
-    """Hold the output, diagnostics and optional measurement used to explain a failed test command."""
-    outcome: str = "fail"
-    execution: str = "completed"
-    diagnostics: Diagnostics | None = None
-    measurement: Measurement | None = None
-    combined: str | None = None
-    report: bool = True
-
-
-_DEFAULT_TEST_EVIDENCE = TestEvidence()
-
-
 def _layer_row(
     name: str,
     *,
@@ -554,39 +472,35 @@ def _layer_row(
     )
 
 
-def layer_ledger(config: Config, results: list[CheckResult]) -> tuple[_LayerDebt, ...]:
-    """Report current measured debt by policy layer."""
-    assigned = _configured_layers(config)
-    measured = [result for result in results if result.is_measured()]
-    found = {result.id: len(remaining_findings(result)) for result in measured}
-    counts = _LayerCounts(
-        assigned=assigned, findings=found,
-        accepted={result.id: _accepted_count(result) for result in measured},
-        unmeasured=assigned.keys() - found.keys(), failing=_failed_with_findings(results),
-    )
-    return tuple(_layer_row(name, counts=counts) for name in Layer)
-
-
 def _failed_with_findings(results: list[CheckResult]) -> set[str]:
     return {result.id for result in results if result.findings and not result.is_satisfied()}
 
 
-def active_layer(rows: tuple[_LayerDebt, ...]) -> _LayerDebt | None:
-    """Choose the earliest ordered layer with debt."""
-    return next((row for row in rows if row.debt), None)
+@dataclass(frozen=True)
+class LayerLedger:
+    """Hold the measured debt of every policy layer, in policy order."""
+    rows: tuple[_LayerDebt, ...]
 
+    @classmethod
+    def measure(cls, config: Config, results: list[CheckResult]) -> LayerLedger:
+        """Count the debt that the results leave in each layer."""
+        assigned = _configured_layers(config)
+        measured = [result for result in results if result.is_measured()]
+        found = {result.id: len(result.remaining_findings()) for result in measured}
+        counts = _LayerCounts(
+            assigned=assigned, findings=found,
+            accepted={result.id: _accepted_count(result) for result in measured},
+            unmeasured=assigned.keys() - found.keys(), failing=_failed_with_findings(results),
+        )
+        return cls(tuple(_layer_row(name, counts=counts) for name in Layer))
 
-LayerReport = TypedDict("LayerReport", {
-    "active_layer": str | None,
-    "layers": list[_LayerDebtReport],
-}, total=False)
+    def active(self) -> str | None:
+        """Name the earliest layer with debt."""
+        return next((row.name for row in self.rows if row.debt), None)
 
-
-def layer_report(rows: tuple[_LayerDebt, ...]) -> LayerReport:
-    """Serialize the ordered layer ledger and its active layer."""
-    active = active_layer(rows)
-    return {"active_layer": active.name if active is not None else None,
-            "layers": [row.to_json() for row in rows]}
+    def report(self) -> RunDocument:
+        """Serialize the layers and the active one."""
+        return {"active_layer": self.active(), "layers": [row.to_json() for row in self.rows]}
 
 
 class _CheckFields(TypedDict, total=False):
@@ -610,262 +524,6 @@ class _CheckFields(TypedDict, total=False):
     resolved_base: str | None
 
 
-def check_result(
-    check: CheckDef,
-    start: float | None,
-    outcome: str,
-    *,
-    execution: str = COMPLETED,
-    budget_seconds: int | None = None,
-    **fields: Unpack[_CheckFields],
-) -> CheckResult:
-    """Initialize a standard adapter result from policy metadata and its execution fields."""
-    descriptor = check.descriptor
-    return CheckResult(
-        id=check.id,
-        kind="check",
-        adapter=check.adapter,
-        evidence=check.evidence,
-        metric_version=check.metric_version,
-        outcome=outcome,
-        execution=execution,
-        duration_seconds=time.monotonic() - start if start is not None else 0.0,
-        budget_seconds=budget_seconds,
-        threshold=check.threshold,
-        declared_location_coverage=descriptor.location_coverage if descriptor is not None else "none",
-        reports_function_measurements=descriptor is not None and descriptor.reports_function_measurements,
-        coverage_scored_functions=descriptor is not None and descriptor.coverage_scored_functions,
-        **fields,
-    )
-
-
-def evaluate_ratchet(
-    findings: list[Finding],
-    check: CheckDef,
-    prefix: str,
-) -> tuple[RatchetResult | None, str | None]:
-    """Compare a check's findings with its effective numeric threshold."""
-    assert check.threshold is not None
-    mark_step("ratchet evaluation")
-    try:
-        return (
-            evaluate(
-                findings,
-                criteria=RatchetCriteria(
-                    threshold=check.threshold,
-                    prefix=prefix,
-                    adapter=check.adapter,
-                    descriptor=check.descriptor,
-                ),
-            ),
-            None,
-        )
-    except UnsupportedError as error:
-        print(f"{prefix}: {error}", file=sys.stderr)
-        return None, "unsupported"
-    except GateError as error:
-        print(f"{prefix}: {error}", file=sys.stderr)
-        return None, "error"
-
-
-def _ratchet_reason(
-    ratchet: RatchetResult | None,
-    reason: str | None,
-    execution: str,
-    start: float,
-) -> str | None:
-    if reason is None:
-        outcome = ratchet.outcome if ratchet is not None else None
-        if outcome not in (None, "pass"):
-            return "ratchet findings did not satisfy the threshold"
-        return reason
-    if execution_outcome(execution).budget:
-        return budget_detail(
-            reason,
-            start,
-            RATCHET_BUDGET_SECONDS,
-            already_detailed=True,
-        )
-    return reason
-
-
-def ratchet_result(
-    check: CheckDef,
-    start: float,
-    outcome: str,
-    *,
-    evidence: RatchetEvidence = _DEFAULT_RATCHET_EVIDENCE,
-) -> CheckResult:
-    """Publish measured findings together with the adapter's execution state."""
-    ratchet = evidence.ratchet
-    return check_result(
-        check,
-        start,
-        outcome,
-        execution=evidence.execution,
-        budget_seconds=RATCHET_BUDGET_SECONDS,
-        findings=ratchet.findings if ratchet is not None else [],
-        satisfied=ratchet.satisfied if ratchet is not None else None,
-        ratchet=ratchet,
-        measurement=evidence.measurement,
-        diagnostics=evidence.diagnostics or Diagnostics(),
-        reason=_ratchet_reason(ratchet, evidence.reason, evidence.execution, start),
-    )
-
-
-def finish_ratchet(
-    check: CheckDef,
-    prefix: str,
-    start: float,
-    message: str | None,
-    *,
-    record: RatchetRecord,
-) -> CheckResult:
-    """Evaluate complete occurrence evidence and emit the pass summary when policy is satisfied."""
-    ratchet, failure = evaluate_ratchet(record.findings, check, prefix)
-    if ratchet is None:
-        return ratchet_result(
-            check, start, failure or runner.EXECUTION_ERROR, evidence=RatchetEvidence(reason=failure),
-        )
-    result = ratchet_result(
-        check,
-        start,
-        ratchet.outcome,
-        evidence=RatchetEvidence(ratchet=ratchet, measurement=record.measurement, reason=failure),
-    )
-    if message is not None and ratchet.satisfied:
-        print(f"{prefix}: {message}", flush=True)
-    return result
-
-
-def finish_crap_ratchet(
-    check: CheckDef,
-    prefix: str,
-    start: float,
-    *,
-    record: CrapRecord,
-) -> CheckResult:
-    """Check coverage scores against their threshold."""
-    findings = record.findings
-    noun = record.nouns[1] if len(findings) == 1 else record.nouns[0]
-    result = finish_ratchet(
-        check,
-        prefix,
-        start,
-        f"{len(findings)} {noun} within threshold",
-        record=RatchetRecord(findings=findings),
-    )
-    result.measurement = record.measurement
-    return result
-
-
-def refuse_sources(result: CheckResult, prefix: str, refusals: Sequence[str]) -> None:
-    """Make a check whose reader refused a source file an error, keeping what it did measure."""
-    if not refusals:
-        return
-    message = f"cannot read {'; '.join(refusals)}"
-    print(f"{prefix}: {message}", file=sys.stderr)
-    result.outcome = result.execution = ERROR
-    result.satisfied = False
-    result.reason = message
-    result.diagnostics = tail_diagnostics([message], argv=None, exit_code=1)
-
-
-def ratchet_error(
-    check: CheckDef,
-    start: float,
-    prefix: str,
-    error: Exception,
-) -> CheckResult:
-    """Publish a failed measurement with the underlying error as its reason."""
-    message = f"cannot read {error}" if isinstance(error, SourceReadError) else str(error)
-    print(f"{prefix}: {message}", file=sys.stderr)
-    return ratchet_result(
-        check,
-        start,
-        runner.EXECUTION_ERROR,
-        evidence=RatchetEvidence(
-            execution=runner.EXECUTION_ERROR, diagnostics=Diagnostics(error=message), reason=message,
-        ),
-    )
-
-
-def configuration_error(
-    check: CheckDef, start: float, prefix: str, error: Exception
-) -> CheckResult:
-    """The check could not measure because its configuration or input is unusable."""
-    result = ratchet_error(check, start, prefix, error)
-    result.configuration_error = not isinstance(error, SourceReadError)
-    return result
-
-
-def not_measured(check: CheckDef, start: float, prefix: str, reason: str) -> CheckResult:
-    """Record why a check could not form a verdict from the available evidence."""
-    print(f"{prefix}: not measured ({reason})", file=sys.stderr)
-    return check_result(
-        check, start, "unsupported", execution="not_run", satisfied=False, reason=reason,
-    )
-
-
-def _print_output(combined: str) -> None:
-    if combined.strip():
-        print(combined.rstrip(), file=sys.stderr)
-
-
-@runtime_checkable
-class TimedSpec(Protocol):
-    """Define the budget interface shared by adapters that execute child processes."""
-    @property
-    def budget_seconds(self) -> int:
-        """Expose the child time allowance in seconds for timeout diagnostics."""
-        ...
-
-
-class _TestFailureFields(TypedDict, total=False):
-    findings: Sequence[ResultFinding]
-    tests_ran: int | None
-    tests_skipped: int | None
-    test_sources: frozenset[str] | None
-    configuration_error: bool
-    evidence_path: Path | None
-
-
-@dataclass(frozen=True, kw_only=True)
-class TimedCheck:
-    """Carry the check definition, start time and prefix needed to report a subprocess failure."""
-    check: CheckDef
-    spec: TimedSpec
-    start: float
-    prefix: str
-
-
-def tests_result(
-    reason: str,
-    *,
-    evidence: TestEvidence = _DEFAULT_TEST_EVIDENCE,
-    source: TimedCheck,
-    **fields: Unpack[_TestFailureFields],
-) -> CheckResult:
-    """Convert execution trouble or test failure into a standard result with retained evidence."""
-    if execution_outcome(evidence.execution).budget:
-        reason = budget_detail(reason, source.start, source.spec.budget_seconds)
-    if evidence.report:
-        print(f"{source.prefix}: {reason}", file=sys.stderr)
-        if evidence.combined is not None:
-            _print_output(evidence.combined)
-    return check_result(
-        source.check,
-        source.start,
-        evidence.outcome,
-        execution=evidence.execution,
-        budget_seconds=source.spec.budget_seconds,
-        diagnostics=evidence.diagnostics or Diagnostics(),
-        measurement=evidence.measurement,
-        reason=reason,
-        **fields,
-    )
-
-
 def tail_diagnostics(
     messages: list[str],
     *,
@@ -886,40 +544,190 @@ def tail_diagnostics(
     )
 
 
-def combined_reason(first: str | None, second: str | None) -> str | None:
-    """Preserve both the primary failure and any subsequent cleanup failure in order."""
-    if second is None:
-        return first
-    if first is None:
-        return second
-    return f"{first}; {second}"
+class _RatchetFields(TypedDict, total=False):
+    execution: str
+    ratchet: RatchetResult | None
+    measurement: Measurement | None
+    diagnostics: Diagnostics | None
+    reason: str | None
 
 
-def merge_temporary_reason(
-    result: CheckResult, temporary_reason: str | None
-) -> CheckResult:
-    """Fold a leftover-path reason into a finished check result."""
-    if temporary_reason is None:
+class _StopFields(TypedDict, total=False):
+    findings: Sequence[ResultFinding]
+    measurement: Measurement | None
+    diagnostics: Diagnostics
+    tests_ran: int | None
+    tests_skipped: int | None
+    test_sources: frozenset[str] | None
+    configuration_error: bool
+
+
+@runtime_checkable
+class _TimedSpec(Protocol):
+    @property
+    def budget_seconds(self) -> int:
+        ...
+
+
+@dataclass(frozen=True)
+class CheckRun:
+    """Turn what one run of a check observes into its result, timed from when the run began.
+
+    The run prints each failure that it records under its prefix.
+    """
+    check: CheckDef
+    prefix: str
+    start: float = field(default_factory=lambda: time.monotonic())
+
+    @property
+    def budget_seconds(self) -> int:
+        """Give the time the policy allows the check's child processes."""
+        spec = self.check.spec
+        assert isinstance(spec, _TimedSpec)
+        return spec.budget_seconds
+
+    def _print(self, message: str | Exception) -> None:
+        print(f"{self.prefix}: {message}", file=sys.stderr)
+
+    def result(
+        self, outcome: str, *, execution: str = COMPLETED, budget_seconds: int | None = None,
+        **fields: Unpack[_CheckFields],
+    ) -> CheckResult:
+        """Record an outcome with the check's policy metadata and the evidence behind it."""
+        check = self.check
+        descriptor = check.descriptor
+        return CheckResult(
+            id=check.id,
+            kind="check",
+            adapter=check.adapter,
+            evidence=check.evidence,
+            metric_version=check.metric_version,
+            outcome=outcome,
+            execution=execution,
+            duration_seconds=time.monotonic() - self.start,
+            budget_seconds=budget_seconds,
+            threshold=check.threshold,
+            declared_location_coverage=descriptor.location_coverage if descriptor is not None else "none",
+            reports_function_measurements=descriptor is not None and descriptor.reports_function_measurements,
+            coverage_scored_functions=descriptor is not None and descriptor.coverage_scored_functions,
+            **fields,
+        )
+
+    def evaluate(self, findings: list[Finding]) -> tuple[RatchetResult | None, str | None]:
+        """Compare findings with the check's threshold, or name the outcome that prevented it."""
+        check = self.check
+        assert check.threshold is not None
+        mark_step("ratchet evaluation")
+        criteria = RatchetCriteria(
+            threshold=check.threshold, prefix=self.prefix, adapter=check.adapter, descriptor=check.descriptor,
+        )
+        try:
+            return evaluate(findings, criteria=criteria), None
+        except UnsupportedError as error:
+            self._print(error)
+            return None, "unsupported"
+        except GateError as error:
+            self._print(error)
+            return None, CheckOutcome.ERROR
+
+    def measured(self, outcome: str, **evidence: Unpack[_RatchetFields]) -> CheckResult:
+        """Record a threshold decision, or why in-process measurement reached none."""
+        execution = evidence.get("execution", COMPLETED)
+        reason = evidence.get("reason")
+        if reason is not None and execution_outcome(execution).budget:
+            reason = self.overran(reason, RATCHET_BUDGET_SECONDS)
+        result = self.result(
+            outcome, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
+            measurement=evidence.get("measurement"),
+            diagnostics=evidence.get("diagnostics") or Diagnostics(), reason=reason,
+        )
+        ratchet = evidence.get("ratchet")
+        if ratchet is not None:
+            result.ratchet, result.findings, result.satisfied = ratchet, ratchet.findings, ratchet.satisfied
+            if ratchet.outcome != CheckOutcome.PASS:
+                result.reason = "ratchet findings did not satisfy the threshold"
         return result
-    result.reason = combined_reason(result.reason or None, temporary_reason)
-    if result.outcome == "pass":
-        result.outcome = "fail"
-    return result
 
+    def judge(
+        self, findings: list[Finding], summary: str | None, measurement: Measurement | None = None,
+    ) -> CheckResult:
+        """Decide complete findings against the threshold and print the summary when they satisfy it."""
+        ratchet, failure = self.evaluate(findings)
+        if ratchet is None:
+            return self.measured(failure or CheckOutcome.ERROR, reason=failure)
+        result = self.measured(ratchet.outcome, ratchet=ratchet, measurement=measurement)
+        if summary is not None and ratchet.satisfied:
+            print(f"{self.prefix}: {summary}", flush=True)
+        return result
 
-def finish_test_result(
-    result: CheckResult,
-    temporary_reason: str | None,
-    prefix: str,
-    combined: str | None = None,
-) -> CheckResult:
-    """Report a finished test result, including any temporary-path reason."""
-    result = merge_temporary_reason(result, temporary_reason)
-    if result.reason is not None:
-        print(f"{prefix}: {result.reason}", file=sys.stderr)
-    if combined is not None:
-        _print_output(combined)
-    return result
+    def rejected(self, messages: list[str], measurement: Measurement | None = None) -> CheckResult:
+        """Fail a check on problems in its evidence, keeping what it measured beside them."""
+        for message in messages:
+            self._print(message)
+        diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
+        return self.measured(
+            CheckOutcome.FAIL, measurement=measurement, diagnostics=diagnostics,
+            reason=diagnostics.output_tail,
+        )
+
+    def failed(self, error: Exception) -> CheckResult:
+        """Record a measurement that an error ended."""
+        message = f"cannot read {error}" if isinstance(error, SourceReadError) else str(error)
+        self._print(message)
+        return self.measured(
+            CheckOutcome.ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=message),
+            reason=message,
+        )
+
+    def misconfigured(self, error: Exception) -> CheckResult:
+        """Record a check whose configuration or input is unusable."""
+        result = self.failed(error)
+        result.configuration_error = not isinstance(error, SourceReadError)
+        return result
+
+    def not_measured(self, reason: str) -> CheckResult:
+        """Record why the available evidence allows no verdict."""
+        self._print(f"not measured ({reason})")
+        return self.result("unsupported", execution="not_run", satisfied=False, reason=reason)
+
+    def overran(self, reason: str, budget: float) -> str:
+        """Add the deadline and the elapsed time to the reason of a run that its budget ended."""
+        elapsed = time.monotonic() - self.start
+        return f"{reason} (timeout; deadline: {budget:g} seconds; elapsed: {elapsed:.3f} seconds)"
+
+    def stopped(
+        self, reason: str, *, outcome: str = CheckOutcome.FAIL, execution: str = COMPLETED,
+        report: bool = True,
+        **fields: Unpack[_StopFields],
+    ) -> CheckResult:
+        """Record why the check's child process, or the work around it, gave no passing result."""
+        if execution_outcome(execution).budget:
+            reason = self.overran(reason, self.budget_seconds)
+        if report:
+            self._print(reason)
+        return self.result(
+            outcome, execution=execution, budget_seconds=self.budget_seconds, reason=reason, **fields,
+        )
+
+    def refuse_sources(self, result: CheckResult, refusals: Sequence[str]) -> None:
+        """Make a check whose reader refused a source file an error, keeping what it did measure."""
+        if not refusals:
+            return
+        message = f"cannot read {'; '.join(refusals)}"
+        self._print(message)
+        result.outcome = result.execution = CheckOutcome.ERROR
+        result.satisfied = False
+        result.reason = message
+        result.diagnostics = tail_diagnostics([message], argv=None, exit_code=1)
+
+    def finish(self, result: CheckResult, leftover: str | None, combined: str | None = None) -> CheckResult:
+        """Report a suite result with its child's output, after adding any temporary-path problem."""
+        result.add_failure(leftover)
+        if result.reason is not None:
+            self._print(result.reason)
+        if combined is not None and combined.strip():
+            print(combined.rstrip(), file=sys.stderr)
+        return result
 
 
 def _gate_version() -> str:
@@ -947,51 +755,6 @@ def run_document(root: Path, policy_sha256: str | None) -> RunDocument:
         dirty=bool(status.stdout_text.strip()),
         policy_sha256=policy_sha256,
     )
-
-
-def check_unsatisfied(result: CheckResult | None) -> bool:
-    """Identify a prior check that ran and did not satisfy policy."""
-    return result is not None and not result.is_satisfied()
-
-
-def _root_causes(
-    config: Config, identifier: str, by_id: dict[str, CheckResult]
-) -> list[str]:
-    """The root check ids an unsatisfied check's failure comes from."""
-    roots: set[str] = set()
-    for required in config.checks[identifier].required:
-        if check_unsatisfied(by_id.get(required)):
-            roots.update(_root_causes(config, required, by_id))
-    if not roots:
-        return [identifier]
-    return config.ordered_checks(roots)
-
-
-def _check_causes(
-    config: Config, identifier: str, by_id: dict[str, CheckResult]
-) -> list[str] | None:
-    """A check's root causes: ids for a consequence, null for a root."""
-    if identifier not in config.checks:
-        return None
-    if check_unsatisfied(by_id.get("inventory")):
-        return ["inventory"]
-    roots = _root_causes(config, identifier, by_id)
-    return None if roots == [identifier] else roots
-
-
-def check_causes(
-    config: Config, results: Iterable[CheckResult]
-) -> dict[str, list[str] | None]:
-    """Every check's caused_by value, null for a root or a satisfied entry."""
-    by_id = {result.id: result for result in results}
-    return {
-        identifier: (
-            _check_causes(config, identifier, by_id)
-            if not result.is_satisfied()
-            else None
-        )
-        for identifier, result in by_id.items()
-    }
 
 
 def _builtins_pass(results: list[CheckResult]) -> bool:
@@ -1033,96 +796,13 @@ class _WorklistChurn(TypedDict):
     errors: dict[str, str]
 
 
-class HistoryUnavailable(TypedDict):
-    """Explain why churn could not be measured."""
-    status: Literal["not measured"]
-    reason: str
-    command: NotRequired[list[str]]
-
-
-class FileChurn(TypedDict):
-    """Count file revisions and changed lines."""
-    revisions: int
-    added: int
-    deleted: int
-
-
-class HistoryStop(TypedDict):
-    """Record where function history could no longer follow a line range."""
-    commit: str | None
-    reason: str
-
-
-class FunctionChurn(TypedDict):
-    """Locate a function and report its churn and tracing limit."""
-    path: str
-    subject: str
-    start_line: int
-    end_line: int
-    revisions: int
-    added: int
-    deleted: int
-    stopped: HistoryStop | None
-
-
-class HistoryRange(TypedDict):
-    """Locate the endpoints of the measured first-parent history."""
-    newest: str
-    oldest: str
-    commits: int
-
-
-class HistoryCoupling(TypedDict):
-    """Record two paths and how often their revisions coincide."""
-    left: str
-    right: str
-    shared_revisions: int
-    degree: int
-
-
-class HistoryMeasurement(TypedDict):
-    """Report churn and coupling for the measured Git history."""
-    status: Literal["measured"]
-    range: HistoryRange
-    follow_renames: bool
-    files: dict[str, FileChurn]
-    functions: list[FunctionChurn]
-    coupling: list[HistoryCoupling]
-    skipped_large_changesets: int
-
-
 class _ClassReport(TypedDict):
     code: bool
     checks: list[str]
     description: str
 
 
-class PreflightWidened(TypedDict):
-    """Name one file-local or suite check a preflight run measured whole and why."""
-    id: str
-    reason: str
-
-
-class PreflightSelected(TypedDict):
-    """Name the selected files one suite check's runner received in a preflight."""
-    id: str
-    files: list[str]
-
-
-class PreflightReport(TypedDict):
-    """List in policy order the checks a preflight narrowed, widened or ran on selected tests."""
-    changed_only: list[str]
-    widened: list[PreflightWidened]
-    selected: list[PreflightSelected]
-
-
-class RuleReport(TypedDict):
-    """List the catalog rules that ran and the ones that did not."""
-    ran: list[str]
-    not_run: list[str]
-
-
-class RunDocument(ScopeReport, LayerReport, total=False):
+class RunDocument(ScopeReport, total=False):
     """Represent the versioned JSON payload emitted after checks or policy errors."""
     schema: int
     gate_version: str
@@ -1135,52 +815,16 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     classes: dict[str, _ClassReport]
     checks: list[_CheckReport]
     guidance: Guidance
-    history: HistoryMeasurement | HistoryUnavailable
+    history: Measurement
+    active_layer: str | None
+    layers: list[_LayerDebtReport]
     worklist_churn: _WorklistChurn
     error: str | None
     selected: list[str]
-    preflight: PreflightReport
+    preflight: Measurement
     change_cost: dict[str, int | dict[str, str]]
     ledger: list[LedgerEntry]
-    rules: RuleReport
-
-
-def add_scope(document: RunDocument, scope: CheckScope) -> None:
-    """Attach the effective scope fields and graph evidence mode to the public run document."""
-    report = scope.report()
-    document["scope"] = report["scope"]
-    document["base"] = report["base"]
-    document["resolved_base"] = report["resolved_base"]
-    document["diff_base"] = report["diff_base"]
-    document["policy_diff_bases"] = report["policy_diff_bases"]
-    document["changed_paths"] = report["changed_paths"]
-    document["widening_reasons"] = report["widening_reasons"]
-
-
-def error_document(message: str, policy_sha256: str | None) -> RunDocument:
-    """Construct a standard report for failures that prevent check evaluation."""
-    return RunDocument(
-        schema=RESULT_SCHEMA,
-        gate_version="unknown: verification did not complete",
-        revision=None,
-        dirty=None,
-        policy_sha256=policy_sha256,
-        decision=runner.EXECUTION_ERROR,
-        state=runner.EXECUTION_ERROR,
-        checks=[],
-        history=HistoryUnavailable(status="not measured", reason=message),
-        error=message,
-    )
-
-
-PATH_FIELD: Final = "path"
-LINE_FIELD: Final = "line"
-TARGET_FIELD: Final = "target"
-SUBJECT_FIELD: Final = "subject"
-NAME_FIELD: Final = "name"
-KIND_FIELD: Final = "kind"
-ACCESS_FIELD: Final = "access"
-ADDED_FIELD: Final = "added"
+    rules: Measurement
 
 
 _FILE_FIELD = "file"
@@ -1188,7 +832,7 @@ _FUNCTION_FIELD = "function"
 
 
 def _range(path: str, start: int | None, end: int | None) -> _LocationRange:
-    return {PATH_FIELD: path, "start_line": start, "end_line": end}
+    return {ResultField.PATH: path, "start_line": start, "end_line": end}
 
 
 def _location_line[Value](value: Value, key: str) -> int | None:
@@ -1203,22 +847,19 @@ def _finding_locations[Value, EdgeValue](
     locations = finding.get("locations")
     if locations is not None:
         return [
-            _range(_map_text(loc, PATH_FIELD), _location_line(loc.get("start_line"), "start_line"),
+            _range(_map_text(loc, ResultField.PATH), _location_line(loc.get("start_line"), "start_line"),
                    _location_line(loc.get("end_line"), "end_line"))
             for loc in _map_list(locations, dict, "findings.locations")
         ]
-    path = finding.get(_FILE_FIELD) or finding.get(PATH_FIELD) or edge.get(_GRAPH_SOURCE_FIELD)
+    path = finding.get(_FILE_FIELD) or finding.get(ResultField.PATH) or edge.get(_GRAPH_SOURCE_FIELD)
     if path is None:
         return None
     _require(condition=isinstance(path, str), field="findings.path")
     assert isinstance(path, str)
-    line = _location_line(finding.get(LINE_FIELD, edge.get(LINE_FIELD)), LINE_FIELD)
+    line = _location_line(finding.get(ResultField.LINE, edge.get(ResultField.LINE)), ResultField.LINE)
     return [_range(path, line, line)]
 
 
-_GRAPH_UNRESOLVED = "unresolved"
-MAP_GRAPH_FIELDS = (GRAPH_MODULES_FIELD, GRAPH_EDGES_FIELD, _GRAPH_UNRESOLVED)
-MAP_CRAP_FIELDS = ("function_measurements",)
 MAP_SCOPES = {
     FULL_SCOPE: "full",
     PARTIAL_SCOPE: "targeted", TARGETED_SCOPE: "targeted", PREFLIGHT_SCOPE: "targeted",
@@ -1287,18 +928,21 @@ def _map_check_shape(row: JsonObject) -> TypeGuard[_MapCheck]:
         field="checks.execution",
     )
     _require(
-        condition=row["outcome"] in (PASS, FAIL, NOT_APPLICABLE, "unsupported", runner.EXECUTION_ERROR),
+        condition=row["outcome"] in (
+            CheckOutcome.PASS, CheckOutcome.FAIL, CheckOutcome.NOT_APPLICABLE, "unsupported",
+            runner.EXECUTION_ERROR,
+        ),
         field="checks.outcome",
     )
     _map_list(row.get("findings"), dict, "checks.findings")
     _require(condition=isinstance(row.get("measurement", {}), dict), field="checks.measurement")
-    reason = row.get(REASON_FIELD)
+    reason = row.get(_REASON_FIELD)
     _require(condition=reason is None or isinstance(reason, str), field="checks.reason")
     return True
 
 
 def _map_validate_header(document: JsonObject) -> None:
-    _require(condition=document.get(SCHEMA_FIELD) == RESULT_SCHEMA, field="check result schema")
+    _require(condition=document.get(_SCHEMA_FIELD) == RESULT_SCHEMA, field="check result schema")
     scope = document.get("scope")
     _require(condition=isinstance(scope, str) and scope in MAP_SCOPES, field="scope")
     _require(condition=isinstance(document.get("decision"), str), field="decision")
@@ -1341,7 +985,7 @@ def _map_validate(
     document: JsonObject, adapters: Mapping[str, PolicyAdapter], *, survey: bool,
 ) -> list[_MapCheck]:
     _map_validate_header(document)
-    rows = _map_list(document.get(CHECKS_FIELD), dict, CHECKS_FIELD)
+    rows = _map_list(document.get(ResultField.CHECKS), dict, ResultField.CHECKS)
     checks = [_with_map_adapter(row, adapters) for row in rows if _map_check_shape(row)]
     identifiers = {row["id"] for row in checks}
     _require(condition=len(identifiers) == len(checks), field="unique check IDs")
@@ -1357,7 +1001,7 @@ def _declares_measurement(check: _MapCheck, field: str) -> bool:
 
 
 def _map_missing(reason: str) -> _Record:
-    return {"status": "not measured", REASON_FIELD: reason}
+    return {"status": "not measured", _REASON_FIELD: reason}
 
 
 def _check_reason(check: _MapCheck) -> str:
@@ -1365,10 +1009,13 @@ def _check_reason(check: _MapCheck) -> str:
 
 
 def _measurement_failed(check: _MapCheck) -> bool:
-    if not execution_outcome(check["execution"]).completed or check["outcome"] not in (PASS, FAIL):
+    if not execution_outcome(check["execution"]).completed or check["outcome"] not in (
+        CheckOutcome.PASS, CheckOutcome.FAIL,
+    ):
         return True
     return (
-        check["outcome"] == FAIL and _declares_measurement(check, "function_measurements")
+        check["outcome"] == CheckOutcome.FAIL
+        and _declares_measurement(check, ResultField.FUNCTION_MEASUREMENTS)
         and not check["findings"]
     )
 
@@ -1391,7 +1038,7 @@ def _graph_omission_reason(check: _MapCheck) -> str:
 
 
 def _missing_measurement_reason(check: _MapCheck) -> str | None:
-    if check["outcome"] == NOT_APPLICABLE:
+    if check["outcome"] == CheckOutcome.NOT_APPLICABLE:
         return None
     if _graph_edges_missing(check):
         return _graph_omission_reason(check)
@@ -1421,7 +1068,6 @@ def _map_locations[Value](finding: Mapping[str, Value]) -> list[_LocationRange]:
     return _finding_locations(finding, edge) or []
 
 
-BLOCKING_FIELD = "blocking"
 _MEASUREMENT = "measurement"
 
 
@@ -1463,10 +1109,10 @@ def _rank_worklist_rows(rows: list[_WorklistRow]) -> list[_WorklistRow]:
 
 
 def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
-    if finding.get(BLOCKING_FIELD) is True:
-        return BLOCKING_FIELD
-    if BLOCKING_FIELD not in finding and outcome == FAIL:
-        return BLOCKING_FIELD
+    if finding.get(ResultField.BLOCKING) is True:
+        return ResultField.BLOCKING
+    if ResultField.BLOCKING not in finding and outcome == CheckOutcome.FAIL:
+        return ResultField.BLOCKING
     return _MEASUREMENT
 
 
@@ -1478,13 +1124,16 @@ def _file_functions(file: MapFile) -> dict[tuple[int, int, str], _FunctionNode]:
 
 def _file_node(files: dict[str, MapFile], path: str) -> MapFile:
     _require(condition=isinstance(path, str), field="evidence path")
-    return files.setdefault(path, {PATH_FIELD: path, "functions": {}, "crap": {}, "findings": {}})
+    return files.setdefault(path, {ResultField.PATH: path, "functions": {}, "crap": {}, "findings": {}})
 
 
 def _rankable_finding[Value](finding: Mapping[str, Value], kind: str) -> bool:
-    if not isinstance(finding.get(SUBJECT_FIELD), str) or type(finding.get("value")) not in (int, float):
+    if (
+        not isinstance(finding.get(ResultField.SUBJECT), str)
+        or type(finding.get("value")) not in (int, float)
+    ):
         return False
-    if kind == BLOCKING_FIELD:
+    if kind == ResultField.BLOCKING:
         return runner.EXECUTION_ERROR not in finding
     return False
 
@@ -1503,8 +1152,7 @@ def _ranked_path[Value](finding: Mapping[str, Value], locations: list[_LocationR
 def _worklist_paths(checks: Iterable[CheckResult]) -> set[str]:
     paths = set()
     for check in checks:
-        for raw in check.findings:
-            finding = finding_json(raw)
+        for finding in check.finding_documents():
             kind = _finding_kind(finding, check.outcome)
             if _rankable_finding(finding, kind):
                 path = _ranked_path(finding, _map_locations(finding))
@@ -1536,7 +1184,7 @@ def _finding_rows(node: _Node, check: str) -> list[_MapFinding]:
 
 
 def _function_node[Value](file: MapFile, row: Mapping[str, Value]) -> _FunctionNode:
-    subject = _map_text(row, SUBJECT_FIELD)
+    subject = _map_text(row, ResultField.SUBJECT)
     start, end = _map_integer(row, "start_line"), _map_integer(row, "end_line")
     _require(condition=0 < start <= end, field="function location")
     return _file_functions(file).setdefault((start, end, subject), _FunctionNode(
@@ -1548,7 +1196,9 @@ def _unresolved(checks: list[_MapCheck]) -> list[_Record]:
     return [
         {"check": check["id"], "edge": edge}
         for check in checks
-        for edge in _map_list(check["measurement"].get(_GRAPH_UNRESOLVED, []), dict, "measurement.unresolved")
+        for edge in _map_list(
+            check["measurement"].get(ResultField.UNRESOLVED, []), dict, "measurement.unresolved",
+        )
     ]
 
 
@@ -1560,7 +1210,7 @@ def _map_graph_paths(check: _MapCheck) -> list[str]:
 def _unknown_crap(checks: list[_MapCheck]) -> dict[str, _Record]:
     missing: dict[str, _Record] = {}
     for check in checks:
-        if not _declares_measurement(check, "function_measurements"):
+        if not _declares_measurement(check, ResultField.FUNCTION_MEASUREMENTS):
             continue
         reason = check["reason"] if _measurement_failed(check) else None
         missing[check["id"]] = _map_missing(reason or "no function measurement in result for this node")
@@ -1601,7 +1251,7 @@ def _inapplicable_crap(
     if name is None or name not in classes:
         return {}
     return {
-        check: {"status": "not applicable", REASON_FIELD: f"class {name} does not take check {check}"}
+        check: {"status": "not applicable", _REASON_FIELD: f"class {name} does not take check {check}"}
         for check in checks if check not in classes[name]["checks"]
     }
 
@@ -1630,7 +1280,7 @@ HOTSPOT_FORMULA = {
     _FUNCTION_FIELD: "revisions * complexity",
 }
 _REVISIONS_FIELD = "revisions"
-CHURN_FIELDS = (_REVISIONS_FIELD, ADDED_FIELD, "deleted")
+CHURN_FIELDS = (_REVISIONS_FIELD, ResultField.ADDED, "deleted")
 _HISTORY_SOURCE = "history"
 
 
@@ -1645,11 +1295,11 @@ def _churn_overlay[Value](row: Mapping[str, Value]) -> _Record:
 
 def _history_measurement(document: JsonObject) -> JsonObject:
     if "history" not in document:
-        return {"status": "not measured", REASON_FIELD: "no history measurement in result"}
+        return {"status": "not measured", _REASON_FIELD: "no history measurement in result"}
     report = mapping(document["history"], "history report")
     _require(condition=report.get("status") in ("measured", "not measured"), field="history status")
     if report["status"] == "not measured":
-        _require(condition=isinstance(report.get(REASON_FIELD), str), field="history reason")
+        _require(condition=isinstance(report.get(_REASON_FIELD), str), field="history reason")
     return report
 
 
@@ -1661,7 +1311,7 @@ def _attach_history(files: dict[str, MapFile], measurement: JsonObject) -> None:
         if path in files:
             files[path]["churn"] = _churn_overlay(mapping(row, "history file"))
     for row in _map_list(measurement["functions"], dict, "history functions"):
-        path = _map_text(row, PATH_FIELD)
+        path = _map_text(row, ResultField.PATH)
         if path not in files:
             continue
         node = _function_node(files[path], row)
@@ -1688,7 +1338,7 @@ def _finish_history(file: MapFile, functions: list[_FunctionNode], history: Json
         file.setdefault("churn", _churn_overlay(dict.fromkeys(CHURN_FIELDS, 0)))
         missing = _map_missing("no function history in result for this node")
     else:
-        missing = _map_missing(_map_text(history, REASON_FIELD))
+        missing = _map_missing(_map_text(history, _REASON_FIELD))
         file["churn"] = missing
     complexities = []
     for node in functions:
@@ -1708,7 +1358,7 @@ def _graph_edges(checks: list[_MapCheck]) -> list[_Record]:
         edge_counts: Counter[tuple[str, str, int, str]] = Counter()
         for row in rows:
             source, target, kind = (_map_text(row, key) for key in ("source", "target", "kind"))
-            edge_counts[source, target, _map_integer(row, LINE_FIELD), kind] += 1
+            edge_counts[source, target, _map_integer(row, ResultField.LINE), kind] += 1
         occurrences |= edge_counts
     pair_counts: Counter[tuple[str, str]] = Counter()
     for (left, right, _, _), count in occurrences.items():
@@ -1756,7 +1406,7 @@ _DERIVED_OWNERSHIP: Final[_Record] = {"status": "derived", RULE_FIELD: "top-leve
 
 def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
     for check in checks:
-        value = check["measurement"].get(OWNERS_FIELD)
+        value = check["measurement"].get(ResultField.OWNERS)
         if value is not None:
             owners = mapping(value, "measurement.owners")
             return {path: _map_text(owners, path) for path in owners}
@@ -1775,11 +1425,11 @@ def _derive_module_owners(paths: Iterable[str]) -> dict[str, str]:
 def _inventory_code_paths(inventory: list[JsonObject]) -> set[str]:
     paths: set[str] = set()
     for row in inventory:
-        path = _map_text(row, PATH_FIELD)
+        path = _map_text(row, ResultField.PATH)
         code = row.get("code")
         if not isinstance(code, bool):
             raise ValueError(f"invalid or missing inventory.code for {path!r}")
-        if code and row.get(KIND_FIELD) != "gitlink":
+        if code and row.get(ResultField.KIND) != "gitlink":
             paths.add(path)
     return paths
 
@@ -1807,7 +1457,7 @@ def _module_files(
 
 
 def _module_size(files: list[MapFile]) -> _Record:
-    text_lines = [_map_integer(file, "lines") for file in files if file.get(KIND_FIELD) == "text"]
+    text_lines = [_map_integer(file, "lines") for file in files if file.get(ResultField.KIND) == "text"]
     return {
         "status": "measured", "files": len(files), "text_files": len(text_lines), "lines": sum(text_lines),
     }
@@ -1817,15 +1467,17 @@ def _graph_module_interfaces(
     check: _MapCheck, undeclared: _Record,
 ) -> tuple[dict[str, _Record], _Record]:
     measurement = check["measurement"]
-    if check["execution"] != "not_run" and MODULE_INTERFACES_FIELD in measurement:
-        rows = mapping(measurement[MODULE_INTERFACES_FIELD], f"measurement.{MODULE_INTERFACES_FIELD}")
+    if check["execution"] != "not_run" and ResultField.MODULE_INTERFACES in measurement:
+        rows = mapping(
+            measurement[ResultField.MODULE_INTERFACES], f"measurement.{ResultField.MODULE_INTERFACES}",
+        )
         return {
             name: {"status": "measured", **mapping(row, f"module interface for {name!r}")}
             for name, row in rows.items()
         }, undeclared
     if _measurement_failed(check):
         return {}, _map_missing(_check_reason(check))
-    if OWNERS_FIELD in measurement:
+    if ResultField.OWNERS in measurement:
         return {}, _map_missing("no interface width in the saved result")
     return {}, undeclared
 
@@ -1898,8 +1550,8 @@ def _module_public_definitions(rows: list[tuple[str, _Record]]) -> _Record:
     names = []
     for _, row in rows:
         if row.get("public") is True:
-            path = _map_text(row, PATH_FIELD)
-            names.append(_map_text(row, SUBJECT_FIELD).removeprefix(f"{path}:"))
+            path = _map_text(row, ResultField.PATH)
+            names.append(_map_text(row, ResultField.SUBJECT).removeprefix(f"{path}:"))
     return _public_definitions(names)
 
 
@@ -1923,8 +1575,8 @@ def _attach_inventory(
     if survey:
         kinds.add("unmeasured")
     for row in inventory:
-        path = _map_text(row, PATH_FIELD)
-        kind = row.get(KIND_FIELD)
+        path = _map_text(row, ResultField.PATH)
+        kind = row.get(ResultField.KIND)
         if not isinstance(kind, str) or kind not in kinds:
             raise ValueError(f"invalid or missing inventory.kind for {path!r}")
         file = _file_node(files, path)
@@ -1932,7 +1584,7 @@ def _attach_inventory(
         _require(condition="class" in row, field=class_field)
         file["class"] = optional_field(row["class"], str, class_field)
         file["lines"] = _inventory_lines(row, path, kind)
-        file[KIND_FIELD] = kind
+        file[ResultField.KIND] = kind
 
 
 def _map_tree(
@@ -1953,7 +1605,7 @@ def _map_tree(
         selected = selection.get("selected", {})
         for path in mapping(selected, "selection.selected"):
             _file_node(files, path)
-        if _declares_measurement(check, "function_measurements"):
+        if _declares_measurement(check, ResultField.FUNCTION_MEASUREMENTS):
             _attach_function_measurements(files, check, owners, function_rows)
     _attach_history(files, source.history)
     _finish_files(files, source)
@@ -1967,7 +1619,7 @@ def _attach_function_measurements(
 ) -> None:
     key = check["id"]
     rows = _map_list(
-        check["measurement"].get("function_measurements"), dict, "measurement.function_measurements"
+        check["measurement"].get(ResultField.FUNCTION_MEASUREMENTS), dict, "measurement.function_measurements"
     )
     for row in rows:
         counts = mapping(row["measurement"], "function CRAP measurement")
@@ -1976,7 +1628,7 @@ def _attach_function_measurements(
         coverage = _map_number(counts, "coverage")
         _require(condition=0 <= coverage <= 1, field="function coverage")
         _require(condition=type(row.get("public", False)) is bool, field="function public flag")
-        path = _map_text(row, PATH_FIELD)
+        path = _map_text(row, ResultField.PATH)
         file = _file_node(files, path)
         node = _function_node(file, row)
         node["crap"][key] = {"status": "measured", **row}
@@ -2062,7 +1714,8 @@ def _map_ownership(
     document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck], *, survey: bool,
 ) -> tuple[dict[str, str], _Record]:
     if survey:
-        return _derive_module_owners(_map_text(row, PATH_FIELD) for row in inventory), _DERIVED_OWNERSHIP
+        surveyed = (_map_text(row, ResultField.PATH) for row in inventory)
+        return _derive_module_owners(surveyed), _DERIVED_OWNERSHIP
     owners = _map_owners(checks)
     if owners is not None:
         return owners, {"status": "measured"}
@@ -2117,7 +1770,7 @@ def _plan_ranked_item(
     check: _MapCheck, row: _MapFinding, churn: dict[str, int],
 ) -> _WorklistRow | None:
     finding = row["finding"]
-    subject = finding.get(SUBJECT_FIELD)
+    subject = finding.get(ResultField.SUBJECT)
     if not isinstance(subject, str) or not _rankable_finding(finding, row["kind"]):
         return None
     path = _ranked_path(finding, row["locations"])
@@ -2146,7 +1799,7 @@ def _plan_failed_check(identifier: str, check: _MapCheck | None, layer: JsonObje
 def _plan_debt(identifier: str, counts: dict[str, int], layer: JsonObject) -> int:
     """Read a check's debt from the layer ledger, or from its findings when the ledger has no count."""
     ledger = mapping(layer.get("findings", {}), "layers.findings")
-    return _map_integer(ledger, identifier) if identifier in ledger else counts[BLOCKING_FIELD]
+    return _map_integer(ledger, identifier) if identifier in ledger else counts[ResultField.BLOCKING]
 
 
 def _plan_status_reason(
@@ -2168,9 +1821,11 @@ def _plan_status_reason(
 def _plan_reasons(
     identifier: str, check: _MapCheck | None, counts: dict[str, int], layer: JsonObject,
 ) -> list[PlanReason]:
-    blocking = counts[BLOCKING_FIELD]
+    blocking = counts[ResultField.BLOCKING]
     debt = _plan_debt(identifier, counts, layer)
-    reasons = [PlanReason(kind=BLOCKING_FIELD, count=debt, reason="blocking findings")] if blocking else []
+    reasons = []
+    if blocking:
+        reasons.append(PlanReason(kind=ResultField.BLOCKING, count=debt, reason="blocking findings"))
     failed = _plan_failed_check(identifier, check, layer)
     unmeasured = _map_list(layer.get("unmeasured", []), str, "layers.unmeasured")
     status = _plan_status_reason(
@@ -2225,7 +1880,7 @@ def _plan_layer(
     layer: JsonObject, identifiers: list[str], evidence: _PlanEvidence, *,
     active: str | None, after_active: bool,
 ) -> PlanLayer:
-    name = _map_text(layer, NAME_FIELD)
+    name = _map_text(layer, ResultField.NAME)
     issues = _plan_entries(identifiers, layer, evidence)
     if name == active:
         return PlanLayer(
@@ -2344,7 +1999,7 @@ def project_repository_map(
         reports = _map_check_reports(checks, layers)
         plan = _map_plan(parsed, findings)
         snapshot: _Record = {
-            SCHEMA_FIELD: "repo-map/3",
+            _SCHEMA_FIELD: "repo-map/3",
             "board_columns": board_column_definitions(),
             "survey": survey_definitions is not None,
             **parsed.run,
@@ -2388,8 +2043,8 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
             _require(condition=_map_integer(size, key) >= 0, field=f"module size {key}")
         interface = mapping(module.get(_MODULE_INTERFACE_FIELD), "module interface")
         if interface.get("status") == "not measured":
-            _require(condition=interface.keys() == {"status", REASON_FIELD}, field="module interface fields")
-            _map_text(interface, REASON_FIELD)
+            _require(condition=interface.keys() == {"status", _REASON_FIELD}, field="module interface fields")
+            _map_text(interface, _REASON_FIELD)
         else:
             _require(
                 condition=interface.keys() == {"status", "entry_files", "files"},
@@ -2400,8 +2055,8 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
             _require(condition=0 <= entry_files <= files, field="module interface counts")
         fan_in = mapping(module.get("fan_in"), "module fan_in")
         if fan_in.get("status") == "not measured":
-            _require(condition=fan_in.keys() == {"status", REASON_FIELD}, field="module fan_in fields")
-            _map_text(fan_in, REASON_FIELD)
+            _require(condition=fan_in.keys() == {"status", _REASON_FIELD}, field="module fan_in fields")
+            _map_text(fan_in, _REASON_FIELD)
         else:
             _require(condition=fan_in.keys() == {"status", "modules"}, field="module fan_in fields")
             _require(condition=fan_in["status"] == "measured", field="module fan_in status")
@@ -2409,9 +2064,9 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
             _require(condition=modules == sorted(set(modules)), field="module fan_in module order")
         public_definitions = mapping(module.get("public_definitions"), "module public_definitions")
         if public_definitions.get("status") == "not measured":
-            _require(condition=public_definitions.keys() == {"status", REASON_FIELD},
+            _require(condition=public_definitions.keys() == {"status", _REASON_FIELD},
                      field="module public_definitions fields")
-            _map_text(public_definitions, REASON_FIELD)
+            _map_text(public_definitions, _REASON_FIELD)
         else:
             _require(condition=public_definitions.keys() == {"status", "names", "count"},
                      field="module public_definitions fields")

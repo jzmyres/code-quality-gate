@@ -8,23 +8,12 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
-from typing import TypeVar
+from typing import TypedDict, TypeVar
 
 from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
 from .files import GitInspectionError, git_argv
 from .files import run_git as run_git
-from .gate_result import (
-    PATH_FIELD,
-    SUBJECT_FIELD,
-    CheckResult,
-    FileChurn,
-    FunctionChurn,
-    HistoryCoupling,
-    HistoryMeasurement,
-    HistoryRange,
-    HistoryStop,
-    HistoryUnavailable,
-)
+from .gate_result import CheckResult, Measurement, measurement_payload, ResultField
 from .json_input import array, mapping
 from .json_input import field as json_field
 from .policy import Config
@@ -44,6 +33,46 @@ COMMIT = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 Evidence = TypeVar("Evidence")
 
 
+class _FileChurn(TypedDict):
+    """Count file revisions and changed lines."""
+    revisions: int
+    added: int
+    deleted: int
+
+
+class _Stop(TypedDict):
+    """Record where function history could no longer follow a line range."""
+    commit: str | None
+    reason: str
+
+
+class _FunctionChurn(TypedDict):
+    """Locate a function and report its churn and tracing limit."""
+    path: str
+    subject: str
+    start_line: int
+    end_line: int
+    revisions: int
+    added: int
+    deleted: int
+    stopped: _Stop | None
+
+
+class _Range(TypedDict):
+    """Locate the endpoints of the measured first-parent history."""
+    newest: str
+    oldest: str
+    commits: int
+
+
+class _Coupling(TypedDict):
+    """Record two paths and how often their revisions coincide."""
+    left: str
+    right: str
+    shared_revisions: int
+    degree: int
+
+
 @dataclass
 class _Churn:
     revisions: int = 0
@@ -55,8 +84,8 @@ class _Churn:
         self.added += added
         self.deleted += deleted
 
-    def report(self) -> FileChurn:
-        return FileChurn(revisions=self.revisions, added=self.added, deleted=self.deleted)
+    def report(self) -> _FileChurn:
+        return _FileChurn(revisions=self.revisions, added=self.added, deleted=self.deleted)
 
 
 @dataclass(frozen=True)
@@ -114,18 +143,18 @@ def _shared_revisions(
 
 def _coupling(
     eligible: list[_Commit], *, min_revs: int, min_shared_revs: int, min_coupling: int,
-) -> list[HistoryCoupling]:
+) -> list[_Coupling]:
     revisions: Counter[str] = Counter()
     for commit in eligible:
         revisions.update(commit.files.keys())
     shared = _shared_revisions(eligible, revisions, min_revs)
-    pairs: list[HistoryCoupling] = []
+    pairs: list[_Coupling] = []
     for (left, right), count in sorted(shared.items()):
         if count < min_shared_revs:
             continue
         degree = 200 * count // (revisions[left] + revisions[right])
         if degree >= min_coupling:
-            pairs.append(HistoryCoupling(left=left, right=right, shared_revisions=count, degree=degree))
+            pairs.append(_Coupling(left=left, right=right, shared_revisions=count, degree=degree))
     return pairs
 
 
@@ -250,10 +279,10 @@ class _FunctionHistory:
     start: int
     end: int
     churn: _Churn = field(default_factory=_Churn)
-    stopped: HistoryStop | None = None
+    stopped: _Stop | None = None
 
-    def report(self) -> FunctionChurn:
-        return FunctionChurn(
+    def report(self) -> _FunctionChurn:
+        return _FunctionChurn(
             path=self.path, subject=self.subject, start_line=self.start_line, end_line=self.end_line,
             revisions=self.churn.revisions, added=self.churn.added, deleted=self.churn.deleted,
             stopped=self.stopped,
@@ -267,8 +296,8 @@ def _subjects(results: Iterable[CheckResult]) -> dict[str, list[_FunctionHistory
             continue
         for value in array(check.measurement.get("function_measurements", []), "function measurements"):
             row = mapping(value, "function measurement")
-            path = json_field(row[PATH_FIELD], str, PATH_FIELD)
-            subject = json_field(row[SUBJECT_FIELD], str, SUBJECT_FIELD)
+            path = json_field(row[ResultField.PATH], str, ResultField.PATH)
+            subject = json_field(row[ResultField.SUBJECT], str, ResultField.SUBJECT)
             start = json_field(row["start_line"], int, "start_line")
             end = json_field(row["end_line"], int, "end_line")
             entry = _FunctionHistory(path, subject, start, end, start, end)
@@ -343,14 +372,14 @@ def _map_whole_span(function: _FunctionHistory, patch: _Patch, commit: str | Non
         return
     if commit is not None:
         function.churn.record(*counts)
-    function.stopped = HistoryStop(commit=commit, reason="range replaced whole")
+    function.stopped = _Stop(commit=commit, reason="range replaced whole")
 
 
 def _walk_patch(function: _FunctionHistory, patch: _Patch, commit: str | None) -> None:
     start, end = function.start, function.end
     counts = _touched_lines(patch.hunks, start, end)
     if patch.deleted:
-        function.stopped = HistoryStop(commit=commit, reason="file deleted")
+        function.stopped = _Stop(commit=commit, reason="file deleted")
         return
     if counts is not None:
         if counts[0] == end - start + 1:
@@ -379,7 +408,7 @@ def _walk_commit(
         for row in subjects[path]:
             if row.stopped is None:
                 if commit.files[row.path] is None:
-                    row.stopped = HistoryStop(commit=commit.sha, reason="binary change has no line mapping")
+                    row.stopped = _Stop(commit=commit.sha, reason="binary change has no line mapping")
                 elif patch is not None:
                     _walk_patch(row, patch, commit.sha)
 
@@ -401,7 +430,7 @@ def _walk_history(root: Path, commits: list[_Commit], subjects: dict[str, list[_
 
 def _function_churn(
     root: Path, commits: list[_Commit], results: Iterable[CheckResult],
-) -> list[FunctionChurn]:
+) -> list[_FunctionChurn]:
     subjects = _subjects(results)
     if not subjects:
         return []
@@ -413,7 +442,7 @@ def _function_churn(
     return [row.report() for rows in subjects.values() for row in rows]
 
 
-def _measure(config: Config, revision: str, results: Iterable[CheckResult]) -> HistoryMeasurement:
+def _measure(config: Config, revision: str, results: Iterable[CheckResult]) -> Measurement:
     root, spec = config.root, config.history
     assert spec is not None
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
@@ -423,28 +452,27 @@ def _measure(config: Config, revision: str, results: Iterable[CheckResult]) -> H
     for commit in commits:
         for path, counts in commit.files.items():
             files.setdefault(path, _Churn()).record(*(counts or (0, 0)))
-    file_churn = {path: files[path].report() for path in sorted(files)}
-    return HistoryMeasurement(
-        status="measured",
-        range=HistoryRange(newest=commits[0].sha, oldest=commits[-1].sha, commits=len(commits)),
-        follow_renames=False,
-        files=file_churn,
-        functions=_function_churn(root, commits, results),
-        coupling=_coupling(
+    return measurement_payload({
+        "status": "measured",
+        "range": _Range(newest=commits[0].sha, oldest=commits[-1].sha, commits=len(commits)),
+        "follow_renames": False,
+        "files": {path: files[path].report() for path in sorted(files)},
+        "functions": _function_churn(root, commits, results),
+        "coupling": _coupling(
             eligible, min_revs=spec.min_revs, min_shared_revs=spec.min_shared_revs,
             min_coupling=spec.min_coupling,
         ),
-        skipped_large_changesets=len(commits) - len(eligible),
-    )
+        "skipped_large_changesets": len(commits) - len(eligible),
+    })
 
 
 def measure(
     config: Config, revision: str | None, results: Iterable[CheckResult],
-) -> HistoryMeasurement | HistoryUnavailable:
+) -> Measurement:
     """Measure file churn, function churn, and change coupling."""
     if config.history is None:
-        return HistoryUnavailable(status="not measured", reason="the policy declares no [history]")
+        return {"status": "not measured", "reason": "the policy declares no [history]"}
     try:
         return _measure(config, revision or "HEAD", results)
     except GitInspectionError as error:
-        return HistoryUnavailable(status="not measured", reason=str(error), command=error.argv)
+        return {"status": "not measured", "reason": str(error), "command": error.argv}

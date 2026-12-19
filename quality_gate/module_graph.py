@@ -6,7 +6,6 @@ import json
 import os.path
 import symtable
 import sys
-import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -29,22 +28,7 @@ from .files import (
     selection_classes,
 )
 from .gate_result import (
-    FAIL,
-    LINE_FIELD,
-    budget_detail,
-    check_result,
-    configuration_error,
-    measurement_payload,
-    refuse_sources,
-    MAP_GRAPH_FIELDS,
-    MODULE_INTERFACES_FIELD,
-    OWNERS_FIELD,
-    PATH_FIELD,
-    CheckResult,
-    RatchetRecord,
-    finish_ratchet,
-    ratchet_error,
-    tail_diagnostics,
+    CheckOutcome, CheckResult, CheckRun, Measurement, measurement_payload, ResultField, tail_diagnostics,
 )
 from .graph_evidence import (
     DependencyEvidence as DependencyEvidence,
@@ -675,7 +659,7 @@ def _tree_directories(files: Iterable[Path]) -> dict[Path, _TreeRow]:
     parents = {parent for file in files for parent in file.parents}
     parents.add(Path("."))
     return {
-        path: {PATH_FIELD: path.as_posix(), "directories": [], "files": []}
+        path: {ResultField.PATH: path.as_posix(), "directories": [], "files": []}
         for path in parents
     }
 
@@ -687,7 +671,7 @@ def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _Tr
     for path in sorted(directories.keys() - {root}):
         directories[path.parent]["directories"].append(directories[path])
     for file, path in paths:
-        directories[path.parent]["files"].append({PATH_FIELD: file, "language": languages[file]})
+        directories[path.parent]["files"].append({ResultField.PATH: file, "language": languages[file]})
     return directories[root]
 
 
@@ -1126,7 +1110,7 @@ def _extract_graph(
 
 def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[LocatedDiagnostic]) -> None:
     for row in rows:
-        print(f"{context.prefix}: {row['file']}:{row[LINE_FIELD]}: {row['message']}", file=sys.stderr)
+        print(f"{context.prefix}: {row['file']}:{row[ResultField.LINE]}: {row['message']}", file=sys.stderr)
 
 
 def _report_graph_diagnostics(
@@ -1175,13 +1159,13 @@ def _contract_message(finding: _ContractRow) -> str:
         failed = ", ".join(failed_conditions)
         permitted = json.dumps(permitted_entry_points, ensure_ascii=False)
         return (
-            f"{row['rule']}: {edge['source']}:{edge[LINE_FIELD]} -> "
+            f"{row['rule']}: {edge['source']}:{edge[ResultField.LINE]} -> "
             f"{edge['target']} ({edge['kind']}), "
             f"{row['source_module']} -> {row['target_module']}: {failed}; "
             f"permitted entry points: {permitted}"
         )
     row = dict(finding)
-    location = f"{row['file']}:{row[LINE_FIELD]}: " if LINE_FIELD in row else ""
+    location = f"{row['file']}:{row[ResultField.LINE]}: " if ResultField.LINE in row else ""
     return f"{row['rule']}: {location}{row['message']}"
 
 
@@ -1194,7 +1178,7 @@ def _record_contracts(result: CheckResult, identifier: str, findings: list[_Cont
     result.diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
     result.reason = result.reason or result.diagnostics.output_tail
     if result.completed_with_verdict():
-        result.outcome = FAIL
+        result.outcome = CheckOutcome.FAIL
     result.satisfied = False
 
 
@@ -1209,7 +1193,7 @@ class _ModuleContracts:
         """Attach ownership and absolute findings to the graph result."""
         measurement = dict(result.measurement or {})
         measurement.update(owners=self.owners, rules=sorted((*_GRAPH_RULES, *ratchet.MODULE_CONTRACT_RULES)))
-        measurement[MODULE_INTERFACES_FIELD] = self.interfaces
+        measurement[ResultField.MODULE_INTERFACES] = self.interfaces
         measurement["value"] = len(result.findings) + len(self.findings)
         result.measurement = measurement_payload(measurement)
         _record_contracts(result, result.id, self.findings)
@@ -1296,7 +1280,7 @@ def _reader_findings(evidence: DependencyEvidence) -> list[_ContractRow]:
 @dataclass
 class _GraphRun:
     context: AdapterContext
-    start: float
+    run: CheckRun
     partial: DependencyEvidence
     contracts: _ModuleContracts | None = None
     stage: str = "module graph loading"
@@ -1312,7 +1296,8 @@ class _GraphRun:
         return _extract_graph(self.context, source_kinds, self.partial), source_kinds
 
     def _finish(
-        self, graph: Extraction, source_kinds: dict[str, str], record: RatchetRecord,
+        self, graph: Extraction, source_kinds: dict[str, str], findings: list[ratchet.Finding],
+        measurement: Measurement,
     ) -> CheckResult:
         context = self.context
         contracts = self.contracts
@@ -1320,10 +1305,10 @@ class _GraphRun:
         _report_graph_diagnostics(context, graph, rows)
         has_contract_findings = contracts is not None and contracts.findings
         message = None if has_contract_findings else f"{len(graph.modules)} modules measured"
-        result = finish_ratchet(context.check, context.prefix, self.start, message, record=record)
+        result = self.run.judge(findings, message, measurement)
         if contracts is not None:
             contracts.record(result)
-        refuse_sources(result, context.prefix, [
+        self.run.refuse_sources(result, [
             f"{row['file']}:{row['line']}: {row['message']}" for row in graph.evidence.reader_refusals
         ])
         reason = "full run"
@@ -1365,16 +1350,14 @@ class _GraphRun:
             _TREE: _module_tree(graph.modules, source_kinds),
             _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in layers],
         }
-        result = self._finish(graph, source_kinds, RatchetRecord(
-            findings=findings, measurement=measurement_payload(measurement),
-        ))
+        result = self._finish(graph, source_kinds, findings, measurement_payload(measurement))
         result.graph = measured
         return result
 
     def failed(self, error: Exception) -> CheckResult:
         context = self.context
         if self.contracts is None:
-            result = ratchet_error(context.check, self.start, context.prefix, error)
+            result = self.run.failed(error)
             if _extraction_rows(self.partial):
                 result.measurement = measurement_payload(self.partial.report())
                 _print_graph_diagnostics(context, _extraction_rows(self.partial))
@@ -1383,11 +1366,9 @@ class _GraphRun:
         message = str(error)
         if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
             execution = BUDGET_EXCEEDED
-            message = budget_detail(
-                f"{self.stage}: {error}", self.start, RATCHET_BUDGET_SECONDS,
-            )
-        result = check_result(
-            context.check, self.start, EXECUTION_ERROR, execution=execution,
+            message = self.run.overran(f"{self.stage}: {error}", RATCHET_BUDGET_SECONDS)
+        result = self.run.result(
+            EXECUTION_ERROR, execution=execution,
             budget_seconds=RATCHET_BUDGET_SECONDS,
             measurement=(
                 measurement_payload(self.partial.report()) if _extraction_rows(self.partial) else None
@@ -1405,15 +1386,16 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
     spec = context.check.spec
     assert isinstance(spec, _GraphSpec)
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
-    run = _GraphRun(context, time.monotonic(), partial)
+    run = CheckRun(context.check, context.prefix)
+    graph = _GraphRun(context, run, partial)
     try:
-        return run.measure(spec)
+        return graph.measure(spec)
     except ConfigError as error:
-        return configuration_error(context.check, run.start, context.prefix, error)
+        return run.misconfigured(error)
     except UsageError:
         raise
     except (GateError, ValueError, TimeoutError, RecursionError) as error:
-        return run.failed(error)
+        return graph.failed(error)
 
 
 def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver]:
@@ -1433,7 +1415,10 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "module_edges", required=True, coverage_priority=11),
     layer=Layer.ARCHITECTURE,
-    map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
+    map_fields=(
+        GRAPH_MODULES_FIELD, GRAPH_EDGES_FIELD, ResultField.UNRESOLVED, ResultField.OWNERS,
+        ResultField.MODULE_INTERFACES,
+    ),
     read_only_graph=True,
     enforces_module_contracts=True,
     guidance=AdapterGuidance(

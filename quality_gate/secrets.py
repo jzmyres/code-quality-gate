@@ -10,7 +10,6 @@ import re
 import shutil
 import stat
 import sys
-import time
 import tokenize
 import warnings
 import zlib
@@ -27,16 +26,7 @@ from typing import Final, NamedTuple
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
-from .gate_result import (
-    BLOCKING_FIELD,
-    LINE_FIELD,
-    PATH_FIELD,
-    SUBJECT_FIELD,
-    CheckResult,
-    FindingDocument,
-    check_result,
-    measurement_payload,
-)
+from .gate_result import CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField
 from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue
 from .json_input import load_json as load_json
@@ -712,9 +702,9 @@ def _raw_attachment_matches(raw: JsonObject, path: str) -> bool:
     if not isinstance(attributes, dict):
         return False
     return all((
-        attributes.get(PATH_FIELD) == path,
+        attributes.get(ResultField.PATH) == path,
         attributes.get(_RESOURCE) == "fs.content",
-        set(attributes) <= {PATH_FIELD, _RESOURCE, "confidence"},
+        set(attributes) <= {ResultField.PATH, _RESOURCE, "confidence"},
         not any(raw.get(name) for name in (_TAGS, "ComponentSets", _SYMLINK_FILE)),
     ))
 
@@ -1042,8 +1032,9 @@ def _report_unresolved(
             file=sys.stderr,
         )
         rows.append({
-            SUBJECT_FIELD: label, RULE_FIELD: rule, DIAGNOSTIC_CODE_FIELD: coordinate.rule,
-            LINE_FIELD: coordinate.start_line, "column": coordinate.start_column, BLOCKING_FIELD: True,
+            ResultField.SUBJECT: label, RULE_FIELD: rule, DIAGNOSTIC_CODE_FIELD: coordinate.rule,
+            ResultField.LINE: coordinate.start_line, "column": coordinate.start_column,
+            ResultField.BLOCKING: True,
         })
     return rows
 
@@ -1142,8 +1133,8 @@ _SIZE_FIELD = "size"
 _PROVENANCE_RECORD_FIELDS = ("record", _POINTER_FIELD)
 _PROVENANCE_FIELDS = (*_PROVENANCE_RECORD_FIELDS, _PAYLOAD_FIELD, _PAYLOAD_DIGEST_FIELD)
 _GZIP_DIGEST_FIELDS = (_COMPRESSED_DIGEST_FIELD, "decoded_sha256")
-_GIT_PAYLOAD_FIELDS = (PATH_FIELD, "commit", GIT_BLOB_FIELD, _SIZE_FIELD)
-_GZIP_PAYLOAD_FIELDS = (PATH_FIELD, _COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD)
+_GIT_PAYLOAD_FIELDS = (ResultField.PATH, "commit", GIT_BLOB_FIELD, _SIZE_FIELD)
+_GZIP_PAYLOAD_FIELDS = (ResultField.PATH, _COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD)
 _PROVENANCE_TABLES = "sha256_provenance"
 _REMOVED_SECRET_KEYS = ("public_vocabulary", "public_hardware_model_v1", "public_git_revision_v1")
 
@@ -1186,7 +1177,7 @@ def _gzip_digests(table: PolicyTable, record: str) -> _GzipDigests | None:
 def _git_payload(table: PolicyTable) -> _GitPayload:
     table.check_keys(_GIT_PAYLOAD_FIELDS)
     name, commit, blob = (table.string(field) for field in _GIT_PAYLOAD_FIELDS[:3])
-    table.exact_path(PATH_FIELD, name)
+    table.exact_path(ResultField.PATH, name)
     valid_ids = all(FULL_GIT_OBJECT.fullmatch(value) for value in (commit, blob))
     if not valid_ids or len(commit) != len(blob):
         raise table.error(
@@ -1205,7 +1196,7 @@ def _provenance_payload(row: PolicyTable, *, python: bool) -> Payload:
     if value.keys() & {_COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD}:
         payload.check_keys(_GZIP_PAYLOAD_FIELDS)
         return _GzipPayload(
-            payload.exact_path(PATH_FIELD, payload.string(PATH_FIELD)),
+            payload.exact_path(ResultField.PATH, payload.string(ResultField.PATH)),
             _provenance_digest(payload, _COMPRESSED_DIGEST_FIELD),
             payload.integer(_DECODED_SIZE_FIELD, minimum=0, maximum=MAX_GZIP_PAYLOAD_BYTES),
         )
@@ -1268,9 +1259,7 @@ def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpe
     ))
 
 
-def _verified_secrets_result(
-    context: AdapterContext, start: float, scan: _VerifiedScan, budget: int,
-) -> CheckResult:
+def _verified_secrets_result(check_run: CheckRun, scan: _VerifiedScan, budget: int) -> CheckResult:
     child = scan.child
     reason = child.error
     if child.execution == COMPLETED and scan.unresolved:
@@ -1279,8 +1268,7 @@ def _verified_secrets_result(
         "verified_sha256_provenance": scan.verified,
         "verified_tracked_file_digests": scan.tracked_file_digests,
     }
-    return check_result(
-        context.check, start,
+    return check_run.result(
         "pass" if child.execution == COMPLETED and scan.unresolved == 0 else "fail",
         execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
         budget_seconds=budget, measurement=measurement_payload(measurement),
@@ -1314,13 +1302,13 @@ def _secrets_git_command(
 
 
 def _run_secrets(context: AdapterContext) -> CheckResult:
-    start = time.monotonic()
+    check_run = CheckRun(context.check, context.prefix)
     try:
         mark_step("verifying Betterleaks")
         binary = tool_binary("betterleaks").resolve(strict=True)
     except (OSError, UnsupportedError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
-        return check_result(context.check, start, "unsupported", execution=EXECUTION_ERROR, reason=str(error))
+        return check_run.result("unsupported", execution=EXECUTION_ERROR, reason=str(error))
 
     try:
         with temporary_directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
@@ -1343,11 +1331,11 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
                 ),
                 checkout=_ScanCheckout(root=root, directory=scan_dir),
             )
-            return _verified_secrets_result(context, start, verified, budget)
+            return _verified_secrets_result(check_run, verified, budget)
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
-        return check_result(
-            context.check, start, EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=str(error),
+        return check_run.result(
+            EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=str(error),
             diagnostics=Diagnostics(error=str(error)),
         )
 

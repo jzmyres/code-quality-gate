@@ -21,16 +21,7 @@ from .adapter_core import (
     CatalogRule,
 )
 from .files import partition_languages, read_regular, source_languages
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    Measurement,
-    RatchetRecord,
-    TimedCheck,
-    finish_ratchet,
-    ratchet_error,
-    tests_result,
-)
+from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload
 from .graph_evidence import SourceReadError
 from .policy import ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 
@@ -152,34 +143,28 @@ def _report(prefix: str, diagnostics: list[Diagnostic]) -> Measurement:
 
 
 def measure_diagnostics(
-    source: TimedCheck, noun: str, measure: Callable[[], _DiagnosticBatch],
+    run: CheckRun, noun: str, measure: Callable[[], _DiagnosticBatch],
 ) -> CheckResult:
     """Run the language tools and evaluate the occurrences of their diagnostics against the threshold."""
     try:
         batch = measure()
     except SourceReadError as error:
-        return ratchet_error(source.check, source.start, source.prefix, error)
+        return run.failed(error)
     except GateError as error:
-        return tests_result(str(error), source=source)
+        return run.stopped(str(error))
     findings = static_findings.aggregate(
-        source.check.adapter,
+        run.check.adapter,
         (
             static_findings.Occurrence.from_line(
                 row.path, row.line, (row.rule, row.message), _diagnostic_detail(row),
-                rule=f"{source.check.adapter}/{row.catalog_rule}",
+                rule=f"{run.check.adapter}/{row.catalog_rule}",
             )
             for row in batch.diagnostics
         ),
     )
-    return finish_ratchet(
-        source.check,
-        source.prefix,
-        source.start,
-        f"{len(batch.diagnostics)} {noun} diagnostics measured",
-        record=RatchetRecord(
-            findings=findings,
-            measurement=_report(source.prefix, batch.diagnostics),
-        ),
+    return run.judge(
+        findings, f"{len(batch.diagnostics)} {noun} diagnostics measured",
+        _report(run.prefix, batch.diagnostics),
     )
 
 
@@ -188,10 +173,9 @@ def _run(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], DiagnosticDriver[LintSpec]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    spec, start, selected, _ = adapter_selection(context)
+    spec, run, selected, _ = adapter_selection(context)
     assert isinstance(spec, LintSpec)
-    source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
-    return measure_diagnostics(source, "lint", partial(collect, context, spec, selected, driver_for))
+    return measure_diagnostics(run, "lint", partial(collect, context, spec, selected, driver_for))
 
 
 def _safe_relative(value: str, target: Path) -> bool:

@@ -9,7 +9,7 @@ from . import languages, ratchet
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
 from .files import DynamicEvaluation, partition_languages, source_languages
-from .gate_result import CheckResult, RatchetRecord, finish_ratchet, ratchet_error
+from .gate_result import CheckResult
 from .policy import GateError, Layer, ParsedSpec, RawTable
 
 
@@ -81,7 +81,7 @@ type _DriverLookup = Callable[[str | None], languages.SurfaceDriver]
 
 def _run(context: AdapterContext) -> CheckResult:
     """Report one finding for each surface used by multiple production files."""
-    _spec, start, selected, _classes = adapter_selection(context)
+    _spec, run, selected, _classes = adapter_selection(context)
     try:
         driver_for: _DriverLookup = languages.driver_lookup(context.language_drivers, "surfaces")
         classified = source_languages(context.root, selected, context.classes)
@@ -89,14 +89,10 @@ def _run(context: AdapterContext) -> CheckResult:
         for language, paths in partition_languages(classified).items():
             rows.extend(driver_for(language)(context.root, paths))
     except (GateError, OSError, ValueError, RecursionError) as error:
-        return ratchet_error(context.check, start, context.prefix, error)
+        return run.failed(error)
     findings = [*_shared_surfaces(rows), *_duplicate_launches(rows)]
-    result = finish_ratchet(
-        context.check, context.prefix, start, f"{len(findings)} shared external surfaces measured",
-        record=RatchetRecord(
-            findings=findings,
-            measurement={"not_measured": []},
-        ),
+    result = run.judge(
+        findings, f"{len(findings)} shared external surfaces measured", {"not_measured": []},
     )
     result.unmeasured_sites = tuple(
         DynamicEvaluation(row.path, row.line, "process launch") for row in rows if row.literal is None

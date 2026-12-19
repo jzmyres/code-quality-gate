@@ -7,7 +7,6 @@ import io
 import json
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,6 +23,7 @@ sys.path.insert(0, str(GATE))
 gate_result = importlib.import_module("quality_gate.gate_result")
 adapters = importlib.import_module("quality_gate.adapters")
 checks = importlib.import_module("quality_gate.checks")
+cli = importlib.import_module("quality_gate.cli")
 crap = importlib.import_module("quality_gate.crap")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
@@ -50,13 +50,13 @@ class ChangeCostReportingTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 judged = files.DiffBaseOverride(base=override, policy_bases=policy_bases, error=error)
                 scope = files.CheckScope("targeted", commit="scope", judged=judged)
-                self.assertEqual(gate_result.change_cost_base(scope), expected)
+                self.assertEqual(checks._change_cost_base(scope), expected)
 
     def test_summary_uses_one_line_with_only_nonzero_measured_fields(self) -> None:
         cost = {"lines_added": 2, "lines_removed": 0,
                 "definitions_added": {"status": "not measured", "reason": "reader failed"}}
-        self.assertEqual(gate_result.change_cost_line(cost), "check: change cost: lines_added=2")
-        self.assertEqual(gate_result.change_cost_line({"lines_added": 0}), "check: change cost:")
+        self.assertEqual(checks._change_cost_line(cost), "check: change cost: lines_added=2")
+        self.assertEqual(checks._change_cost_line({"lines_added": 0}), "check: change cost:")
 
 
 class RepoMapProjectionTests(unittest.TestCase):
@@ -68,7 +68,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"subject": "again", "value": 5, "blocking": True, "location": "src/a.py:9"},
             {"subject": "quiet", "value": 1, "blocking": False, "location": "src/b.py:1"},
         ]
-        result = gate_result.check_result(check, None, "fail", findings=findings)
+        result = gate_result.CheckRun(check, "check: fixture").result("fail", findings=findings)
         with mock.patch.object(gate_result, "worklist_file_churn", return_value=7) as churn:
             evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
         self.assertEqual(evidence, {"files": {"src/a.py": 7}, "errors": {}})
@@ -76,7 +76,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
         document: dict[str, object] = {
-            **gate_result.error_document("fixture", None), "scope": "full",
+            **cli._error_document("fixture", None), "scope": "full",
         }
         skipped = {
             "id": "graph", "adapter": "module_graph", "execution": "not_run", "outcome": "unsupported",
@@ -120,7 +120,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
     def _error_snapshot(self) -> dict[str, object]:
         document = {
-            **gate_result.error_document("fixture failed", None),
+            **cli._error_document("fixture failed", None),
             **files.CheckScope("targeted", "main").report(),
         }
         return fixture_mapping(gate_result.project_repository_map(
@@ -145,7 +145,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
     def test_projection_requires_state(self) -> None:
         document: dict[str, object] = {
-            **gate_result.error_document("fixture failed", None), "scope": "full",
+            **cli._error_document("fixture failed", None), "scope": "full",
         }
         document.pop("state", None)
         with self.assertRaisesRegex(ValueError, "invalid or missing state"):
@@ -155,7 +155,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             )
 
     def test_projection_rejects_unknown_scope(self) -> None:
-        document = {**gate_result.error_document("fixture failed", None), "scope": "unknown"}
+        document = {**cli._error_document("fixture failed", None), "scope": "unknown"}
         with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
             gate_result.project_repository_map(
                 _result_file(self, document).read_text(encoding="utf-8"),
@@ -180,7 +180,7 @@ class RepoMapVerdictTests(unittest.TestCase):
 class RepoMapHistoryTests(unittest.TestCase):
     def result(self) -> dict[str, object]:
         document: dict[str, object] = {
-            **gate_result.error_document("fixture", None), "scope": "full",
+            **cli._error_document("fixture", None), "scope": "full",
         }
         check = {"execution": "completed", "outcome": "pass", "satisfied": True,
                  "reason": None, "findings": []}
@@ -311,12 +311,11 @@ class TestResultReportingTests(unittest.TestCase):
             id="suite", adapter="tests", metric_version="fixture/1", evidence=("tests",), spec=None,
             threshold=0,
         )
-        result = gate_result.check_result(check, time.monotonic(), "pass", reason="suite summary")
+        run = gate_result.CheckRun(check, "check: suite")
+        result = run.result("pass", reason="suite summary")
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            finished = gate_result.finish_test_result(
-                result, "temporary files left behind", "check: suite", "child output\n",
-            )
+            finished = run.finish(result, "temporary files left behind", "child output\n")
 
         self.assertIs(finished, result)
         self.assertEqual(finished.outcome, "fail")
@@ -411,25 +410,26 @@ class DecisionHelperTests(unittest.TestCase):
             policy_sha256="0" * 64,
         )
         passing = [
-            gate_result.check_result(check, None, "pass") for check in (inventory, tests, detail)
+            gate_result.CheckRun(check, "check: fixture").result("pass")
+            for check in (inventory, tests, detail)
         ]
-        self.assertEqual(gate_result.check_causes(config, passing), {
+        self.assertEqual(checks._check_causes(config, passing), {
             "inventory": None, "tests": None, "detail": None,
         })
         failed = [
-            gate_result.check_result(inventory, None, "pass"),
-            gate_result.check_result(tests, None, "fail"),
-            gate_result.check_result(detail, None, "fail"),
+            gate_result.CheckRun(inventory, "check: fixture").result("pass"),
+            gate_result.CheckRun(tests, "check: fixture").result("fail"),
+            gate_result.CheckRun(detail, "check: fixture").result("fail"),
         ]
-        self.assertEqual(gate_result.check_causes(config, failed), {
+        self.assertEqual(checks._check_causes(config, failed), {
             "inventory": None, "tests": None, "detail": ["tests"],
         })
         inventory_failed = [
-            gate_result.check_result(inventory, None, "fail"),
-            gate_result.check_result(tests, None, "fail"),
-            gate_result.check_result(detail, None, "fail"),
+            gate_result.CheckRun(inventory, "check: fixture").result("fail"),
+            gate_result.CheckRun(tests, "check: fixture").result("fail"),
+            gate_result.CheckRun(detail, "check: fixture").result("fail"),
         ]
-        self.assertEqual(gate_result.check_causes(config, inventory_failed), {
+        self.assertEqual(checks._check_causes(config, inventory_failed), {
             "inventory": ["inventory"], "tests": ["inventory"], "detail": ["inventory"],
         })
 

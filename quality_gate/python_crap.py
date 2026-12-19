@@ -24,17 +24,7 @@ from .adapter_core import (
 )
 from .coverage_tool import CoverageMode, coverage_config_data, coverage_mode, import_coverage
 from .files import MeasurementUnavailableError
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    CoverageEvidence,
-    CrapRecord,
-    RatchetEvidence,
-    finish_crap_ratchet,
-    ratchet_error,
-    ratchet_result,
-    tail_diagnostics,
-)
+from .gate_result import CheckResult, CheckRun, CoverageEvidence, measurement_payload
 from .languages import CrapDriver, CrapSpec, PYTHON
 from .policy import CheckDef, GateError, UnsupportedError
 from .python_syntax import is_private_component, read_python
@@ -689,13 +679,6 @@ class _CrapInputs:
     settings: str | None
 
 
-@dataclass(frozen=True, kw_only=True)
-class _CrapStatus:
-    check: CheckDef
-    start: float
-    prefix: str
-
-
 def _measured_definition(
     node: ast.FunctionDef | ast.AsyncFunctionDef, prefix: str, bindings: _TypingBindings, *,
     protocol: bool,
@@ -1209,11 +1192,8 @@ def _crap_measure(
     root: Path,
     *,
     inputs: _CrapInputs,
-    status: _CrapStatus,
+    run: CheckRun,
 ) -> tuple[_CrapMeasurement | None, CheckResult | None]:
-    check = status.check
-    start = status.start
-    prefix = status.prefix
     mark_step("CRAP analysis")
     assert inputs.evidence_path is not None
     assert inputs.settings is not None
@@ -1225,71 +1205,40 @@ def _crap_measure(
             inputs.settings,
         )
     except UnsupportedError as error:
-        print(f"{prefix}: {error}", file=sys.stderr)
-        return None, ratchet_result(
-            check,
-            start,
-            "unsupported",
-            evidence=RatchetEvidence(diagnostics=Diagnostics(error=str(error)), reason=str(error)),
-        )
+        print(f"{run.prefix}: {error}", file=sys.stderr)
+        return None, run.measured("unsupported", diagnostics=Diagnostics(error=str(error)), reason=str(error))
     except GateError as error:
-        return None, ratchet_error(check, start, prefix, error)
+        return None, run.failed(error)
     if not measurement.failures:
         return measurement, None
-    for failure in measurement.failures:
-        print(f"{prefix}: {failure}", file=sys.stderr)
-    diagnostics = tail_diagnostics(
-        measurement.failures, argv=None, exit_code=1
-    )
-    return None, ratchet_result(
-        check,
-        start,
-        "fail",
-        evidence=RatchetEvidence(
-            measurement=_measurement_with_mode(measurement.partial_report, inputs.settings),
-            diagnostics=diagnostics, reason=diagnostics.output_tail,
-        ),
+    return None, run.rejected(
+        measurement.failures, _measurement_with_mode(measurement.partial_report, inputs.settings),
     )
 
 
 def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
-    root, check = context.root, context.check
-    prefix, prior = context.prefix, context.prior
-    _, start, selected, _names = adapter_selection(context)
-    spec = check.spec
+    _, run, selected, _names = adapter_selection(context)
+    spec = context.check.spec
     assert isinstance(spec, CrapSpec)
     mark_step("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
-        prior, spec, prefix
+        context.prior, spec, context.prefix
     )
     if message is not None:
-        return ratchet_result(
-            check,
-            start,
-            "unsupported",
-            evidence=RatchetEvidence(diagnostics=failure_diagnostics, reason=message),
-        )
+        return run.measured("unsupported", diagnostics=failure_diagnostics, reason=message)
 
     measurement, failure = _crap_measure(
-        root,
+        context.root,
         inputs=_CrapInputs(selected=selected, evidence_path=evidence_path, settings=settings),
-        status=_CrapStatus(check=check, start=start, prefix=prefix),
+        run=run,
     )
     if failure is not None:
         return failure
     assert measurement is not None and settings is not None
-    result = finish_crap_ratchet(
-        check,
-        prefix,
-        start,
-        record=CrapRecord(
-            findings=measurement.findings,
-            nouns=("functions", "function"),
-            measurement=_measurement_with_mode(
-                crap.report(measurement.findings, is_private_component), settings
-            ),
-        ),
+    result = crap.judge_scores(
+        run, crap.Scores(measurement.findings, []), ("functions", "function"),
+        _measurement_with_mode(crap.report(measurement.findings, is_private_component), settings),
     )
     if result.ratchet is not None:
         result.excluded_lines = measurement.excluded_lines

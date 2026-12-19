@@ -17,7 +17,7 @@ from .adapter_core import (
     catalog_rules,
 )
 from .comments import CommentDriver, CommentSource, ReadError, measure_languages
-from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
+from .gate_result import CheckResult, ResultField
 from .runner import remaining_budget
 from .guidance import AdapterGuidance
 
@@ -34,7 +34,7 @@ class Finding:
     def report(self) -> dict[str, str | int]:
         """Serialize the location, language and construct used by the check diagnostics."""
         return {
-            PATH_FIELD: self.path, LINE_FIELD: self.line, "language": self.language,
+            ResultField.PATH: self.path, ResultField.LINE: self.line, "language": self.language,
             "construct": self.construct,
         }
 
@@ -60,13 +60,12 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    start, _, languages = source_selection(context)
+    run, _, languages = source_selection(context)
     source = CommentSource(context.root, remaining_budget, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
     result = static_findings.source_occurrences(
-        context,
-        start,
+        run,
         measurement,
         "swallowed-error",
         evidence=static_findings.SourceEvidence(

@@ -2,15 +2,13 @@
 import contextlib
 import io
 import tempfile
-import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 from support import GATE, fixture_context
 
 from quality_gate import adapters, elisp_tests, resources, runner, test_results
-from quality_gate.gate_result import CheckResult, CoverageEvidence, ReaderGap, check_result
+from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
 from quality_gate.run_state import Failure, FailureKind
@@ -27,13 +25,11 @@ class SuiteResultsTests(unittest.TestCase):
             id="tests", adapter="tests", metric_version="test-count/1", evidence=("tests",),
             spec=elisp_tests.ElispTestsSpec("suite.el", (), 60), threshold=None,
         )
-        context = SimpleNamespace(check=check, prefix="check: tests")
-        run = RunResult(argv=(), execution="completed", returncode=0)
+        child = RunResult(argv=(), execution="completed", returncode=0)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return test_results.finish_ert(
-                context,
-                time.monotonic(),
-                run,
+                CheckRun(check, "check: tests"),
+                child,
                 evidence=test_results.ErtEvidence(
                     records=records,
                     evidence=Path("result.json"),
@@ -92,7 +88,7 @@ class SuiteResultsTests(unittest.TestCase):
         result = self.judge([record])
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 1})
-        self.assertEqual(result.reader_gaps, (ReaderGap("lisp", "test assertions"),))
+        self.assertEqual(result.reader_gaps, (("lisp", "test assertions"),))
 
     def test_assertion_free_passing_test_keeps_an_existing_failure_reason(self) -> None:
         failing = TestRecord(
@@ -150,7 +146,7 @@ class SuiteResultsTests(unittest.TestCase):
 
     def test_verdict_before_summary_decides_only_summary_free_verdicts(self) -> None:
         check = adapters.load_config(GATE).checks["tests"]
-        context = SimpleNamespace(check=check, prefix="check: tests")
+        check_run = CheckRun(check, "check: tests")
         completed = RunResult(argv=(), execution="completed", returncode=0)
         empty = RunResult(argv=(), execution="completed", returncode=5)
         budget = RunResult(argv=(), execution=runner.BUDGET_EXCEEDED, returncode=None)
@@ -168,7 +164,7 @@ class SuiteResultsTests(unittest.TestCase):
             with self.subTest(case=name):
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     verdict = test_results._verdict_before_summary(
-                        context, time.monotonic(), child, translator=translator, report_files=files,
+                        check_run, child, translator=translator, report_files=files,
                     )
                 if expected is None:
                     self.assertEqual(verdict, ([record], None))
@@ -191,8 +187,8 @@ class SuiteResultsTests(unittest.TestCase):
         check = adapters.load_config(GATE).checks["tests"]
         for outcome in ("fail", "unsupported"):
             with self.subTest(outcome=outcome):
-                result = check_result(
-                    check, time.monotonic(), outcome, reason="command exited 1",
+                result = CheckRun(check, "check: tests").result(
+                    outcome, reason="command exited 1",
                     diagnostics=runner.Diagnostics(output_tail="boom: Wrong type argument", output_bytes=40),
                 )
                 _, stderr = self.printed(result)
@@ -201,8 +197,8 @@ class SuiteResultsTests(unittest.TestCase):
 
     def test_empty_output_tail_is_reported_as_empty(self) -> None:
         check = adapters.load_config(GATE).checks["tests"]
-        result = check_result(
-            check, time.monotonic(), "fail", reason="command exited 1",
+        result = CheckRun(check, "check: tests").result(
+            "fail", reason="command exited 1",
             diagnostics=runner.Diagnostics(output_tail="", output_bytes=0),
         )
         _, stderr = self.printed(result)
@@ -229,7 +225,7 @@ class SuiteResultsTests(unittest.TestCase):
 
     def test_finish_python_joins_child_records_and_coverage_evidence(self) -> None:
         check = adapters.load_config(GATE).checks["tests"]
-        context = SimpleNamespace(check=check, prefix="check: tests")
+        check_run = CheckRun(check, "check: tests")
         coverage = CoverageEvidence(Path("coverage.data"), Path("coverage.ini"), "settings")
 
         def finish(
@@ -241,7 +237,7 @@ class SuiteResultsTests(unittest.TestCase):
             )
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return test_results.finish_python(
-                    context, time.monotonic(),
+                    check_run,
                     RunResult(argv=(), execution="completed", returncode=returncode),
                     report_tools=test_results.PythonReportTools(
                         translator=lambda _report: ([record], None),

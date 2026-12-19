@@ -19,7 +19,7 @@ from .files import MAKE as MAKE
 from .files import TOML as TOML
 from .files import YAML as YAML
 from .files import DynamicEvaluation, source_languages
-from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD, CheckResult
+from .gate_result import CheckResult, ResultField
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
 from .policy import CheckDef, Config, RawTable
@@ -188,7 +188,8 @@ class EnvironmentFinding:
     def report(self) -> dict[str, str | int | None]:
         """Export the access kind, variable spelling and source coordinates."""
         return {
-            NAME_FIELD: self.name, PATH_FIELD: self.path, LINE_FIELD: self.line, ACCESS_FIELD: self.access,
+            ResultField.NAME: self.name, ResultField.PATH: self.path, ResultField.LINE: self.line,
+            "access": self.access,
         }
 
 

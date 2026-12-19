@@ -12,15 +12,7 @@ from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    RatchetRecord,
-    TestResultRow,
-    evaluate_ratchet,
-    finish_ratchet,
-    not_measured,
-)
+from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload, TestResultRow
 from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, RatchetCriteria, evaluate
 from .runner import temporary_directory
@@ -372,35 +364,34 @@ class _CostEvidence:
 
 
 def _report_unmeasured(
-    context: AdapterContext, start: float, reason: str, record: RatchetRecord,
+    run: CheckRun, reason: str, findings: list[Finding], measurement: Measurement,
 ) -> CheckResult:
-    check, prefix = context.check, context.prefix
-    result = not_measured(check, start, prefix, reason)
-    result.measurement = record.measurement
-    if record.findings:
-        ratchet, _ = evaluate_ratchet(record.findings, check, prefix)
+    result = run.not_measured(reason)
+    result.measurement = measurement
+    if findings:
+        ratchet, _ = run.evaluate(findings)
         if ratchet is not None:
             result.findings = ratchet.findings
     return result
 
 
-def _confirmed_record(
+def _confirmed_costs(
     context: AdapterContext, evidence: _CostEvidence, deadline: float,
-) -> tuple[RatchetRecord, list[str]]:
+) -> tuple[list[Finding], Measurement, list[str]]:
     costs = evidence.costs()
     changed = sorted((row for row in costs if "in_run_cost_medians" in row), key=lambda row: row["subject"])
     limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling)
     confirmation = _confirm(context, changed, limits, deadline) if changed else _ConfirmedCosts()
     confirmation.report(context.prefix)
-    record = RatchetRecord(
-        findings=[_finding(row, limits.changed_ceiling) for row in costs if "alone" not in row],
-        measurement=measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
+    return (
+        [_finding(row, limits.changed_ceiling) for row in costs if "alone" not in row],
+        measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
+        confirmation.reasons,
     )
-    return record, confirmation.reasons
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix)
     check = context.check
     spec = check.spec
     assert isinstance(spec, _TestCostSpec)
@@ -408,13 +399,14 @@ def _run(context: AdapterContext) -> CheckResult:
     median_cpu, median_reason = _check_median(check, suites)
     scope = _changed_scope(context, spec.changed_ceiling)
     evidence = _CostEvidence(suites, scope, median_cpu, spec.changed_ceiling)
-    record, confirmation_reasons = _confirmed_record(context, evidence, start + ADAPTER.budget_seconds(spec))
+    findings, measurement, confirmation_reasons = _confirmed_costs(
+        context, evidence, run.start + ADAPTER.budget_seconds(spec),
+    )
     reason = ". ".join(filter(None, (median_reason, _missing_evidence(suites, scope), *confirmation_reasons)))
     if reason:
-        return _report_unmeasured(context, start, reason, record)
-    return finish_ratchet(
-        check, context.prefix, start, f"measured CPU cost in check medians for {len(record.findings)} tests",
-        record=record,
+        return _report_unmeasured(run, reason, findings, measurement)
+    return run.judge(
+        findings, f"measured CPU cost in check medians for {len(findings)} tests", measurement,
     )
 
 

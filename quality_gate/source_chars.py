@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import bisect
 import re
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, TypeVar
@@ -27,14 +26,7 @@ from .files import (
     select_files,
     untracked_files,
 )
-from .gate_result import (
-    PATH_FIELD,
-    CheckResult,
-    RatchetRecord,
-    configuration_error,
-    finish_ratchet,
-    ratchet_error,
-)
+from .gate_result import CheckResult, CheckRun, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import mark_step
@@ -170,7 +162,7 @@ def _not_scanned_finding(relative: str) -> Finding:
         _subject(relative, "not-scanned"),
         1,
         relative,
-        measurement={PATH_FIELD: relative},
+        measurement={ResultField.PATH: relative},
         locations=None,
         kind="not-scanned",
         rule=f"{ADAPTER.name}/not-scanned",
@@ -239,24 +231,15 @@ def _source_chars_measurement(
 
 def _run_source_chars(context: AdapterContext) -> CheckResult:
     """Report suspicious source characters at exact file and line locations."""
-    check = context.check
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix)
     try:
         _selected, findings, base = _source_chars_measurement(context)
     except ConfigError as error:
-        return configuration_error(check, start, context.prefix, error)
+        return run.misconfigured(error)
     except GateError as error:
-        return ratchet_error(check, start, context.prefix, error)
-    result = finish_ratchet(
-        check,
-        context.prefix,
-        start,
-        f"{len(findings)} character subjects measured",
-        record=RatchetRecord(findings=findings),
-    )
-    result.measurement = (
-        None if base is None else {"base": base.measurement()}
-    )
+        return run.failed(error)
+    result = run.judge(findings, f"{len(findings)} character subjects measured")
+    result.measurement = None if base is None else {"base": base.measurement()}
     return result
 
 

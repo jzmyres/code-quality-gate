@@ -13,7 +13,6 @@ from pathlib import Path
 from unittest import mock
 
 from quality_gate import resources
-from quality_gate.gate_result import TestMemory
 from quality_gate.resources import Sampler
 
 __all__ = ()
@@ -109,7 +108,16 @@ class ResourceTests(unittest.TestCase):
             "worker_pid": 101, "peak_rss_mib": None, "memory_reason": sampler.error,
         })
 
-    def _sample_phase(self, sampler: Sampler, pid: int) -> TestMemory:
+    def test_memory_text_gives_the_peak_or_the_reason_it_is_missing(self) -> None:
+        sampler = Sampler()
+        self.assertEqual(
+            resources.memory_text(sampler.summary()),
+            "peak memory not measured (no live suite process was sampled)",
+        )
+        sampler._peak_pss = (3 * 1024, 2)
+        self.assertEqual(resources.memory_text(sampler.summary()), "peak 3 MiB PSS, 2 processes")
+
+    def _sample_phase(self, sampler: Sampler, pid: int) -> resources._TestMemory:
         started = time.time()
         test = sampler.test_memory(pid, started, time.time())
         while test["samples"] < 4 and sampler.error is None:

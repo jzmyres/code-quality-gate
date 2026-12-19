@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
@@ -14,7 +13,7 @@ from . import adapter_core, languages
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, catalog_rules
 from .files import selection_classes
-from .gate_result import MAP_CRAP_FIELDS, CheckResult, check_result
+from .gate_result import CheckResult, CheckRun, Measurement, ResultField
 from .policy import Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding as Finding
 from .ratchet import Location
@@ -77,12 +76,13 @@ def _with_language(
 
 def _run(context: AdapterContext) -> CheckResult:
     language = context.check.crap_language
-    start = time.monotonic()
     driver: languages.CrapDriver | None = adapter_core.declared_reader(
         context.language_drivers, "crap", language,
     )
     if driver is None:
-        return check_result(context.check, start, "unsupported", execution="not_run", satisfied=False)
+        return CheckRun(context.check, context.prefix).result(
+            "unsupported", execution="not_run", satisfied=False,
+        )
     return driver.measure(context)
 
 
@@ -91,7 +91,7 @@ def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]
 
 
 def instrumentation_failure(
-    context: AdapterContext, start: float, selected: list[str], requires: str,
+    context: AdapterContext, run: CheckRun, selected: list[str], requires: str,
 ) -> CheckResult | None:
     """Reject the first selected file whose class the prerequisite suite does not select."""
     required = context.config.checks[requires]
@@ -102,8 +102,8 @@ def instrumentation_failure(
                 f"check {context.check.id}: {path} must also be instrumented by required check {requires}"
             )
             print(f"{context.prefix}: {message}", file=sys.stderr)
-            return check_result(
-                context.check, start, EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=message,
+            return run.result(
+                EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=message,
                 configuration_error=True,
             )
     return None
@@ -114,6 +114,21 @@ class Scores:
     """Separate valid score findings from evidence failures that prevented scoring."""
     findings: list[Finding]
     failures: list[str]
+
+
+def judge_scores(
+    run: CheckRun, scores: Scores, nouns: tuple[str, str], measurement: Measurement | None,
+) -> CheckResult:
+    """Decide the scores against the threshold, or fail the check on the subjects it could not score.
+
+    NOUNS name several subjects and a single one.
+    """
+    if scores.failures:
+        return run.rejected(scores.failures, measurement)
+    noun = nouns[1] if len(scores.findings) == 1 else nouns[0]
+    result = run.judge(scores.findings, f"{len(scores.findings)} {noun} within threshold")
+    result.measurement = measurement
+    return result
 
 
 class _FunctionCoverage(TypedDict, total=False):
@@ -262,7 +277,7 @@ ADAPTER = AdapterDescriptor(
     ),
     read_languages=_read_languages,
     layer=Layer.DETAIL,
-    map_fields=MAP_CRAP_FIELDS,
+    map_fields=(ResultField.FUNCTION_MEASUREMENTS,),
     reports_function_measurements=True,
     coverage_scored_functions=True,
     guidance=AdapterGuidance(

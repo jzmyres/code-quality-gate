@@ -1,7 +1,6 @@
 """Report definitions with test consumers and no production consumer."""
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -10,7 +9,7 @@ from .policy import Layer
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
 from .files import MeasurementUnavailableError
-from .gate_result import NAME_FIELD, CheckResult, RatchetRecord, configuration_error, finish_ratchet
+from .gate_result import CheckResult, CheckRun, ResultField
 from .languages import FunctionShape, ShapeIndexes
 from .ratchet import Finding, Location
 from .runner import mark_step
@@ -27,26 +26,22 @@ def _findings(
         path, line = function.path, function.signature_line
         yield Finding(
             f"TEST-ONLY {function.identity} (used by {test})",
-            1, f"{path}:{line}", {NAME_FIELD: function.name, "test": test},
+            1, f"{path}:{line}", {ResultField.NAME: function.name, "test": test},
             (Location(path, line, line),), rule=f"{ADAPTER.name}/test-only",
         )
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix)
     findings: list[Finding] = []
     try:
         mark_step("test-only analysis")
         for subjects, indexes in shape.current_shape_indexes(context):
             findings.extend(_findings(subjects, indexes))
     except (policy.GateError, MeasurementUnavailableError, OSError, ValueError) as error:
-        return configuration_error(context.check, start, context.prefix, error)
-    return finish_ratchet(
-        context.check, context.prefix, start, f"{len(findings)} test-only definitions",
-        record=RatchetRecord(
-            findings=findings,
-            measurement={"test_only": len(findings)},
-        ),
+        return run.misconfigured(error)
+    return run.judge(
+        findings, f"{len(findings)} test-only definitions", {"test_only": len(findings)},
     )
 
 

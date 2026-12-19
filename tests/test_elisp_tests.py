@@ -45,7 +45,7 @@ from quality_gate import adapters, policy
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 from quality_gate.adapter_core import AdapterContext
-from quality_gate.gate_result import CheckResult
+from quality_gate.gate_result import CheckResult, CheckRun
 from quality_gate.runner import TAIL_LIMIT
 
 __all__ = ()
@@ -89,9 +89,6 @@ def _evidence_consumer_parse(
 
 
 def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
-    import time
-
-    from quality_gate.gate_result import check_result
     from quality_gate.json_input import JsonValue
     check, prior = context.check, context.prior
     spec = check.spec
@@ -99,7 +96,7 @@ def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
     evidence = prior[spec.requires].evidence_path
     assert evidence is not None
     document: JsonValue = json.loads(evidence.read_text(encoding="utf-8"))
-    return check_result(check, time.monotonic(), "pass", measurement={"evidence": document})
+    return CheckRun(check, context.prefix).result("pass", measurement={"evidence": document})
 
 
 type _ErtRun = tuple[subprocess.CompletedProcess[str], dict[str, object]]
@@ -187,7 +184,9 @@ class ElispTests(FixtureCase):
             prefix="fixture",
         )
         with mock.patch.object(os.path, "samefile", side_effect=OSError("gone")):
-            self.assertIsNone(collector._suite_collision(context, files, 1.0))
+            self.assertIsNone(collector._suite_collision(
+                CheckRun(context.check, context.prefix), context, files,
+            ))
 
     def test_missing_child_status_distinguishes_incomplete_and_completed_children(self) -> None:
         path = Path("result.json")

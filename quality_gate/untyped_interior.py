@@ -20,13 +20,7 @@ from .adapter_core import (
     catalog_rules,
 )
 from .files import partition_languages, source_languages
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    RatchetRecord,
-    finish_ratchet,
-    ratchet_error,
-)
+from .gate_result import CheckResult, CheckRun, measurement_payload
 from .policy import GateError, Layer, ParsedSpec, PolicyTable, RawTable
 
 _FAMILY = "untyped-interior"
@@ -112,19 +106,11 @@ def _measure(
     return sorted(findings)
 
 
-def _finish(
-    context: AdapterContext, start: float, rows: list[Finding],
-) -> CheckResult:
-    occurrences = [row.occurrence(f"checks.{context.check.id}") for row in rows]
-    return finish_ratchet(
-        context.check, context.prefix, start, f"{len(rows)} untyped interior findings measured",
-        record=RatchetRecord(
-            findings=static_findings.aggregate(_FAMILY, occurrences),
-            measurement=measurement_payload({
-                "findings": [item.detail for item in occurrences],
-                "not_measured": [],
-            }),
-        ),
+def _finish(run: CheckRun, rows: list[Finding]) -> CheckResult:
+    occurrences = [row.occurrence(f"checks.{run.check.id}") for row in rows]
+    return run.judge(
+        static_findings.aggregate(_FAMILY, occurrences), f"{len(rows)} untyped interior findings measured",
+        measurement_payload({"findings": [item.detail for item in occurrences], "not_measured": []}),
     )
 
 
@@ -133,13 +119,13 @@ def _run(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], Driver] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    spec, start, selected, _ = adapter_selection(context)
+    spec, run, selected, _ = adapter_selection(context)
     assert isinstance(spec, _Policy)
     try:
         rows = _measure(context, selected, spec, driver_for)
     except (GateError, OSError, SyntaxError, ValueError, RecursionError) as error:
-        return ratchet_error(context.check, start, context.prefix, error)
-    result = _finish(context, start, rows)
+        return run.failed(error)
+    result = _finish(run, rows)
     for finding in result.findings:
         if isinstance(finding, ratchet.FindingResult) and finding.blocking and finding.measurement:
             print(f"{context.prefix}: {finding.measurement['message']}", file=sys.stderr)

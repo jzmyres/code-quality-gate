@@ -16,41 +16,19 @@ from typing import Literal, NamedTuple, Protocol, TypedDict, runtime_checkable
 from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    NAME_FIELD,
-    OUTCOME_FIELD,
-    PASS,
-    SUBJECT_FIELD,
-    TESTS_FIELD,
-    CheckResult,
-    EdebugDefinition,
-    MemorySummary,
-    ReaderGap,
-    TestEvidence,
-    TestResourceReport,
-    TestResultRow,
-    TimedCheck,
-    TimedSpec,
-    check_result,
-    combined_reason,
-    finding_json,
-    finish_test_result,
-    merge_temporary_reason,
-    tests_result,
-)
-from .gate_result import (
-    CoverageEvidence as CoverageEvidence,
+    CheckOutcome, CheckResult, CheckRun, CoverageEvidence as CoverageEvidence, EdebugDefinition,
+    ResultField, TestResultRow, measurement_payload,
 )
 from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
-from .policy import AdapterSpec, CheckDef, RULE_FIELD, RawTable, SuiteSpec, UsageError
+from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec, UsageError
 from .ratchet import FindingResult, Location
-from .resources import Boundary, Sampler
+from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
 from .runner import (
     COMPLETED,
     EXECUTION_ERROR,
-    Diagnostics,
     RunResult,
     execution_outcome,
     make_directories_writable,
@@ -218,7 +196,7 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
             raise ValueError("expected a suite evidence object")
         outcomes = _suite_text_fields(document["outcomes"], "outcomes")
         return SuiteEvidence(
-            _suite_text_fields(document[TESTS_FIELD], TESTS_FIELD),
+            _suite_text_fields(document[ResultField.TESTS], ResultField.TESTS),
             {name: Outcome(status) for name, status in outcomes.items()},
             _suite_text_fields(document["collection_errors"], "collection_errors"),
             _suite_text_fields(document["definitions"], "definitions"),
@@ -268,7 +246,7 @@ class _Counts:
 
     def fields(self) -> _CountFields:
         return _CountFields(
-            measurement={TESTS_FIELD: self.executed}, tests_ran=self.ran, tests_skipped=self.skipped,
+            measurement={ResultField.TESTS: self.executed}, tests_ran=self.ran, tests_skipped=self.skipped,
         )
 
 
@@ -323,7 +301,7 @@ def _findings(
         first_failures.setdefault(record.name, record)
     return [
         _test_finding(record, location, {
-            "failure": record.failure_text, OUTCOME_FIELD: record.native_outcome,
+            "failure": record.failure_text, "outcome": record.native_outcome,
         }, "tests/failure")
         for _, record in sorted(first_failures.items())
     ]
@@ -339,7 +317,7 @@ def _assertion_findings(
             first.setdefault(record.name, record)
     return [
         _test_finding(record, location, {
-            "failure": "test executed no assertion", OUTCOME_FIELD: record.native_outcome,
+            "failure": "test executed no assertion", "outcome": record.native_outcome,
             "assertions": 0,
         }, "tests/unasserted")
         for _, record in sorted(first.items())
@@ -360,7 +338,7 @@ def _apply_assertion_evidence(
     findings = _assertion_findings(records, location)
     result.findings = [*result.findings, *findings]
     if _assertions_unmeasured(records, result):
-        result.reader_gaps = (*result.reader_gaps, ReaderGap(language, "test assertions"))
+        result.add_reader_gap(language, "test assertions")
     if result.outcome == "pass" and findings:
         result.outcome = "fail"
         result.reason = "test executed no assertion: " + ", ".join(
@@ -377,7 +355,7 @@ def _native_row(record: TestRecord, sampler: Sampler | None) -> TestResultRow:
         record = replace(record, **sampler.test_memory(worker_pid, started_at, ended_at))
     row: TestResultRow = {
         "position": record.position, "id": record.name,
-        OUTCOME_FIELD: record.native_outcome, "duration_seconds": record.duration,
+        "outcome": record.native_outcome, "duration_seconds": record.duration,
         "worker_pid": worker_pid,
         "started_at": started_at, "ended_at": ended_at,
         "peak_rss_mib": record.peak_rss_mib, "samples": record.samples,
@@ -401,16 +379,21 @@ def _top_tests(rows: list[TestResultRow], field: _ResourceField) -> list[TestRes
     return [row for _, _, row in sorted(measured, key=lambda item: (item[0], item[1]))[:10]]
 
 
+class _CostliestTests(TypedDict):
+    slowest_tests: list[TestResultRow]
+    highest_memory_tests: list[TestResultRow]
+
+
 def _resource_line(label: str, rows: list[TestResultRow], field: _ResourceField, unit: str) -> str:
     values = ", ".join(f"{json.dumps(row['id'])} ({row[field]:.3f}{unit})" for row in rows[:3])
     return f"{label}: {values or 'not measured'}"
 
 
 def _suite_summary_text(result: CheckResult) -> str:
-    count = (result.measurement or {}).get(TESTS_FIELD)
+    count = (result.measurement or {}).get(ResultField.TESTS)
     tests = "test count unavailable" if count is None else f"{count} tests"
     tool = result.tool or {}
-    version = f", Emacs {tool['version']}" if tool.get(NAME_FIELD) == "Emacs" else ""
+    version = f", Emacs {tool['version']}" if tool.get(ResultField.NAME) == "Emacs" else ""
     return f"{tests}{version}, {result.duration_seconds:.2f}s"
 
 
@@ -439,36 +422,33 @@ def _print_output_tail(prefix: str, result: CheckResult) -> None:
 
 
 def _finding_lines(result: CheckResult) -> list[str]:
-    return [f"{row[RULE_FIELD]}: {row[SUBJECT_FIELD]}" for row in map(finding_json, result.findings)]
+    return [f"{row[RULE_FIELD]}: {row[ResultField.SUBJECT]}" for row in result.finding_documents()]
 
 
-def _print_resources(prefix: str, result: CheckResult, summary: TestResourceReport) -> None:
+def _print_resources(prefix: str, result: CheckResult, memory: str, costliest: _CostliestTests) -> None:
     stream = sys.stdout if result.outcome == "pass" else sys.stderr
     outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
-    if summary["peak_pss_mib"] is None:
-        memory = f"peak memory not measured ({summary['memory_reason']})"
-    else:
-        memory = f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
     print(
         f"{prefix}: {outcome} ({_suite_summary_text(result)}, {memory})",
         file=stream, flush=True,
     )
-    slowest = _resource_line("slowest tests", summary["slowest_tests"], "duration_seconds", "s")
+    slowest = _resource_line("slowest tests", costliest["slowest_tests"], "duration_seconds", "s")
     largest = _resource_line(
-        "highest-memory tests", summary["highest_memory_tests"], "peak_rss_mib", " MiB RSS",
+        "highest-memory tests", costliest["highest_memory_tests"], "peak_rss_mib", " MiB RSS",
     )
     for row in (*_finding_lines(result), slowest, largest):
         print(f"{prefix}: {row}", file=stream, flush=True)
     _print_output_tail(prefix, result)
 
 
-def _run_resources(rows: list[TestResultRow], sampler: Sampler, *, sharded: bool) -> MemorySummary:
+def _sampled_workers(rows: list[TestResultRow], sampler: Sampler, *, sharded: bool) -> set[int] | None:
+    """Choose the workers whose samples make up the suite's summary, or every sampled one."""
     pids = {row["worker_pid"] for row in rows if row["worker_pid"] is not None}
     if sharded:
-        return sampler.summary(pids | sampler.direct_workers)
+        return pids | sampler.direct_workers
     if sampler.worker_argument is not None:
         pids.update(sampler.direct_workers)
-    return sampler.summary(pids or None)
+    return pids or None
 
 
 def reported_test_rows(result: CheckResult) -> list[TestResultRow]:
@@ -487,19 +467,20 @@ def report_resources(
         cpu_reason = runner.missing_test_cpu_reason if runner is not None else None
         if cpu_reason is None:
             cpu_reason = "suite driver provided no per-test CPU evidence"
-    summary: TestResourceReport = {
-        **_run_resources(rows, sampler, sharded=sharded),
+    summary = sampler.summary(_sampled_workers(rows, sampler, sharded=sharded))
+    costliest: _CostliestTests = {
         "slowest_tests": _top_tests(rows, "duration_seconds"),
         "highest_memory_tests": _top_tests(rows, "peak_rss_mib"),
-        "cpu_reason": cpu_reason,
     }
-    result.report_fields["test_resources"] = summary
+    result.report_fields["test_resources"] = measurement_payload(
+        {**summary, **costliest, "cpu_reason": cpu_reason},
+    )
     path = context.evidence_dir / "test-resources.json"
     try:
         path.write_text(json.dumps(rows, allow_nan=False) + "\n", encoding="utf-8")
     except OSError as error:
-        result = finish_test_result(result, f"cannot write {path}: {error}", context.prefix)
-    _print_resources(context.prefix, result, summary)
+        CheckRun(context.check, context.prefix).finish(result, f"cannot write {path}: {error}")
+    _print_resources(context.prefix, result, memory_text(summary), costliest)
     return result
 
 
@@ -509,12 +490,12 @@ def _zero_tests_reason(counts: _Counts) -> str | None:
     return None
 
 
-def no_selected_test(source: TimedCheck) -> CheckResult:
+def no_selected_test(run: CheckRun) -> CheckResult:
     """Pass a file selection that holds no test, since no test file imports the change."""
-    return tests_result(
-        "no test file imports the change: no test ran",
-        evidence=TestEvidence(outcome=PASS, measurement={TESTS_FIELD: 0}),
-        source=source, tests_ran=0, tests_skipped=0, test_sources=frozenset(),
+    return run.stopped(
+        "no test file imports the change: no test ran", outcome=CheckOutcome.PASS,
+        measurement={ResultField.TESTS: 0},
+        tests_ran=0, tests_skipped=0, test_sources=frozenset(),
     )
 
 
@@ -537,16 +518,6 @@ def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[Test
     if outcomes[Outcome.NOT_RUN]:
         return "ERT did not complete all selected tests"
     return None
-
-
-class _SuiteContext(Protocol):
-    @property
-    def check(self) -> CheckDef:
-        ...
-
-    @property
-    def prefix(self) -> str:
-        ...
 
 
 @runtime_checkable
@@ -593,17 +564,8 @@ class PythonReportFiles:
     file_selection: bool = False
 
 
-@dataclass(frozen=True, kw_only=True)
-class _PythonExecutionStatus:
-    check: CheckDef
-    spec: TimedSpec
-    prefix: str
-    start: float
-
-
 def finish_ert(
-    context: _SuiteContext,
-    start: float,
+    run: CheckRun,
     child: RunResult,
     *,
     evidence: ErtEvidence,
@@ -619,21 +581,20 @@ def finish_ert(
     counts = _Counts(len(records), outcomes[Outcome.SKIPPED])
     failures = _failures(records)
     reason = _ert_reason(counts, outcomes, failures)
-    spec = context.check.spec
+    spec = run.check.spec
     assert isinstance(spec, _ElispSuite)
-    assert isinstance(spec, TimedSpec)
-    result = check_result(
-        context.check, start, "fail" if reason else "pass", reason=reason,
-        diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence_path,
-        tool={NAME_FIELD: "Emacs", "version": version}, adapter_data=definitions,
+    result = run.result(
+        "fail" if reason else "pass", reason=reason,
+        diagnostics=child.diagnostics(), budget_seconds=run.budget_seconds, evidence_path=evidence_path,
+        tool={ResultField.NAME: "Emacs", "version": version}, adapter_data=definitions,
         report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
         findings=[*_findings(failures, spec.suite)],
         test_sources=_executed_sources(records), **counts.fields(),
     )
     _apply_assertion_evidence("lisp", records, spec.suite, result)
-    merge_temporary_reason(result, temporary_reason)
+    result.add_failure(temporary_reason)
     if result.reason is not None:
-        print(f"{context.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
+        print(f"{run.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
     return result
 
 
@@ -699,34 +660,19 @@ def _python_exit_reason(returncode: int | None, counts: _Counts | None) -> str |
     return f"{exit_reason} and {reason}" if reason else exit_reason
 
 
-def _python_summary_result(
-    context: _SuiteContext, child: RunResult, start: float, summary: PythonSummary,
-) -> CheckResult:
+def _python_summary_result(run: CheckRun, child: RunResult, summary: PythonSummary) -> CheckResult:
     ran, skipped, count_error, failure = summary
     if failure is not None:
         return failure
     counts = _Counts(ran, skipped) if ran is not None and skipped is not None else None
     reason, outcome = _python_summary_reason(child.returncode, count_error, counts)
     fields: _CountFields = counts.fields() if counts is not None else {}
-    check = context.check
-    spec = check.spec
-    assert isinstance(spec, TimedSpec)
     if reason is not None:
-        return tests_result(
-            reason,
-            tests_ran=fields.get("tests_ran"),
-            tests_skipped=fields.get("tests_skipped"),
-            evidence=TestEvidence(
-                outcome=outcome,
-                diagnostics=child.diagnostics(),
-                measurement=fields.get("measurement"),
-                report=False,
-            ),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=context.prefix),
+        return run.stopped(
+            reason, outcome=outcome, report=False, diagnostics=child.diagnostics(), **fields,
         )
-    return check_result(
-        check, start, "pass", budget_seconds=spec.budget_seconds,
-        diagnostics=child.diagnostics(), **fields,
+    return run.result(
+        "pass", budget_seconds=run.budget_seconds, diagnostics=child.diagnostics(), **fields,
     )
 
 
@@ -752,13 +698,14 @@ def _attach_unittest_report(
         result.report_fields["test_results"] = _native_rows(report_evidence.records, report_evidence.sampler)
         result.test_sources = _executed_sources(report_evidence.records)
     result.findings = report_evidence.findings
-    if report is not None and child.returncode and not (result.reason or "").startswith("command exited"):
-        result.reason = combined_reason(f"command exited {child.returncode}", result.reason)
-    merge_temporary_reason(result, report_evidence.error)
+    reason = result.reason or ""
+    if report is not None and child.returncode and not reason.startswith("command exited"):
+        result.reason = f"command exited {child.returncode}; {reason}"
+    result.add_failure(report_evidence.error)
 
 
 def _with_coverage(
-    result: CheckResult, start: float, temporary_reason: str | None, report_error: str | None,
+    result: CheckResult, run: CheckRun, temporary_reason: str | None, report_error: str | None,
     collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None,
 ) -> CheckResult:
     if (
@@ -771,13 +718,12 @@ def _with_coverage(
         return coverage
     result.evidence_path = coverage.path
     result.adapter_data = coverage
-    result.duration_seconds = time.monotonic() - start
+    result.duration_seconds = time.monotonic() - run.start
     return result
 
 
 def _verdict_before_summary(
-    context: _SuiteContext,
-    start: float,
+    run: CheckRun,
     child: RunResult,
     *,
     translator: Callable[[Path | None], UnittestEvidence],
@@ -785,25 +731,17 @@ def _verdict_before_summary(
 ) -> CheckResult | UnittestEvidence:
     """Decide a Python suite verdict that needs no summary, or return the translated case evidence."""
     temporary_reason = report_files.temporary_reason
-    spec = context.check.spec
-    assert isinstance(spec, TimedSpec)
-    source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
-    failure = _python_execution_failure(
-        child,
-        child.diagnostics(),
-        status=_PythonExecutionStatus(check=context.check, spec=spec, prefix=context.prefix, start=start),
-    )
+    failure = _python_execution_failure(run, child)
     if failure is not None:
-        return finish_test_result(failure, temporary_reason, context.prefix, child.combined_text)
+        return run.finish(failure, temporary_reason, child.combined_text)
     records, error = translator(report_files.report)
     if _selection_collected_no_test(child, records, report_files):
-        return no_selected_test(source)
+        return no_selected_test(run)
     return records, error
 
 
 def finish_python(
-    context: _SuiteContext,
-    start: float,
+    run: CheckRun,
     child: RunResult,
     *,
     report_tools: PythonReportTools,
@@ -814,15 +752,15 @@ def finish_python(
     temporary_reason = report_files.temporary_reason
     combined = child.combined_text
     verdict = _verdict_before_summary(
-        context, start, child, translator=report_tools.translator, report_files=report_files,
+        run, child, translator=report_tools.translator, report_files=report_files,
     )
     if isinstance(verdict, CheckResult):
-        return _with_coverage(verdict, start, temporary_reason, None, report_tools.collect_coverage)
+        return _with_coverage(verdict, run, temporary_reason, None, report_tools.collect_coverage)
     records, error = verdict
     failure_findings = _findings(_failures(records or []), report_files.driver)
     error = _unittest_report_error(report, child, failure_findings, error, driver=report_files.driver)
-    result = _python_summary_result(context, child, start, report_tools.read_summary())
-    result = _with_coverage(result, start, temporary_reason, error, report_tools.collect_coverage)
+    result = _python_summary_result(run, child, report_tools.read_summary())
+    result = _with_coverage(result, run, temporary_reason, error, report_tools.collect_coverage)
     _attach_unittest_report(
         result,
         child,
@@ -834,41 +772,22 @@ def finish_python(
     )
     _apply_assertion_evidence("python", records, report_files.driver, result)
     if result.outcome != "pass" or temporary_reason is not None:
-        return finish_test_result(result, temporary_reason, context.prefix, combined)
+        return run.finish(result, temporary_reason, combined)
     return result
 
 
-def _python_execution_failure(
-    run_result: RunResult,
-    diagnostics: Diagnostics,
-    *,
-    status: _PythonExecutionStatus,
-) -> CheckResult | None:
-    check = status.check
-    spec = status.spec
-    prefix = status.prefix
-    start = status.start
-    outcome = execution_outcome(run_result.execution)
-    if outcome.error:
-        reason = run_result.error or "cannot run command"
-        return tests_result(
-            reason,
-            evidence=TestEvidence(
-                outcome=EXECUTION_ERROR, execution=outcome.name, diagnostics=diagnostics, report=False
-            ),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
-        )
-    if outcome.budget:
-        return tests_result(
-            f"command exceeded its {spec.budget_seconds} second budget",
-            evidence=TestEvidence(execution=outcome.name, diagnostics=diagnostics, report=False),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
-        )
-    if outcome.signal:
-        assert run_result.returncode is not None
-        return tests_result(
-            f"command terminated by signal {-run_result.returncode}",
-            evidence=TestEvidence(execution=outcome.name, diagnostics=diagnostics, report=False),
-            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
-        )
-    return None
+def _python_execution_failure(run: CheckRun, child: RunResult) -> CheckResult | None:
+    execution = execution_outcome(child.execution)
+    outcome = "fail"
+    if execution.error:
+        reason, outcome = child.error or "cannot run command", EXECUTION_ERROR
+    elif execution.budget:
+        reason = f"command exceeded its {run.budget_seconds} second budget"
+    elif execution.signal:
+        assert child.returncode is not None
+        reason = f"command terminated by signal {-child.returncode}"
+    else:
+        return None
+    return run.stopped(
+        reason, outcome=outcome, execution=execution.name, diagnostics=child.diagnostics(), report=False,
+    )

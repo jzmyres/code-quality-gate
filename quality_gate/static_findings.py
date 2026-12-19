@@ -8,14 +8,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypedDict
 
-from .adapter_core import AdapterContext
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    RatchetRecord,
-    finish_ratchet,
-    ratchet_error,
-)
+from .gate_result import CheckResult, CheckRun, measurement_payload
 from .policy import GateError
 from .ratchet import Finding, Location
 
@@ -86,8 +79,7 @@ class SourceEvidence:
 
 
 def source_occurrences(
-    context: AdapterContext,
-    start: float,
+    run: CheckRun,
     measurement: SourceMeasurement,
     family: str,
     *,
@@ -95,17 +87,10 @@ def source_occurrences(
 ) -> CheckResult:
     """Evaluate source occurrences against the threshold."""
     if evidence.errors:
-        result = ratchet_error(context.check, start, context.prefix, GateError("\n".join(evidence.errors)))
+        result = run.failed(GateError("\n".join(evidence.errors)))
         result.measurement = measurement_payload(measurement)
         return result
     findings = aggregate(family, evidence.rows)
-    return finish_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        f"{len(findings)} distinct source findings measured",
-        record=RatchetRecord(
-            findings=findings,
-            measurement=measurement_payload(measurement),
-        ),
+    return run.judge(
+        findings, f"{len(findings)} distinct source findings measured", measurement_payload(measurement),
     )

@@ -18,7 +18,7 @@ from .adapter_core import (
 )
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import KIND_FIELD, LINE_FIELD, PATH_FIELD, CheckResult
+from .gate_result import CheckResult, ResultField
 from .policy import Layer, ParsedSpec, PolicyTable, RawTable
 from .runner import remaining_budget
 
@@ -46,7 +46,7 @@ class Definition:
 
     def report(self) -> dict[str, str | int]:
         """Represent a definition's repository path, line and name in structured evidence."""
-        return {PATH_FIELD: self.path, LINE_FIELD: self.line, "definition": self.name}
+        return {ResultField.PATH: self.path, ResultField.LINE: self.line, "definition": self.name}
 
 
 @dataclass(frozen=True, order=True)
@@ -58,7 +58,7 @@ class Finding:
 
     def report(self) -> dict[str, str | int]:
         """Serialize the concrete definition and argument or option the rule found."""
-        row = {**self.definition.report(), KIND_FIELD: self.kind}
+        row = {**self.definition.report(), ResultField.KIND: self.kind}
         if self.subject:
             row["subject"] = self.subject
         return row
@@ -207,7 +207,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    spec, start, selected, _classes = adapter_selection(context)
+    spec, run, selected, _classes = adapter_selection(context)
     assert isinstance(spec, Policy)
     languages = source_languages(context.root, selected, context.classes)
     source = Source(
@@ -215,8 +215,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     )
     result = _measure(source, languages, driver_for=driver_for)
     return static_findings.source_occurrences(
-        context,
-        start,
+        run,
         dict(result.report()),
         "speculative-generality",
         evidence=static_findings.SourceEvidence(

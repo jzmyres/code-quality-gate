@@ -8,7 +8,7 @@ import re
 from os.path import abspath
 from pathlib import Path
 
-from .gate_result import LINE_FIELD
+from .gate_result import ResultField
 from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
@@ -138,7 +138,8 @@ def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
         raise ValueError(label)
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
     return Diagnostic(
-        path, _blocker_line(row.get(LINE_FIELD)), _blocker_rule(row.get(DIAGNOSTIC_CODE_FIELD)), message,
+        path, _blocker_line(row.get(ResultField.LINE)), _blocker_rule(row.get(DIAGNOSTIC_CODE_FIELD)),
+        message,
         catalog_rule=MYPY,
     )
 

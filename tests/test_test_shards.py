@@ -13,7 +13,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import tomllib
 import types
 import unittest
@@ -476,7 +475,6 @@ class ShardsTests(unittest.TestCase):
             },
             self.root / "quality-gate.toml", "checks.tests",
         )
-        start = time.monotonic()
         ran, skipped, error, failure = python_tests._tests_summary(
             runner.RunResult(
                 argv=tuple(result.args),
@@ -486,7 +484,7 @@ class ShardsTests(unittest.TestCase):
                 stderr=result.stderr.encode(),
             ),
             math.inf,
-            status=python_tests._PythonTestStatus(check=None, spec=spec, start=start, prefix="tests"),
+            status=python_tests._PythonTestStatus(run=python_tests.CheckRun(None, "tests"), spec=spec),
         )
         self.assertIsNone(error)
         self.assertIsNone(failure)

@@ -11,13 +11,42 @@ from collections import defaultdict
 from operator import itemgetter
 from pathlib import Path
 from types import TracebackType
-from typing import NamedTuple, TypeGuard
-
-from .gate_result import MemorySummary, TestMemory, WorkerMemory
+from typing import NamedTuple, TypedDict, TypeGuard
 
 INTERVAL_SECONDS = 0.1
 _PROC = Path("/proc")
 _NO_SAMPLE = "no live suite process was sampled"
+
+
+class _TestMemory(TypedDict):
+    """Record the process-memory observation for one test case."""
+    peak_rss_mib: float | None
+    samples: int
+    memory_reason: str | None
+
+
+class _WorkerMemory(TypedDict):
+    """Record the memory observation for a single test worker."""
+    worker_pid: int
+    peak_rss_mib: float | None
+    memory_reason: str | None
+
+
+class _MemorySummary(TypedDict):
+    """Record a suite's peak measurements and participating processes."""
+    peak_pss_mib: float | None
+    peak_rss_mib: float | None
+    processes_at_peak_pss: int | None
+    processes_at_peak_rss: int | None
+    memory_reason: str | None
+    workers: list[_WorkerMemory]
+
+
+def memory_text(summary: _MemorySummary) -> str:
+    """Describe the suite's peak memory in a phrase, or why no sample gives it."""
+    if summary["peak_pss_mib"] is None:
+        return f"peak memory not measured ({summary['memory_reason']})"
+    return f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
 
 
 class _Process(NamedTuple):
@@ -265,7 +294,7 @@ class Sampler:
 
     def test_memory(
         self, pid: int | None, start: float | None, end: float | None,
-    ) -> TestMemory:
+    ) -> _TestMemory:
         """Summarize samples that overlap the given worker's test interval."""
         values = self._interval_rss(pid, start, end)
         reason = self.error
@@ -277,7 +306,7 @@ class Sampler:
             "memory_reason": reason,
         }
 
-    def summary(self, pids: set[int] | None = None) -> MemorySummary:
+    def summary(self, pids: set[int] | None = None) -> _MemorySummary:
         """Aggregate available resource samples for the workers covered by a suite run."""
         pss: int | None
         pss_count: int | None
@@ -299,7 +328,7 @@ class Sampler:
             "workers": [self._worker(pid) for pid in sorted(workers)],
         }
 
-    def _worker(self, pid: int) -> WorkerMemory:
+    def _worker(self, pid: int) -> _WorkerMemory:
         samples = self._samples.get(pid, ())
         reason = self.error or ("no worker sample" if not samples else None)
         return {

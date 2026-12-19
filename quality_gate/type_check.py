@@ -18,7 +18,7 @@ from .adapter_core import (
     CatalogRule,
     catalog_rules,
 )
-from .gate_result import CheckResult, TimedCheck
+from .gate_result import CheckResult
 from .lint import DiagnosticDriver, collect, measure_diagnostics
 from .policy import Config, GateError, Layer, ParsedSpec, RawTable
 
@@ -38,12 +38,11 @@ def _run(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], DiagnosticDriver[TypesSpec]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    spec, start, selected, _ = adapter_selection(context)
+    spec, run, selected, _ = adapter_selection(context)
     if not isinstance(spec, TypesSpec):
         raise GateError(f"{context.check.id}: expected a types specification")
     spec = replace(spec, python_import_roots=context.config.python_import_roots)
-    source = TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix)
-    return measure_diagnostics(source, "type", partial(collect, context, spec, selected, driver_for))
+    return measure_diagnostics(run, "type", partial(collect, context, spec, selected, driver_for))
 
 
 def _types_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:

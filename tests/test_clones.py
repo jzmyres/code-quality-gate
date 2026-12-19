@@ -24,6 +24,7 @@ from support import (
 
 from quality_gate import adapters, tools
 from quality_gate.files import validate_inventory
+from quality_gate.gate_result import CheckRun
 from quality_gate.json_input import JsonObject, JsonValue
 
 __all__ = ()
@@ -513,7 +514,7 @@ class CloneGateTests(FixtureCase):
         failed = clones._CloneMeasurement([], clones.Diagnostics(), "completed")
         with (
             mock.patch.object(clones, "_measure_clones", return_value=failed),
-            mock.patch.object(clones, "evaluate_ratchet", return_value=(None, "unsupported")),
+            mock.patch.object(CheckRun, "evaluate", return_value=(None, "unsupported")),
         ):
             result = clones._run_clones(context)
         self.assertEqual(result.outcome, "unsupported")

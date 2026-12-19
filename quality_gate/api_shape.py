@@ -19,14 +19,7 @@ from .adapter_core import (
     catalog_rules,
 )
 from .files import partition_languages, source_languages
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    Measurement,
-    RatchetRecord,
-    finish_ratchet,
-    ratchet_error,
-)
+from .gate_result import CheckResult, Measurement, measurement_payload
 from .policy import GateError, Layer, ParsedSpec, RawTable
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
@@ -111,11 +104,11 @@ def _run(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], ApiDriver] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    _, start, selected, _ = adapter_selection(context)
+    _, run, selected, _ = adapter_selection(context)
     try:
         rows = _collect(context, selected, driver_for)
     except (GateError, OSError, SyntaxError, ValueError) as error:
-        return ratchet_error(context.check, start, context.prefix, error)
+        return run.failed(error)
     occurrences = (
         static_findings.Occurrence.from_line(
             row.path, row.line, (row.name, row.rule), asdict(row),
@@ -123,15 +116,9 @@ def _run(context: AdapterContext) -> CheckResult:
         )
         for row in rows
     )
-    return finish_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        f"{len(rows)} interface findings measured",
-        record=RatchetRecord(
-            findings=static_findings.aggregate(ADAPTER.name, occurrences),
-            measurement=_report(context.prefix, rows),
-        ),
+    return run.judge(
+        static_findings.aggregate(ADAPTER.name, occurrences), f"{len(rows)} interface findings measured",
+        _report(context.prefix, rows),
     )
 
 

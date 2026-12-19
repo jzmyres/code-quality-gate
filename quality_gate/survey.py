@@ -54,7 +54,8 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
             else:
                 kind, lines = "text", raw.count(b"\n")
     return {
-        gate_result.PATH_FIELD: path, "class": classes[path], "lines": lines, gate_result.KIND_FIELD: kind,
+        gate_result.ResultField.PATH: path, "class": classes[path], "lines": lines,
+        gate_result.ResultField.KIND: kind,
         "code": path in classes.code_paths,
     }
 
@@ -63,7 +64,7 @@ def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.Chec
     return gate_result.CheckResult(
         id=Builtin.INVENTORY, kind=Builtin.INVENTORY,
         adapter=Builtin.INVENTORY, evidence=(), metric_version="inventory/1",
-        outcome=gate_result.PASS, execution=COMPLETED, duration_seconds=0, budget_seconds=None,
+        outcome=gate_result.CheckOutcome.PASS, execution=COMPLETED, duration_seconds=0, budget_seconds=None,
         measurement=gate_result.measurement_payload({
             Builtin.INVENTORY: [_inventory_row(root, path, classes) for path in classes],
         }),
@@ -163,9 +164,9 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
                 decision=decision, state=decision, classes={},
                 checks=[result.to_json() for result in results],
                 guidance=run_guidance(catalog, (result.adapter for result in results)),
-                rules=checks.rule_report(results),
+                rules=gate_result.measurement_payload(checks.rule_report(results)),
             ))
-            gate_result.add_scope(document, CheckScope("full"))
+            document = {**document, **CheckScope("full").report()}
             document["history"] = measure_history(config, document["revision"], results)
             definitions = {
                 path: public_definition_names(root, path, classes[path])

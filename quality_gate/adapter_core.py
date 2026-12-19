@@ -1,7 +1,6 @@
 """Describe checks and validate adapter registrations."""
 from __future__ import annotations
 
-import time
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +12,7 @@ from .files import (
     InventoryClasses, MeasurementUnavailableError, inventoried_source_languages, partition_languages,
     select_files, source_languages,
 )
-from .gate_result import CheckResult
+from .gate_result import CheckResult, CheckRun
 from .graph_evidence import GraphCache
 from .guidance import AdapterGuidance, validate_advice
 from .policy import (
@@ -455,30 +454,29 @@ def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> 
 
 
 class _AdapterSelection(NamedTuple):
-    """Keep the parsed adapter spec with the timing and inventory used to execute it."""
+    """Keep the parsed adapter spec with the run and inventory used to execute it."""
 
     spec: AdapterSpec
-    start: float
+    run: CheckRun
     files: list[str]
     classes: list[str]
 
 
 def adapter_selection(context: AdapterContext) -> _AdapterSelection:
-    """Capture the check start time and return the policy specification and selected files."""
+    """Start the check's run and return it with the policy specification and selected files."""
     check = context.check
-    spec = check.spec
-    start = time.monotonic()
+    run = CheckRun(check, context.prefix)
     mark_step("file selection")
     selected, names = select_files(
         context.config, check, context.files, context.classes, context.language_drivers,
     )
-    return _AdapterSelection(spec, start, selected, names)
+    return _AdapterSelection(check.spec, run, selected, names)
 
 
-def source_selection(context: AdapterContext) -> tuple[float, list[str], dict[str, str | None]]:
+def source_selection(context: AdapterContext) -> tuple[CheckRun, list[str], dict[str, str | None]]:
     """Select the check's source paths and classify their languages."""
-    _, start, selected, _ = adapter_selection(context)
-    return start, selected, source_languages(context.root, selected, context.classes)
+    _, run, selected, _ = adapter_selection(context)
+    return run, selected, source_languages(context.root, selected, context.classes)
 
 
 @dataclass(frozen=True)

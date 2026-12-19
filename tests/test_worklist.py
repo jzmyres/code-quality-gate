@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
@@ -31,9 +30,7 @@ from support_verification import (
 from quality_gate import adapters, checks, files, gate_result, policy, worklist
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import load_config
-from quality_gate.gate_result import (
-    CheckResult, check_result,
-)
+from quality_gate.gate_result import CheckResult, CheckRun, LayerLedger
 from quality_gate.ratchet import Finding, Location, RatchetCriteria, evaluate
 
 __all__ = ()
@@ -136,18 +133,16 @@ def _run_ceiling(context: AdapterContext) -> CheckResult:
     """Measure identical subjects, of which only the accepted one has its own ceiling."""
     spec = context.check.spec
     assert isinstance(spec, _CeilingSpec)
+    run = CheckRun(context.check, context.prefix)
     if spec.subjects == ("opaque",):
-        return check_result(context.check, None, "fail")
+        return run.result("fail")
     findings = [
         Finding(f"pkg/beta.py:{name}", 5, "pkg/beta.py:1",
                 locations=(Location("pkg/beta.py", 1, 1),), threshold=10 if name == "accepted" else None,
                 rule="ceiling-stub/exit-status")
         for name in spec.subjects
     ]
-    return gate_result.finish_ratchet(
-        context.check, context.prefix, time.monotonic(), "ceiling fixture measured",
-        record=gate_result.RatchetRecord(findings=findings),
-    )
+    return run.judge(findings, "ceiling fixture measured")
 
 
 CEILING_ADAPTER = dataclasses.replace(
@@ -179,8 +174,9 @@ def _bridge_run(context: AdapterContext) -> CheckResult:
     spec = check.spec
     assert isinstance(spec, _BridgeSpec)
     required = prior[spec.requires]
-    return check_result(check, time.monotonic(), required.outcome,
-                         tests_ran=required.tests_ran, tests_skipped=required.tests_skipped)
+    return CheckRun(check, context.prefix).result(
+        required.outcome, tests_ran=required.tests_ran, tests_skipped=required.tests_skipped,
+    )
 
 
 
@@ -350,9 +346,9 @@ class DebtAgreementTests(FixtureCase):
             {"subject": "reported", "blocking": False}, {"subject": "blocking", "blocking": True},
         ]
         config = load_config(self.repo)
-        result = check_result(config.checks["ceiling"], None, "fail", findings=rows)
-        self.assertEqual(gate_result.remaining_findings(result), rows[1:])
-        detail = next(row for row in gate_result.layer_ledger(config, [result]) if row.name == "detail")
+        result = CheckRun(config.checks["ceiling"], "check: ceiling").result("fail", findings=rows)
+        self.assertEqual(result.remaining_findings(), rows[1:])
+        detail = next(row for row in LayerLedger.measure(config, [result]).rows if row.name == "detail")
         self.assertEqual(detail.debt, 1)
 
 

@@ -20,7 +20,7 @@ from .adapter_core import (
 )
 from .comments import CommentDriver, CommentSource
 from .files import partition_languages, source_languages
-from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement_payload, ratchet_error
+from .gate_result import CheckResult, CheckRun, measurement_payload
 from .policy import GateError, Layer, ParsedSpec, RawTable
 from .runner import remaining_budget
 
@@ -97,19 +97,19 @@ def _run(
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
 ) -> CheckResult:
     """Compare language binding evidence with naming constraints."""
-    _, start, selected, _ = adapter_selection(context)
+    _, run, selected, _ = adapter_selection(context)
     constraints = context.config.names
     assert constraints is not None
     files = source_languages(context.root, selected, context.classes)
     bindings, errors = _collect(source, partition_languages(files), driver_for)
     if errors:
-        return ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
-    return _report(context, start, _findings(bindings, constraints.problem))
+        return run.failed(GateError("\n".join(errors)))
+    return _report(run, _findings(bindings, constraints.problem))
 
 
-def _report(context: AdapterContext, start: float, findings: list[_Finding]) -> CheckResult:
+def _report(run: CheckRun, findings: list[_Finding]) -> CheckResult:
     for row in findings:
-        print(f"{context.prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}",
+        print(f"{run.prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}",
               file=sys.stderr)
     measurement = {
         "findings": [asdict(row) for row in findings],
@@ -122,15 +122,9 @@ def _report(context: AdapterContext, start: float, findings: list[_Finding]) -> 
         )
         for row in findings
     )
-    return finish_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        f"{len(findings)} naming findings measured",
-        record=RatchetRecord(
-            findings=static_findings.aggregate(ADAPTER.name, occurrences),
-            measurement=measurement_payload(measurement),
-        ),
+    return run.judge(
+        static_findings.aggregate(ADAPTER.name, occurrences), f"{len(findings)} naming findings measured",
+        measurement_payload(measurement),
     )
 
 

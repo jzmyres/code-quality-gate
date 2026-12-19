@@ -21,7 +21,7 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
+from .gate_result import RESULT_SCHEMA, RunDocument
 from .identity import RunIdentity
 from .outline import command_outline
 from .policy import Builtin, Config, ConfigDocument, GateError, UsageError
@@ -87,8 +87,8 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="verify cached installs offline (use python3 -BI for no bytecode writes)",
     )
-    path = tool_commands.add_parser(PATH_FIELD, help="print a pinned tool's binary")
-    path.add_argument(NAME_FIELD, metavar="NAME")
+    path = tool_commands.add_parser("path", help="print a pinned tool's binary")
+    path.add_argument("name", metavar="NAME")
     check = commands.add_parser(_CHECK_COMMAND, help="run every configured check")
     check.add_argument(
         "--cpu-unit", choices=runner.CPU_UNITS, default=runner.LOGICAL_CPU_UNIT,
@@ -207,12 +207,28 @@ def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
     return _Options(**vars(namespace)), None
 
 
+def _error_document(message: str, policy_sha256: str | None) -> RunDocument:
+    """Report a failure that prevented check evaluation as a result document."""
+    return RunDocument(
+        schema=RESULT_SCHEMA,
+        gate_version="unknown: verification did not complete",
+        revision=None,
+        dirty=None,
+        policy_sha256=policy_sha256,
+        decision=runner.EXECUTION_ERROR,
+        state=runner.EXECUTION_ERROR,
+        checks=[],
+        history={"status": "not measured", "reason": message},
+        error=message,
+    )
+
+
 def _print_error_document(message: str, options: _Options, invocation: _Invocation) -> None:
     policy = invocation.policy
-    document = error_document(message, policy.sha256 if policy is not None else None)
+    document = _error_document(message, policy.sha256 if policy is not None else None)
     scope = invocation.scope or options.check_scope()
     if scope is not None:
-        add_scope(document, scope)
+        document = {**document, **scope.report()}
     print(
         json.dumps(
             document,

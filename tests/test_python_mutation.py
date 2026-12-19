@@ -39,6 +39,7 @@ from quality_gate import adapters, languages, module_graph, mutation, python_lan
 from quality_gate import mutation as engine
 from quality_gate.coverage_tool import coverage_tool_name
 from quality_gate.files import DiffBase
+from quality_gate.gate_result import CheckRun
 from quality_gate.languages import FunctionShape, Mutation
 from quality_gate.policy import Config
 from quality_gate.runner import RunResult
@@ -2497,16 +2498,11 @@ class ContractTests(unittest.TestCase):
         check = fixture_check("mutation", "mutation", spec)
         context = fixture_context(check=check)
         stub = SimpleNamespace(budget_seconds=None)
-        with mock.patch(
-            "quality_gate.mutation.evaluate_ratchet",
-            return_value=(None, "failure"),
-        ), mock.patch(
-            "quality_gate.mutation.ratchet_result", return_value=stub
-        ):
+        with mock.patch.object(
+            CheckRun, "evaluate", return_value=(None, "failure"),
+        ), mock.patch.object(CheckRun, "measured", return_value=stub):
             result = engine._mutation_result(
-                context,
-                check,
-                time.monotonic(),
+                CheckRun(check, context.prefix),
                 measurement=engine._MutationSummary(
                     functions=[],
                     records=[],

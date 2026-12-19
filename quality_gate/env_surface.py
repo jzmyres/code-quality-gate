@@ -600,13 +600,12 @@ def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
 
 def _run_env_surface(context: AdapterContext) -> CheckResult:
     """Report the complete inventory and fail on unapproved access or unread files."""
-    spec, start, selected, _classes = adapter_selection(context)
+    spec, run, selected, _classes = adapter_selection(context)
     assert isinstance(spec, _EnvSurfaceSpec)
     findings, errors = _measure_environment(context, selected)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
     return static_findings.source_occurrences(
-        context,
-        start,
+        run,
         measurement,
         "environment",
         evidence=static_findings.SourceEvidence(

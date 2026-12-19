@@ -16,17 +16,7 @@ from .adapter_core import (
     adapter_selection,
 )
 from .files import bounded_shebang
-from .gate_result import (
-    measurement_payload,
-    CheckResult,
-    CrapRecord,
-    Measurement,
-    RatchetEvidence,
-    finish_crap_ratchet,
-    ratchet_error,
-    ratchet_result,
-    tail_diagnostics,
-)
+from .gate_result import CheckResult, CheckRun, measurement_payload
 from .languages import BASH, CrapSpec
 from .policy import GateError
 from .runner import mark_step
@@ -86,9 +76,9 @@ def _measure(
     return result
 
 
-def _unsupported(context: AdapterContext, start: float, reason: str) -> CheckResult:
-    print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return ratchet_result(context.check, start, "unsupported", evidence=RatchetEvidence(reason=reason))
+def _unsupported(run: CheckRun, reason: str) -> CheckResult:
+    print(f"{run.prefix}: {reason}", file=sys.stderr)
+    return run.measured("unsupported", reason=reason)
 
 
 class _UnmeasuredFile(TypedDict):
@@ -96,55 +86,38 @@ class _UnmeasuredFile(TypedDict):
     reason: str
 
 
-def _finish(
-    context: AdapterContext, start: float, selected: list[str], measured: _Measurements,
-) -> CheckResult:
+def _finish(run: CheckRun, measured: _Measurements, *, changed_only: bool) -> CheckResult:
     scores = crap.score(measured.records)
     report = dict(crap.report(scores.findings, None))
     unmeasured: list[_UnmeasuredFile] = []
+    untraced: list[str] = []
     for path, reason in measured.unmeasured.items():
-        print(f"{context.prefix}: {path}: not measured ({reason})", file=sys.stderr)
+        print(f"{run.prefix}: {path}: not measured ({reason})", file=sys.stderr)
         unmeasured.append(_UnmeasuredFile(path=path, reason=reason))
+        untraced.append(f"{path}: {reason}")
     report["unmeasured"] = unmeasured
     measurement = measurement_payload(report)
-    if measured.records or context.changed_only:
-        result = _verdict(context, start, scores, measurement)
+    if measured.records or changed_only:
+        result = crap.judge_scores(run, scores, ("shell subjects", "shell subject"), measurement)
     else:
-        result = _unsupported(context, start, "no shell subjects measured by Bash tracing")
+        result = _unsupported(run, "no shell subjects measured by Bash tracing")
         result.measurement = measurement
-    if measured.unmeasured:
-        untraced = (f"{path}: {reason}" for path, reason in measured.unmeasured.items())
+    if untraced:
         result.partial_evidence = {BASH: "; ".join(untraced)}
     return result
 
 
-def _verdict(
-    context: AdapterContext, start: float, scores: crap.Scores, measurement: Measurement,
-) -> CheckResult:
-    if scores.failures:
-        for message in scores.failures:
-            print(f"{context.prefix}: {message}", file=sys.stderr)
-        diagnostics = tail_diagnostics(scores.failures, argv=None, exit_code=1)
-        return ratchet_result(context.check, start, "fail", evidence=RatchetEvidence(
-            measurement=measurement, diagnostics=diagnostics, reason=diagnostics.output_tail,
-        ))
-    return finish_crap_ratchet(context.check, context.prefix, start, record=CrapRecord(
-        findings=scores.findings,
-        nouns=("shell subjects", "shell subject"), measurement=measurement,
-    ))
-
-
 def run_shell_crap(context: AdapterContext, *, measure: ShellMeasurement) -> CheckResult:
     """Validate the test evidence and score only selected files with Bash traces."""
-    spec, start, selected, _names = adapter_selection(context)
+    spec, run, selected, _names = adapter_selection(context)
     assert isinstance(spec, CrapSpec)
-    if failure := crap.instrumentation_failure(context, start, selected, spec.requires):
+    if failure := crap.instrumentation_failure(context, run, selected, spec.requires):
         return failure
     required = context.prior.get(spec.requires)
     if required is None or required.outcome != "pass":
-        return _unsupported(context, start, f"coverage unreliable: {spec.requires} did not pass")
+        return _unsupported(run, f"coverage unreliable: {spec.requires} did not pass")
     try:
         measured = _measure(context, selected, spec.requires, measure)
     except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
-        return ratchet_error(context.check, start, context.prefix, error)
-    return _finish(context, start, selected, measured)
+        return run.failed(error)
+    return _finish(run, measured, changed_only=context.changed_only)

@@ -1544,9 +1544,10 @@ class CrapRunTests(unittest.TestCase):
 
     def test_run_reports_unreliable_coverage(self) -> None:
         context = self.context()
+        run = gate_result.CheckRun(context.check, "crap")
         selection = (
             context.check.spec,
-            0.0,
+            run,
             ["pkg/example.py"],
             ["python"],
         )
@@ -1564,10 +1565,9 @@ class CrapRunTests(unittest.TestCase):
 
     def test_run_returns_a_measurement_failure(self) -> None:
         context = self.context()
-        failure = gate_result.ratchet_result(
-            context.check, 0.0, "fail", evidence=gate_result.RatchetEvidence(reason="first")
-        )
-        selection = (context.check.spec, 0.0, ["pkg/example.py"], ["python"])
+        run = gate_result.CheckRun(context.check, "crap")
+        failure = run.measured("fail", reason="first")
+        selection = (context.check.spec, run, ["pkg/example.py"], ["python"])
         with mock.patch.object(
             python_crap, "adapter_selection", return_value=selection
         ), mock.patch.object(
@@ -1596,7 +1596,7 @@ class CrapRunTests(unittest.TestCase):
                 inputs=python_crap._CrapInputs(
                     selected=["pkg/example.py"], evidence_path=Path("evidence"), settings="settings"
                 ),
-                status=python_crap._CrapStatus(check=context.check, start=0.0, prefix="crap"),
+                run=gate_result.CheckRun(context.check, "crap"),
             )
         self.assertIsNone(result)
         self.assertEqual(failure.outcome, "fail")
@@ -1620,7 +1620,7 @@ class CrapRunTests(unittest.TestCase):
                             selected=["pkg/example.py"], evidence_path=Path("evidence"),
                             settings=coverage_config_text(Path("/repo"), mode),
                         ),
-                        status=python_crap._CrapStatus(check=context.check, start=0.0, prefix="crap"),
+                        run=gate_result.CheckRun(context.check, "crap"),
                     )
                 self.assertEqual(failure.measurement, {**partial, "coverage_mode": mode})
 

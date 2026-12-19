@@ -23,7 +23,7 @@ from functools import partial
 from itertools import chain, groupby
 from pathlib import Path, PurePosixPath
 from types import FrameType, MappingProxyType
-from typing import Final, Literal, TextIO
+from typing import Final, Literal, TextIO, TypedDict
 
 from . import gate_result as gate_result
 from . import ledger, runner
@@ -78,19 +78,7 @@ from .files import (
     resolve_scope as resolve_scope,
 )
 from .gate_result import (
-    BLOCKING_FIELD,
-    CHECKS_FIELD,
-    KIND_FIELD,
-    NOT_APPLICABLE,
-    PATH_FIELD,
-    SUBJECT_FIELD,
-    check_result,
-    check_unsatisfied,
-    measurement_payload,
-    tail_diagnostics,
-)
-from .gate_result import (
-    CheckResult as CheckResult,
+    CheckOutcome, CheckResult as CheckResult, CheckRun, measurement_payload, ResultField, tail_diagnostics,
 )
 from .graph_evidence import DependencyGraph, Direction
 from .guidance import fix_lines, load_guidance, run_guidance
@@ -203,6 +191,31 @@ _GATE_SOURCE: Final = Path(__file__).parent
 _GATE_CHECKOUT: Final = Path(__file__).parents[1]
 
 
+class _PreflightWidened(TypedDict):
+    """Name one file-local or suite check a preflight run measured whole and why."""
+    id: str
+    reason: str
+
+
+class _PreflightSelected(TypedDict):
+    """Name the selected files one suite check's runner received in a preflight."""
+    id: str
+    files: list[str]
+
+
+class _PreflightReport(TypedDict):
+    """List in policy order the checks a preflight narrowed, widened or ran on selected tests."""
+    changed_only: list[str]
+    widened: list[_PreflightWidened]
+    selected: list[_PreflightSelected]
+
+
+class _RuleReport(TypedDict):
+    """List the catalog rules that ran and the ones that did not."""
+    ran: list[str]
+    not_run: list[str]
+
+
 @dataclass(frozen=True, kw_only=True)
 class _ChangedOnly:
     """Narrow a preflight to the changed paths: file-local and suite-evidence checks measure only
@@ -213,7 +226,7 @@ class _ChangedOnly:
     suites: dict[str, tuple[str, ...]] = field(default_factory=dict)
     graph: str = ""
     order: tuple[str, ...] = ()
-    report: gate_result.PreflightReport | None = None
+    report: _PreflightReport | None = None
     runs: dict[str, Callable[[AdapterContext], CheckResult]] = field(default_factory=dict)
 
     def files(self, check: CheckDef, files: list[str]) -> list[str]:
@@ -231,7 +244,7 @@ class _ChangedOnly:
         """Record in policy order that the check measures its whole scope, and why."""
         assert self.report is not None
         widened = self.report["widened"]
-        widened.append(gate_result.PreflightWidened(id=check_id, reason=reason))
+        widened.append(_PreflightWidened(id=check_id, reason=reason))
         widened.sort(key=lambda row: self.order.index(row["id"]))
 
     def select(self, check_id: str, completed: dict[str, CheckResult]) -> None:
@@ -252,7 +265,7 @@ class _ChangedOnly:
         if isinstance(outcome, str):
             self.widen(context.check.id, outcome)
             return descriptor.run(context)
-        selected = gate_result.PreflightSelected(id=context.check.id, files=outcome.files)
+        selected = _PreflightSelected(id=context.check.id, files=outcome.files)
         self.report["selected"].append(selected)
         outcome.result.test_selection = frozenset(outcome.files)
         return outcome.result
@@ -348,7 +361,7 @@ class _ResultEvidence:
 class _FinalizeSelection:
     selected: list[str] | None
     scope: CheckScope
-    preflight: gate_result.PreflightReport | None = None
+    preflight: _PreflightReport | None = None
     changed_only: _ChangedOnly | None = None
 
     @property
@@ -422,12 +435,13 @@ def _run_check(
                     reason = f"{reason}. {detail}"
                     if selected_descriptor.coverage_scored_functions:
                         reason = f"{reason}; zero inputs is not a pass"
-                outcome = gate_result.FAIL if detail else NOT_APPLICABLE
+                outcome = gate_result.CheckOutcome.FAIL if detail else CheckOutcome.NOT_APPLICABLE
                 print(f"{context.prefix}: {outcome}: {reason}", file=sys.stderr)
-                result = check_result(
-                    effective, None, outcome, budget_seconds=selected_descriptor.budget_seconds(check.spec),
+                result = CheckRun(effective, context.prefix).result(
+                    outcome, budget_seconds=selected_descriptor.budget_seconds(check.spec),
                     reason=reason, measurement={_FILES_MEASURED: 0},
                 )
+                result.duration_seconds = 0.0
         ledger.record(context, descriptor, result, missing)
         result.reports_function_measurements = descriptor.reports_function_measurements
         result.coverage_scored_functions = descriptor.coverage_scored_functions
@@ -437,11 +451,12 @@ def _run_check(
 
 def _skipped(check: CheckDef) -> CheckResult:
     descriptor = check_descriptor(check)
-    return check_result(
-        replace(check, descriptor=descriptor), None, "unsupported",
-        execution=EXECUTION_ERROR, budget_seconds=descriptor.budget_seconds(check.spec),
+    result = CheckRun(replace(check, descriptor=descriptor), f"check: {check.id}").result(
+        "unsupported", execution=EXECUTION_ERROR, budget_seconds=descriptor.budget_seconds(check.spec),
         reason="skipped because inventory failed",
     )
+    result.duration_seconds = 0.0
+    return result
 
 
 def _builtin_result(
@@ -466,7 +481,10 @@ def _builtin_result(
         duration_seconds=completion.duration_seconds,
         budget_seconds=None,
         findings=[
-            {SUBJECT_FIELD: row.subject, RULE_FIELD: row.rule, "message": row.message, BLOCKING_FIELD: True}
+            {
+                ResultField.SUBJECT: row.subject, RULE_FIELD: row.rule, "message": row.message,
+                ResultField.BLOCKING: True,
+            }
             for row in completion.violations
         ],
         satisfied=ok,
@@ -1066,10 +1084,10 @@ def _result_document(
         },
         checks=[result.to_json() for result in evidence.results],
         ledger=list(chain.from_iterable(result.ledger for result in evidence.results)),
-        rules=rule_report(evidence.results),
+        rules=measurement_payload(rule_report(evidence.results)),
     ))
     if selection.preflight is not None:
-        document[_PREFLIGHT] = selection.preflight
+        document[_PREFLIGHT] = measurement_payload(selection.preflight)
     elif selection.selected is not None:
         document["selected"] = list(selection.selected)
     return document
@@ -1079,11 +1097,11 @@ def _inventory_row(
     root: Path, path: str, classes: InventoryClasses, violations: list[Violation],
 ) -> dict[str, str | int | bool | None]:
     row: dict[str, str | int | bool | None] = {
-        PATH_FIELD: path, "class": classes.get(path), "lines": None, KIND_FIELD: "not_regular",
+        ResultField.PATH: path, "class": classes.get(path), "lines": None, ResultField.KIND: "not_regular",
         "code": path in classes.code_paths,
     }
     if path in classes.gitlinks:
-        row[KIND_FIELD] = "gitlink"
+        row[ResultField.KIND] = "gitlink"
         return row
     try:
         raw = read_regular(root, path)
@@ -1092,9 +1110,9 @@ def _inventory_row(
         return row
     if raw is not None:
         if b"\x00" in raw:
-            row[KIND_FIELD] = "binary"
+            row[ResultField.KIND] = "binary"
         else:
-            row[KIND_FIELD] = "text"
+            row[ResultField.KIND] = "text"
             row["lines"] = raw.count(b"\n")
     return row
 
@@ -1129,7 +1147,7 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
         ),
     )
     result.measurement = measurement_payload({Builtin.INVENTORY: rows})
-    return result, files, classes, int(check_unsatisfied(result))
+    return result, files, classes, int(_unsatisfied(result))
 
 
 DECISION_MESSAGES = {
@@ -1165,23 +1183,23 @@ def _rule_ran(rule: CatalogRule, results: Sequence[CheckResult]) -> bool:
 
 def _require_catalog_rules(result: CheckResult, catalog: Sequence[CatalogRule]) -> None:
     rules = [f"{result.adapter}/{rule.id}" for rule in catalog]
-    for finding in map(gate_result.finding_json, result.findings):
+    for finding in result.finding_documents():
         rule = finding.get(RULE_FIELD)
         if rule not in rules:
             raise GateError(
-                f"{result.id}: finding {finding.get(SUBJECT_FIELD)!r} names rule {rule!r}, "
+                f"{result.id}: finding {finding.get(ResultField.SUBJECT)!r} names rule {rule!r}, "
                 f"expected one of {', '.join(rules)}",
             )
 
 
-def rule_report(results: list[CheckResult]) -> gate_result.RuleReport:
+def rule_report(results: list[CheckResult]) -> _RuleReport:
     """List the catalog rules that ran and those that did not, refusing a finding outside the catalog."""
     catalog = {**BUILTIN_RULES, **{name: descriptor.rules for name, descriptor in ADAPTERS.items()}}
     own: dict[str, list[CheckResult]] = defaultdict(list)
     for result in results:
         _require_catalog_rules(result, catalog[result.adapter])
         own[result.adapter].append(result)
-    report = gate_result.RuleReport(ran=[], not_run=[])
+    report = _RuleReport(ran=[], not_run=[])
     for adapter, rules in catalog.items():
         for rule in rules:
             report["ran" if _rule_ran(rule, own[adapter]) else "not_run"].append(f"{adapter}/{rule.id}")
@@ -1189,7 +1207,7 @@ def rule_report(results: list[CheckResult]) -> gate_result.RuleReport:
 
 
 def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
-    omitted = sum(result.outcome == NOT_APPLICABLE for result in results)
+    omitted = sum(result.outcome == CheckOutcome.NOT_APPLICABLE for result in results)
     verdict = DECISION_MESSAGES[decision]
     if omitted:
         verdict = f"{verdict} with {omitted} not applicable"
@@ -1257,7 +1275,7 @@ def _state_decision(config: Config, results: list[CheckResult], *, unevaluated: 
 
 
 def _full_measurement_reason(result: CheckResult, config: Config) -> str | None:
-    if result.execution == "not_run" or result.outcome == NOT_APPLICABLE:
+    if result.execution == "not_run" or result.outcome == CheckOutcome.NOT_APPLICABLE:
         return None
     check = config.checks.get(result.id)
     descriptor = check_descriptor(check) if check is not None else adapter_for(result.adapter)
@@ -1361,18 +1379,18 @@ def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedO
 
 def _changed_only_plan(
     root: Path, config: Config, scope: CheckScope,
-) -> tuple[_ChangedOnly, list[gate_result.PreflightWidened]]:
+) -> tuple[_ChangedOnly, list[_PreflightWidened]]:
     """Choose the file-local and suite-evidence checks a preflight measures on the changed paths only."""
     changed = scope.changed
     assert changed is not None
     shared = _changed_input_reasons(root, _shared_inputs(config), changed)
     narrowed: list[str] = []
-    widened: list[gate_result.PreflightWidened] = []
+    widened: list[_PreflightWidened] = []
     for check_id, check in config.checks.items():
         descriptor = check_descriptor(check)
         if descriptor.file_local:
             if shared:
-                widened.append(gate_result.PreflightWidened(id=check_id, reason="; ".join(shared)))
+                widened.append(_PreflightWidened(id=check_id, reason="; ".join(shared)))
             else:
                 narrowed.append(check_id)
         elif descriptor.needs_suite_evidence:
@@ -1440,8 +1458,69 @@ def _check_command(
     )
 
 
+def _unsatisfied(result: CheckResult | None) -> bool:
+    """Identify a prior check that ran and did not satisfy policy."""
+    return result is not None and not result.is_satisfied()
+
+
+def _root_causes(
+    config: Config, identifier: str, by_id: dict[str, CheckResult]
+) -> list[str]:
+    """The root check ids an unsatisfied check's failure comes from."""
+    roots: set[str] = set()
+    for required in config.checks[identifier].required:
+        if _unsatisfied(by_id.get(required)):
+            roots.update(_root_causes(config, required, by_id))
+    if not roots:
+        return [identifier]
+    return config.ordered_checks(roots)
+
+
+def _causes(
+    config: Config, identifier: str, by_id: dict[str, CheckResult]
+) -> list[str] | None:
+    """A check's root causes: ids for a consequence, null for a root."""
+    if identifier not in config.checks:
+        return None
+    if _unsatisfied(by_id.get("inventory")):
+        return ["inventory"]
+    roots = _root_causes(config, identifier, by_id)
+    return None if roots == [identifier] else roots
+
+
+def _check_causes(
+    config: Config, results: Iterable[CheckResult]
+) -> dict[str, list[str] | None]:
+    """Every check's caused_by value, null for a root or a satisfied entry."""
+    by_id = {result.id: result for result in results}
+    return {
+        identifier: (
+            _causes(config, identifier, by_id)
+            if not result.is_satisfied()
+            else None
+        )
+        for identifier, result in by_id.items()
+    }
+
+
 def _check_output(*, json_output: bool) -> contextlib.AbstractContextManager[TextIO | None]:
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
+
+
+def _change_cost_base(scope: CheckScope) -> str | None:
+    """Serialize the reference used by change-cost measurements from a resolved check scope."""
+    if scope.judged.base is not None:
+        return scope.judged.base.commit
+    policy_commits = {commit for commit, _ in scope.judged.policy_bases.values() if commit}
+    if len(policy_commits) == 1 and scope.judged.error is None:
+        return next(iter(policy_commits))
+    return scope.commit
+
+
+def _change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
+    """Render the measured nonzero counts on a single check output line."""
+    fields = ", ".join(f"{name}={value}" for name, value in cost.items() if isinstance(value, int) and value)
+    return f"check: change cost: {fields}".rstrip()
 
 
 def _attach_run_measurements(
@@ -1452,7 +1531,7 @@ def _attach_run_measurements(
     selection: _RunSelection,
 ) -> None:
     revision = document["revision"]
-    base = gate_result.change_cost_base(selection.scope)
+    base = _change_cost_base(selection.scope)
     if base is not None:
         document["change_cost"] = measure_change_cost(root, base, revision)
     if selection.json_output or selection.map_requested:
@@ -1469,12 +1548,12 @@ def _run_check_engine(
 ) -> tuple[int, gate_result.RunDocument]:
     scope = selection.scope
     selected: list[str] | None
-    preflight: gate_result.PreflightReport | None = None
+    preflight: _PreflightReport | None = None
     changed_only: _ChangedOnly | None = None
     if scope.name == _PREFLIGHT:
         selected = list(config.checks)
         narrowed, widened = _changed_only_plan(root, config, scope)
-        preflight = gate_result.PreflightReport(
+        preflight = _PreflightReport(
             changed_only=list(narrowed.checks),
             widened=widened,
             selected=[],
@@ -1489,7 +1568,7 @@ def _run_check_engine(
             preflight=preflight, changed_only=changed_only,
         )
         _check_command(root, config, results, selection=finalize_selection, progress=progress)
-        causes = gate_result.check_causes(config, results)
+        causes = _check_causes(config, results)
         for result in results:
             result.caused_by = causes[result.id]
         unevaluated = finalize_selection.unevaluated
@@ -1505,10 +1584,9 @@ def _run_check_engine(
         )
         if configuration_error is not None:
             document["error"] = configuration_error
-        gate_result.add_scope(document, scope)
-        layers = gate_result.layer_report(gate_result.layer_ledger(config, results))
-        document["active_layer"] = layers["active_layer"]
-        document["layers"] = layers["layers"]
+        document = {
+            **document, **scope.report(), **gate_result.LayerLedger.measure(config, results).report(),
+        }
         document["history"] = measure_history(config, document["revision"], results)
         _attach_run_measurements(root, document, results, selection=selection)
         return code, document
@@ -1524,7 +1602,7 @@ def _publish_check(
     if results:
         with _check_output(json_output=json_output):
             if cost := document.get("change_cost"):
-                print(gate_result.change_cost_line(cost), flush=True)
+                print(_change_cost_line(cost), flush=True)
             if document["scope"] == "targeted" and document["widening_reasons"]:
                 reasons = ", ".join(document["widening_reasons"])
                 print(f"check: targeted widening ({reasons})", flush=True)
@@ -1578,7 +1656,7 @@ def command_check(
 
 
 _FLAG: Final = "flag"
-_VERDICTS = (_FLAG, gate_result.PASS)
+_VERDICTS = (_FLAG, gate_result.CheckOutcome.PASS)
 _UNPROVEN: Final = "not measured"
 _ANY_LANGUAGE = ("any",)
 _NON_BLOCKING_ONLY: Final = (
@@ -1725,10 +1803,10 @@ def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
     if adapter in BUILTIN_RULES:
         return adapter, None
     document = ConfigDocument.read(root / ConfigDocument.POLICY_NAME).table
-    checks = document.table(CHECKS_FIELD)
+    checks = document.table(ResultField.CHECKS)
     matches = [name for name in checks.fields if checks.table(name).string("adapter") == adapter]
     if len(matches) != 1:
-        raise document.error(CHECKS_FIELD, f"one check of adapter {adapter!r}", repr(matches))
+        raise document.error(ResultField.CHECKS, f"one check of adapter {adapter!r}", repr(matches))
     return matches[0], matches
 
 
@@ -1758,7 +1836,10 @@ def _run_gate_at(root: Path, only: list[str] | None, base: str | None, *, gate: 
 
 def _result_row(text: str, identifier: str) -> JsonObject:
     document = mapping(load_json(text), "result JSON")
-    rows = [mapping(row, CHECKS_FIELD) for row in array(document.get(CHECKS_FIELD), CHECKS_FIELD)]
+    rows = [
+        mapping(row, ResultField.CHECKS)
+        for row in array(document.get(ResultField.CHECKS), ResultField.CHECKS)
+    ]
     matching = [row for row in rows if row.get("id") == identifier]
     if document.get("schema") != gate_result.RESULT_SCHEMA or len(matching) != 1:
         raise ValueError(
@@ -1770,17 +1851,17 @@ def _result_row(text: str, identifier: str) -> JsonObject:
 
 def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
     """Read the blocking rules that the check's findings name, refusing a check with no verdict."""
-    failed = row.get("outcome") == gate_result.FAIL
+    failed = row.get("outcome") == gate_result.CheckOutcome.FAIL
     findings = array(row.get("findings"), f"{identifier}: findings")
     rules = {
         json_field(mapping(finding, identifier).get(RULE_FIELD), str, f"{identifier}: finding rule")
         for finding in findings
         if json_field(
-            mapping(finding, identifier).get(BLOCKING_FIELD, failed), bool,
+            mapping(finding, identifier).get(ResultField.BLOCKING, failed), bool,
             f"{identifier}: finding blocking",
         )
     }
-    measured = (COMPLETED, gate_result.FAIL if rules else gate_result.PASS)
+    measured = (COMPLETED, gate_result.CheckOutcome.FAIL if rules else gate_result.CheckOutcome.PASS)
     if (row.get("execution"), row.get("outcome")) != measured:
         raise ValueError(
             f"check {identifier!r}: expected a measured verdict, "
@@ -1820,7 +1901,7 @@ def _judge_fixture(
         rules = _measure_fixture(fixture, catalog, gate)
     except (GateError, OSError, ValueError) as problem:
         return _UNPROVEN, f"{_UNPROVEN}: {problem}"
-    outcome = _FLAG if rules else gate_result.PASS
+    outcome = _FLAG if rules else gate_result.CheckOutcome.PASS
     proven = fixture.rule in rules if fixture.expect == _FLAG else not rules
     if proven:
         return outcome, None

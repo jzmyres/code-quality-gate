@@ -18,7 +18,7 @@ from .checks import (
     run_policy_checks,
 )
 from .files import require_complete_reads
-from .gate_result import SUBJECT_FIELD, CheckResult
+from .gate_result import CheckResult, LayerLedger, ResultField
 from .policy import CheckDef, Config, GateError, Layer, RULE_FIELD, UsageError
 from .runner import COMPLETED
 
@@ -86,15 +86,15 @@ def _worklist_findings(
 ) -> list[_Finding]:
     rows = []
     for check in selected:
-        for finding in gate_result.remaining_findings(measured[check.id]):
+        for finding in measured[check.id].remaining_findings():
             report = {"check": check.id, **finding}
-            names = [str(report[key]) for key in (RULE_FIELD, SUBJECT_FIELD) if key in report]
+            names = [str(report[key]) for key in (RULE_FIELD, ResultField.SUBJECT) if key in report]
             rows.append(_Finding(check.id, ": ".join(names), str(report.get("message") or ""), report))
     return rows
 
 
 def _print_report(
-    report: _Worklist, status: gate_result.LayerReport, *, json_output: bool,
+    report: _Worklist, status: gate_result.RunDocument, *, json_output: bool,
 ) -> None:
     if json_output:
         print(json.dumps({**report.to_json(), **status}, indent=2, allow_nan=False))
@@ -108,22 +108,22 @@ def _print_report(
 
 def _default_worklist(
     root: Path, config: Config,
-) -> tuple[list[CheckDef], dict[str, CheckResult], gate_result.LayerReport]:
+) -> tuple[list[CheckDef], dict[str, CheckResult], gate_result.RunDocument]:
     measured: dict[str, CheckResult] = {}
-    rows = gate_result.layer_ledger(config, [])
+    layers = LayerLedger.measure(config, [])
     for index, layer in enumerate(Layer):
         if selected := _layer_checks(config, layer):
             measured.update(_run_selected(root, config, selected))
-        rows = gate_result.layer_ledger(config, list(measured.values()))
-        row = rows[index]
+        layers = LayerLedger.measure(config, list(measured.values()))
+        row = layers.rows[index]
         if row.unmeasured:
             missing = ", ".join(row.unmeasured)
             raise GateError(f"findings unavailable for {missing}")
         if row.debt:
             break
-    active = gate_result.active_layer(rows)
-    selected = [] if active is None else _layer_checks(config, active.name)
-    return selected, measured, gate_result.layer_report(rows)
+    active = layers.active()
+    selected = [] if active is None else _layer_checks(config, active)
+    return selected, measured, layers.report()
 
 
 def _layer_checks(config: Config, layer: str) -> list[CheckDef]:
@@ -132,7 +132,7 @@ def _layer_checks(config: Config, layer: str) -> list[CheckDef]:
 
 def _requested_worklist(
     root: Path, config: Config, check_ids: list[str],
-) -> tuple[list[CheckDef], dict[str, CheckResult], gate_result.LayerReport]:
+) -> tuple[list[CheckDef], dict[str, CheckResult]]:
     """Measure named checks without computing a layer status."""
     selected = []
     for identifier in check_ids:
@@ -143,20 +143,20 @@ def _requested_worklist(
                 f"qg.py worklist: unknown check {identifier!r}; known checks: {known}"
             )
         selected.append(check)
-    status: gate_result.LayerReport = {}
-    return selected, _run_selected(root, config, selected), status
+    return selected, _run_selected(root, config, selected)
 
 
 def command_worklist(
     root: Path, config: Config, check_ids: list[str], *, json_output: bool
 ) -> int:
     """Print findings from selected checks, with optional structured output."""
+    status: gate_result.RunDocument = {}
     output = contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
     try:
         with output:
             require_distinct("worklist", check_ids)
             if check_ids:
-                selected, results, status = _requested_worklist(root, config, check_ids)
+                selected, results = _requested_worklist(root, config, check_ids)
             else:
                 selected, results, status = _default_worklist(root, config)
             _require_measured(config, selected, results)

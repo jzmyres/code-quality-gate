@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import time
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,16 +12,7 @@ from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, catalog_rules
 from .files import partition_languages, ruff_exemptions, select_files
 from .graph_evidence import DependencyGraph, Direction
-from .gate_result import (
-    NOT_APPLICABLE,
-    PASS,
-    CheckResult,
-    RatchetEvidence,
-    RatchetRecord,
-    finish_ratchet,
-    ratchet_error,
-    ratchet_result,
-)
+from .gate_result import CheckOutcome, CheckResult, CheckRun
 from .languages import Suppressions, language_records, registered_languages, test_files
 from .policy import CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
@@ -148,7 +138,7 @@ def _suite_sources(context: AdapterContext) -> dict[str, frozenset[str] | None]:
     sources: dict[str, frozenset[str] | None] = {}
     for identifier in _read_suites(spec.requires, context.prior):
         result = context.prior.get(identifier)
-        if result is not None and result.outcome == PASS:
+        if result is not None and result.outcome == CheckOutcome.PASS:
             sources[identifier] = result.test_sources
     return sources
 
@@ -196,7 +186,7 @@ class _CrapExclusions:
         return exclusions
 
     def _add(self, identifier: str, result: CheckResult) -> None:
-        if result.outcome == NOT_APPLICABLE:
+        if result.outcome == CheckOutcome.NOT_APPLICABLE:
             return
         if result.excluded_lines is None:
             raise GateError(
@@ -322,7 +312,7 @@ def _suppressions(context: AdapterContext, files: list[str]) -> Iterator[tuple[s
 
 
 def _verification_findings(
-    context: AdapterContext, files: list[str], start: float,
+    context: AdapterContext, files: list[str], run: CheckRun,
 ) -> list[Finding] | CheckResult:
     check, prefix, prior = context.check, context.prefix, context.prior
     no_cover = _CrapExclusions.measure(context.config, prior)
@@ -330,12 +320,7 @@ def _verification_findings(
     counts, problem = _verification_counts(check, prior)
     if problem is not None:
         print(f"{prefix}: {problem}", file=sys.stderr)
-        return ratchet_result(
-            check,
-            start,
-            "unsupported",
-            evidence=RatchetEvidence(diagnostics=Diagnostics(error=problem), reason=problem),
-        )
+        return run.measured("unsupported", diagnostics=Diagnostics(error=problem), reason=problem)
     assert counts is not None
     mark_step("verification analysis")
     findings = _measure_verification(_suppressions(context, files), counts, no_cover)
@@ -353,27 +338,18 @@ def _verification_findings(
 
 def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare skipped tests, unrun test files and measured source exemptions with their accepted bounds."""
-    check = context.check
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix)
     mark_step("file selection")
     selected, _names = select_files(
-        context.config, check, context.files, context.classes, context.language_drivers,
+        context.config, context.check, context.files, context.classes, context.language_drivers,
     )
     try:
-        findings = _verification_findings(context, selected, start)
+        findings = _verification_findings(context, selected, run)
         if isinstance(findings, CheckResult):
             return findings
-        return finish_ratchet(
-            check,
-            context.prefix,
-            start,
-            f"{len(findings)} subjects measured",
-            record=RatchetRecord(
-                findings=findings,
-            ),
-        )
+        return run.judge(findings, f"{len(findings)} subjects measured")
     except (GateError, OSError, ValueError) as error:
-        return ratchet_error(check, start, context.prefix, error)
+        return run.failed(error)
 
 
 ADAPTER = AdapterDescriptor(

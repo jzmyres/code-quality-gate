@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -28,8 +27,7 @@ from .files import (
     run_git as run_git,
 )
 from .gate_result import (
-    KIND_FIELD, NOT_APPLICABLE, SUBJECT_FIELD, CheckResult, FindingDocument, check_result,
-    measurement_payload, not_measured, ratchet_error,
+    CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
 )
 from .graph_evidence import SourceReadError
 from .languages import suite_drivers
@@ -415,21 +413,21 @@ class _Evidence:
         return " judged as preserving" if self.preserving else f", {len(self.red)} proved red"
 
     def blocking_label(self) -> str | None:
-        kinds = {str(row[KIND_FIELD]) for row in self.findings if row["blocking"]}
+        kinds = {str(row[ResultField.KIND]) for row in self.findings if row["blocking"]}
         return _BLOCKING_LABELS.get(tuple(sorted(kinds)))
 
     def hidden_changes(self) -> list[str]:
         return sorted(row["subject"] for row in self.findings if row["status"] == _HIDDEN_CHANGE)
 
     def ordered_findings(self) -> list[FindingDocument]:
-        rows = sorted(self.findings, key=lambda row: (row[SUBJECT_FIELD], row["file"]))
+        rows = sorted(self.findings, key=lambda row: (row[ResultField.SUBJECT], row["file"]))
         return [dict(row) for row in rows]
 
     def lines(self, prefix: str) -> list[str]:
         lines = []
         for row in self.ordered_findings():
             status = str(row["status"])
-            kind = "" if status == _SETUP_CHANGED else f"{row[KIND_FIELD]} "
+            kind = "" if status == _SETUP_CHANGED else f"{row[ResultField.KIND]} "
             lines.append(
                 f"{prefix}: {row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
             )
@@ -764,27 +762,25 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
     return evidence
 
 
-def _verdict(context: AdapterContext, start: float, evidence: _Evidence) -> CheckResult:
+def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
     if hidden := evidence.hidden_changes():
-        return check_result(
-            context.check, start, "fail",
+        return run.result(
+            "fail",
             reason=f"hidden behaviour change in a preserving commit range: {', '.join(hidden)}",
         )
     if evidence.errors:
-        return check_result(
-            context.check, start, "unsupported", execution="not_run", satisfied=False,
+        return run.result(
+            "unsupported", execution="not_run", satisfied=False,
             reason="; ".join(evidence.errors),
         )
     if label := evidence.blocking_label():
-        return check_result(context.check, start, "fail", reason=f"{label} tests passed on the base")
+        return run.result("fail", reason=f"{label} tests passed on the base")
     reason = _TEST_ONLY_REASON if evidence.counts_only else None
-    return check_result(context.check, start, "pass", reason=reason)
+    return run.result("pass", reason=reason)
 
 
-def _report(
-    context: AdapterContext, start: float, sha: str, evidence: _Evidence, unsupported: list[str],
-) -> CheckResult:
-    result = _verdict(context, start, evidence)
+def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]) -> CheckResult:
+    result = _verdict(run, evidence)
     result.findings = evidence.ordered_findings()
     result.resolved_base = sha
     red = sorted(evidence.red, key=lambda test: (test.name, test.file))
@@ -797,8 +793,8 @@ def _report(
     })
     evidence.duration_seconds = result.duration_seconds
     evidence.unsupported = unsupported
-    streams = dict.fromkeys(evidence.summary(context.prefix), sys.stdout)
-    for line in evidence.lines(context.prefix):
+    streams = dict.fromkeys(evidence.summary(run.prefix), sys.stdout)
+    for line in evidence.lines(run.prefix):
         print(line, file=streams.get(line, sys.stderr))
     return result
 
@@ -807,7 +803,7 @@ def _run(
     context: AdapterContext,
 ) -> CheckResult:
     """Compare changed tests with their executions on a disposable checkout of the judged base."""
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix)
     if not context.config.test_classes:
         raise ConfigError(
             f"{context.config.path}: classes: expected at least one class with test = true "
@@ -815,18 +811,18 @@ def _run(
         )
     choice = context.base_override or DiffBaseOverride()
     if choice.error is not None:
-        return not_measured(context.check, start, context.prefix, str(choice.error))
+        return run.not_measured(str(choice.error))
     if choice.base is None:
         reason = "no diff base: there is no change to judge"
-        print(f"{context.prefix}: {NOT_APPLICABLE}: {reason}", file=sys.stderr)
-        return check_result(context.check, start, NOT_APPLICABLE, reason=reason)
+        print(f"{context.prefix}: {CheckOutcome.NOT_APPLICABLE}: {reason}", file=sys.stderr)
+        return run.result(CheckOutcome.NOT_APPLICABLE, reason=reason)
     suites, unsupported = _configured_suites(context.config, suite_drivers(context.language_drivers))
     sha = choice.base.commit
     try:
         evidence = _measure(context, sha, suites)
     except SourceReadError as error:
-        return ratchet_error(context.check, start, context.prefix, error)
-    return _report(context, start, sha, evidence, unsupported)
+        return run.failed(error)
+    return _report(run, sha, evidence, unsupported)
 
 
 def _fails_first_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:

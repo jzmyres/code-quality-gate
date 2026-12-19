@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
@@ -33,19 +32,7 @@ from .files import (
     partition_languages,
     select_files,
 )
-from .gate_result import (
-    OWNERS_FIELD,
-    measurement_payload,
-    KIND_FIELD,
-    LINE_FIELD,
-    NAME_FIELD,
-    PATH_FIELD,
-    CheckResult,
-    RatchetEvidence,
-    configuration_error,
-    evaluate_ratchet,
-    ratchet_result,
-)
+from .gate_result import CheckResult, CheckRun, measurement_payload, ResultField
 from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import (
     KIND_TABLE,
@@ -60,7 +47,7 @@ from .languages import (
     Owner as Owner,
 )
 from .module_graph import edge_driver, read_graph
-from .policy import CheckDef, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import mark_step
 from .shape import (
@@ -178,12 +165,12 @@ def _vsd_finding(group: list[Owner]) -> Finding:
         subject,
         1,
         f"{first.path}:{first.start_line}",
-        {LITERALS_FIELD: shared, OWNERS_FIELD: [
+        {LITERALS_FIELD: shared, ResultField.OWNERS: [
             {
-                PATH_FIELD: owner.path,
-                LINE_FIELD: owner.start_line,
-                NAME_FIELD: owner.name,
-                KIND_FIELD: owner.kind,
+                ResultField.PATH: owner.path,
+                ResultField.LINE: owner.start_line,
+                ResultField.NAME: owner.name,
+                ResultField.KIND: owner.kind,
                 LITERALS_FIELD: sorted(owner.literals),
             }
             for owner in ordered
@@ -310,7 +297,8 @@ def _literal_candidates(
                     static_findings.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
                     "literal": use.literal,
                     OWNER_FIELD: {
-                        PATH_FIELD: owner.path, LINE_FIELD: owner.start_line, NAME_FIELD: owner.name,
+                        ResultField.PATH: owner.path, ResultField.LINE: owner.start_line,
+                        ResultField.NAME: owner.name,
                     },
                     "message": message,
                 },
@@ -428,48 +416,39 @@ def _individual_findings(candidates: list[_Candidate]) -> list[Finding]:
 
 
 def _finish(
-    context: AdapterContext, check: CheckDef, start: float,
+    run: CheckRun,
     measured: tuple[list[_Candidate], int, DiffBase | None],
 ) -> CheckResult:
     candidates, count, base = measured
     findings = _individual_findings(candidates)
     findings.sort(key=lambda finding: finding.subject)
-    ratchet, failure = evaluate_ratchet(findings, check, context.prefix)
-    measurement: dict[str, int | dict[str, str]] = {OWNERS_FIELD: count}
+    ratchet, failure = run.evaluate(findings)
+    measurement: dict[str, int | dict[str, str]] = {ResultField.OWNERS: count}
     if base is not None:
         measurement["base"] = base.measurement()
     if ratchet is None:
         assert failure is not None
-        return ratchet_result(
-            check, start, failure,
-            evidence=RatchetEvidence(measurement=measurement_payload(measurement), reason=failure),
-        )
+        return run.measured(failure, measurement=measurement_payload(measurement), reason=failure)
     if ratchet.satisfied:
         print(
-            f"{context.prefix}: {count} owners measured",
+            f"{run.prefix}: {count} owners measured",
             flush=True,
         )
-    return ratchet_result(
-        check,
-        start,
-        ratchet.outcome,
-        evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement_payload(measurement)),
-    )
+    return run.measured(ratchet.outcome, ratchet=ratchet, measurement=measurement_payload(measurement))
 
 
 def _run_variant_dispatch(
     context: AdapterContext,
 ) -> CheckResult:
     """Check dispatch vocabularies, external literal uses, and trial conversions."""
-    check = context.check
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix)
     try:
         language_for = partial(_variant_language, context.language_drivers)
         measured = _measure(context, language_for, _variant_edges)
     except (GateError, ValueError, RecursionError) as error:
-        return configuration_error(check, start, context.prefix, error)
+        return run.misconfigured(error)
     mark_step("variant-dispatch rules")
-    return _finish(context, check, start, measured)
+    return _finish(run, measured)
 
 
 def _variant_language(

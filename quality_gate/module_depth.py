@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
@@ -22,8 +21,7 @@ from .files import (
     partition_languages, source_languages, untracked_files,
 )
 from .gate_result import (
-    BLOCKING_FIELD, FAIL, PASS, SUBJECT_FIELD, CheckResult, FindingDocument, check_result,
-    measurement_payload, ratchet_error, refuse_sources,
+    CheckOutcome, CheckResult, CheckRun, FindingDocument, Measurement, measurement_payload, ResultField,
 )
 from .shape import BaseSources
 
@@ -148,7 +146,9 @@ def _split_finding(name: str, parts: list[_Part]) -> FindingDocument | None:
         return None
     listed = "; ".join(part.text(number) for number, part in enumerate(parts, 1))
     message = f"module {name} has {len(parts)} parts with no dependency between them: {listed}; {_SPLIT_FIX}"
-    return {SUBJECT_FIELD: name, "message": message, "parts": len(parts), "rule": f"{ADAPTER.name}/split"}
+    return {
+        ResultField.SUBJECT: name, "message": message, "parts": len(parts), "rule": f"{ADAPTER.name}/split",
+    }
 
 
 def _report(graph: _MeasuredGraph) -> tuple[list[_ModuleDepth], list[FindingDocument]]:
@@ -549,12 +549,12 @@ def _bound_finding(
         "move", f", {len(users) - len(own)} of them moved out by this change",
     )
     return {
-        SUBJECT_FIELD: path, "file": path, "count": len(users), "bound": check.threshold,
+        ResultField.SUBJECT: path, "file": path, "count": len(users), "bound": check.threshold,
         "names": [{"name": name, "files": sorted(files)} for name, files in widest],
         "message": f"file {path} has {len(users)} names used by other files{counted}, "
                    f"over the bound {check.threshold:g}: {listed}",
         "rule": f"{ADAPTER.name}/{rule}",
-        BLOCKING_FIELD: not check.spec.measuring_stage,
+        ResultField.BLOCKING: not check.spec.measuring_stage,
     }
 
 
@@ -648,27 +648,28 @@ def _summary(check: policy.CheckDef, findings: list[FindingDocument]) -> str:
 
 
 def _run(context: AdapterContext) -> CheckResult:
-    start = time.monotonic()
+    run = CheckRun(context.check, context.prefix)
     classes = context.classes
     assert isinstance(classes, InventoryClasses)
     owners = _owners(context, classes)
     try:
         rows, findings, gaps, refusals = _measure(context, owners)
     except (policy.GateError, OSError, ValueError, RecursionError) as error:
-        return ratchet_error(context.check, start, context.prefix, error)
+        return run.failed(error)
     rows.sort(key=lambda row: (row["interface"] is None, -(row["interface"] or 0), row["module"]))
     _print_rows(rows)
     for finding in findings:
         print(f"{context.prefix}: {finding['rule']}: {finding['message']}", file=sys.stderr)
     reason = _summary(context.check, findings)
-    outcome = FAIL if any(finding.get(BLOCKING_FIELD, True) for finding in findings) else PASS
+    blocked = any(finding.get(ResultField.BLOCKING, True) for finding in findings)
+    outcome = CheckOutcome.FAIL if blocked else CheckOutcome.PASS
     print(f"{context.prefix}: {reason}", file=sys.stderr)
     payload = _depth_payload(rows, gaps)
-    result = check_result(
-        context.check, start, outcome, findings=findings, reason=reason,
+    result = run.result(
+        outcome, findings=findings, reason=reason,
         measurement=measurement_payload(payload),
     )
-    refuse_sources(result, context.prefix, refusals)
+    run.refuse_sources(result, refusals)
     return result
 
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 
 from . import comments, ratchet, static_findings
@@ -18,7 +18,7 @@ from .adapter_core import (
 )
 from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
-from .gate_result import LINE_FIELD, PATH_FIELD, TARGET_FIELD, CheckResult
+from .gate_result import CheckResult
 from .runner import remaining_budget
 from .guidance import AdapterGuidance
 
@@ -39,7 +39,7 @@ class Finding:
 
     def report(self) -> dict[str, str | int]:
         """Emit the definition location and alias target used in the adapter report."""
-        return {PATH_FIELD: self.path, LINE_FIELD: self.line, "alias": self.alias, TARGET_FIELD: self.target}
+        return asdict(self)
 
     def diagnostic(self) -> str:
         """Describe the alias at its source location for the human check output."""
@@ -82,15 +82,14 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], comments.CommentDriver[Source, Finding]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    start, _, languages = source_selection(context)
+    run, _, languages = source_selection(context)
     source = Source(
         context.root, remaining_budget, 30, context.config.python_import_roots,
     )
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
     return static_findings.source_occurrences(
-        context,
-        start,
+        run,
         measurement,
         "compat-shim",
         evidence=static_findings.SourceEvidence(

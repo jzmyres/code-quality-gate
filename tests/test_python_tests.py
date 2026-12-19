@@ -16,7 +16,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -48,7 +47,7 @@ from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_su
 
 from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results
 from quality_gate.adapter_core import AdapterContext
-from quality_gate.gate_result import CheckResult, CoverageEvidence, ReaderGap
+from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.payload import payload_digest
 from quality_gate.resources import Sampler
 
@@ -1593,13 +1592,12 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         )
 
     def finish_suite(self, combined: str, root: Path, data_dir: Path) -> CheckResult:
-        context = mock.Mock(root=root, check=self.check, prefix="check: tests", evidence_dir=data_dir.parent)
+        context = mock.Mock(root=root, evidence_dir=data_dir.parent)
         child = runner.RunResult(argv=(), execution="completed", returncode=0, stdout=combined.encode())
-        start = time.monotonic()
         return python_tests._finish_python_tests(
-            context,
+            CheckRun(self.check, "check: tests"),
             child,
-            start,
+            context,
             evidence=python_tests._CollectedTestEvidence(
                 deadline=math.inf, data_dir=data_dir, report=None, temporary_reason=None
             ),
@@ -2045,7 +2043,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 Path("/repo"),
                 evidence_dir,
                 status=python_tests._PythonTestStatus(
-                    check=self.check, spec=self.spec, start=0.0, prefix="check: tests"
+                    run=CheckRun(self.check, "check: tests"), spec=self.spec,
                 ),
             )
         assert not isinstance(setup, CheckResult)
@@ -2064,7 +2062,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 Path("/repo"),
                 evidence_dir,
                 status=python_tests._PythonTestStatus(
-                    check=self.check, spec=self.spec, start=0.0, prefix="check: tests"
+                    run=CheckRun(self.check, "check: tests"), spec=self.spec,
                 ),
                 coverage=False,
             )
@@ -2084,7 +2082,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 Path("/repo"),
                 Path(temporary.name),
                 status=python_tests._PythonTestStatus(
-                    check=self.check, spec=self.spec, start=0.0, prefix="check: tests"
+                    run=CheckRun(self.check, "check: tests"), spec=self.spec,
                 ),
             )
         assert isinstance(setup, CheckResult)
@@ -2169,13 +2167,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             argv=(), execution="completed", returncode=1
         )
         self.assertIsNone(
-            test_results._python_execution_failure(
-                run_result,
-                runner.Diagnostics(),
-                status=test_results._PythonExecutionStatus(
-                    check=self.check, spec=self.spec, prefix="check: tests", start=0.0
-                ),
-            )
+            test_results._python_execution_failure(CheckRun(self.check, "check: tests"), run_result)
         )
 
     def test_counts_returns_a_matching_failure(self) -> None:
@@ -2197,17 +2189,15 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
     def test_native_report_preserves_exit_status_with_ambiguous_summary(self) -> None:
         report = self.result_report_path()
         report.write_text('{"ids":[],"records":[],"fixtures":[]}', encoding="utf-8")
-        context = mock.Mock(check=self.check, prefix="check: tests")
         child = runner.RunResult(
             argv=(), execution="completed", returncode=1,
             stdout=b"Ran 1 test in 0.1s\nRan 2 tests in 0.2s\n",
         )
-        start = time.monotonic()
         with contextlib.redirect_stderr(io.StringIO()):
             result = python_tests._finish_python_tests(
-                context,
+                CheckRun(self.check, "check: tests"),
                 child,
-                start,
+                mock.Mock(),
                 evidence=python_tests._CollectedTestEvidence(
                     deadline=math.inf, data_dir=report.parent, report=report, temporary_reason=None
                 ),
@@ -2237,7 +2227,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(
             (result.tests_ran, result.tests_skipped, result.measurement, result.reader_gaps),
-            (3, 1, {"tests": 2}, (ReaderGap("python", "test assertions"),)),
+            (3, 1, {"tests": 2}, (("python", "test assertions"),)),
         )
 
     def test_evidence_builds_the_pass_result(self) -> None:
@@ -2251,7 +2241,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 2})
-        self.assertEqual(result.reader_gaps, (ReaderGap("python", "test assertions"),))
+        self.assertEqual(result.reader_gaps, (("python", "test assertions"),))
         self.assertEqual(result.tests_ran, 3)
         self.assertEqual(result.tests_skipped, 1)
         self.assertEqual(

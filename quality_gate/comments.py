@@ -27,7 +27,7 @@ from .files import MAKE as MAKE
 from .files import TOML as TOML
 from .files import YAML as YAML
 from .files import MeasurementUnavailableError, partition_languages
-from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
+from .gate_result import CheckResult, ResultField
 from .python_syntax import read_python
 from .runner import remaining_budget
 
@@ -49,7 +49,7 @@ class Finding:
 
     def report(self) -> dict[str, str | int]:
         """Emit the source location and display text without exposing the internal digest."""
-        return {PATH_FIELD: self.path, LINE_FIELD: self.line, "text": self.text}
+        return {ResultField.PATH: self.path, ResultField.LINE: self.line, "text": self.text}
 
 
 @dataclass(frozen=True)
@@ -474,15 +474,14 @@ def _run_comments(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
-    start, selected, languages = source_selection(context)
+    run, selected, languages = source_selection(context)
     findings, errors = _measure(
         CommentSource(context.root, remaining_budget, 30),
         selected, languages, driver_for=driver_for,
     )
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
     return static_findings.source_occurrences(
-        context,
-        start,
+        run,
         measurement,
         "comment",
         evidence=static_findings.SourceEvidence(
