@@ -9,7 +9,7 @@ from pathlib import Path
 from . import languages, policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, declared_reader, spec_budget,
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, spec_budget,
     catalog_rules,
 )
 from .gate_result import CheckResult
@@ -38,7 +38,7 @@ def _parse(
 
 def _run(context: AdapterContext) -> CheckResult:
     language = context.check.suite_language
-    driver: SuiteDriver | None = declared_reader(context.language_drivers, "suite", language)
+    driver = SuiteDriver.declared(context.language_drivers, language)
     if driver is None:
         raise policy.GateError(f"check {context.check.id}: no suite driver for {language}")
     return driver.run(context)

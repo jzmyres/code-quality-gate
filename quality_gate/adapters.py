@@ -1,7 +1,6 @@
 """Compose the shipped check adapters and load policy against the registry."""
 from __future__ import annotations
 
-import ast
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import partial
@@ -91,40 +90,6 @@ def _python_definitions(root: Path, path: str) -> list[str]:
 def _elisp_definitions(root: Path, path: str) -> list[str]:
     return elisp_crap.definition_identities(root, [path])
 
-
-def _python_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str]]:
-    facts = python_lang.extract_python(root, path)
-    for node in facts.imports:
-        prefix = ""
-        if isinstance(node, ast.ImportFrom):
-            module = f"{node.module}." if node.module else ""
-            prefix = "." * node.level + module
-        for alias in node.names:
-            yield path, "import", prefix + alias.name
-    yield from _python_declared_dynamic_imports(root, path, facts.dynamic_imports)
-    yield from _python_declared_path_loads(path, facts.references)
-
-
-def _python_declared_dynamic_imports(
-    root: Path, path: str, calls: Iterable[python_lang.DynamicImport],
-) -> Iterator[tuple[str, str, str]]:
-    imports = module_graph.PythonImports(root, (".",))
-    for reference in calls:
-        base = python_lang.dynamic_import_base(imports, Path(path), reference)
-        if base is None:
-            raise ValueError(f"line {reference.call.lineno}: relative dynamic import has no package")
-        yield path, "import", base[0]
-
-
-def _python_declared_path_loads(
-    path: str, references: Iterable[python_lang.LoaderReference],
-) -> Iterator[tuple[str, str, str]]:
-    for reference in references:
-        if reference.call is not None and reference.target in python_lang.PATH_LOADERS:
-            target = python_lang.string_literal(python_lang.path_operand(reference.call, reference.target))
-            if target is None:
-                raise ValueError(f"line {reference.node.lineno}: path-load target is computed")
-            yield path, "path-load", target
 
 class _ElispFeatureEdge(NamedTuple):
     path: str
@@ -345,12 +310,12 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         comments.measure_python,
         python_lang.measure_edges,
         python_crap.DRIVER,
-        python_lang.PYTHON_MEASUREMENTS.swallowed_errors,
-        python_lang.PYTHON_MEASUREMENTS.compat_shims,
-        python_lang.PYTHON_MEASUREMENTS.speculative_generality,
+        python_lang.measure_swallowed_errors,
+        python_lang.measure_compat_shims,
+        python_lang.measure_speculative_generality,
         env_surface=env_surface.measure,
         definitions=_python_definitions,
-        outgoing_edges=_python_outgoing_edges,
+        outgoing_edges=python_lang.measure_outgoing_edges,
         environment_reads=_python_environment_reads,
         variant_shapes=python_lang.measure_variant_shapes,
         fixed_positions={
@@ -380,11 +345,11 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         mutation_runner=replace(python_lang.MUTATION_RUNNER, required_suite=_required_mutation_suite),
         types=python_types.measure,
         api_shape=python_api.measure,
-        untyped_interior=python_lang.PYTHON_MEASUREMENTS.untyped_interior,
+        untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
         suppressions=_python_suppressions,
-        dynamic_evaluations=python_lang.PYTHON_MEASUREMENTS.dynamic_evaluations,
+        dynamic_evaluations=python_lang.measure_dynamic_evaluations,
         private_name=python_syntax.is_private_name,
     ),
     SourceLanguage.MAKE: languages.Language(

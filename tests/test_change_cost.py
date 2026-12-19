@@ -169,7 +169,7 @@ allowed_dependencies = []
                             "        importlib.import_module('.peer', 'pkg')\n"
                             "        return os.environ['KEY']\n")
         self.assertEqual(adapters._python_definitions(self.repo, path), [f"{path}:Reader.read"])
-        self.assertCountEqual(adapters._python_outgoing_edges(self.repo, path), [
+        self.assertCountEqual(python_lang.measure_outgoing_edges(self.repo, path), [
             (path, "import", "importlib"), (path, "import", "os"),
             (path, "import", ".local"), (path, "import", "pkg.peer"),
         ])
@@ -180,21 +180,18 @@ allowed_dependencies = []
     def test_python_dynamic_import_requires_a_package_for_relative_names(self) -> None:
         path = "reader.py"
         self.add_file(path, "import importlib\nimportlib.import_module('.peer', __package__)\n")
-        facts = python_lang.extract_python(self.repo, path)
         with self.assertRaisesRegex(ValueError, "relative dynamic import has no package"):
-            list(adapters._python_declared_dynamic_imports(self.repo, path, facts.dynamic_imports))
+            list(python_lang.measure_outgoing_edges(self.repo, path))
 
     def test_python_path_load_counts_literal_targets_and_rejects_computed_ones(self) -> None:
         path = "reader.py"
         self.add_file(path, 'import runpy\nrunpy.run_path("settings.py")\n')
-        facts = python_lang.extract_python(self.repo, path)
-        self.assertEqual(list(adapters._python_declared_path_loads(path, facts.references)), [
-            (path, "path-load", "settings.py"),
+        self.assertEqual(list(python_lang.measure_outgoing_edges(self.repo, path)), [
+            (path, "import", "runpy"), (path, "path-load", "settings.py"),
         ])
         self.add_file(path, "import runpy\nrunpy.run_path(settings)\n")
-        facts = python_lang.extract_python(self.repo, path)
         with self.assertRaisesRegex(ValueError, "path-load target is computed"):
-            list(adapters._python_declared_path_loads(path, facts.references))
+            list(python_lang.measure_outgoing_edges(self.repo, path))
 
     def test_elisp_drivers_distinguish_filename_loads_and_environment_writes(self) -> None:
         path = "reader.el"

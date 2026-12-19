@@ -603,16 +603,16 @@ allowed_dependencies = []
         call = ast.parse("import_module('pkg.target', package='pkg')", mode="eval").body
         assert isinstance(call, ast.Call)
         self.assertEqual(
-            python_lang.dynamic_import_base(imports, source, python_lang.DynamicImport(call)),
+            python_lang._dynamic_import_base(imports, source, python_lang._DynamicImport(call)),
             ("pkg.target", imports.directories(source)),
         )
-        refused = python_lang.DynamicImport(call, "callable binding is unresolved")
+        refused = python_lang._DynamicImport(call, "callable binding is unresolved")
         with self.assertRaisesRegex(ValueError, "^callable binding is unresolved$"):
-            python_lang.dynamic_import_base(imports, source, refused)
+            python_lang._dynamic_import_base(imports, source, refused)
         invalid = ast.parse("import_module(name)", mode="eval").body
         assert isinstance(invalid, ast.Call)
         with self.assertRaisesRegex(ValueError, "^module name must be a string literal$"):
-            python_lang.dynamic_import_base(imports, source, python_lang.DynamicImport(invalid))
+            python_lang._dynamic_import_base(imports, source, python_lang._DynamicImport(invalid))
 
     def test_import_scope_selects_lambda_function_and_module_owners(self) -> None:
         tree = ast.parse(
@@ -671,7 +671,7 @@ allowed_dependencies = []
         self.assertIsNone(scoped.from_import(statement.value, declaration))
         outside = replace(scoped, providers={})
         self.assertEqual(outside.from_import(statement.value, declaration),
-                         python_lang.DynamicImport(statement.value, "callable binding is unresolved"))
+                         python_lang._DynamicImport(statement.value, "callable binding is unresolved"))
 
     def dependency_report(self, paths: list[str]) -> Mapping[str, object]:
         return module_graph._dependencies(

@@ -82,12 +82,6 @@ class _GraphSpec:
     programs: tuple[str, ...] = ()
 
 
-class _DiagnosticRow(TypedDict):
-    file: str
-    line: int
-    message: str
-
-
 class _FileRow(TypedDict):
     path: str
     language: str | None
@@ -1112,13 +1106,13 @@ def _extract_graph(
     return extraction
 
 
-def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[_DiagnosticRow]) -> None:
+def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[ReaderDiagnostic]) -> None:
     for row in rows:
         print(f"{context.prefix}: {row['file']}:{row[ResultField.LINE]}: {row['message']}", file=sys.stderr)
 
 
 def _report_graph_diagnostics(
-    context: AdapterContext, graph: Extraction, rows: Iterable[_DiagnosticRow],
+    context: AdapterContext, graph: Extraction, rows: Iterable[ReaderDiagnostic],
 ) -> None:
     """Emit reader diagnostics once for each cached complete graph."""
     cache = context.graph_cache

@@ -139,12 +139,15 @@ class DependencyEvidence:
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
     bindings: list[ImportBinding] = field(default_factory=list)
 
-    def diagnostics(self) -> list[_LocatedDiagnostic]:
-        """Render unresolved dependencies and reader refusals as human-readable messages."""
-        rows: list[ReaderDiagnostic] = [*self.unresolved, *self.reader_refusals]
+    def diagnostics(self) -> list[ReaderDiagnostic]:
+        """Order unresolved dependencies and reader refusals by source location."""
+        return sorted([*self.unresolved, *self.reader_refusals], key=_LOCATED_ORDER)
+
+    def _outside_extractor(self) -> list[_LocatedDiagnostic]:
+        """Project each diagnostic to the located fields the report publishes."""
         return [
             _LocatedDiagnostic(file=row["file"], line=row["line"], message=row["message"])
-            for row in sorted(rows, key=_LOCATED_ORDER)
+            for row in self.diagnostics()
         ]
 
     def report(self) -> _DependencyReport:
@@ -163,7 +166,7 @@ class DependencyEvidence:
             providers=[row.copy() for row in self.providers],
             python_import_roots=roots,
         )
-        outside = self.diagnostics()
+        outside = self._outside_extractor()
         if outside:
             report["outside_extractor"] = outside
         return report

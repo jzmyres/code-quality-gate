@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol, TypedDict, runtime_checkable
 
-from .adapter_core import AdapterContext, SelectedRun, declared_reader
+from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
     CheckResult, CheckRun, CoverageEvidence as CoverageEvidence, EdebugDefinition,
@@ -465,9 +465,7 @@ def report_resources(
     rows = reported_test_rows(result)
     cpu_reason = None
     if not any(row.get("cpu_seconds") is not None for row in rows):
-        runner: SuiteDriver | None = declared_reader(
-            context.language_drivers, "suite", context.check.suite_language,
-        )
+        runner = SuiteDriver.declared(context.language_drivers, context.check.suite_language)
         cpu_reason = runner.missing_test_cpu_reason if runner is not None else None
         if cpu_reason is None:
             cpu_reason = "suite driver provided no per-test CPU evidence"
@@ -631,6 +629,12 @@ class SuiteDriver:
     definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[Definition]] | None = None
     location_coverage: str = "none"
     full_measurement_reason: str | None = None
+
+    @staticmethod
+    def declared(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
+        """Look up the native suite runner declared for a configured suite language."""
+        driver: SuiteDriver | None = declared_reader(registry, "suite", language)
+        return driver
 
 
 def _python_summary_reason(

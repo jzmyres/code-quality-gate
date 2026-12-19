@@ -190,7 +190,7 @@ def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
     })
 
 
-def _measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
+def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
     """Find each place where Python calls, reads or imports the eval and exec builtins."""
     return [row for path in sorted(files) for row in _python_dynamic_file(root / path, path)]
 
@@ -411,7 +411,7 @@ def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[unty
     return [*annotations, *calls.findings]
 
 
-def _measure_untyped_interior(
+def measure_untyped_interior(
     root: Path, files: list[str], sources: frozenset[str],
 ) -> list[untyped_interior.Finding]:
     """Find Python annotations and configured calls that use untyped data."""
@@ -704,7 +704,7 @@ def _python_swallowed(source: Path, path: str) -> list[swallowed_errors.Finding]
     return sorted(rows, key=lambda row: (row.line, row.construct))
 
 
-def _measure_swallowed_errors(
+def measure_swallowed_errors(
     context: comments.CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
     """Report exception handlers that discard failures the gate expects code to retain."""
@@ -805,7 +805,7 @@ def _static_import_bindings(
 
 
 _RUN_MODULE = "runpy.run_module"
-PATH_LOADERS = {
+_PATH_LOADERS = {
     "runpy.run_path": (
         Signature((
             Parameter("path_name", Parameter.POSITIONAL_OR_KEYWORD),
@@ -833,8 +833,8 @@ PATH_LOADERS = {
         "location",
     ),
 }
-_LOADER_NAMES = {target.rsplit(".", 1)[1] for target in PATH_LOADERS}
-_LOADER_MODULES = {target.rsplit(".", 1)[0] for target in PATH_LOADERS}
+_LOADER_NAMES = {target.rsplit(".", 1)[1] for target in _PATH_LOADERS}
+_LOADER_MODULES = {target.rsplit(".", 1)[0] for target in _PATH_LOADERS}
 _LOADER_HEADS = {module.split(".", 1)[0] for module in _LOADER_MODULES}
 _IMPORTS = (ast.Import, ast.ImportFrom)
 _ANNOTATION_FIELDS = ("annotation", "returns", "bound", "default_value")
@@ -906,13 +906,8 @@ def _call_arguments(call: ast.Call, parameters: Signature) -> dict[str, ast.expr
 
 
 def _loader_arguments(call: ast.Call, target: str) -> dict[str, ast.expr]:
-    loader_signature, _parameter = PATH_LOADERS[target]
+    loader_signature, _parameter = _PATH_LOADERS[target]
     return _call_arguments(call, loader_signature)
-
-
-def path_operand(call: ast.Call, target: str) -> ast.expr | None:
-    """Extract the source path expression from a supported path-based loader invocation."""
-    return _loader_arguments(call, target).get(PATH_LOADERS[target][1])
 
 
 def _sole_imports(
@@ -949,7 +944,7 @@ def _sibling_name(node: ast.expr | None, sole_imports: Mapping[str, str]) -> str
     return None
 
 
-def string_literal(node: ast.expr | None) -> str | None:
+def _string_literal(node: ast.expr | None) -> str | None:
     """Return the literal string represented by a syntax node, when statically available."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -997,7 +992,7 @@ def _loader_import_refusals(
 
 
 @dataclass(frozen=True)
-class LoaderReference:
+class _LoaderReference:
     """Track a potential dynamic loader with its call, statement and annotation context."""
     node: ast.Name | ast.Attribute
     call: ast.Call | None
@@ -1008,17 +1003,17 @@ class LoaderReference:
 
 def _reference_at(
     node: ast.Name | ast.Attribute, parents: dict[ast.AST, ast.AST], index: int,
-) -> Iterator[LoaderReference]:
+) -> Iterator[_LoaderReference]:
     name = node.id if isinstance(node, ast.Name) else node.attr
     if name not in _LOADER_NAMES:
         return
     parent = parents.get(node)
     call = parent if isinstance(parent, ast.Call) and parent.func is node else None
     target = ".".join(callee_parts(node)) or name
-    yield LoaderReference(node, call, index, target, _in_annotation(node, parents))
+    yield _LoaderReference(node, call, index, target, _in_annotation(node, parents))
 
 
-def _loader_references(tree: ast.Module) -> Iterator[LoaderReference]:
+def _loader_references(tree: ast.Module) -> Iterator[_LoaderReference]:
     for index, statement in enumerate(tree.body):
         nodes = list(ast.walk(statement))
         parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
@@ -1028,13 +1023,13 @@ def _loader_references(tree: ast.Module) -> Iterator[LoaderReference]:
 
 
 def _loader_reference_refusal(
-    reference: LoaderReference, positions: dict[str, int], import_refusals: dict[str, str],
+    reference: _LoaderReference, positions: dict[str, int], import_refusals: dict[str, str],
 ) -> str | None:
     if reference.in_annotation:
         return "the loader reference is inside an annotation"
     if reference.call is None:
         return "the loader is not called directly"
-    if reference.target not in PATH_LOADERS:
+    if reference.target not in _PATH_LOADERS:
         return "the call does not use a canonical loader spelling"
     module = reference.target.rsplit(".", 1)[0]
     if module in import_refusals:
@@ -1060,24 +1055,24 @@ class _PythonGraphInputs:
 
 
 def _path_load_operand(
-    reference: LoaderReference, sole_imports: Mapping[str, str],
+    reference: _LoaderReference, sole_imports: Mapping[str, str],
 ) -> tuple[str | None, str | None, str | None]:
-    if reference.call is None or reference.target not in PATH_LOADERS:
+    if reference.call is None or reference.target not in _PATH_LOADERS:
         return None, "the loader is not called directly", None
     try:
         arguments = _loader_arguments(reference.call, reference.target)
     except TypeError as error:
         return None, f"invalid loader arguments ({error})", None
-    operand = arguments.get(PATH_LOADERS[reference.target][1])
-    value = string_literal(operand)
+    operand = arguments.get(_PATH_LOADERS[reference.target][1])
+    value = _string_literal(operand)
     if value is None:
         value = _sibling_name(operand, sole_imports)
     refusal = None if value is not None else "the path argument must be an unambiguous string literal"
-    return value, refusal, string_literal(arguments.get("run_name"))
+    return value, refusal, _string_literal(arguments.get("run_name"))
 
 
 def _path_load_targets(
-    discovery: _PythonDiscovery, reference: LoaderReference, source: str, paths: dict[str, str],
+    discovery: _PythonDiscovery, reference: _LoaderReference, source: str, paths: dict[str, str],
     literal: str | None,
 ) -> tuple[str, ...]:
     if literal is None:
@@ -1159,7 +1154,7 @@ _NAMESPACE_CALLS = frozenset({("globals",), ("locals",)})
 
 
 @dataclass(frozen=True)
-class DynamicImport:
+class _DynamicImport:
     """A dynamic module import call and any refusal to prove its callable binding."""
     call: ast.Call
     refusal: str | None = None
@@ -1498,32 +1493,32 @@ class _ModuleImportResolver:
     top_level: list[ast.stmt]
     local_helper: bool
 
-    def resolve(self, call: ast.Call, parts: tuple[str, ...]) -> DynamicImport | None:
+    def resolve(self, call: ast.Call, parts: tuple[str, ...]) -> _DynamicImport | None:
         if parts == (_IMPORT_MODULE,) and self.local_helper:
             return None
         declaration = self.evidence.prove(call, parts)
         if declaration is None:
-            return DynamicImport(call, _UNRESOLVED_BINDING)
+            return _DynamicImport(call, _UNRESOLVED_BINDING)
         if isinstance(declaration, ast.ImportFrom):
             return self.from_import(call, declaration)
         return self.standard(call)
 
-    def from_import(self, call: ast.Call, declaration: ast.ImportFrom) -> DynamicImport | None:
+    def from_import(self, call: ast.Call, declaration: ast.ImportFrom) -> _DynamicImport | None:
         if not declaration.level and declaration.module == _IMPORTLIB:
             return self.standard(call)
         if declaration in self.top_level and _repository_import_helper(
             self.discovery, self.source, declaration, self.providers,
         ):
             return None
-        return DynamicImport(call, _UNRESOLVED_BINDING)
+        return _DynamicImport(call, _UNRESOLVED_BINDING)
 
-    def standard(self, call: ast.Call) -> DynamicImport:
+    def standard(self, call: ast.Call) -> _DynamicImport:
         shadow = _loader_shadow(self.discovery, self.source.as_posix(), _IMPORTLIB, {})
         refusal = (
             None if shadow is None else
             f"repository module or package {shadow!r} provides {_IMPORTLIB!r}"
         )
-        return DynamicImport(call, refusal)
+        return _DynamicImport(call, refusal)
 
 
 def _module_call_sites(
@@ -1554,7 +1549,7 @@ class _DynamicBindings:
 
     def calls(
         self, discovery: _PythonDiscovery, source: Path, providers: dict[str, str] | None,
-    ) -> Iterator[DynamicImport]:
+    ) -> Iterator[_DynamicImport]:
         declarations = dict(_declared_module_loaders(self.imports))
         spellings = _MODULE_IMPORTS | declarations.keys()
         calls = _module_call_sites(self.nodes, spellings)
@@ -1586,7 +1581,7 @@ class _DynamicOperand:
     @classmethod
     def read(cls, call: ast.Call) -> _DynamicOperand:
         arguments = _call_arguments(call, _MODULE_IMPORT_SIGNATURE)
-        name = string_literal(arguments["name"])
+        name = _string_literal(arguments["name"])
         if name is None:
             raise ValueError("module name must be a string literal")
         return cls(name, arguments.get("package"))
@@ -1614,8 +1609,8 @@ class _DynamicOperand:
                 raise ValueError("relative import requires __package__ or a literal package name")
 
 
-def dynamic_import_base(
-    imports: PythonImports, source: Path, reference: DynamicImport,
+def _dynamic_import_base(
+    imports: PythonImports, source: Path, reference: _DynamicImport,
 ) -> tuple[str, list[str]] | None:
     """Resolve the static import spelling and lookup directories for a dynamic import call."""
     if reference.refusal is not None:
@@ -1645,7 +1640,7 @@ class _DynamicResolver:
         return _computed_import_targets(self, source, suffix)
 
     def resolve(
-        self, source: Path, reference: DynamicImport,
+        self, source: Path, reference: _DynamicImport,
     ) -> tuple[_DynamicOperand | None, str | None, str | None]:
         """Read the call once and retain both its resolved target and any extraction refusal."""
         operand = None
@@ -1657,7 +1652,7 @@ class _DynamicResolver:
         target = self.target(*base) if base is not None else None
         return operand, target, reference.refusal
 
-    def edges(self, source: str, references: Iterable[DynamicImport]) -> Iterator[Edge]:
+    def edges(self, source: str, references: Iterable[_DynamicImport]) -> Iterator[Edge]:
         """Resolve dynamic imports, preserving extraction findings for the graph check."""
         path = Path(source)
         for reference in references:
@@ -1700,12 +1695,12 @@ class _PythonSource:
     imports: list[ast.Import | ast.ImportFrom]
     positions: dict[str, int]
     refusals: dict[str, str]
-    references: list[LoaderReference]
-    dynamic_imports: list[DynamicImport]
+    references: list[_LoaderReference]
+    dynamic_imports: list[_DynamicImport]
     sole_imports: dict[str, str]
 
 
-def extract_python(
+def _extract_python(
     root: Path, source: str, *,
     discovery: _PythonDiscovery | None = None, providers: dict[str, str] | None = None,
 ) -> _PythonSource:
@@ -1723,6 +1718,43 @@ def extract_python(
     )
 
 
+def _outgoing_dynamic_imports(
+    root: Path, path: str, calls: Iterable[_DynamicImport],
+) -> Iterator[tuple[str, str, str]]:
+    imports = PythonImports(root, (".",))
+    for reference in calls:
+        base = _dynamic_import_base(imports, Path(path), reference)
+        if base is None:
+            raise ValueError(f"line {reference.call.lineno}: relative dynamic import has no package")
+        yield path, "import", base[0]
+
+
+def _outgoing_path_loads(
+    path: str, references: Iterable[_LoaderReference],
+) -> Iterator[tuple[str, str, str]]:
+    for reference in references:
+        if reference.call is not None and reference.target in _PATH_LOADERS:
+            arguments = _loader_arguments(reference.call, reference.target)
+            target = _string_literal(arguments.get(_PATH_LOADERS[reference.target][1]))
+            if target is None:
+                raise ValueError(f"line {reference.node.lineno}: path-load target is computed")
+            yield path, "path-load", target
+
+
+def measure_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str]]:
+    """List the imports and path loads one file declares, refusing a target it computes."""
+    facts = _extract_python(root, path)
+    for node in facts.imports:
+        prefix = ""
+        if isinstance(node, ast.ImportFrom):
+            module = f"{node.module}." if node.module else ""
+            prefix = "." * node.level + module
+        for alias in node.names:
+            yield path, "import", prefix + alias.name
+    yield from _outgoing_dynamic_imports(root, path, facts.dynamic_imports)
+    yield from _outgoing_path_loads(path, facts.references)
+
+
 def _python_edges(
     imports: PythonImports,
     refusals: list[ReaderRefusal],
@@ -1737,7 +1769,7 @@ def _python_edges(
     dynamic = _DynamicResolver(discovery, paths, identities, inputs.outside)
     for source in sorted(python_modules):
         try:
-            facts = extract_python(imports.root, source, discovery=discovery, providers=paths)
+            facts = _extract_python(imports.root, source, discovery=discovery, providers=paths)
         except SourceReadError as error:
             refusals.append(error.refusal(source))
             continue
@@ -1952,7 +1984,7 @@ def _shim_python_target(
     return binding
 
 
-def _measure_compat_shims(
+def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[comments.ReadError]]:
     """Find forwarding imports, assignments, and direct type aliases by static inspection."""
@@ -2511,7 +2543,7 @@ def _generality_unpacked(call: ast.Call) -> bool:
     )
 
 
-def _measure_speculative_generality(
+def measure_speculative_generality(
     context: generality.Source, files: list[str], result: generality.Measurement,
 ) -> None:
     """Collect Python definitions and calls that indicate whether generality is exercised."""
@@ -3334,7 +3366,7 @@ class _Launch:
 
     def vector(self) -> tuple[str, ...] | None:
         """Return the literal arguments of a launch whose executable is not computed."""
-        computed = self.executable is not None and string_literal(self.executable) is None
+        computed = self.executable is not None and _string_literal(self.executable) is None
         return None if computed else _literal_vector(self.argv)
 
 
@@ -3380,7 +3412,7 @@ def _literal_vector(operand: ast.expr | None) -> tuple[str, ...] | None:
         return None
     vector: list[str] = []
     for element in operand.elts:
-        value = string_literal(element)
+        value = _string_literal(element)
         if value is None:
             return None
         vector.append(value)
@@ -3492,7 +3524,7 @@ class _SurfaceReader(ast.NodeVisitor):
         self.data = enclosing.nested(node)
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
-                if string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
+                if _string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
                     self._append(Surface.DATA_FORMAT, value)
         super().visit(node)
         self.data = enclosing
@@ -4351,13 +4383,13 @@ class _ShapeOrigins:
         """Find the files behind the module that a dynamic import or a path load returns."""
         target = _surface_name(call.func, self.names)
         if target == f"{_IMPORTLIB}.{_IMPORT_MODULE}":
-            yield from (edge.target for edge in self.loads.edges(scope.path, [DynamicImport(call)]))
+            yield from (edge.target for edge in self.loads.edges(scope.path, [_DynamicImport(call)]))
         elif target == _MODULE_FROM_SPEC:
             for argument in call.args:
                 for _, spec, _ in self.values(scope, argument):
                     yield from self.path_load(scope, spec, {_SPEC_FROM_FILE})
         else:
-            yield from self.path_load(scope, call, PATH_LOADERS.keys() - {_SPEC_FROM_FILE})
+            yield from self.path_load(scope, call, _PATH_LOADERS.keys() - {_SPEC_FROM_FILE})
 
     def path_load(
         self, scope: _GeneralityScope, value: _GeneralityImport | ast.Call, loaders: AbstractSet[str],
@@ -4367,7 +4399,7 @@ class _ShapeOrigins:
             case ast.Call(func=ast.Name() | ast.Attribute() as func) if (
                 target := _surface_name(func, self.names)
             ) in loaders:
-                reference = LoaderReference(func, value, 0, target, in_annotation=False)
+                reference = _LoaderReference(func, value, 0, target, in_annotation=False)
                 operand, refusal, _ = _path_load_operand(reference, self.names)
                 if refusal is None:
                     yield from _path_load_targets(
@@ -5821,31 +5853,4 @@ MUTATION_RUNNER = MutationRunner(
     run_cohort=_run_mutation_cohort,
     test_files=_mutation_test_files,
     cohorts=_mutation_test_cohorts,
-)
-
-
-@dataclass(frozen=True)
-class _PythonMeasurements:
-    """Hold the Python measurements the language driver composes."""
-
-    compat_shims: Callable[
-        [compat_shims.Source, list[str]], tuple[list[compat_shims.Finding], list[comments.ReadError]]
-    ]
-    dynamic_evaluations: Callable[[Path, list[str]], list[DynamicEvaluation]]
-    speculative_generality: Callable[
-        [generality.Source, list[str], generality.Measurement], None
-    ]
-    swallowed_errors: Callable[
-        [comments.CommentSource, list[str]],
-        tuple[list[swallowed_errors.Finding], list[comments.ReadError]],
-    ]
-    untyped_interior: Callable[[Path, list[str], frozenset[str]], list[untyped_interior.Finding]]
-
-
-PYTHON_MEASUREMENTS = _PythonMeasurements(
-    compat_shims=_measure_compat_shims,
-    dynamic_evaluations=_measure_dynamic_evaluations,
-    speculative_generality=_measure_speculative_generality,
-    swallowed_errors=_measure_swallowed_errors,
-    untyped_interior=_measure_untyped_interior,
 )
