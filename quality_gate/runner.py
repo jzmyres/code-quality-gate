@@ -759,6 +759,25 @@ def _enumeration_error(error: OSError) -> str:
     )
 
 
+def _child_names(pid: int) -> set[str]:
+    """Name PID's children from the list the kernel keeps for each of its threads.
+
+    The cost is that of PID's own children, whatever else runs on the host. An exiting
+    thread leaves its children to the main thread, so the main thread's list is read last,
+    and that list must be readable.
+    """
+    main = str(pid)
+    names: set[str] = set()
+    for thread in sorted(os.listdir(f"/proc/{pid}/task"), key=main.__eq__):
+        try:
+            with open(f"/proc/{pid}/task/{thread}/children", encoding="ascii") as stream:
+                names.update(stream.read().split())
+        except (FileNotFoundError, ProcessLookupError):
+            if thread == main:
+                raise
+    return names
+
+
 def _children(pid: int, *, strict: bool = True) -> set[int]:
     """The pids whose parent is PID, read from /proc.
 
@@ -766,9 +785,8 @@ def _children(pid: int, *, strict: bool = True) -> set[int]:
     unconfirmed result. In-run scans skip unreadable records and retry on
     the next poll. An unreadable or absent process table always raises.
     """
-    names = [name for name in os.listdir("/proc") if name.isdigit()]
     found: set[int] = set()
-    for name in names:
+    for name in _child_names(pid):
         child = _child_pid(name, pid, strict=strict)
         if child is not None:
             found.add(child)

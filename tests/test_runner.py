@@ -408,7 +408,7 @@ class ReadChunkTests(unittest.TestCase):
         process.wait.return_value = 0
 
         def listdir(path: str) -> list[str]:
-            if path == "/proc" and selector.register.called and not selector.close.called:
+            if path == f"/proc/{os.getpid()}/task" and selector.register.called and not selector.close.called:
                 scan_times.append(now)
             return []
 
@@ -524,6 +524,27 @@ class ChildProcessTests(unittest.TestCase):
         self.addCleanup(_kill_and_reap, process)
         self.assertIn(process.pid, runner._children(os.getpid()))
 
+    def test_child_names_hold_no_other_process_of_the_host(self) -> None:
+        """A command's cost follows the gate's own children, not the processes the host runs."""
+        process = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(_kill_and_reap, process)
+        names = runner._child_names(os.getpid())
+        self.assertIn(str(process.pid), names)
+        self.assertTrue(names.isdisjoint({str(os.getpid()), str(os.getppid())}), names)
+
+    def test_child_names_survive_a_thread_that_exits_during_the_read(self) -> None:
+        process = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(_kill_and_reap, process)
+        threads = [str(os.getpid()), "exited-thread"]
+        with mock.patch.object(runner.os, "listdir", return_value=threads):
+            self.assertIn(str(process.pid), runner._child_names(os.getpid()))
+
+    def test_the_child_names_of_an_absent_process_are_an_error(self) -> None:
+        process = subprocess.Popen(["true"])
+        process.wait()
+        with self.assertRaises(FileNotFoundError):
+            runner._child_names(process.pid)
+
     def test_children_of_an_unreadable_proc_is_an_error(self) -> None:
         with mock.patch.object(
             runner.os, "listdir", side_effect=OSError("denied")
@@ -538,6 +559,7 @@ class ChildProcessTests(unittest.TestCase):
         original_popen = runner._popen
         original_close = runner._close
         original_fields = runner._proc_fields
+        original_names = runner._child_names
 
         def popen(
             argv: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None, stdin: int,
@@ -553,10 +575,8 @@ class ChildProcessTests(unittest.TestCase):
             draining = False
             original_close(selector, streams)
 
-        def listing(path: str) -> list[str]:
-            if draining and path == "/proc":
-                return [direct, known, unreadable, first, second]
-            return [*os.listdir(path), known] if path == "/proc" else os.listdir(path)
+        def names(pid: int) -> set[str]:
+            return {direct, known, unreadable, first, second} if draining else original_names(pid) | {known}
 
         def fields(path: str) -> list[str] | None:
             name = Path(path).parent.name
@@ -569,13 +589,13 @@ class ChildProcessTests(unittest.TestCase):
 
         runner_os = mock.Mock(wraps=os)
         runner_os.WNOHANG = os.WNOHANG
-        runner_os.listdir.side_effect = listing
         runner_os.waitpid.side_effect = ChildProcessError
         with (
             mock.patch.object(runner, "os", runner_os),
             mock.patch.object(runner, "_popen", side_effect=popen),
             mock.patch.object(runner, "_close", side_effect=close),
             mock.patch.object(runner, "_proc_fields", side_effect=fields),
+            mock.patch.object(runner, "_child_names", side_effect=names),
         ):
             result = runner.run(
                 [sys.executable, "-I", "-c", "pass"], limits=runner.RunLimits(budget_seconds=math.inf)
@@ -596,7 +616,7 @@ class ChildProcessTests(unittest.TestCase):
             real_listdir = os.listdir
 
             def listing(path: str) -> list[str]:
-                if path == "/proc" and pid_file.exists():
+                if path == f"/proc/{os.getpid()}/task" and pid_file.exists():
                     raise PermissionError("process table hidden")
                 return real_listdir(path)
 
