@@ -111,9 +111,11 @@ class ResourceTests(unittest.TestCase):
 
     def _sample_phase(self, sampler: Sampler, pid: int) -> TestMemory:
         started = time.time()
-        deadline = time.monotonic() + 5
         test = sampler.test_memory(pid, started, time.time())
-        while test["samples"] < 4 and time.monotonic() < deadline and sampler.error is None:
+        while test["samples"] < 4 and sampler.error is None:
+            thread = sampler._thread
+            if thread is None or not thread.is_alive():
+                break
             time.sleep(resources.INTERVAL_SECONDS)
             test = sampler.test_memory(pid, started, time.time())
         self.assertGreaterEqual(test["samples"], 4, test["memory_reason"])

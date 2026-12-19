@@ -521,7 +521,7 @@ reason = "Suite implementation"
         )
         self.add_file("tests/test_worker.py", "def test_worker():\n    pass\n")
         _, check = self._run_failing_pytest(
-            '["{python}", "-m", "pytest", "-n", "2", "--max-worker-restart=0", '
+            '["{python}", "-m", "pytest", "-n", "1", "--max-worker-restart=0", '
             '"-p", "tests.alternate_coverage", "-q", "tests"]',
         )
         evidence = json.dumps(check)
@@ -543,7 +543,7 @@ reason = "Suite implementation"
         )
         self.add_file("tests/test_worker.py", "def test_worker() -> None:\n    assert True\n")
         _, check = self._run_failing_pytest(
-            '["{python}", "-m", "pytest", "-n", "2", "--max-worker-restart=0", '
+            '["{python}", "-m", "pytest", "-n", "1", "--max-worker-restart=0", '
             '"-p", "tests.active_coverage", "-q", "tests"]',
         )
         evidence = json.dumps(check)

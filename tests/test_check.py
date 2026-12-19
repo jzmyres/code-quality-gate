@@ -25,6 +25,8 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    StepClock,
+    TriggerClock,
     fixture_check,
     fixture_config,
     output,
@@ -1070,19 +1072,21 @@ class ConcurrentCheckTests(FixtureCase):
             delivered.touch()
 
         self.configure_checks(dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run)
+        clock = TriggerClock(delivered.exists, step=0.1)
         with (
+            mock.patch.object(time, "monotonic", clock.monotonic),
             mock.patch.object(runner, "CHECK_POOL", 3),
             mock.patch.object(runner, "GRACE_SECONDS", grace),
             mock.patch.object(checks._UnitDelivery, "replay", release_tool),
         ):
             result = self.run_qg("check")
-        finished_at = time.monotonic()
-        self.assert_check_runs("first", "second", "third")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("first delivered", result.stdout.splitlines())
-        self.assertIn("during second: concurrent batch", result.stderr)
-        assert released_at is not None
-        self.assertLess(finished_at - released_at, grace + runner.CLEANUP_SECONDS)
+            finished_at = time.monotonic()
+            self.assert_check_runs("first", "second", "third")
+            self.assertEqual(result.returncode, 2, output(result))
+            self.assertIn("first delivered", result.stdout.splitlines())
+            self.assertIn("during second: concurrent batch", result.stderr)
+            assert released_at is not None
+            self.assertLess(finished_at - released_at, grace + runner.CLEANUP_SECONDS)
         for marker in (worker, peer, tool):
             pid = int(marker.read_text(encoding="utf-8"))
             with self.assertRaises(ProcessLookupError):
@@ -1118,11 +1122,15 @@ class RunLimitTests(FixtureCase):
         self, entries: list[tuple[str, int, int]], limit: int, step: str, allowance: int,
     ) -> None:
         self.write_config(_sleep_config(entries))
-        started = time.monotonic()
-        with mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", allowance):
+        clock = StepClock(step=0.0)
+        with (
+            mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", allowance),
+            mock.patch.object(time, "monotonic", clock.monotonic),
+        ):
+            started = time.monotonic()
             code, _stdout, stderr = self.run_cli("check")
-        self.assertEqual(code, 2, stderr)
-        self.assertLess(time.monotonic() - started, 10)
+            self.assertEqual(code, 2, stderr)
+            self.assertLess(time.monotonic() - started, 10)
         self.assertIn(f"{limit} s limit", stderr)
         self.assertIn(f"during {step}: check setup", stderr)
 
@@ -1147,11 +1155,15 @@ class RunLimitTests(FixtureCase):
         self.write_config(
             _sleep_config([("sleep", 30, 1), ("unselected", 0, 100)])
         )
-        started = time.monotonic()
-        with mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", 0):
+        clock = StepClock(step=0.0)
+        with (
+            mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", 0),
+            mock.patch.object(time, "monotonic", clock.monotonic),
+        ):
+            started = time.monotonic()
             code, stdout, stderr = self.run_cli("check", "--only", "sleep")
-        self.assertEqual(code, 2, stderr)
-        self.assertLess(time.monotonic() - started, 10)
+            self.assertEqual(code, 2, stderr)
+            self.assertLess(time.monotonic() - started, 10)
         self.assertIn("1 s limit", stderr)
         self.assertNotIn("unselected", stdout)
 

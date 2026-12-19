@@ -5,10 +5,12 @@ import contextlib
 import importlib
 import io
 import json
+import os
 import subprocess
 import sys
 import time
 import unittest
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +20,7 @@ from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
+    TriggerClock,
     _add_check_to_class,
     fixture_context,
     output,
@@ -109,6 +112,12 @@ class CommandCheckTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         return result, self.check_by_id(document, "lint")
 
+    def run_clocked_lint(
+        self, clock: TriggerClock,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        with mock.patch.object(time, "monotonic", clock.monotonic):
+            return self.failed_lint()
+
     def assert_lint_outcome(
         self, document: dict[str, object], outcome: str
     ) -> None:
@@ -139,13 +148,17 @@ class CommandCheckTests(FixtureCase):
         self.assertIn("check: failed (lint)", text)
 
     def test_command_timeout_reports_budget_execution(self) -> None:
+        marker = self.base / "command-started"
         self.write_config(
             with_command(
-                '["python3", "-c", "import time; time.sleep(10)"]',
+                json.dumps(["python3", "-c", (
+                    "import pathlib, time; "
+                    f"pathlib.Path({str(marker)!r}).touch(); time.sleep(10)"
+                )]),
                 budget=1,
             )
         )
-        result, check = self.failed_lint()
+        result, check = self.run_clocked_lint(TriggerClock(marker.exists))
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertEqual(check["budget_seconds"], 1)
@@ -153,15 +166,19 @@ class CommandCheckTests(FixtureCase):
         self.assertIn("exceeded its 1 second budget", result.stderr)
 
     def test_continuous_output_is_stopped_at_the_check_deadline(self) -> None:
+        marker = self.base / "output-started"
         program = (
-            "import os, signal\n"
+            "import os, pathlib, signal\n"
             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
             "data = b'x' * 65536\n"
+            "for _ in range(17):\n"
+            "    os.write(1, data)\n"
+            f"pathlib.Path({str(marker)!r}).touch()\n"
             "while True:\n"
             "    os.write(1, data)\n"
         )
         self.write_config(with_command(json.dumps(["python3", "-c", program]), budget=1))
-        result, check = self.failed_lint()
+        result, check = self.run_clocked_lint(TriggerClock(marker.exists, step=0.1))
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertGreater(report_field(check, int, "diagnostics", "output_bytes"), 1024 * 1024)
@@ -458,14 +475,16 @@ class CommandCheckTests(FixtureCase):
         )
 
     def run_budget_kill_script(
-        self, name: str, script: str, pid_file: Path
+        self, name: str, script: str, pid_file: Path, trigger: Callable[[], bool] | None = None,
     ) -> int:
         script_file = self.base / name
         script_file.write_text(script, encoding="utf-8")
         self.write_config(
             with_command(json.dumps(["python3", str(script_file)]), budget=1)
         )
-        result, check = self.failed_lint()
+        clock = TriggerClock(pid_file.exists if trigger is None else trigger)
+        with mock.patch.object(time, "monotonic", clock.monotonic):
+            result, check = self.failed_lint()
         self.assertEqual(check["execution"], "budget")
         self.assertIn("exceeded its 1 second budget", result.stderr)
         return int(pid_file.read_text(encoding="utf-8"))
@@ -506,21 +525,47 @@ class CommandCheckTests(FixtureCase):
             f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n"
             "sink.close()\n"
         )
+
+        def leader_gone() -> bool:
+            if not pid_file.exists():
+                return False
+            try:
+                fields = Path(f"/proc/{pid_file.read_text(encoding='utf-8')}/stat").read_text(
+                    encoding="utf-8"
+                ).rpartition(")")[2].split()
+            except (OSError, ValueError):
+                return False
+            return int(fields[1]) == os.getpid()
+
         child_pid = self.run_budget_kill_script(
-            "spawn_and_exit.py", script, pid_file
+            "spawn_and_exit.py", script, pid_file, trigger=leader_gone,
         )
         self.wait_for_process_death(child_pid)
 
     def test_evidence_matching_is_bounded_by_the_budget(self) -> None:
+        marker = self.base / "output-matched"
         run = json.dumps(
-            ["python3", "-c", "print('a' * 27 + '!')"]
+            ["python3", "-c", (
+                "import os, pathlib; print('a' * 27 + '!'); "
+                f"pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))"
+            )]
         )
         self.write_config(
             with_command(run, budget=1, patterns=_OutputPatterns(must_match="(a+)+$"))
         )
-        started = time.monotonic()
-        result, check = self.failed_lint()
-        elapsed = time.monotonic() - started
+
+        def pattern_phase() -> bool:
+            try:
+                pid = int(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            return not Path(f"/proc/{pid}").exists()
+
+        clock = TriggerClock(pattern_phase, step=0.05)
+        with mock.patch.object(time, "monotonic", clock.monotonic):
+            started = time.monotonic()
+            result, check = self.failed_lint()
+            elapsed = time.monotonic() - started
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertIn("output matching exceeded", result.stderr)

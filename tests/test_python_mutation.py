@@ -20,10 +20,13 @@ from unittest import mock
 from support import (
     FixtureCase,
     RunOptions,
+    StepClock,
+    TriggerClock,
     _FixtureSources,
     fixture_check,
     fixture_context,
     output,
+    patched_clocks,
     report_array,
     report_rows,
     report_text,
@@ -804,17 +807,36 @@ class CountdownTests(unittest.TestCase):
 
 class BudgetTests(MutationCase):
     def test_a_hanging_mutant_times_out_and_counts_as_killed(self) -> None:
+        marker = self.base / "baseline-finished"
         self.write_config(mutation_config(
             mutant_seconds=1, function_mutants=2,
         ))
         self.base_commit()
         self.commit({
             "pkg/app.py": COUNTDOWN,
-            "tests/test_app.py": COUNTDOWN_TEST,
+            "tests/test_app.py": COUNTDOWN_TEST.replace(
+                "import pathlib\nimport sys\nimport unittest\n",
+                "import os\nimport pathlib\nimport sys\nimport unittest\n",
+            ).replace(
+                "        self.assertEqual(countdown(1), 0)\n",
+                "        self.assertEqual(countdown(1), 0)\n"
+                f"        pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))\n",
+            ),
         })
-        started = time.monotonic()
-        result, _document, check = self.run_mutation()
-        elapsed = time.monotonic() - started
+
+        def baseline_gone() -> bool:
+            try:
+                pid = int(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            return not Path(f"/proc/{pid}").exists()
+
+        global_clock = StepClock(step=0.0)
+        runner_clock = TriggerClock(baseline_gone, step=0.5)
+        with patched_clocks(global_clock.monotonic, global_clock.monotonic, runner_clock.monotonic):
+            started = time.monotonic()
+            result, _document, check = self.run_mutation()
+            elapsed = time.monotonic() - started
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
         self.assertLess(elapsed, 6, elapsed)
@@ -840,9 +862,12 @@ class BudgetTests(MutationCase):
                 "        self.assertEqual(second(1), 2)\n"
             ),
         })
-        started = time.monotonic()
-        result, _document, check = self.run_mutation()
-        elapsed = time.monotonic() - started
+        global_clock = StepClock(step=0.0)
+        mutation_clock = TriggerClock(lambda: True, step=1.0)
+        with patched_clocks(global_clock.monotonic, mutation_clock.monotonic, global_clock.monotonic):
+            started = time.monotonic()
+            result, _document, check = self.run_mutation()
+            elapsed = time.monotonic() - started
         self.assertLess(elapsed, 6, elapsed)
         self.assertNotEqual(result.returncode, 0, output(result))
         subjects = [
@@ -861,17 +886,20 @@ class BudgetTests(MutationCase):
             "tests/test_app.py": WEAK_CLASSIFY,
         })
 
+        clock = StepClock(step=0.0)
+
         def slow_generation(
             _function: ast.FunctionDef | ast.AsyncFunctionDef,
             _source: str,
             _limit: int,
             _path: str = "<mutation>",
         ) -> list[Mutation]:
-            time.sleep(1.2)
+            clock.reading += 1.2
             return []
 
-        with mock.patch.object(
-            python_lang, "_mutations", slow_generation
+        with (
+            mock.patch.object(engine, "_clock", clock.monotonic),
+            mock.patch.object(python_lang, "_mutations", slow_generation),
         ):
             result, _document, check = self.run_mutation()
         self.assertNotEqual(result.returncode, 0, output(result))
@@ -881,13 +909,8 @@ class BudgetTests(MutationCase):
         )
 
     def test_a_cutoff_records_every_generated_mutant(self) -> None:
-        self.write_config(mutation_config(mutant_seconds=5, run_seconds=1))
-        self.base_commit()
-        self.commit({
-            "pkg/app.py": COUNTDOWN,
-            "tests/test_app.py": SLOW_TEST,
-        })
-        result, _document, check = self.run_mutation()
+        marker = self.base / "slow-started"
+        result, _document, check = _slow_cutoff_case(self, marker, function_mutants=20)
         self.assertNotEqual(result.returncode, 0, output(result))
         records = [
             record for record in self.mutants(check)
@@ -927,17 +950,19 @@ class BudgetTests(MutationCase):
         })
         real_run = engine.run
         calls = 0
+        clock = StepClock(step=0.0)
 
         def delayed(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> RunResult:
             nonlocal calls
             calls += 1
             result = real_run(argv, **options)
             if calls == 2:
-                time.sleep(1.2)
+                clock.reading += 1.2
             return result
 
-        with mock.patch.object(
-            python_lang, "run", side_effect=delayed
+        with (
+            mock.patch.object(engine, "_clock", clock.monotonic),
+            mock.patch.object(python_lang, "run", side_effect=delayed),
         ):
             result, _document, check = self.run_mutation()
         self.assert_over_budget(result, check)
@@ -952,6 +977,7 @@ class BudgetTests(MutationCase):
             "tests/test_app.py": COUNTDOWN_TEST,
         })
         real = tempfile.TemporaryDirectory
+        clock = StepClock(step=0.0)
 
         class Delayed:
             def __init__(self, suffix: str | None = None, prefix: str | None = None,
@@ -976,9 +1002,12 @@ class BudgetTests(MutationCase):
                     self.directory.__exit__(exception_type, exception, traceback)
                 finally:
                     if Path(name).name.startswith("qg-mutation-"):
-                        time.sleep(1.2)
+                        clock.reading += 1.2
 
-        with mock.patch.object(tempfile, "TemporaryDirectory", Delayed):
+        with (
+            mock.patch.object(engine, "_clock", clock.monotonic),
+            mock.patch.object(tempfile, "TemporaryDirectory", Delayed),
+        ):
             result, _document, check = self.run_mutation()
         self.assert_over_budget(result, check)
 
@@ -1317,7 +1346,17 @@ class CopyTests(unittest.TestCase):
                 "__PIDS_FILE__", str(pids_file)
             ),
         })
-        result, _document, check = self.run_mutation()
+
+        def mutant_started() -> bool:
+            try:
+                return len(pids_file.read_text(encoding="utf-8").splitlines()) >= 2
+            except OSError:
+                return False
+
+        global_clock = StepClock(step=0.0)
+        runner_clock = TriggerClock(mutant_started, step=0.5)
+        with patched_clocks(global_clock.monotonic, global_clock.monotonic, runner_clock.monotonic):
+            result, _document, check = self.run_mutation()
         self.assertTrue(any(
             record["outcome"] == "timed out" for record in self.mutants(check)
         ), self.mutants(check))
@@ -2147,13 +2186,15 @@ class ContractTests(unittest.TestCase):
         root, work = self.source_tree(source)
         copies = engine._Copies(work, root)
         real_copy = engine._fresh_copy
+        clock = StepClock(step=0.0)
 
         def slow_copy(source_root: Path, destination: Path, number: int) -> Path:
             copied = real_copy(source_root, destination, number)
-            time.sleep(1.1)
+            clock.reading += 1.1
             return copied
 
         with (
+            patched_clocks(clock.monotonic, clock.monotonic, clock.monotonic),
             mock.patch.object(engine, "_fresh_copy", side_effect=slow_copy),
             mock.patch.object(
                 python_lang,
@@ -2636,8 +2677,8 @@ class FailingTests(unittest.TestCase):
 
 SLOW_TEST = """\
 import pathlib
+import signal
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -2647,9 +2688,27 @@ from pkg.app import countdown
 
 class SlowTests(unittest.TestCase):
     def test_slow(self):
-        time.sleep(3)
+        pathlib.Path("__MARKER__").touch()
+        signal.pause()
         self.assertEqual(countdown(1), 0)
 """
+
+
+def _slow_cutoff_case(
+    case: MutationCase, marker: Path, *, function_mutants: int,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
+    case.write_config(mutation_config(
+        mutant_seconds=5, run_seconds=1, function_mutants=function_mutants,
+    ))
+    case.base_commit()
+    case.commit({
+        "pkg/app.py": COUNTDOWN,
+        "tests/test_app.py": SLOW_TEST.replace("__MARKER__", str(marker)),
+    })
+    global_clock = StepClock(step=0.0)
+    runner_clock = TriggerClock(marker.exists, step=0.5)
+    with patched_clocks(global_clock.monotonic, global_clock.monotonic, runner_clock.monotonic):
+        return case.run_mutation()
 
 
 class BaselineTests(MutationCase):
@@ -2693,13 +2752,6 @@ class BaselineTests(MutationCase):
         )
 
     def test_a_baseline_cut_by_run_seconds_is_over_budget(self) -> None:
-        self.write_config(mutation_config(
-            mutant_seconds=5, run_seconds=1, function_mutants=2,
-        ))
-        self.base_commit()
-        self.commit({
-            "pkg/app.py": COUNTDOWN,
-            "tests/test_app.py": SLOW_TEST,
-        })
-        result, _document, check = self.run_mutation()
+        marker = self.base / "slow-started"
+        result, _document, check = _slow_cutoff_case(self, marker, function_mutants=2)
         self.assert_over_budget(result, check)

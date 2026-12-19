@@ -16,9 +16,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import traceback
 import unittest
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
@@ -50,6 +51,73 @@ class RunOptions(TypedDict):
     cwd: NotRequired[os.PathLike[str] | str | None]
     env: NotRequired[dict[str, str] | None]
     stdin: NotRequired[bytes | None]
+
+
+class StepClock:
+    """Advance a virtual monotonic clock by one step on each reading."""
+
+    def __init__(self, *, step: float = 1.0) -> None:
+        self.reading = 0.0
+        self.step = step
+
+    def monotonic(self) -> float:
+        current = self.reading
+        self.reading += self.step
+        return current
+
+
+class TriggerClock:
+    """Advance a virtual monotonic clock once TRIGGER is true."""
+
+    def __init__(self, trigger: Callable[[], bool], *, step: float = 1.0) -> None:
+        self.trigger = trigger
+        self.reading = 0.0
+        self.step = step
+        self.triggered = False
+
+    def fire(self) -> None:
+        self.triggered = True
+
+    def monotonic(self) -> float:
+        if not self.triggered:
+            self.triggered = self.trigger()
+        if self.triggered:
+            self.reading += self.step
+        return self.reading
+
+
+class ClockTime:
+    """Replace a module's time namespace while keeping real sleeping and wall time."""
+
+    def __init__(self, monotonic: Callable[[], float]) -> None:
+        self._monotonic = monotonic
+
+    def monotonic(self) -> float:
+        return self._monotonic()
+
+    @staticmethod
+    def sleep(seconds: float) -> None:
+        time.sleep(seconds)
+
+    @staticmethod
+    def time() -> float:
+        return time.time()
+
+
+@contextlib.contextmanager
+def patched_clocks(
+    gate_clock: Callable[[], float],
+    mutation_clock: Callable[[], float],
+    runner_clock: Callable[[], float],
+) -> Iterator[None]:
+    """Drive the gate, mutation and runner clocks from the supplied sources."""
+    from quality_gate import mutation, runner
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(time, "monotonic", gate_clock))
+        stack.enter_context(mock.patch.object(mutation, "_clock", mutation_clock, create=True))
+        stack.enter_context(mock.patch.object(runner, "time", ClockTime(runner_clock)))
+        yield
 
 
 class UncheckedGitLaunchError(AssertionError):

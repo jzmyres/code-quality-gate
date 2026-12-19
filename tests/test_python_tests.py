@@ -26,6 +26,7 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    TriggerClock,
     assert_gate_temporary_directory,
     assert_sampled_test,
     assert_temporary_failure,
@@ -751,13 +752,17 @@ class PackageOrigin(unittest.TestCase):
         self.assertEqual(check["measurement"], {"tests": 0, "coverage_mode": "line"})
 
     def test_timeout_reports_budget(self) -> None:
+        marker = self.base / "test-started"
         self.write_config(tests_config(budget=1))
         self.add_test(
             "test_slow",
-            "    def test_slow(self):\n        import time\n"
+            "    def test_slow(self):\n        import pathlib, time\n"
+            f"        pathlib.Path({str(marker)!r}).touch()\n"
             "        time.sleep(10)\n",
         )
-        result, document = self.run_tests()
+        clock = TriggerClock(marker.exists, step=0.25)
+        with mock.patch.object(time, "monotonic", clock.monotonic):
+            result, document = self.run_tests()
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "tests")
         self.assertEqual(check["outcome"], "fail")

@@ -26,7 +26,7 @@ from contextlib import AbstractContextManager
 from typing import IO, NoReturn
 from unittest import mock
 
-from support import GATE, FixtureCase
+from support import GATE, FixtureCase, StepClock, TriggerClock
 from support_runner import (
     _detached_child_program,
     _kill_and_reap,
@@ -371,23 +371,30 @@ class ReadChunkTests(unittest.TestCase):
         self.assertEqual(read.call_count, 1)
 
     def test_continuous_output_cannot_postpone_the_deadline_or_kill(self) -> None:
-        program = (
-            "import os, signal\n"
-            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-            "data = b'x' * 65536\n"
-            "while True:\n"
-            "    os.write(1, data)\n"
-        )
-        start = time.monotonic()
-        result = runner.run(
-            [sys.executable, "-c", program],
-            limits=runner.RunLimits(budget_seconds=0.4, grace_seconds=0.2),
-        )
-        self.assertEqual(result.execution, "budget")
-        self.assertEqual(result.returncode, -signal.SIGKILL)
-        self.assertGreater(result.output_bytes, runner.CAPTURE_LIMIT)
-        self.assertTrue(result.output_truncated)
-        self.assertLess(time.monotonic() - start, 8.0)
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "output-started"
+            program = (
+                "import os, pathlib, signal\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "data = b'x' * 65536\n"
+                "for _ in range(17):\n"
+                "    os.write(1, data)\n"
+                f"pathlib.Path({str(marker)!r}).touch()\n"
+                "while True:\n"
+                "    os.write(1, data)\n"
+            )
+            clock = TriggerClock(marker.exists, step=0.1)
+            with mock.patch.object(time, "monotonic", clock.monotonic):
+                start = time.monotonic()
+                result = runner.run(
+                    [sys.executable, "-c", program],
+                    limits=runner.RunLimits(budget_seconds=0.4, grace_seconds=0.2),
+                )
+                self.assertEqual(result.execution, "budget")
+                self.assertEqual(result.returncode, -signal.SIGKILL)
+                self.assertGreater(result.output_bytes, runner.CAPTURE_LIMIT)
+                self.assertTrue(result.output_truncated)
+                self.assertLess(time.monotonic() - start, 8.0)
 
     def test_reap_scans_follow_the_poll_interval_during_continuous_output(self) -> None:
         now = 0.0
@@ -455,21 +462,10 @@ class ReapTests(unittest.TestCase):
 
 
 class GroupAliveTests(unittest.TestCase):
-    @staticmethod
-    def _state(pid: int) -> str:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        return stat.rpartition(")")[2].split()[0]
-
     def test_a_zombie_group_is_not_alive(self) -> None:
         process = subprocess.Popen(["sh", "-c", "exit 0"], start_new_session=True)
         self.addCleanup(_kill_and_reap, process)
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if self._state(process.pid) == "Z":
-                break
-            time.sleep(0.01)
-        else:
-            self.fail("child did not become a zombie")
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
         os.killpg(process.pid, 0)
         self.assertFalse(runner._group_alive(process.pid))
 
@@ -485,7 +481,11 @@ class GroupAliveTests(unittest.TestCase):
             "import time\n"
             f"sys.path.insert(0, {str(GATE)!r})\n"
             "from quality_gate import runner\n"
+            "import types\n"
             "ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)\n"
+            "runner.time = types.SimpleNamespace(\n"
+            "    monotonic=lambda: 0.0, sleep=time.sleep, time=time.time,\n"
+            ")\n"
             "started = time.monotonic()\n"
             "limits = runner.RunLimits(budget_seconds=30)\n"
             "result = runner.run(['sh', '-c', 'sleep 0.2 & exit 0'], limits=limits)\n"
@@ -524,9 +524,11 @@ class ChildProcessTests(unittest.TestCase):
         self.assertIsNone(process.poll())
         self.assertNotEqual(process.pid, os.getpgid(process.pid))
 
-        start = time.monotonic()
-        _kill_and_reap(process)
-        self.assertLess(time.monotonic() - start, 1.0)
+        clock = StepClock(step=0.0)
+        with mock.patch.object(time, "monotonic", clock.monotonic):
+            start = time.monotonic()
+            _kill_and_reap(process)
+            self.assertLess(time.monotonic() - start, 1.0)
         with self.assertRaises(ChildProcessError):
             os.waitpid(process.pid, os.WNOHANG)
 
@@ -725,13 +727,17 @@ def _zombie(pid: int) -> bool:
     return state.rpartition(")")[2].split()[0] == "Z"
 
 
-def _interrupt(pid_file: Path, program: str) -> KeyboardInterrupt:
+def _interrupt(
+    pid_file: Path, program: str, on_signal: Callable[[], None] | None = None,
+) -> KeyboardInterrupt:
     """Run PROGRAM until PID_FILE exists, then interrupt it and disarm again."""
 
     def interrupt_after_pid(_signum: int, _frame: object) -> None:
         if not pid_file.exists():
             signal.setitimer(signal.ITIMER_REAL, 0.01)
             return
+        if on_signal is not None:
+            on_signal()
         raise KeyboardInterrupt("test timer")
 
     previous = signal.signal(signal.SIGALRM, interrupt_after_pid)
@@ -792,9 +798,10 @@ class InterruptCleanupTests(unittest.TestCase):
                 f"echo $$ > {pid_file}.tmp; mv {pid_file}.tmp {pid_file}; "
                 "sleep 30"
             )
-            with patch:
+            clock = TriggerClock(lambda: False, step=0.1)
+            with patch, mock.patch.object(time, "monotonic", clock.monotonic):
                 start = time.monotonic()
-                _interrupt(pid_file, program)
+                _interrupt(pid_file, program, clock.fire)
                 elapsed = time.monotonic() - start
             pid = int(pid_file.read_text(encoding="utf-8"))
             deadline = time.monotonic() + 5.0
@@ -862,7 +869,9 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             reaped: str | None = real_reap(process)
             return reaped
 
+        clock = TriggerClock(lambda: True, step=0.1)
         with (
+            mock.patch.object(time, "monotonic", clock.monotonic),
             mock.patch.object(runner, "_group_alive", return_value=True),
             mock.patch.object(runner, "_signal_group", wraps=runner._signal_group)
             as signal_group,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
-import time
+import signal
 from pathlib import Path
 
 from support import stub_check_result
@@ -80,7 +80,8 @@ def _run_sleep(context: AdapterContext) -> CheckResult:
     check = context.check
     spec = check.spec
     assert isinstance(spec, _SleepSpec)
-    time.sleep(spec.sleep_seconds)
+    if spec.sleep_seconds:
+        signal.raise_signal(signal.SIGALRM)
     return stub_check_result(
         check,
         spec.budget_seconds,

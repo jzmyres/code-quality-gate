@@ -13,4 +13,4 @@ message = "change (add slow bash test)"
 
 [commits.files]
 "src/value.sh" = "#!/bin/bash\nvalue() {\n    test \"$1\" -eq 1\n}\n"
-"tests/test.sh" = "#!/bin/bash\nif [[ \"$PWD\" == *qg-mutation* ]]; then\n    sleep 2\nfi\nif bash -c 'source src/value.sh; value 1'; then\n    echo \"Ran 1 test\"\n    exit 0\nfi\necho \"Ran 1 test\"\nexit 1\n"
+"tests/test.sh" = "#!/bin/bash\nif bash -c 'source src/value.sh; value 1'; then\n    echo \"Ran 1 test\"\n    exit 0\nfi\necho \"Ran 1 test\"\nexit 1\n"

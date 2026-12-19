@@ -82,6 +82,7 @@ DEFAULT_MUTANT_SECONDS = 10
 DEFAULT_FUNCTION_MUTANTS = 20
 DEFAULT_RUN_SECONDS = 300
 SCOPES = ("changed",)
+_clock: Callable[[], float] = time.monotonic
 
 
 @dataclass(frozen=True)
@@ -702,7 +703,7 @@ def _over_budget_finding(
 
 
 def _remaining(start: float, spec: _MutationSpec) -> float:
-    return spec.run_seconds - (time.monotonic() - start)
+    return spec.run_seconds - (_clock() - start)
 
 
 def _suppressed_records(
@@ -1269,7 +1270,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
     check = context.check
     original_spec = check.spec
     assert isinstance(original_spec, _MutationSpec)
-    start = time.monotonic()
+    start = _clock()
     try:
         base = diff_base(
             context.root, original_spec.base, resolved=context.base_override

@@ -6,7 +6,8 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, PYTHON_TEST_HEADER, SECRETS_CHECK, FixtureCase, output, report_rows, stub_check_result,
+    BASE_CONFIG, PYTHON_TEST_HEADER, SECRETS_CHECK, FixtureCase, StepClock, output, patched_clocks,
+    report_rows, stub_check_result,
 )
 from support_adapters import CATALOG, STUB_ADAPTER
 from support_gate_delta import SHARD_COMMAND
@@ -497,7 +498,10 @@ class RuleCatalogTests(FixtureCase):
 
     def reported_rules(self, *args: str) -> dict[str, set[object]]:
         """Run the gate and collect the rule every finding names, by the adapter of its check."""
-        result, document = self.run_json(*args, env=self.default_tool_env())
+        clock = StepClock()
+        frozen = StepClock(step=0.0)
+        with patched_clocks(frozen.monotonic, clock.monotonic, frozen.monotonic):
+            result, document = self.run_json(*args, env=self.default_tool_env())
         reported: dict[str, set[object]] = {}
         for check in report_rows(document, "checks"):
             rules = reported.setdefault(str(check["adapter"]), set())
@@ -575,8 +579,8 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("pkg/app.py", "def survivor():\n    return True\n")
         self.add_file("pkg/untested.py", "def untested():\n    return True\n")
         self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
-            "import time\nfrom pkg.app import survivor\n\n\nclass Sample(unittest.TestCase):\n"
-            "    def test_survivor(self):\n        time.sleep(1.2)\n"
+            "from pkg.app import survivor\n\n\nclass Sample(unittest.TestCase):\n"
+            "    def test_survivor(self):\n"
             "        self.assertIsNot(survivor, None)\n"
         ))
         self.commit_all("change")

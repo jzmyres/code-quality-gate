@@ -20,6 +20,7 @@ from support import (
     GATE,
     FixtureCase,
     RunOptions,
+    TriggerClock,
     assert_gate_temporary_directory,
     assert_sampled_test,
     assert_temporary_failure,
@@ -776,14 +777,19 @@ classes = ["module"]
                 self.assert_outcome("unsupported", "expected", "got", "version")
 
     def test_emacs_version_probe_has_the_check_budget(self) -> None:
+        marker = self.base / "emacs-started"
         wrapper = self.emacs_wrapper()
-        wrapper.write_text("#!/bin/sh\nexec sleep 20\n", encoding="utf-8")
+        wrapper.write_text(
+            f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\nexec sleep 20\n", encoding="utf-8"
+        )
         wrapper.chmod(0o755)
         self.write_config(config(
             'budget_seconds = 1\n'
             'reasons.budget_seconds = "exercise timeout during startup"'
         ))
-        _result, check = self.assert_outcome("fail", "version", "budget")
+        clock = TriggerClock(marker.exists, step=0.05)
+        with mock.patch.object(time, "monotonic", clock.monotonic):
+            _result, check = self.assert_outcome("fail", "version", "budget")
         self.assertEqual(check["execution"], "budget")
 
     def test_emacs_minimum_compares_numeric_versions(self) -> None:
@@ -941,7 +947,9 @@ classes = ["module"]
         self.write_config(config(
             'budget_seconds = 1\nreasons.budget_seconds = "exercise the suite timeout"'
         ))
-        _result, check = self.assert_outcome("fail", "budget")
+        clock = TriggerClock(child_marker.exists, step=0.05)
+        with mock.patch.object(time, "monotonic", clock.monotonic):
+            _result, check = self.assert_outcome("fail", "budget")
         self.assertEqual(check["execution"], "budget")
         pid = int(marker.read_text(encoding="utf-8"))
         with self.assertRaises(ProcessLookupError):
@@ -1232,6 +1240,7 @@ class ElispShardSupervisionTests(FixtureCase):
                 preexec_fn=interruptible,
             )
         self.addCleanup(self.stop_leftovers, process)
+        self.supervisor = process
         return process
 
     def finish(self, process: subprocess.Popen[bytes]) -> tuple[int, str]:
@@ -1242,11 +1251,13 @@ class ElispShardSupervisionTests(FixtureCase):
         with process:
             self.assertIsNone(gate_runner._signal_group(process.pid, signal.SIGKILL))
 
+    supervisor: subprocess.Popen[bytes] | None = None
+
     def worker_pid(self, index: int) -> int:
         path = self.base / f"pid-{index}"
-        deadline = time.monotonic() + 20
         while not path.exists():
-            self.assertLess(time.monotonic(), deadline, f"worker {index} did not start")
+            if self.supervisor is not None and self.supervisor.poll() is not None:
+                self.fail(f"worker {index} did not start; supervisor exited {self.supervisor.returncode}")
             time.sleep(0.01)
         return int(path.read_text(encoding="utf-8"))
 
