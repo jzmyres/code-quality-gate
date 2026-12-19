@@ -132,7 +132,7 @@ The new over-bound list that GDEPTHFIX takes as input is:
   `quality_gate/elisp/qg-elisp-list.el` (19).
 - Harness at `b3058fe`: no file is over the bound.
 - Editor at `6e353c2`: no file is over the bound (26 files, max 16 in `emacs/lisp/my-tabs.el`).
-- `scratch/measure-pipeline` at `3f97a8d`: no file is over the bound.
+- `scratch/measure-pipeline` at `3f97a8d`: `sah/objects.py` (19) of 33 files.
 
 The 12-18 17:3x measurement at gate main `484e8a9` with the name-matching count is superseded. It
 gave the bound 31 and reported seven files over it: `quality_gate/languages.py` (130),

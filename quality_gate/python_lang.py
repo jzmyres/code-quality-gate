@@ -17,6 +17,7 @@ import time
 import tokenize
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
@@ -1997,6 +1998,7 @@ class _GeneralityScope:
     globals: set[str] = field(default_factory=set)
     nonlocals: set[str] = field(default_factory=set)
     imported_modules: set[str] = field(default_factory=set)
+    reexports: dict[str, _GeneralityImport] = field(default_factory=dict)
 
     def qualified(self, name: str) -> str:
         if self.owner is None:
@@ -2015,6 +2017,13 @@ class _GeneralityScope:
         while scope and isinstance(scope.owner, ast.ClassDef):
             scope = scope.parent
         return scope
+
+    def sources(self, name: str) -> Sequence[_GeneralityBinding]:
+        """Give every binding of a name in this scope, or the star imports that can bind it."""
+        return self.bindings.get(name) or [
+            replace(star, name=name) for star in self.bindings.get("*", [])
+            if isinstance(star, _GeneralityImport)
+        ]
 
     def lookup(self, name: str) -> tuple[_GeneralityScope, _GeneralityBinding]:
         if name in self.globals:
@@ -2036,7 +2045,6 @@ class _GeneralityImport:
     module: str
     directories: tuple[str, ...]
     name: str = ""
-    reexport: bool = False
 
 
 def _generality_positional(args: ast.arguments) -> list[Parameter]:
@@ -2239,12 +2247,10 @@ class _GeneralityPython(ast.NodeVisitor):
         if base is not None:
             module, directories = base
             for item in node.names:
-                self.scope.bindings[item.asname or item.name].append(
-                    _GeneralityImport(
-                        module, tuple(directories), item.name,
-                        reexport=bool(node.level) and item.name == item.asname,
-                    ),
-                )
+                binding = _GeneralityImport(module, tuple(directories), item.name)
+                self.scope.bindings[item.asname or item.name].append(binding)
+                if node.level and item.name == item.asname:
+                    self.scope.reexports[item.name] = binding
 
     def _visit_use(self, node: ast.expr) -> None:
         self.expressions.append((self.scope, node))
@@ -4308,130 +4314,100 @@ _SPEC_FROM_FILE = "importlib.util.spec_from_file_location"
 
 @dataclass(frozen=True)
 class _ShapeOrigins:
-    """Resolve lexically scoped uses to the module-level definitions they reach in other files."""
+    """Resolve the uses in one file, each from its own scope, to module-level definitions of other files."""
 
     bindings: _GeneralityPython
-    scopes: dict[_GeneralityImport, _GeneralityScope | None] = field(default_factory=dict)
+    module: Callable[[_GeneralityImport], _GeneralityScope | None]
+    loads: _DynamicResolver
+    tree: ast.Module
 
     @cached_property
-    def loads(self) -> _DynamicResolver:
-        """Resolve loaded modules among the files this reader holds, as the dependency graph does."""
-        paths = {origin: scope.path for origin, scope in self.bindings.modules.items()}
-        return _DynamicResolver(self.bindings.discovery, paths, {}, [])
+    def names(self) -> dict[str, str]:
+        """Map the names that the file's imports bind to their canonical dotted names."""
+        return ScopedImports([node for node in ast.walk(self.tree) if isinstance(node, _IMPORTS)]).names
 
-    def uses(self, tree: ast.Module) -> Iterator[tuple[str, str]]:
-        """Find the file and name behind each name or attribute the file loads, from its own scope."""
-        pending: list[tuple[ast.AST, _GeneralityScope]] = [(tree, self.bindings.lexical[tree])]
+    def uses(self) -> Iterator[tuple[str, str]]:
+        """Find the file and name behind each name or attribute that the file loads."""
+        lexical = self.bindings.lexical
+        pending: list[tuple[ast.AST, _GeneralityScope]] = [(self.tree, lexical[self.tree])]
         for node, outer in pending:
-            scope = self.bindings.lexical.get(node, outer)
-            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-                yield from self.reach(scope, node)
+            scope = lexical.get(node, outer)
+            match node:
+                case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()):
+                    yield from self.reach(scope, node)
             pending.extend((child, scope) for child in ast.iter_child_nodes(node))
 
-    def reach(
-        self, scope: _GeneralityScope, expression: ast.expr, members: tuple[str, ...] = (),
-        seen: frozenset[ast.expr] = frozenset(),
-    ) -> Iterator[tuple[str, str]]:
-        """Follow an attribute chain from the bindings of its first name to the files they import."""
-        while isinstance(expression, ast.Attribute):
-            members = (expression.attr, *members)
-            expression = expression.value
-        if isinstance(expression, ast.Call) and members:
-            yield from ((path, members[0]) for path in self.loaded(scope, expression))
-        if not isinstance(expression, ast.Name) or expression in seen:
-            return
-        owner, _ = scope.lookup(expression.id)
-        for value in owner.bindings.get(expression.id) or owner.bindings.get("*", ()):
+    def reach(self, scope: _GeneralityScope, expression: ast.expr) -> Iterator[tuple[str, str]]:
+        """Find the definitions that a dotted name reaches through an import or a loaded module."""
+        for owner, value, members in self.values(scope, expression):
             if isinstance(value, _GeneralityImport):
-                yield from self.imported(value, expression.id, members)
-            elif isinstance(value, ast.expr):
-                yield from self.reach(owner, value, members, seen | {expression})
+                yield from self.imported(value, (value.name, *members) if value.name else members)
+            elif members:
+                yield from ((path, members[0]) for path in self.loaded(owner, value))
 
-    def imported(
-        self, binding: _GeneralityImport, name: str, members: tuple[str, ...],
-    ) -> Iterator[tuple[str, str]]:
+    def values(
+        self, scope: _GeneralityScope, value: _GeneralityBinding, seen: frozenset[ast.expr] = frozenset(),
+    ) -> Iterator[tuple[_GeneralityScope, _GeneralityImport | ast.Call, tuple[str, ...]]]:
+        """Follow names to the imports and calls that bind them, keeping the members read from each."""
+        match value:
+            case _GeneralityImport() | ast.Call():
+                yield scope, value, ()
+            case ast.Attribute(value=base, attr=attr):
+                for owner, origin, members in self.values(scope, base, seen):
+                    yield owner, origin, (*members, attr)
+            case ast.Name(id=name) if value not in seen:
+                owner, _ = scope.lookup(name)
+                for binding in owner.sources(name):
+                    yield from self.values(owner, binding, seen | {value})
+
+    def imported(self, binding: _GeneralityImport, path: tuple[str, ...]) -> Iterator[tuple[str, str]]:
         """Name the definition an import reaches, and those behind its explicit re-exports."""
-        head = {"": (), "*": (name,)}.get(binding.name, (binding.name,))
-        pending = [(binding, (*head, *members))]
-        seen: set[tuple[str, str]] = set()
-        for module, path in pending:
-            scope, rest = self.member(module, path)
-            if scope is None or not rest or (scope.path, rest[0]) in seen:
-                continue
-            seen.add((scope.path, rest[0]))
-            pending.extend(
-                (value, rest) for value in scope.bindings.get(rest[0], ())
-                if isinstance(value, _GeneralityImport) and value.reexport
-            )
-        yield from seen
+        seen = set()
+        hop = self.member(binding, path)
+        while hop is not None and hop not in seen:
+            seen.add(hop)
+            scope, name, members = hop
+            yield scope.path, name
+            onward = scope.reexports.get(name)
+            hop = self.member(onward, (name, *members)) if onward else None
 
     def member(
         self, binding: _GeneralityImport, path: tuple[str, ...],
-    ) -> tuple[_GeneralityScope | None, tuple[str, ...]]:
+    ) -> tuple[_GeneralityScope, str, tuple[str, ...]] | None:
         """Split a dotted path after its longest prefix that is a module of this repository."""
         for cut in range(len(path), -1, -1):
-            module = _GeneralityImport(".".join((binding.module, *path[:cut])), binding.directories)
-            if module not in self.scopes:
-                self.scopes[module] = self.bindings._import_scope(module)
-            if (scope := self.scopes[module]) is not None:
-                return scope, path[cut:]
-        return None, path
+            name = ".".join((binding.module, *path[:cut]))
+            scope = self.module(_GeneralityImport(name, binding.directories))
+            if scope is not None:
+                return (scope, path[cut], path[cut + 1:]) if path[cut:] else None
+        return None
 
     def loaded(self, scope: _GeneralityScope, call: ast.Call) -> Iterator[str]:
         """Find the files behind the module that a dynamic import or a path load returns."""
-        names = self.import_names(scope)
-        target = _canonical_callee(call, names)
+        target = _surface_name(call.func, self.names)
         if target == f"{_IMPORTLIB}.{_IMPORT_MODULE}":
-            _, path, _ = self.loads.resolve(Path(scope.path), DynamicImport(call))
-            if path is not None:
-                yield path
+            yield from (edge.target for edge in self.loads.edges(scope.path, [DynamicImport(call)]))
         elif target == _MODULE_FROM_SPEC:
-            for spec in self.specs(scope, call):
-                if _canonical_callee(spec, names) == _SPEC_FROM_FILE:
-                    yield from self.path_load(scope, spec, _SPEC_FROM_FILE, names)
-        elif target in PATH_LOADERS and target != _SPEC_FROM_FILE:
-            yield from self.path_load(scope, call, target, names)
-
-    @staticmethod
-    def import_names(scope: _GeneralityScope | None) -> dict[str, str]:
-        """Map each visible name whose only binding is an import to its canonical dotted name."""
-        names: dict[str, str] = {}
-        while scope is not None:
-            for name, values in scope.bindings.items():
-                match values:
-                    case [_GeneralityImport(module=module, name=member)]:
-                        names.setdefault(name, f"{module}.{member}" if member else module)
-                    case _:
-                        names.setdefault(name, "")
-            scope = scope.lexical_parent()
-        return names
-
-    @staticmethod
-    def specs(scope: _GeneralityScope, call: ast.Call) -> Iterator[ast.Call]:
-        """Find the calls that can give the argument of a module construction."""
-        for argument in call.args:
-            values: Sequence[_GeneralityBinding] = (argument,)
-            if isinstance(argument, ast.Name):
-                owner, _ = scope.lookup(argument.id)
-                values = owner.bindings.get(argument.id, ())
-            yield from (value for value in values if isinstance(value, ast.Call))
+            for argument in call.args:
+                for _, spec, _ in self.values(scope, argument):
+                    yield from self.path_load(scope, spec, {_SPEC_FROM_FILE})
+        else:
+            yield from self.path_load(scope, call, PATH_LOADERS.keys() - {_SPEC_FROM_FILE})
 
     def path_load(
-        self, scope: _GeneralityScope, call: ast.Call, target: str, names: Mapping[str, str],
+        self, scope: _GeneralityScope, value: _GeneralityImport | ast.Call, loaders: AbstractSet[str],
     ) -> Iterator[str]:
-        """Find the file a path load reads with the operand rules of the dependency graph."""
-        assert isinstance(call.func, (ast.Name, ast.Attribute))
-        reference = LoaderReference(call.func, call, 0, target, in_annotation=False)
-        operand, refusal, _ = _path_load_operand(reference, names)
-        if refusal is None:
-            yield from _path_load_targets(
-                self.loads.discovery, reference, scope.path, dict(self.loads.paths), operand,
-            )
-
-
-def _canonical_callee(call: ast.Call, names: Mapping[str, str]) -> str:
-    head, *members = callee_parts(call.func) or ("",)
-    return ".".join((names.get(head, ""), *members))
+        """Find the file that one of these loaders reads, by the operand rules of the dependency graph."""
+        match value:
+            case ast.Call(func=ast.Name() | ast.Attribute() as func) if (
+                target := _surface_name(func, self.names)
+            ) in loaders:
+                reference = LoaderReference(func, value, 0, target, in_annotation=False)
+                operand, refusal, _ = _path_load_operand(reference, self.names)
+                if refusal is None:
+                    yield from _path_load_targets(
+                        self.loads.discovery, reference, scope.path, dict(self.loads.paths), operand,
+                    )
 
 
 def _shape_bindings(
@@ -4444,7 +4420,9 @@ def _shape_bindings(
     nodes = itertools.chain.from_iterable(ast.walk(tree) for tree in trees.values())
     references = _shape_class_references(bindings, _syntax_parents(nodes), identities, methods)
     modules = bindings.imports.identities(trees)
-    origins = _ShapeOrigins(bindings)
+    module = cache(bindings._import_scope)
+    paths = {origin: scope.path for origin, scope in bindings.modules.items()}
+    loads = _DynamicResolver(bindings.discovery, paths, {}, [])
     for path, index in indexes.items():
         indexes[path] = replace(
             index,
@@ -4454,7 +4432,7 @@ def _shape_bindings(
             ),
             references=index.references + tuple(references.get(path, ())),
             module_names=modules[path],
-            origins=frozenset(origins.uses(trees[path])),
+            origins=frozenset(_ShapeOrigins(bindings, module, loads, trees[path]).uses()),
         )
 
 
