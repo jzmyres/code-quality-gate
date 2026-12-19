@@ -754,9 +754,8 @@ The gate uses the same order for every repository.
    production files, rounded down; it was re-derived from the resolved counts, superseding the
    name-matching bound of 31. A policy may lower the bound and may not raise it. Names that a change
    moves out of a file still count toward that file. The rule judges one change, so it does not catch
-   a split followed by growth in a later change. The gate's own tree is in a measuring stage, which
-   reports files over the bound without failing until GDEPTHFIX removes it. The check also
-   reports each declared module's interface width, size and parts.
+   a split followed by growth in a later change. A file over the bound fails the check. The check
+   also reports each declared module's interface width, size and parts.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters and lint). These checks measure the code left after the earlier fixes.
 

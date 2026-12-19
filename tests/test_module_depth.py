@@ -17,7 +17,6 @@ from support import (
 from quality_gate import adapters, checks, graph_evidence, languages, shell_syntax, tools
 from quality_gate.adapters import load_config
 from quality_gate.files import SourceLanguage
-from quality_gate.policy import ConfigError
 
 __all__ = ()
 
@@ -1174,23 +1173,24 @@ reason = "Native source"
         gap, = report_rows(check, "measurement", "gaps")
         self.assertEqual((gap["file"], gap["module"], gap["withheld"]), ("loose.py", None, []))
 
-    def test_only_the_gate_tree_may_declare_the_measuring_stage(self) -> None:
-        self.write_config(
-            BASE_CONFIG + "\n[checks.module-depth]\nadapter = \"module_depth\"\nmeasuring_stage = true\n",
-        )
-        with self.assertRaisesRegex(ConfigError, "measuring_stage: expected the gate's own tree"):
-            load_config(self.repo)
-
-    def test_the_measuring_stage_reports_an_over_bound_file_without_failing(self) -> None:
+    def test_an_over_bound_fixture_file_in_the_gate_tree_fails(self) -> None:
+        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
+        assert bound is not None
+        names = [f"entry_{index}" for index in range(bound + 1)]
+        source = "".join(f"def {name}():\n    return {index}\n" for index, name in enumerate(names))
+        user = "from a.defs import *\n" + "".join(f"{name}()\n" for name in names)
+        shipped = (GATE / "quality-gate.toml").read_text(encoding="utf-8")
+        table = shipped[shipped.index("[checks.module-depth]"):].split("\n[", 1)[0]
+        settings = "\n".join(table.splitlines()[2:])
         check = self._measure({
             "quality_gate/module_depth.py": "",
-            "a/defs.py": "def one(): return 1\ndef two(): return 2\n",
-            "b/user.py": "from a.defs import one, two\none()\ntwo()\n",
-        }, "measuring_stage = true\n" + _BOUND_OF_ONE)
-        self.assertIn("measuring stage", report_text(check, "reason"))
+            "a/defs.py": source,
+            "b/user.py": user,
+        }, settings, outcome="fail")
         finding = only_finding(check)
         self.assertEqual((finding["file"], finding["rule"]), ("a/defs.py", "module_depth/bound"))
-        self.assertEqual((finding["count"], finding["bound"], finding["blocking"]), (2, 1, False))
+        self.assertEqual((finding["count"], finding["bound"], finding["blocking"]),
+                         (bound + 1, bound, True))
         self.assertIn("names used by other files", report_text(finding, "message"))
 
 

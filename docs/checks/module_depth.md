@@ -159,13 +159,4 @@ followed by growth in a later one, nor a definition renamed while it moves. Dyna
 helper with a single use, and `module_depth/split` still flags a module whose files fall into
 separate groups.
 
-## The measuring stage
-
-The gate's own policy sets `measuring_stage = true`, which it needed while its tree had files over
-the bound. The check then reports every file over the bound without failing, and its summary line
-names the stage.
-The flag covers the whole check and is neither a baseline nor a per-file allowance. Only the tree
-that holds the check's own source may set it; any other policy that sets it is refused. The job
-GDEPTHFIX removes the flag.
-
 See the [result schema](../SCHEMA.md#module-depth-measurement) for the JSON fields.

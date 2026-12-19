@@ -1042,8 +1042,6 @@ files use, with `name` and its using `files`, the most used name first. The rule
 `module_depth/bound`, or `module_depth/move` when the file exceeds the bound only with the names
 that the judged change moved out of it. Only module-level names count, and a use counts only when
 it resolves to the defining file. `checks.ID.threshold` may lower the bound of 18.
-`checks.ID.measuring_stage = true` makes `blocking` false and starts the reason with
-`measuring stage`; only the gate's own tree may set it.
 
 Each module whose production files form two or more parts, at least two of them used by another
 module, adds one finding with `subject` (the module name), `parts` (the part count) and `message`.

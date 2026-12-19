@@ -459,7 +459,6 @@ adapter = "module_graph"
 
 [checks.module-depth]
 adapter = "module_depth"
-measuring_stage = true
 
 [checks.surface-owner]
 adapter = "surface_owner"

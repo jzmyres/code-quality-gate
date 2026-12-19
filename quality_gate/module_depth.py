@@ -26,7 +26,6 @@ from .gate_result import (
 from .shape import BaseSources
 
 _STANDARD_BOUND = 18
-_OWN_SOURCE = f"{Path(__file__).parent.name}/{Path(__file__).name}"
 _SHOWN_FILES = 5
 _SPLIT_FIX = "declare each part as its own module, or connect them through a real dependency"
 
@@ -163,24 +162,13 @@ def _report(graph: _MeasuredGraph) -> tuple[list[_ModuleDepth], list[FindingDocu
     return rows, findings
 
 
-@dataclass(frozen=True)
-class _DepthSpec:
-    """Hold whether files over the bound are reported without failing the check."""
-    measuring_stage: bool
-
-
 def _parse_spec(
-    raw: policy.RawTable, root: Path, path: Path, key: str,
+    raw: policy.RawTable, _root: Path, path: Path, key: str,
 ) -> policy.ParsedSpec:
-    """Read the bound, and the measuring stage that only the gate's own tree may declare."""
+    """Read the bound a production file's used names may not exceed."""
     table = policy.PolicyTable(raw, path, key)
-    measuring = table.boolean("measuring_stage", default=False)
-    if measuring and not (root / _OWN_SOURCE).is_file():
-        raise table.error(
-            "measuring_stage", f"the gate's own tree, which holds {_OWN_SOURCE}", str(root),
-        )
     threshold = table.integer("threshold", _STANDARD_BOUND, minimum=0)
-    return policy.ParsedSpec(_DepthSpec(measuring), "module-depth/1", ("static",), threshold=threshold)
+    return policy.ParsedSpec(None, "module-depth/1", ("static",), threshold=threshold)
 
 
 type _Binding = tuple[str, str, str]
@@ -538,7 +526,6 @@ def _bound_finding(
 ) -> FindingDocument | None:
     """Name a file whose names used by other files, with those this change moved out, exceed the bound."""
     assert check.threshold is not None
-    assert isinstance(check.spec, _DepthSpec)
     users = {name: own.get(name, set()) | moved.get(name, set()) for name in own.keys() | moved.keys()}
     if len(users) <= check.threshold:
         return None
@@ -553,7 +540,7 @@ def _bound_finding(
         "message": f"file {path} has {len(users)} names used by other files{counted}, "
                    f"over the bound {check.threshold:g}: {listed}",
         "rule": f"{ADAPTER.name}/{rule}",
-        ResultField.BLOCKING: not check.spec.measuring_stage,
+        ResultField.BLOCKING: True,
     }
 
 
@@ -637,12 +624,10 @@ def _depth_payload(rows: list[_ModuleDepth], gaps: list[_GapRow]) -> _DepthPaylo
 
 
 def _summary(check: policy.CheckDef, findings: list[FindingDocument]) -> str:
-    """Count the files over the bound and the split modules, naming the measuring stage."""
-    assert isinstance(check.spec, _DepthSpec)
+    """Count the files over the bound and the split modules."""
     splits = sum("parts" in finding for finding in findings)
-    stage = "measuring stage, the bound does not fail the check: " if check.spec.measuring_stage else ""
     split = f"; {splits} modules split into parts" if splits else ""
-    return f"{stage}{len(findings) - splits} files over the bound {check.threshold:g}{split}"
+    return f"{len(findings) - splits} files over the bound {check.threshold:g}{split}"
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -659,8 +644,7 @@ def _run(context: AdapterContext) -> CheckResult:
     for finding in findings:
         print(f"{context.prefix}: {finding['rule']}: {finding['message']}", file=sys.stderr)
     reason = _summary(context.check, findings)
-    blocked = any(finding.get(ResultField.BLOCKING, True) for finding in findings)
-    outcome = CheckOutcome.FAIL if blocked else CheckOutcome.PASS
+    outcome = CheckOutcome.FAIL if findings else CheckOutcome.PASS
     print(f"{context.prefix}: {reason}", file=sys.stderr)
     payload = _depth_payload(rows, gaps)
     result = run.result(
@@ -673,7 +657,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "module_depth",
-    ("threshold", "measuring_stage"),
+    ("threshold",),
     _parse_spec,
     _run,
     runs_suite=False,
