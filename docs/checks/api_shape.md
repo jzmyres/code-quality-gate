@@ -25,12 +25,13 @@ standard profile requires it for Python and Emacs Lisp.
   `unused-public`, however `__all__` is built from literal sequences, concatenation, `+=`,
   `append`, or `extend`.
 * An Emacs Lisp public definition, one whose name has no `--`, with no reference from another
-  production file is `unused-public`. Entry points used by name are exempt: interactive commands
+  production file is `unused-public`. A `(defvar NAME)` declaration without a value defines
+  nothing and is not reported. Entry points used by name are exempt: interactive commands
   (an `interactive` form after the docstring and any `declare`), modes from `define-minor-mode`,
-  `define-global-minor-mode` or `define-derived-mode`, `defvar-keymap` keymaps, variables named
-  with a `-hook`, `-functions` or `-map` suffix, definitions under a `;;;###autoload` cookie, and
-  names registered through `add-hook`, `advice-add`, `autoload`, `define-key`,
-  `global-set-key`, or `local-set-key`. Bash has no
+  `define-global-minor-mode` or `define-derived-mode`, `defvar-keymap` keymaps, user options from
+  `defcustom`, faces from `defface`, variables named with a `-hook`, `-functions` or `-map`
+  suffix, definitions under a `;;;###autoload` cookie, and names registered through `add-hook`,
+  `advice-add`, `autoload`, `define-key`, `global-set-key`, or `local-set-key`. Bash has no
   `api_shape` reader, so `unused-public` is not measured for shell files.
 * A docstring must add information beyond the name. The check compares lowercase words after
   removing punctuation and the words `return`, `returns`, `the`, `a`, `an`, `of`, `for`,

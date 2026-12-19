@@ -1029,24 +1029,25 @@ API_READER = r"""
 
   (defun qg-api-exempt (head name form)
     (or (memq head '(define-minor-mode define-global-minor-mode define-derived-mode
-                      defvar-keymap))
+                      defvar-keymap defcustom defface))
         (qg-api-autoloaded head)
         (and (memq head '(defun defmacro defsubst cl-defun cl-defmacro
                            cl-defgeneric cl-defmethod))
              (qg-api-command-p (nthcdr 3 form)))
-        (and (memq head '(defvar defconst defcustom))
+        (and (memq head '(defvar defconst))
              (string-match-p "-\\(hook\\|functions\\|map\\)\\'" name))))
 
   (defun qg-api-definition (form)
     (let* ((head (car form))
            (name (cadr form))
+           (declaration (and (eq head 'defvar) (null (cddr form))))
            (position
             (cond ((memq head '(defun defmacro defsubst cl-defun cl-defmacro
                                  cl-defgeneric cl-defmethod defvar defconst defcustom defgroup)) 3)
                   ((memq head '(defface define-minor-mode define-global-minor-mode
                                  define-derived-mode defvar-keymap)) 2)))
            (doc (and position (nth position form))))
-      (when (and position (symbol-with-pos-p name))
+      (when (and position (not declaration) (symbol-with-pos-p name))
         (push (vector "definition" (line-number-at-pos (symbol-with-pos-pos name))
                       (symbol-name name) (and (stringp doc) doc)
                       (and (qg-api-exempt head (symbol-name name) form) t))

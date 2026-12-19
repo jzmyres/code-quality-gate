@@ -94,6 +94,39 @@ class _ApiShapeTests(FixtureCase):
             ("sample.el", "sample-commented", "unused-public"),
         })
 
+    def test_lisp_unused_public_ignores_declarations(self) -> None:
+        self.write_config(_CONFIG.replace(
+            'pattern = "*.sh"\nclass = "native"', 'pattern = "*.sh"\nclass = "shell"',
+        ).replace(
+            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["native", "python"]\n',
+        ) + '\n[classes.shell]\ncode = true\ndescription = "Shell fixture"\n')
+        self.add_file("sample.el", '''
+(defvar sample-declared)
+(defun sample-helper () 4)
+(defun sample--call () (sample-helper))
+(defconst sample-constant 4)
+(defvar sample-state nil)
+(provide 'sample)
+''')
+        self.assertEqual(self._findings(1), {
+            ("sample.el", "sample-helper", "unused-public"),
+            ("sample.el", "sample-constant", "unused-public"),
+            ("sample.el", "sample-state", "unused-public"),
+        })
+
+    def test_lisp_unused_public_exempts_customization_entry_points(self) -> None:
+        self.write_config(_CONFIG.replace(
+            'pattern = "*.sh"\nclass = "native"', 'pattern = "*.sh"\nclass = "shell"',
+        ).replace(
+            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["native", "python"]\n',
+        ) + '\n[classes.shell]\ncode = true\ndescription = "Shell fixture"\n')
+        self.add_file("sample.el", '''
+(defcustom sample-option 4 "Choose the sample option.")
+(defface sample-face ((t (:weight bold))) "Highlight the sample face.")
+(provide 'sample)
+''')
+        self.assertEqual(self._findings(0), set())
+
     def flag_test_files(self, *, elisp: bool = False) -> None:
         config = _CONFIG.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1)
         extra = """
