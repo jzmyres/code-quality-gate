@@ -123,15 +123,15 @@ class ScratchTests(FixtureCase):
         import tempfile
         from unittest.mock import patch
 
-        from quality_gate.runner import new_test_directory, scratch_run
+        from quality_gate.runner import Scratch
 
         with patch.dict(os.environ, self.scratch_env):
             previous = tempfile.tempdir
-            with self.assertRaises(KeyboardInterrupt), scratch_run():
+            with self.assertRaises(KeyboardInterrupt), Scratch.run():
                 root = Path(os.environ["TMPDIR"])
                 self.assertEqual(root.parent, self.scratch)
                 self.assertEqual(Path(tempfile.gettempdir()), root)
-                self.assertEqual(new_test_directory().parent, root)
+                self.assertEqual(Scratch.test_directory().parent, root)
                 raise KeyboardInterrupt
             self.assertEqual(list(self.scratch.iterdir()), [])
             self.assertEqual(os.environ["TMPDIR"], str(self.scratch))
@@ -139,11 +139,11 @@ class ScratchTests(FixtureCase):
 
     def test_emacs_native_compilation_writes_inside_run_root(self) -> None:
         """Check scratch setup without native support and verify native output when enabled."""
-        from quality_gate.runner import emacs_scratch_command
+        from quality_gate.runner import Scratch
 
         emacs = shutil.which("emacs")
         assert emacs is not None, "the gate requires Emacs"
-        command = emacs_scratch_command(
+        command = Scratch.emacs_command(
             (emacs, "-Q", "--batch", "--eval", "(princ qg-native-enabled)"), self.scratch,
         )
         simulate_non_native = (

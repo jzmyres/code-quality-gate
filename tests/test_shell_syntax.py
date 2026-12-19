@@ -90,7 +90,9 @@ class ShellSyntaxTests(TestCase):
     def test_output_returns_stdout_or_raises_the_failure(self) -> None:
         success = runner.RunResult((), "completed", 0, stdout=b"tree")
         self.assertEqual(
-            shell_syntax._output(success, "sample.sh", runner.execution_outcome, "shfmt parse failed"),
+            shell_syntax._output(
+                success, "sample.sh", runner.ExecutionOutcome.from_execution, "shfmt parse failed",
+            ),
             b"tree",
         )
         for result, reason in (
@@ -102,18 +104,18 @@ class ShellSyntaxTests(TestCase):
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                 shell_syntax._output(
-                    result, "sample.sh", runner.execution_outcome, "shfmt parse failed",
+                    result, "sample.sh", runner.ExecutionOutcome.from_execution, "shfmt parse failed",
                 )
 
     def test_expired_check_never_launches_shfmt(self) -> None:
-        with runner.check_deadline("comments", time.monotonic() - 2, 1):
+        with runner.CheckDeadline.scope("comments", time.monotonic() - 2, 1):
             with self.assertRaisesRegex(ValueError, r"late\.sh: shfmt deadline exceeded"):
                 self.parse(b"true\n", "late.sh", lambda node: {})
         self.lookup.assert_not_called()
         self.shfmt_run.assert_not_called()
 
     def test_lookup_spends_deadline_before_launch(self) -> None:
-        with mock.patch.object(shell_syntax, "remaining_budget", side_effect=[1, 0]):
+        with mock.patch.object(runner.CheckDeadline, "remaining", side_effect=[1, 0]):
             with self.assertRaisesRegex(ValueError, r"late\.sh: shfmt deadline exceeded"):
                 self.parse(b"true\n", "late.sh", lambda node: {})
         self.shfmt_run.assert_not_called()

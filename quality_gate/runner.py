@@ -1,7 +1,7 @@
 """The one bounded subprocess runner.
 
 Every subprocess the gate starts goes through this module.  Test workers and
-mutation children belong to 'supervised_processes', which stops and reaps them
+mutation children belong to 'ProcessSupervisor.supervise', which stops and reaps them
 when their block ends.  Everything else (repository helpers, command checks and
 test runs) goes through 'run': the child starts in its own process group, the whole group is
 terminated at the budget (SIGTERM, then SIGKILL after a grace period) and
@@ -14,7 +14,7 @@ starts and becomes each of them; unlike a shell, it leaves their environment
 unchanged.
 
 The run has one wall-clock limit: 'checks._run_policy_checks' arms it with
-SIGALRM and the handler raises 'RunTimeout'.  A context variable keeps the
+SIGALRM and the handler raises 'CheckDeadline.TimeoutError'.  A context variable keeps the
 current check, its deadline and its step, so the timeout can name the check and
 the step that was running and a subprocess can share the check's budget.
 """
@@ -48,16 +48,13 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import FrameType
-from typing import IO, Generic, NotRequired, TypedDict, TypeVar
+from typing import IO, ClassVar, Generic, NotRequired, TypedDict, TypeVar
 
 from .policy import UsageError
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 CPU_TOPOLOGY_ROOT = Path("/sys/devices/system/cpu")
-LOGICAL_CPU_UNIT = "logical"
-PHYSICAL_CPU_UNIT = "physical"
-CPU_UNITS = (LOGICAL_CPU_UNIT, PHYSICAL_CPU_UNIT)
 _cpu_unit: str | None = None
 _SIBLING_MASK = re.compile(rb"[0-9a-fA-F]{1,8}(?:,[0-9a-fA-F]{8})*\n?")
 CAPTURE_LIMIT = 1024 * 1024
@@ -93,11 +90,97 @@ class _Scratch:
 _scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
 
 
-def temporary_directory(
-    *, prefix: str, dir: Path | None = None,
-) -> tempfile.TemporaryDirectory[str]:
-    """Create scoped scratch with optional placement in an evidence directory."""
-    return tempfile.TemporaryDirectory(prefix=prefix, dir=dir)
+class Scratch:
+    """Own the run's temporary files, directories and scratch lifecycle."""
+
+    class CleanupError(UsageError):
+        """Signal that the run completed and its scratch could not be removed."""
+
+    @staticmethod
+    def directory(
+        *, prefix: str, dir: Path | None = None,
+    ) -> tempfile.TemporaryDirectory[str]:
+        """Create scoped scratch with optional placement in an evidence directory."""
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=dir)
+
+    @staticmethod
+    def test_directory() -> Path:
+        """Create a directory whose lifetime is managed by the test check."""
+        return Path(tempfile.mkdtemp(prefix="qg-t-"))
+
+    @staticmethod
+    def file(*, dir: Path | None = None) -> IO[bytes]:
+        """Open an unnamed binary scratch file."""
+        return tempfile.TemporaryFile(dir=dir)
+
+    @staticmethod
+    def publication(*, prefix: str, dir: Path) -> tempfile.TemporaryDirectory[str]:
+        """Stage a publication on the filesystem that will perform the rename."""
+        active = _scratch.get()
+        parent = (
+            active.directory
+            if active is not None and dir.stat().st_dev == active.directory.stat().st_dev
+            else dir
+        )
+        return Scratch.directory(prefix=prefix, dir=parent)
+
+    @staticmethod
+    def make_writable(directory: Path) -> None:
+        """Restore the owner's read, write and search bits on a tree's directories."""
+        def unlock(path: Path) -> None:
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                os.chmod(path, stat.S_IMODE(mode) | 0o700)
+
+        unlock(directory)
+        for current, directories, _files in os.walk(directory):
+            base = Path(current)
+            for name in directories:
+                unlock(base / name)
+
+    @staticmethod
+    def emacs_command(argv: tuple[str, ...], directory: Path) -> tuple[str, ...]:
+        """Put native compilation in a run directory before loading caller code."""
+        if argv[1:] == ("-Q", "--batch", "--eval", "(princ emacs-version)"):
+            return argv
+        batch = argv.index("--batch")
+        cache = json.dumps(str(directory / "eln"), ensure_ascii=False)
+        setup = f"(when (featurep 'native-compile) (startup-redirect-eln-cache {cache}))"
+        return (*argv[:batch + 1], "--eval", setup, *argv[batch + 1:])
+
+    @staticmethod
+    @contextlib.contextmanager
+    def run() -> Iterator[None]:
+        """Own one scratch root for the CLI and the subprocesses it starts."""
+        parent = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
+        interrupted = {signal.SIGINT, signal.SIGTERM}
+        previous_handler = signal.signal(signal.SIGTERM, _terminate_run)
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
+        previous_tempdir = tempfile.tempdir
+        previous_tmpdir = os.environ.get("TMPDIR")
+        try:
+            with _owned_scratch(parent) as active:
+                token = _scratch.set(active)
+                name = str(active.directory)
+                tempfile.tempdir = name
+                os.environ["TMPDIR"] = name
+                try:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                    _collect_stale_roots(parent)
+                    yield
+                finally:
+                    signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
+                    _scratch.reset(token)
+                    tempfile.tempdir = previous_tempdir
+                    if previous_tmpdir is None:
+                        os.environ.pop("TMPDIR", None)
+                    else:
+                        os.environ["TMPDIR"] = previous_tmpdir
+        finally:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            finally:
+                signal.signal(signal.SIGTERM, previous_handler)
 
 
 def _copy_directory(copy_root: Path, name: str) -> Path:
@@ -137,41 +220,6 @@ def copy_environment(source_root: Path, copy_root: Path) -> dict[str, str]:
     return environment
 
 
-def new_test_directory() -> Path:
-    """Create a directory whose lifetime is managed by the test check."""
-    return Path(tempfile.mkdtemp(prefix="qg-t-"))
-
-
-def temporary_file(*, dir: Path | None = None) -> IO[bytes]:
-    """Open an unnamed binary scratch file."""
-    return tempfile.TemporaryFile(dir=dir)
-
-
-def publication_directory(*, prefix: str, dir: Path) -> tempfile.TemporaryDirectory[str]:
-    """Stage a publication on the filesystem that will perform the rename."""
-    active = _scratch.get()
-    parent = (
-        active.directory
-        if active is not None and dir.stat().st_dev == active.directory.stat().st_dev
-        else dir
-    )
-    return temporary_directory(prefix=prefix, dir=parent)
-
-
-def make_directories_writable(directory: Path) -> None:
-    """Restore the owner's read, write and search bits on a tree's directories."""
-    def unlock(path: Path) -> None:
-        mode = path.lstat().st_mode
-        if stat.S_ISDIR(mode):
-            os.chmod(path, stat.S_IMODE(mode) | 0o700)
-
-    unlock(directory)
-    for current, directories, _files in os.walk(directory):
-        base = Path(current)
-        for name in directories:
-            unlock(base / name)
-
-
 def _is_stale_root(directory: Path, cutoff: float) -> bool:
     info = directory.lstat()
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and info.st_mtime < cutoff
@@ -188,7 +236,7 @@ def _collect_root(directory: Path, cutoff: float) -> int | None:
             return None
         if not os.path.samestat(os.fstat(fd), directory.lstat()):
             return None
-        make_directories_writable(directory)
+        Scratch.make_writable(directory)
         size = os.fstat(fd).st_blocks * 512 + sum(
             path.lstat().st_blocks * 512 for path in directory.rglob("*")
         )
@@ -237,14 +285,10 @@ def _terminate_run(signum: int, _frame: FrameType | None) -> None:
     raise SystemExit(128 + signum)
 
 
-class ScratchCleanupError(UsageError):
-    """Signal that the run completed and its scratch could not be removed."""
-
-
 @contextlib.contextmanager
 def _owned_scratch(parent: Path) -> Iterator[_Scratch]:
     try:
-        temporary = temporary_directory(prefix=_RUN_PREFIX, dir=parent)
+        temporary = Scratch.directory(prefix=_RUN_PREFIX, dir=parent)
     except OSError as error:
         raise UsageError(f"check: cannot create a run directory in {parent}: {error}") from error
     with contextlib.ExitStack() as lock:
@@ -261,42 +305,8 @@ def _owned_scratch(parent: Path) -> Iterator[_Scratch]:
             except OSError as error:
                 message = f"check: cannot remove the run directory {temporary.name}: {error}"
                 if not interrupted:
-                    raise ScratchCleanupError(message) from error
+                    raise Scratch.CleanupError(message) from error
                 print(message, file=sys.stderr)
-
-
-@contextlib.contextmanager
-def scratch_run() -> Iterator[None]:
-    """Own one scratch root for the CLI and the subprocesses it starts."""
-    parent = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
-    interrupted = {signal.SIGINT, signal.SIGTERM}
-    previous_handler = signal.signal(signal.SIGTERM, _terminate_run)
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
-    previous_tempdir = tempfile.tempdir
-    previous_tmpdir = os.environ.get("TMPDIR")
-    try:
-        with _owned_scratch(parent) as active:
-            token = _scratch.set(active)
-            name = str(active.directory)
-            tempfile.tempdir = name
-            os.environ["TMPDIR"] = name
-            try:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-                _collect_stale_roots(parent)
-                yield
-            finally:
-                signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
-                _scratch.reset(token)
-                tempfile.tempdir = previous_tempdir
-                if previous_tmpdir is None:
-                    os.environ.pop("TMPDIR", None)
-                else:
-                    os.environ["TMPDIR"] = previous_tmpdir
-    finally:
-        try:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-        finally:
-            signal.signal(signal.SIGTERM, previous_handler)
 
 
 def _child_environment(env: dict[str, str] | None) -> dict[str, str] | None:
@@ -311,19 +321,9 @@ def _child_environment(env: dict[str, str] | None) -> dict[str, str] | None:
     return environment
 
 
-def emacs_scratch_command(argv: tuple[str, ...], directory: Path) -> tuple[str, ...]:
-    """Put native compilation in a run directory before loading caller code."""
-    if argv[1:] == ("-Q", "--batch", "--eval", "(princ emacs-version)"):
-        return argv
-    batch = argv.index("--batch")
-    cache = json.dumps(str(directory / "eln"), ensure_ascii=False)
-    setup = f"(when (featurep 'native-compile) (startup-redirect-eln-cache {cache}))"
-    return (*argv[:batch + 1], "--eval", setup, *argv[batch + 1:])
-
-
 def _scratch_command(command: tuple[str, ...], active: _Scratch) -> tuple[str, ...]:
     if command[1:3] == ("-Q", "--batch"):
-        return emacs_scratch_command(command, active.directory)
+        return Scratch.emacs_command(command, active.directory)
     return command
 
 
@@ -382,15 +382,68 @@ def _cgroup_ancestors(root: Path, membership: Path) -> Iterator[Path]:
             break
 
 
-def set_cpu_unit(unit: str) -> None:
-    """Set the process's worker sizing unit before starting checks."""
-    global _cpu_unit
-    if unit not in CPU_UNITS:
-        raise UsageError(f"CPU unit {unit!r} must be one of {', '.join(CPU_UNITS)}")
-    if _cpu_unit is None:
-        _cpu_unit = unit
-    elif _cpu_unit != unit:
-        raise UsageError(f"CPU unit is already set to {_cpu_unit!r}, cannot change to {unit!r}")
+class Workers:
+    """Size, configure and run the gate's concurrent check workers."""
+    LOGICAL = "logical"
+    PHYSICAL = "physical"
+    UNITS = (LOGICAL, PHYSICAL)
+
+    @staticmethod
+    def set_unit(unit: str) -> None:
+        """Set the process's worker sizing unit before starting checks."""
+        global _cpu_unit
+        if unit not in Workers.UNITS:
+            raise UsageError(f"CPU unit {unit!r} must be one of {', '.join(Workers.UNITS)}")
+        if _cpu_unit is None:
+            _cpu_unit = unit
+        elif _cpu_unit != unit:
+            raise UsageError(f"CPU unit is already set to {_cpu_unit!r}, cannot change to {unit!r}")
+
+    @staticmethod
+    def default() -> int:
+        """Bound test concurrency using CPU affinity and any readable cgroup quota."""
+        cpus = os.sched_getaffinity(0)
+        affinity = _physical_cores(cpus) if _selected_cpu_unit() == Workers.PHYSICAL else len(cpus)
+        quotas = (
+            _read_cpu_max(ancestor / "cpu.max")
+            for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP)
+        )
+        quota = min((value for value in quotas if value is not None), default=None)
+        return max(1, min(affinity, quota if quota is not None else affinity))
+
+    @staticmethod
+    def set_pool() -> str:
+        """Size the check pool from the worker count and return the startup log line."""
+        global CHECK_POOL
+        workers = Workers.default()
+        CHECK_POOL = max(1, workers // 2)
+        return f"workers: {workers} {_selected_cpu_unit()} workers; checks run up to {CHECK_POOL} at once"
+
+    @staticmethod
+    def pool() -> int:
+        """Report the configured concurrent check limit."""
+        return CHECK_POOL
+
+    @staticmethod
+    @contextlib.contextmanager
+    def concurrent(
+        jobs: Iterator[tuple[str, _Work]], execute: Callable[[_Work], _Delivery], *,
+        limit: int | None = None,
+    ) -> Iterator[Iterator[_Delivery]]:
+        """Deliver forked work in job order and clean up the batch on exit.
+
+        Up to LIMIT workers run at once, or the check pool's size without one.
+        """
+        known = _batch_child_snapshot()
+        workers: deque[_Worker[_Delivery]] = deque()
+        try:
+            yield _worker_deliveries(jobs, execute, workers, CHECK_POOL if limit is None else limit)
+        finally:
+            if (detail := _stop_workers(workers, known)) is not None:
+                if (error := sys.exception()) is not None:
+                    error.add_note(detail)
+                else:
+                    raise UsageError(detail)
 
 
 def _thread_siblings(cpu: int) -> tuple[Path, bytes, int]:
@@ -427,27 +480,7 @@ def _physical_cores(cpus: set[int]) -> int:
 
 
 def _selected_cpu_unit() -> str:
-    return _cpu_unit or LOGICAL_CPU_UNIT
-
-
-def default_workers() -> int:
-    """Bound test concurrency using CPU affinity and any readable cgroup quota."""
-    cpus = os.sched_getaffinity(0)
-    affinity = _physical_cores(cpus) if _selected_cpu_unit() == PHYSICAL_CPU_UNIT else len(cpus)
-    quotas = (
-        _read_cpu_max(ancestor / "cpu.max")
-        for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP)
-    )
-    quota = min((value for value in quotas if value is not None), default=None)
-    return max(1, min(affinity, quota if quota is not None else affinity))
-
-
-def set_check_pool() -> str:
-    """Size the check pool from the worker count and return the startup log line."""
-    global CHECK_POOL
-    workers = default_workers()
-    CHECK_POOL = max(1, workers // 2)
-    return f"workers: {workers} {_selected_cpu_unit()} workers; checks run up to {CHECK_POOL} at once"
+    return _cpu_unit or Workers.LOGICAL
 
 
 @dataclass
@@ -458,28 +491,53 @@ class CheckDeadline:
     seconds: float
     step: str = "check setup"
 
+    class TimeoutError(UsageError):
+        """The run exceeded the wall-clock limit of its checks' budgets."""
+
+        def __init__(self, limit: float, allowance: float) -> None:
+            scope = _check_deadline.get()
+            check = scope.check if scope is not None else "unknown"
+            step = scope.step if scope is not None else "unknown"
+            super().__init__(
+                f"the run exceeded its {limit:g} s limit "
+                f"(its checks' budgets plus {allowance:g} s) during {check}: {step}"
+            )
+
     @property
     def deadline(self) -> float:
         """Compute the absolute monotonic time at which the check exhausts its allowance."""
         return self.started + self.seconds
 
+    @classmethod
+    @contextlib.contextmanager
+    def scope(cls, check: str, started: float, seconds: float) -> Iterator["CheckDeadline"]:
+        """Set the current check, its deadline and the starting step name."""
+        scope = cls(check, started, seconds)
+        token = _check_deadline.set(scope)
+        try:
+            yield scope
+        finally:
+            _check_deadline.reset(token)
+
+    @staticmethod
+    def remaining(seconds: float) -> float:
+        """The smaller of SECONDS and the current check's remaining time."""
+        scope = _check_deadline.get()
+        if scope is None:
+            return seconds
+        return max(0.0, min(seconds, scope.deadline - time.monotonic()))
+
+    @staticmethod
+    def mark(step: str) -> None:
+        """Record the active operation so an enforced deadline identifies what it interrupted."""
+        scope = _check_deadline.get()
+        if scope is not None:
+            scope.step = step
+
 
 _check_deadline: contextvars.ContextVar[CheckDeadline | None] = (
     contextvars.ContextVar("check_deadline", default=None)
 )
-
-
-class RunTimeoutError(UsageError):
-    """The run exceeded the wall-clock limit of its checks' budgets."""
-
-    def __init__(self, limit: float, allowance: float) -> None:
-        scope = _check_deadline.get()
-        check = scope.check if scope is not None else "unknown"
-        step = scope.step if scope is not None else "unknown"
-        super().__init__(
-            f"the run exceeded its {limit:g} s limit "
-            f"(its checks' budgets plus {allowance:g} s) during {check}: {step}"
-        )
 
 
 @dataclass(frozen=True)
@@ -525,32 +583,6 @@ def missing_tools(language_for: Callable[[str], str | None]) -> Iterator[dict[st
         _MISSING_TOOLS.reset(token)
 
 
-@contextlib.contextmanager
-def check_deadline(check: str, started: float, seconds: float) -> Iterator[CheckDeadline]:
-    """Set the current check, its deadline and the starting step name."""
-    scope = CheckDeadline(check, started, seconds)
-    token = _check_deadline.set(scope)
-    try:
-        yield scope
-    finally:
-        _check_deadline.reset(token)
-
-
-def remaining_budget(seconds: float) -> float:
-    """The smaller of SECONDS and the current check's remaining time."""
-    scope = _check_deadline.get()
-    if scope is None:
-        return seconds
-    return max(0.0, min(seconds, scope.deadline - time.monotonic()))
-
-
-def mark_step(step: str) -> None:
-    """Record the active operation so an enforced deadline identifies what it interrupted."""
-    scope = _check_deadline.get()
-    if scope is not None:
-        scope.step = step
-
-
 class DiagnosticReport(TypedDict):
     """Expose subprocess status and captured output in a check result."""
     argv: list[str] | None
@@ -590,37 +622,37 @@ class Diagnostics:
 class ExecutionOutcome:
     """One value of RunResult.execution and what it means to a caller."""
 
+    COMPLETED: ClassVar[str] = "completed"
+    RUN_ERROR: ClassVar[str] = "error"
+    REJECTED: ClassVar[str] = "rejected"
+    BUDGET: ClassVar[str] = "budget"
+    SIGNAL: ClassVar[str] = "signal"
     name: str
     completed: bool = False
     error: bool = False
     budget: bool = False
     signal: bool = False
 
+    @classmethod
+    def from_execution(cls, execution: str) -> "ExecutionOutcome":
+        """The table's record for EXECUTION, or an unknown one with no flags."""
+        outcome = _EXECUTION_OUTCOMES.get(execution)
+        if outcome is None:
+            return cls(execution)
+        return outcome
 
-COMPLETED = "completed"
-EXECUTION_ERROR = "error"
-REJECTED = "rejected"
-BUDGET_EXCEEDED = "budget"
-_SIGNAL_EXECUTION = "signal"
+    @classmethod
+    def known(cls, execution: str) -> bool:
+        """Report whether EXECUTION names a known execution outcome."""
+        return execution in _EXECUTION_OUTCOMES
 
-EXECUTION_OUTCOMES = {
-    COMPLETED: ExecutionOutcome(COMPLETED, completed=True),
-    EXECUTION_ERROR: ExecutionOutcome(EXECUTION_ERROR, error=True),
-    BUDGET_EXCEEDED: ExecutionOutcome(BUDGET_EXCEEDED, budget=True),
-    _SIGNAL_EXECUTION: ExecutionOutcome(_SIGNAL_EXECUTION, signal=True),
+
+_EXECUTION_OUTCOMES = {
+    ExecutionOutcome.COMPLETED: ExecutionOutcome(ExecutionOutcome.COMPLETED, completed=True),
+    ExecutionOutcome.RUN_ERROR: ExecutionOutcome(ExecutionOutcome.RUN_ERROR, error=True),
+    ExecutionOutcome.BUDGET: ExecutionOutcome(ExecutionOutcome.BUDGET, budget=True),
+    ExecutionOutcome.SIGNAL: ExecutionOutcome(ExecutionOutcome.SIGNAL, signal=True),
 }
-
-
-def execution_outcome(execution: str) -> ExecutionOutcome:
-    """The table's record for EXECUTION, or an unknown one with no flags.
-
-    Adapters use this shared interpretation to avoid comparing execution
-    names themselves.
-    """
-    outcome = EXECUTION_OUTCOMES.get(execution)
-    if outcome is None:
-        return ExecutionOutcome(execution)
-    return outcome
 
 
 @dataclass
@@ -691,7 +723,7 @@ def _empty(
 ) -> RunResult:
     return RunResult(
         argv=argv,
-        execution=EXECUTION_ERROR,
+        execution=ExecutionOutcome.RUN_ERROR,
         returncode=None,
         error=error,
         duration_seconds=time.monotonic() - started,
@@ -1038,45 +1070,6 @@ def _batch_child_snapshot() -> set[int]:
         raise UsageError(_enumeration_error(error)) from error
 
 
-@contextlib.contextmanager
-def concurrent_workers(
-    jobs: Iterator[tuple[str, _Work]], execute: Callable[[_Work], _Delivery], *,
-    limit: int | None = None,
-) -> Iterator[Iterator[_Delivery]]:
-    """Deliver forked work in job order and clean up the batch on exit.
-
-    Up to LIMIT workers run at once, or the check pool's size without one.
-    """
-    known = _batch_child_snapshot()
-    workers: deque[_Worker[_Delivery]] = deque()
-    try:
-        yield _worker_deliveries(jobs, execute, workers, CHECK_POOL if limit is None else limit)
-    finally:
-        if (detail := _stop_workers(workers, known)) is not None:
-            if (error := sys.exception()) is not None:
-                error.add_note(detail)
-            else:
-                raise UsageError(detail)
-
-
-class ProcessMode(StrEnum):
-    """Select whether workers share the caller's process group or own their group."""
-
-    INHERITED = "inherited"
-    INDEPENDENT = "independent"
-
-
-@dataclass(frozen=True, kw_only=True)
-class ProcessOptions:
-    """Route one child's working directory, environment and standard streams."""
-
-    cwd: os.PathLike[str] | str | None = None
-    env: dict[str, str] | None = None
-    stdin: int | IO[bytes] | None = None
-    stdout: int | IO[bytes] | None = None
-    stderr: int | IO[bytes] | None = None
-
-
 def _stop_inherited(process: subprocess.Popen[bytes]) -> str | None:
     """Kill and reap one child of the caller's own group, or say why that is unconfirmed."""
     try:
@@ -1130,19 +1123,33 @@ def _require_executable(
 class ProcessSupervisor:
     """Start children in one execution mode, then stop and reap exactly those."""
 
-    def __init__(self, mode: ProcessMode) -> None:
+    class Mode(StrEnum):
+        """Select whether workers share the caller's process group or own their group."""
+        INHERITED = "inherited"
+        INDEPENDENT = "independent"
+
+    @dataclass(frozen=True, kw_only=True)
+    class Options:
+        """Route one child's working directory, environment and standard streams."""
+        cwd: os.PathLike[str] | str | None = None
+        env: dict[str, str] | None = None
+        stdin: int | IO[bytes] | None = None
+        stdout: int | IO[bytes] | None = None
+        stderr: int | IO[bytes] | None = None
+
+    def __init__(self, mode: "ProcessSupervisor.Mode") -> None:
         self.mode = mode
         self.children: list[subprocess.Popen[bytes]] = []
 
     def start(
-        self, argv: Sequence[str], *, options: ProcessOptions | None = None,
+        self, argv: Sequence[str], *, options: "ProcessSupervisor.Options | None" = None,
     ) -> subprocess.Popen[bytes]:
         """Launch one child in the supervisor's execution mode.
 
         Signals wait until the child is recorded, so an interruption cannot lose it.
         The child itself starts with the caller's signal mask.
         """
-        routing = ProcessOptions() if options is None else options
+        routing = ProcessSupervisor.Options() if options is None else options
         _require_executable(argv, routing.cwd, routing.env)
         with _blocked_worker_signals() as caller_mask:
             child = subprocess.Popen(
@@ -1152,7 +1159,7 @@ class ProcessSupervisor:
                 stdin=routing.stdin,
                 stdout=routing.stdout,
                 stderr=routing.stderr,
-                start_new_session=self.mode is ProcessMode.INDEPENDENT,
+                start_new_session=self.mode is ProcessSupervisor.Mode.INDEPENDENT,
                 preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, caller_mask),
             )
             self.children.append(child)
@@ -1160,23 +1167,27 @@ class ProcessSupervisor:
 
     def close(self) -> str | None:
         """Stop and reap every child, or say why that is unconfirmed."""
-        stop = _stop_independent if self.mode is ProcessMode.INDEPENDENT else _stop_inherited
+        stop = (
+            _stop_independent
+            if self.mode is ProcessSupervisor.Mode.INDEPENDENT
+            else _stop_inherited
+        )
         return _combine_cleanup(*[stop(child) for child in self.children])
 
-
-@contextlib.contextmanager
-def supervised_processes(mode: ProcessMode) -> Iterator[ProcessSupervisor]:
-    """Own the children launched inside the block until each is stopped and reaped."""
-    supervisor = ProcessSupervisor(mode)
-    try:
-        yield supervisor
-    finally:
-        with _blocked_worker_signals():
-            if (detail := supervisor.close()) is not None:
-                if (error := sys.exception()) is None:
-                    raise UsageError(detail)
-                error.add_note(detail)
-                print(detail, file=sys.stderr, flush=True)
+    @classmethod
+    @contextlib.contextmanager
+    def supervise(cls, mode: "ProcessSupervisor.Mode") -> Iterator["ProcessSupervisor"]:
+        """Own the children launched inside the block until each is stopped and reaped."""
+        supervisor = cls(mode)
+        try:
+            yield supervisor
+        finally:
+            with _blocked_worker_signals():
+                if (detail := supervisor.close()) is not None:
+                    if (error := sys.exception()) is None:
+                        raise UsageError(detail)
+                    error.add_note(detail)
+                    print(detail, file=sys.stderr, flush=True)
 
 
 @dataclass
@@ -1432,10 +1443,10 @@ def _execution_fields(
 ) -> tuple[str, str | None, bool]:
     """The run's outcome split into execution, error and timeout flag."""
     if cleanup_error is not None:
-        return EXECUTION_ERROR, cleanup_error, True
-    if execution != BUDGET_EXCEEDED and returncode is not None and returncode < 0:
-        return _SIGNAL_EXECUTION, None, False
-    return execution, None, execution == BUDGET_EXCEEDED
+        return ExecutionOutcome.RUN_ERROR, cleanup_error, True
+    if execution != ExecutionOutcome.BUDGET and returncode is not None and returncode < 0:
+        return ExecutionOutcome.SIGNAL, None, False
+    return execution, None, execution == ExecutionOutcome.BUDGET
 
 
 def _run_budget(
@@ -1443,7 +1454,7 @@ def _run_budget(
 ) -> tuple[float, float]:
     if _check_deadline.get() is None:
         return budget_seconds, grace_seconds
-    return remaining_budget(budget_seconds), 0.0
+    return CheckDeadline.remaining(budget_seconds), 0.0
 
 
 def _popen(
@@ -1483,12 +1494,12 @@ def _spawn(
     try:
         if stdin is None:
             return _popen(argv, cwd, env, subprocess.DEVNULL), None
-        with temporary_file() as stream:
+        with Scratch.file() as stream:
             stream.write(stdin)
             stream.seek(0)
             if time.monotonic() >= deadline:
                 return None, RunResult(
-                    argv, BUDGET_EXCEEDED, None, timed_out=True,
+                    argv, ExecutionOutcome.BUDGET, None, timed_out=True,
                     duration_seconds=time.monotonic() - started,
                 )
             return _popen(argv, cwd, env, stream.fileno()), None

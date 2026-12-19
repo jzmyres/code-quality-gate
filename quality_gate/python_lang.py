@@ -104,10 +104,7 @@ from .python_syntax import (
     declared_exports,
     read_python,
 )
-from .runner import (
-    BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, copy_environment, default_workers,
-    execution_outcome, mark_step, run,
-)
+from .runner import ExecutionOutcome, RunLimits, RunResult, copy_environment, Workers, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import python_argument_start, python_tool_args, tool_binary, tool_cache_dir
 
@@ -245,7 +242,7 @@ def _ruff_config(root: Path, spec: LintSpec) -> tuple[tuple[str, ...], RawTable]
 def _run_ruff(root: Path, files: list[str], command: tuple[str, ...], budget_seconds: int) -> RunResult:
     child = run([*command, "--output-format", "json", "--", *files],
                 cwd=root, limits=RunLimits(budget_seconds=budget_seconds, capture_limit=None))
-    if child.execution != COMPLETED or child.returncode not in (0, 1):
+    if child.execution != ExecutionOutcome.COMPLETED or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
         raise ValueError(f"{status}: {details}")
@@ -263,7 +260,7 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
     """Run pinned Ruff with the consumer's rules and with the gate's floor, and join the diagnostics."""
     for path in files:
         read_python(path, root / path)
-    mark_step("Ruff lint command")
+    CheckDeadline.mark("Ruff lint command")
     paths = {root / path: path for path in files}
     try:
         ruff = str(tool_binary("ruff"))
@@ -5460,7 +5457,7 @@ def _discover_argv(
 
 def _budget_result(argv: list[str]) -> RunResult:
     return RunResult(
-        argv=tuple(argv), execution=BUDGET_EXCEEDED, returncode=None, timed_out=True
+        argv=tuple(argv), execution=ExecutionOutcome.BUDGET, returncode=None, timed_out=True
     )
 
 
@@ -5526,7 +5523,7 @@ def _unittest_file(
 ) -> tuple[CohortResult | None, RunResult | None, tuple[int, int] | str | None]:
     """Run one discovered test file, raising on signal and reporting budget refusal."""
     result = _run_one_test(attempt, relative, deadline)
-    execution = execution_outcome(result.execution)
+    execution = ExecutionOutcome.from_execution(result.execution)
     if execution.signal:
         raise _signal_error(attempt.function, attempt.stage, result)
     if not execution.completed:
@@ -5674,7 +5671,7 @@ def _pytest_execution_refusal(
     result: RunResult, session: _PytestSession, subject: str,
 ) -> CohortResult | None:
     """Refuse a pytest child that was signalled, cut by its own budget, or incomplete."""
-    execution = execution_outcome(result.execution)
+    execution = ExecutionOutcome.from_execution(result.execution)
     if execution.signal:
         raise GateError(f"{subject} terminated by signal {_signal_number(result)}")
     if execution.budget:
@@ -5770,14 +5767,14 @@ def _required_command_argv(
 ) -> tuple[str, ...]:
     prefix = (sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve()))
     parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
-    counted = PolicyTable.expand_workers(run, default_workers)
+    counted = PolicyTable.expand_workers(run, Workers.default)
     argv = tuple(arg for token in counted for arg in parts.get(token, (token,)))
     script_index = len(prefix)
     if _uses_unittest_shards(root, run):
         worker_prefix = (*prefix, "-c", _unittest_bootstrap(import_roots, script=True))
         return (
             *_script_argv(argv, import_roots, script_index),
-            "--workers", str(default_workers()), "--python-prefix", json.dumps(worker_prefix),
+            "--workers", str(Workers.default()), "--python-prefix", json.dumps(worker_prefix),
         )
     index = script_index if run[0] == "{python}" else 1
     return _unittest_bootstrap_argv(argv, import_roots, index)

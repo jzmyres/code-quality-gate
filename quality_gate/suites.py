@@ -10,7 +10,7 @@ from . import languages, policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, spec_budget,
-    catalog_rules,
+    CatalogRule,
 )
 from .gate_result import CheckResult
 from .test_results import SuiteDriver
@@ -94,7 +94,7 @@ ADAPTER = AdapterDescriptor(
             "Swallowing runner failures or supplying fabricated totals.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "failure", "unasserted"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "failure", "unasserted"),
 )
 
 

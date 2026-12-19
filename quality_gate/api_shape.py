@@ -16,7 +16,7 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
     language_measurement,
-    catalog_rules,
+    CatalogRule,
 )
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, Measurement, measurement_payload
@@ -149,7 +149,7 @@ ADAPTER = AdapterDescriptor(
             "Adding a docstring that repeats the definition's name.",
         ),
     ),
-    rules=catalog_rules(
+    rules=CatalogRule.catalog(
         ("python", "lisp"),
         "cross-file-private", "foreign-exception", "placeholder-docstring", "unused-public",
     ),

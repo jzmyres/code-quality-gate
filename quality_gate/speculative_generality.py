@@ -14,13 +14,13 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
     language_measurement,
-    catalog_rules,
+    CatalogRule,
 )
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import CheckResult, ResultField
 from .policy import Layer, ParsedSpec, PolicyTable, RawTable
-from .runner import remaining_budget
+from .runner import CheckDeadline
 
 
 @dataclass(frozen=True)
@@ -211,7 +211,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, Policy)
     languages = source_languages(context.root, selected, context.classes)
     source = Source(
-        context.root, remaining_budget, 30, context.config.python_import_roots, spec,
+        context.root, CheckDeadline.remaining, 30, context.config.python_import_roots, spec,
     )
     result = _measure(source, languages, driver_for=driver_for)
     return static_findings.source_occurrences(
@@ -250,7 +250,7 @@ ADAPTER = AdapterDescriptor(
             "Keeping a test-only consumer to justify an unnecessary feature.",
         ),
     ),
-    rules=catalog_rules(
+    rules=CatalogRule.catalog(
         ("python", "lisp"),
         "constant_argument", "unused_default", "unchanged_defcustom",
         "single_entry_dispatch", "single_implementation",

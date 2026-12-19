@@ -8,7 +8,7 @@ from typing import Protocol, TypedDict
 
 from .json_input import JsonObject, array, field, mapping
 from .policy import Builtin, ConfigError, PolicyTable, RawTable
-from .runner import EXECUTION_ERROR
+from .runner import ExecutionOutcome
 
 
 class _GuidanceSource(Protocol):
@@ -231,7 +231,7 @@ def fix_lines(guidance: Guidance, failures: Iterable[_Check]) -> list[str]:
 
 def validate_field(document: JsonObject) -> None:
     """Require valid guidance in results, allowing omission in error documents."""
-    if _FIELD not in document and document.get("decision") == EXECUTION_ERROR:
+    if _FIELD not in document and document.get("decision") == ExecutionOutcome.RUN_ERROR:
         return
     try:
         table = replace(PolicyTable(dict(document), "check result").table(_FIELD), key="")

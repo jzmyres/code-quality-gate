@@ -161,10 +161,11 @@ separate groups.
 
 ## The measuring stage
 
-The gate's own tree has files over the bound, so its policy sets `measuring_stage = true`. The
-check then reports every file over the bound without failing, and its summary line names the stage.
+The gate's own policy sets `measuring_stage = true`, which it needed while its tree had files over
+the bound. The check then reports every file over the bound without failing, and its summary line
+names the stage.
 The flag covers the whole check and is neither a baseline nor a per-file allowance. Only the tree
 that holds the check's own source may set it; any other policy that sets it is refused. The job
-GDEPTHFIX clears the files and removes the flag.
+GDEPTHFIX removes the flag.
 
 See the [result schema](../SCHEMA.md#module-depth-measurement) for the JSON fields.

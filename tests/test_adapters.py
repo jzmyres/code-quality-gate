@@ -36,6 +36,7 @@ from support_python_tests import tests_config
 from quality_gate import (
     adapter_core,
     adapters,
+    runner,
     checks,
     command,
     compat_shims,
@@ -803,7 +804,7 @@ class AdapterRegistrationTests(unittest.TestCase):
         descriptor = dataclasses.replace(STUB, name="lazy-budget-fixture", budget=provider)
         with mock.patch.dict(adapters.ADAPTERS):
             self.assertIs(adapters._register_adapter(descriptor), descriptor)
-            self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
+            self.assertIs(adapters.ADAPTERS[descriptor.name], descriptor)
             provider.assert_not_called()
 
 
@@ -815,7 +816,10 @@ class CheckDependencyTests(unittest.TestCase):
         return [
             dataclasses.replace(
                 fixture_check(name, adapter), evidence=(evidence,),
-                descriptor=crap_descriptor("python") if adapter == "crap" else adapters.adapter_for(adapter),
+                descriptor=(
+                    crap_descriptor("python") if adapter == "crap"
+                    else adapters.AdapterDescriptor.adapter_for(adapter)
+                ),
             )
             for name, adapter, evidence in (
                 ("lint", "command", "static"),
@@ -874,7 +878,7 @@ class CheckDependencyTests(unittest.TestCase):
         self.assertEqual(descriptor.required_checks(None, self.earlier()), ())
 
     def test_mutation_dependencies_keep_only_the_explicit_suite(self) -> None:
-        descriptor = adapters.adapter_for("mutation")
+        descriptor = adapters.AdapterDescriptor.adapter_for("mutation")
         assert descriptor is not None
         required = adapters.AdapterDescriptor.required_checks(descriptor, "unit", self.earlier())
         self.assertEqual(required, ("unit",))
@@ -910,7 +914,7 @@ class MutationAdapterTests(unittest.TestCase):
         )
 
     def test_required_python_mutation_command_expands_the_worker_token(self) -> None:
-        with mock.patch.object(python_lang, "default_workers", return_value=3):
+        with mock.patch.object(runner.Workers, "default", return_value=3):
             command_line = python_lang._required_command_argv(
                 Path("."), ("{python}", "suite.py", "{workers}"), (".",),
             )

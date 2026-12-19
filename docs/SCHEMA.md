@@ -16,7 +16,7 @@ Likewise `lint` runs the `shellcheck` found on PATH when the selection contains 
 
 ## Worker count
 
-The gate counts workers with `runner.default_workers()`. In a Python `tests` check or a `command`
+The gate counts workers with `runner.Workers.default()`. In a Python `tests` check or a `command`
 check's `run` list, the standalone argument `{workers}` expands to that count; embedding `{workers}`
 inside a longer argument is a usage error. The `check --cpu-unit` flag selects how the gate sizes
 the worker count. With `logical` (the default), it counts logical CPUs in the process's affinity

@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
 from .files import MeasurementUnavailableError, Repository
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
@@ -30,7 +30,7 @@ from .policy import (
     RawTable,
     Rule,
 )
-from .runner import mark_step, temporary_directory
+from .runner import CheckDeadline, Scratch
 from .run_state import Failure, FailureKind
 from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
@@ -70,7 +70,7 @@ class _Suite:
         return self.name, self.language
 
     def replay(self, root: Path, tests: dict[str, str]) -> SuiteEvidence:
-        mark_step(f"fails-first {self.name}: replay")
+        CheckDeadline.mark(f"fails-first {self.name}: replay")
         return _probe_suite(self, root, tests, historical=False)
 
 
@@ -78,8 +78,8 @@ def _probe_suite(
     suite: _Suite, root: Path, selection: dict[str, str] | None, *, historical: bool,
 ) -> SuiteEvidence:
     if selection is None:
-        mark_step(f"fails-first {suite.name}: discovery")
-    with temporary_directory(prefix="qg-test-probe-") as work:
+        CheckDeadline.mark(f"fails-first {suite.name}: discovery")
+    with Scratch.directory(prefix="qg-test-probe-") as work:
         evidence = suite.driver.probe(root, suite.spec, Path(work), selection, historical=historical)
     if not isinstance(evidence, SuiteEvidence):
         raise ValueError("expected native suite evidence")
@@ -87,7 +87,7 @@ def _probe_suite(
 
 
 def _checkout(root: Path, base: str, target: Path) -> None:
-    mark_step("fails-first base checkout")
+    CheckDeadline.mark("fails-first base checkout")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     operation = f"checkout of base {base}"
@@ -112,7 +112,7 @@ def _range_log(root: Path, base: str, git_format: str, operation: str) -> str:
 
 
 def _characterizations(root: Path, base: str) -> dict[str, str]:
-    mark_step("fails-first characterization trailers")
+    CheckDeadline.mark("fails-first characterization trailers")
     log = _range_log(
         root, base, "%H%n%(trailers:key=Characterization-Test,valueonly,unfold=true)",
         "fails-first characterization trailers",
@@ -710,7 +710,7 @@ def discover_changed_tests(
     suites, unsupported = _configured_suites(context.config, drivers, names)
     if unsupported:
         raise MeasurementUnavailableError(f"no native test discovery for suites {', '.join(unsupported)}")
-    with temporary_directory(prefix="qg-test-cost-base-") as directory:
+    with Scratch.directory(prefix="qg-test-cost-base-") as directory:
         checkout = Path(directory) / "repo"
         _checkout(context.root, base, checkout)
         path = checkout / context.config.path.name
@@ -729,7 +729,7 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
         return evidence
     try:
         evidence.preserving = _is_preserving(context.root, sha, spec.preserving_subjects)
-        with temporary_directory(prefix="qg-fails-first-") as directory:
+        with Scratch.directory(prefix="qg-fails-first-") as directory:
             base = Path(directory) / "repo"
             _checkout(context.root, sha, base)
             policy_path = base / context.config.path.name
@@ -863,7 +863,7 @@ ADAPTER = AdapterDescriptor(
             "Relying on unrelated setup failures, skips or changed fixtures for a red result.",
         ),
     ),
-    rules=catalog_rules(
+    rules=CatalogRule.catalog(
         ("python", "lisp"),
         _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED,
     ),

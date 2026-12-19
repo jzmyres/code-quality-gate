@@ -16,7 +16,7 @@ from typing import TypedDict, TypeVar
 
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules,
+    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule,
 )
 from .files import (
     DiffBase,
@@ -26,7 +26,7 @@ from .files import (
 from .gate_result import CheckResult, CheckRun, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
-from .runner import mark_step
+from .runner import CheckDeadline
 
 METRIC_VERSION = "source-chars/1"
 ALLOW_NAMES = ("tab", "lf", "crlf", "form-feed-at-line-start")
@@ -205,7 +205,7 @@ def _source_chars_measurement(
 ) -> tuple[list[str], list[Finding], DiffBase | None]:
     spec = context.check.spec
     assert isinstance(spec, _SourceCharsSpec)
-    mark_step("file selection")
+    CheckDeadline.mark("file selection")
     selected = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )[0]
@@ -219,7 +219,7 @@ def _source_chars_measurement(
             names.extend(repository.untracked_files())
         changed = set(dict.fromkeys(names))
         selected = [relative for relative in selected if relative in changed]
-    mark_step("source character scan")
+    CheckDeadline.mark("source character scan")
     return selected, _measure_source_chars(context.root, selected), base
 
 
@@ -244,7 +244,7 @@ ADAPTER = AdapterDescriptor(
     _run_source_chars,
     location_coverage="complete",
     subject_noun="character",
-    failure_wording=OCCURRENCE_FAILURE_WORDING,
+    failure_wording=AdapterDescriptor.OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
     judges_tests=True,
     judges_non_code=True,
@@ -267,5 +267,5 @@ ADAPTER = AdapterDescriptor(
             "Disabling source scanning to preserve ambiguous text.",
         ),
     ),
-    rules=catalog_rules((), "character", "decode", "not-scanned"),
+    rules=CatalogRule.catalog((), "character", "decode", "not-scanned"),
 )

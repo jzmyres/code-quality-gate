@@ -415,7 +415,7 @@ class CheckHelperContractTests(unittest.TestCase):
         from quality_gate import checks
         from quality_gate.files import Inventory, _HygieneResult
         from quality_gate.policy import Builtin, GateError
-        from quality_gate.runner import EXECUTION_ERROR
+        from quality_gate.runner import ExecutionOutcome
 
         hygiene = _HygieneResult([], "", GateError("cannot list files"))
         config = mock.Mock()
@@ -435,7 +435,7 @@ class CheckHelperContractTests(unittest.TestCase):
         failed = results[1]
         self.assertEqual(
             (failed.id, failed.outcome, failed.execution, failed.satisfied, failed.reason),
-            (Builtin.HYGIENE, "fail", EXECUTION_ERROR, False, "hygiene: cannot list files"),
+            (Builtin.HYGIENE, "fail", ExecutionOutcome.RUN_ERROR, False, "hygiene: cannot list files"),
         )
         self.assertIn("hygiene: cannot list files\n", stderr.getvalue())
 
@@ -494,7 +494,7 @@ class CheckHelperContractTests(unittest.TestCase):
     def test_command_check_reports_progress_error_and_reraises(self) -> None:
         from quality_gate import checks, files, policy
         from quality_gate.identity import RunIdentity
-        from quality_gate.runner import EXECUTION_ERROR
+        from quality_gate.runner import ExecutionOutcome
 
         with (
             mock.patch.object(checks, "CheckProgress") as progress_type,
@@ -510,7 +510,7 @@ class CheckHelperContractTests(unittest.TestCase):
                 mock.Mock(),
                 options=checks.CheckOptions(scope=files.CheckScope("full")),
             )
-        progress_type.return_value.end.assert_called_once_with(EXECUTION_ERROR)
+        progress_type.return_value.end.assert_called_once_with(ExecutionOutcome.RUN_ERROR)
 
     def test_emit_delivery_merges_worker_tool_resolutions_into_parent(self) -> None:
         from quality_gate import checks

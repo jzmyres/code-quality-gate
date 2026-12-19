@@ -20,7 +20,7 @@ from .files import (
     SourceLanguage,
 )
 from .guidance import load_guidance, run_guidance
-from .runner import COMPLETED, EXECUTION_ERROR, scratch_run, temporary_directory
+from .runner import ExecutionOutcome, Scratch
 
 _GRAPH = "module-graph"
 _OTHER = "other"
@@ -61,7 +61,8 @@ def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.Chec
     return gate_result.CheckResult(
         id=Builtin.INVENTORY, kind=Builtin.INVENTORY,
         adapter=Builtin.INVENTORY, evidence=(), metric_version="inventory/1",
-        outcome=gate_result.CheckOutcome.PASS, execution=COMPLETED, duration_seconds=0, budget_seconds=None,
+        outcome=gate_result.CheckOutcome.PASS, execution=ExecutionOutcome.COMPLETED,
+        duration_seconds=0, budget_seconds=None,
         measurement=gate_result.measurement_payload({
             Builtin.INVENTORY: [_inventory_row(root, path, classes) for path in classes],
         }),
@@ -110,7 +111,7 @@ def _external_scratch(root: Path) -> tempfile.TemporaryDirectory[str]:
         parent = candidate.resolve()
         if not parent.is_relative_to(root):
             try:
-                return temporary_directory(prefix="qg-survey-", dir=parent)
+                return Scratch.directory(prefix="qg-survey-", dir=parent)
             except OSError as error:
                 failure = error
     message = f"{root}: survey requires writable scratch outside the Git work tree"
@@ -122,13 +123,13 @@ def _survey_scratch(root: Path) -> Iterator[None]:
     previous = os.environ.get("TMPDIR")
     parent = Path(previous or tempfile.gettempdir()).resolve()
     if not parent.is_relative_to(root):
-        with scratch_run():
+        with Scratch.run():
             yield
         return
     with _external_scratch(root) as scratch:
         os.environ["TMPDIR"] = scratch
         try:
-            with scratch_run():
+            with Scratch.run():
                 yield
         finally:
             if previous is None:
@@ -177,7 +178,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
         ReadRecord.current().require_complete()
         gate_result.write_repository_map(map_path, projection)
     except policy.GateError:
-        events.end(EXECUTION_ERROR)
+        events.end(ExecutionOutcome.RUN_ERROR)
         raise
     events.end(document["decision"])
     return 0

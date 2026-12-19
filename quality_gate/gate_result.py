@@ -63,13 +63,10 @@ from .ratchet import (
     evaluate as evaluate,
 )
 from .runner import (
-    COMPLETED,
-    EXECUTION_ERROR,
-    EXECUTION_OUTCOMES,
+    CheckDeadline,
     DiagnosticReport,
     Diagnostics,
-    execution_outcome,
-    mark_step,
+    ExecutionOutcome,
 )
 
 
@@ -77,7 +74,7 @@ class CheckOutcome(StrEnum):
     """Name the verdicts a check can reach and the error of one that could not judge."""
     PASS = "pass"
     FAIL = "fail"
-    ERROR = EXECUTION_ERROR
+    ERROR = ExecutionOutcome.RUN_ERROR
     NOT_APPLICABLE = "not_applicable"
 
 
@@ -291,7 +288,10 @@ class CheckResult:
 
     def completed_with_verdict(self) -> bool:
         """Indicate whether execution produced a usable pass or fail measurement."""
-        return self.execution == COMPLETED and self.outcome in (CheckOutcome.PASS, CheckOutcome.FAIL)
+        return (
+            self.execution == ExecutionOutcome.COMPLETED
+            and self.outcome in (CheckOutcome.PASS, CheckOutcome.FAIL)
+        )
 
     def cause(self) -> str:
         """Name why the check reached its outcome, or the bare outcome when nothing else is recorded."""
@@ -301,7 +301,10 @@ class CheckResult:
 
     def _standing(self) -> str:
         """Tell a judge that could not run apart from one without evidence and one with a finding."""
-        if self.outcome == CheckOutcome.ERROR or self.execution not in (COMPLETED, "not_run"):
+        if (
+            self.outcome == CheckOutcome.ERROR
+            or self.execution not in (ExecutionOutcome.COMPLETED, "not_run")
+        ):
             return CheckOutcome.ERROR
         return CheckOutcome.FAIL if self.outcome == CheckOutcome.FAIL else _NOT_MEASURED
 
@@ -337,7 +340,9 @@ class CheckResult:
             finding for finding in self.finding_documents()
             if _finding_kind(finding, self.outcome) == ResultField.BLOCKING
         ]
-        if not remaining and (self.execution, self.outcome) == (COMPLETED, CheckOutcome.FAIL):
+        if not remaining and (
+            (self.execution, self.outcome) == (ExecutionOutcome.COMPLETED, CheckOutcome.FAIL)
+        ):
             return [{ResultField.SUBJECT: "check", "message": self.reason}]
         return remaining
 
@@ -585,7 +590,7 @@ class CheckRun:
         print(f"{self.prefix}: {message}", file=sys.stderr)
 
     def result(
-        self, outcome: str, *, execution: str = COMPLETED, budget_seconds: int | None = None,
+        self, outcome: str, *, execution: str = ExecutionOutcome.COMPLETED, budget_seconds: int | None = None,
         **fields: Unpack[_CheckFields],
     ) -> CheckResult:
         """Record an outcome with the check's policy metadata and the evidence behind it."""
@@ -612,7 +617,7 @@ class CheckRun:
         """Compare findings with the check's threshold, or name the outcome that prevented it."""
         check = self.check
         assert check.threshold is not None
-        mark_step("ratchet evaluation")
+        CheckDeadline.mark("ratchet evaluation")
         criteria = RatchetCriteria(
             threshold=check.threshold, prefix=self.prefix, adapter=check.adapter, descriptor=check.descriptor,
         )
@@ -627,9 +632,9 @@ class CheckRun:
 
     def measured(self, outcome: str, **evidence: Unpack[_RatchetFields]) -> CheckResult:
         """Record a threshold decision, or why in-process measurement reached none."""
-        execution = evidence.get("execution", COMPLETED)
+        execution = evidence.get("execution", ExecutionOutcome.COMPLETED)
         reason = evidence.get("reason")
-        if reason is not None and execution_outcome(execution).budget:
+        if reason is not None and ExecutionOutcome.from_execution(execution).budget:
             reason = self.overran(reason, RATCHET_BUDGET_SECONDS)
         result = self.result(
             outcome, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
@@ -670,7 +675,7 @@ class CheckRun:
         message = f"cannot read {error}" if isinstance(error, SourceReadError) else str(error)
         self._print(message)
         return self.measured(
-            CheckOutcome.ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=message),
+            CheckOutcome.ERROR, execution=ExecutionOutcome.RUN_ERROR, diagnostics=Diagnostics(error=message),
             reason=message,
         )
 
@@ -691,12 +696,12 @@ class CheckRun:
         return f"{reason} (timeout; deadline: {budget:g} seconds; elapsed: {elapsed:.3f} seconds)"
 
     def stopped(
-        self, reason: str, *, outcome: str = CheckOutcome.FAIL, execution: str = COMPLETED,
+        self, reason: str, *, outcome: str = CheckOutcome.FAIL, execution: str = ExecutionOutcome.COMPLETED,
         report: bool = True,
         **fields: Unpack[_StopFields],
     ) -> CheckResult:
         """Record why the check's child process, or the work around it, gave no passing result."""
-        if execution_outcome(execution).budget:
+        if ExecutionOutcome.from_execution(execution).budget:
             reason = self.overran(reason, self.budget_seconds)
         if report:
             self._print(reason)
@@ -785,7 +790,7 @@ def decision(
     """Derive the publication decision from the available check outcomes."""
     results = list(results)
     if not (_builtins_pass(results) and _checks_pass(results)):
-        return runner.REJECTED
+        return runner.ExecutionOutcome.REJECTED
     if unevaluated is not None:
         return unevaluated
     return "accepted"
@@ -923,14 +928,17 @@ def _map_check_shape(row: JsonObject) -> TypeGuard[_MapCheck]:
     for key in ("id", "adapter", "execution", "outcome"):
         _require(condition=isinstance(row.get(key), str), field=f"checks.{key}")
     _require(condition=type(row.get("satisfied")) is bool, field="checks.satisfied")
+    execution = row["execution"]
+    if not isinstance(execution, str):
+        raise ValueError("invalid or missing checks.execution")
     _require(
-        condition=row["execution"] == "not_run" or row["execution"] in EXECUTION_OUTCOMES,
+        condition=execution == "not_run" or ExecutionOutcome.known(execution),
         field="checks.execution",
     )
     _require(
         condition=row["outcome"] in (
             CheckOutcome.PASS, CheckOutcome.FAIL, CheckOutcome.NOT_APPLICABLE, "unsupported",
-            runner.EXECUTION_ERROR,
+            runner.ExecutionOutcome.RUN_ERROR,
         ),
         field="checks.outcome",
     )
@@ -989,7 +997,7 @@ def _map_validate(
     checks = [_with_map_adapter(row, adapters) for row in rows if _map_check_shape(row)]
     identifiers = {row["id"] for row in checks}
     _require(condition=len(identifiers) == len(checks), field="unique check IDs")
-    if document["decision"] != runner.EXECUTION_ERROR:
+    if document["decision"] != runner.ExecutionOutcome.RUN_ERROR:
         builtins = {Builtin.INVENTORY} if survey else {Builtin.INVENTORY, Builtin.HYGIENE}
         _require(condition=builtins <= identifiers, field="built-in checks")
     return checks
@@ -1009,7 +1017,7 @@ def _check_reason(check: _MapCheck) -> str:
 
 
 def _measurement_failed(check: _MapCheck) -> bool:
-    if not execution_outcome(check["execution"]).completed or check["outcome"] not in (
+    if not ExecutionOutcome.from_execution(check["execution"]).completed or check["outcome"] not in (
         CheckOutcome.PASS, CheckOutcome.FAIL,
     ):
         return True
@@ -1134,7 +1142,7 @@ def _rankable_finding[Value](finding: Mapping[str, Value], kind: str) -> bool:
     ):
         return False
     if kind == ResultField.BLOCKING:
-        return runner.EXECUTION_ERROR not in finding
+        return runner.ExecutionOutcome.RUN_ERROR not in finding
     return False
 
 
@@ -1974,7 +1982,7 @@ def _change_check_bases(source: _MapInput) -> dict[str, str]:
 
 def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]) -> None:
     """Refuse a run document whose decision or state is not a known verdict."""
-    verdicts = {*success_decisions, runner.EXECUTION_ERROR, runner.REJECTED}
+    verdicts = {*success_decisions, runner.ExecutionOutcome.RUN_ERROR, runner.ExecutionOutcome.REJECTED}
     if _map_text(document, "decision") not in verdicts:
         raise ValueError("invalid decision")
     state = document.get("state")

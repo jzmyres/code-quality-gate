@@ -17,7 +17,7 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
     language_measurement,
-    catalog_rules,
+    CatalogRule,
 )
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, CheckRun, measurement_payload
@@ -160,5 +160,5 @@ ADAPTER = AdapterDescriptor(
             "Using a cast or alias to disguise an unvalidated shape.",
         ),
     ),
-    rules=catalog_rules(("python",), "object-annotation", "untyped-source"),
+    rules=CatalogRule.catalog(("python",), "object-annotation", "untyped-source"),
 )

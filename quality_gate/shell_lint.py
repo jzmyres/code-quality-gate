@@ -8,7 +8,7 @@ from pathlib import Path
 from .json_input import load_json
 from .files import SourceLanguage
 from .lint import Diagnostic, LintSpec, LintToolError
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, record_missing_tool, run
+from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, record_missing_tool, run
 from .shell_syntax import GRAPH_SHELL_PARSER
 
 SHELLCHECK = "shellcheck"
@@ -25,7 +25,7 @@ def _run_shellcheck(root: Path, files: list[str], spec: LintSpec) -> RunResult:
         env={"PATH": search_path, "LC_ALL": "C.UTF-8"},
         limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
     )
-    if child.execution != COMPLETED or child.returncode not in (0, 1):
+    if child.execution != ExecutionOutcome.COMPLETED or child.returncode not in (0, 1):
         details = child.error or child.stderr_text.strip()
         raise ValueError(f"{child.execution}, exit {child.returncode}: {details}")
     return child
@@ -51,7 +51,7 @@ def _report(child: RunResult, files: list[str]) -> list[Diagnostic]:
 
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run the ShellCheck found on PATH with its default rules, refusing a file that is not Bash syntax."""
-    mark_step("ShellCheck command")
+    CheckDeadline.mark("ShellCheck command")
     try:
         diagnostics = _report(_run_shellcheck(root, files, spec), files)
     except ValueError as error:

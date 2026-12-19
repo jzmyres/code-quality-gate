@@ -16,12 +16,7 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
-from .runner import (
-    ProcessMode,
-    ProcessOptions,
-    ProcessSupervisor,
-    supervised_processes,
-)
+from .runner import ProcessSupervisor
 
 
 STAGE_FILENAME = "stage.el"
@@ -78,7 +73,7 @@ def _launch(
         stage_worker(workdir, index, workers, shards.ready, only)
         return processes.start(
             shards.commands[index],
-            options=ProcessOptions(
+            options=ProcessSupervisor.Options(
                 stdin=subprocess.DEVNULL, env={**os.environ, "TMPDIR": str(temporary)},
             ),
         )
@@ -120,7 +115,7 @@ def _supervise() -> None:
     directory, temporary, commands, only = json.load(sys.stdin)
     limit = len(commands)
     shards = _ShardCommands(Path(directory), Path(temporary), commands)
-    with supervised_processes(ProcessMode.INHERITED) as processes:
+    with ProcessSupervisor.supervise(ProcessSupervisor.Mode.INHERITED) as processes:
         first = _launch(processes, shards, 0, limit, only)
         if first is None:
             return

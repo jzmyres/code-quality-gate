@@ -32,9 +32,7 @@ from .files import Repository
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
 from .policy import GateError, PolicyTable, UnsupportedError, UsageError
-from .runner import (
-    make_directories_writable, publication_directory, record_missing_tool, temporary_file,
-)
+from .runner import Scratch, record_missing_tool
 
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 _TOOL_DOWNLOAD_TIMEOUT_SECONDS = 60
@@ -644,7 +642,7 @@ def _conda_tar(
     archive: zipfile.ZipFile, member: str, staging: Path
 ) -> Iterator[tarfile.TarFile]:
     try:
-        with archive.open(member) as source, temporary_file(dir=staging) as tar:
+        with archive.open(member) as source, Scratch.file(dir=staging) as tar:
             library = ctypes.CDLL("libzstd.so.1")
             buffer_pointer = ctypes.POINTER(_ZstdBuffer)
             library.ZSTD_createDStream.restype = ctypes.c_void_p
@@ -741,7 +739,7 @@ def _replace_destination(build: Path, destination: Path) -> None:
         if destination.is_symlink() or destination.is_file():
             destination.unlink()
         elif destination.is_dir():
-            make_directories_writable(destination)
+            Scratch.make_writable(destination)
             shutil.rmtree(destination)
     except OSError as error:
         raise GateError(
@@ -820,7 +818,7 @@ def _fetch_tool(tool: Tool, tools_root: Path) -> None:
                 f"{binary}; made the payload read-only"
             )
             return
-        with publication_directory(
+        with Scratch.publication(
             prefix=f".{tool.name}-{tool.version}-", dir=tools_root
         ) as temporary:
             build = _build_install(tool, Path(temporary))

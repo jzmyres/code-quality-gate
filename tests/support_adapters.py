@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import stub_check_result
 
-from quality_gate import adapter_core, adapters, gate_result, policy
+from quality_gate import adapter_core, adapters, checks, gate_result, policy
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ParsedSpec
@@ -49,7 +49,7 @@ STUB_ADAPTER = dataclasses.replace(
 )
 
 
-_BUILTIN_RULES = vars(adapter_core).get("BUILTIN_RULES")
+_BUILTIN_RULES = vars(checks).get("BUILTIN_RULES")
 CATALOG = {
     **(_BUILTIN_RULES if isinstance(_BUILTIN_RULES, dict) else {"inventory": (), "hygiene": ()}),
     **{name: vars(descriptor).get("rules", ()) for name, descriptor in adapters.ADAPTERS.items()},

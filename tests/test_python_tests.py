@@ -45,7 +45,9 @@ from support import (
 from support_pytest import pinned_pytest_directories
 from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
 
-from quality_gate import output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results
+from quality_gate import (
+    output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results,
+)
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.payload import payload_digest
@@ -592,7 +594,7 @@ class PackageOrigin(unittest.TestCase):
         with mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch:
             evidence = python_tests.probe_suite(self.repo, spec, directory, None)
 
-        self.assertEqual(launch.call_args.args[0][-2:], ["--workers", str(runner.default_workers())])
+        self.assertEqual(launch.call_args.args[0][-2:], ["--workers", str(runner.Workers.default())])
         self.assertEqual(
             evidence.tests,
             {"test_worker_probe.Sample.test_passes": "tests/test_worker_probe.py"},
@@ -641,7 +643,7 @@ class PackageOrigin(unittest.TestCase):
         self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
         self.assertEqual(
             json.loads(recorded_path.read_text(encoding="utf-8")),
-            ["-n", str(runner.default_workers())],
+            ["-n", str(runner.Workers.default())],
         )
 
     def test_shard_runner_refuses_a_policy_worker_count(self) -> None:
@@ -1967,7 +1969,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
 
     def test_test_command_matches_policy_runner_relative_to_the_root(self) -> None:
         coverage_bytes = self.result_report_path().parent
-        with mock.patch.object(python_tests, "default_workers", return_value=4):
+        with mock.patch.object(runner.Workers, "default", return_value=4):
             command, report = python_tests._test_command(
                 GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), coverage_bytes,
             )

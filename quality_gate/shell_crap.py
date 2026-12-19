@@ -18,7 +18,7 @@ from .adapter_core import (
 from .files import Source, SourceLanguage
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .policy import GateError
-from .runner import mark_step
+from .runner import CheckDeadline
 
 _TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-9][0-9]*)\t([^\t]*)\t")
 
@@ -62,7 +62,7 @@ def _unmeasured(content: bytes) -> str:
 def _measure(
     context: AdapterContext, selected: list[str], requires: str, driver: ShellMeasurement,
 ) -> _Measurements:
-    mark_step("Bash trace attribution")
+    CheckDeadline.mark("Bash trace attribution")
     trace = context.evidence_dir.parent / requires / shell_syntax.TRACE_LOG
     executed = _executed_lines(context.root, selected, trace)
     result = _Measurements()

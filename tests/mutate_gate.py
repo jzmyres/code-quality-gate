@@ -566,9 +566,9 @@ def _run_child(
 
     with (
         tempfile.TemporaryFile() as output,
-        runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes,
+        runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INDEPENDENT) as processes,
     ):
-        options = runner.ProcessOptions(cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT)
+        options = runner.ProcessSupervisor.Options(cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT)
         returncode = processes.start(command, options=options).wait(timeout=timeout)
         size = output.seek(0, os.SEEK_END)
         output.seek(max(0, size - 5000))
@@ -994,7 +994,7 @@ def run_mutations(
                 )
 
             jobs = ((pair[1][0].name, pair) for pair in enumerate(prepared))
-            with runner.concurrent_workers(jobs, execute, limit=workers) as deliveries:
+            with runner.Workers.concurrent(jobs, execute, limit=workers) as deliveries:
                 outcomes = []
                 for outcome in deliveries:
                     print(f"{outcome.name}: {outcome.status}: {outcome.detail}", flush=True)
@@ -1013,13 +1013,13 @@ def run_mutations(
 
 def _run_native_mutations(root: Path) -> bool:
     from quality_gate import adapters, files, policy, python_tests
-    from quality_gate.adapter_core import AdapterContext
+    from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
 
     config = adapters.load_config(root)
     paths, classes, violations = files.Inventory(root, config).classify()
     if violations:
         raise MutationError("\n".join(map(str, violations)))
-    native = adapters.adapter_for("mutation")
+    native = AdapterDescriptor.adapter_for("mutation")
     assert native is not None and native.parse is not None and native.run is not None
     empty_tree = files.Repository(root).run(
         ["hash-object", "-t", "tree", "/dev/null"], "find empty tree for native mutation",

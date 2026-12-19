@@ -10,7 +10,7 @@ from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
 from .policy import PolicyTable
-from .runner import BUDGET_EXCEEDED, COMPLETED, RunLimits, RunResult, mark_step, run, temporary_directory
+from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run, Scratch
 
 
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
@@ -129,22 +129,22 @@ def pattern_matches(
 ) -> tuple[PatternMatches | None, RunResult | None]:
     """Match configured expressions within the time budget and return their captured values."""
     deadline = time.monotonic() + max(0.0, budget_seconds)
-    with temporary_directory(prefix="qg-regex-") as temporary:
+    with Scratch.directory(prefix="qg-regex-") as temporary:
         job = Path(temporary) / "job.json"
-        mark_step("output matching preparation")
+        CheckDeadline.mark("output matching preparation")
         _write_pattern_job(job, patterns, text)
-        mark_step("output matching")
+        CheckDeadline.mark("output matching")
         argv = (sys.executable, "-I", str(REGEX_RUNNER), str(job))
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return None, RunResult(argv, BUDGET_EXCEEDED, None, timed_out=True)
+            return None, RunResult(argv, ExecutionOutcome.BUDGET, None, timed_out=True)
         result = run(
             list(argv), limits=RunLimits(budget_seconds=remaining),
         )
-    if result.execution != COMPLETED or result.returncode != 0:
+    if result.execution != ExecutionOutcome.COMPLETED or result.returncode != 0:
         return None, result
     try:
-        mark_step("output matching analysis")
+        CheckDeadline.mark("output matching analysis")
         return _read_pattern_matches(result.stdout_text), result
     except ValueError:
         return None, result

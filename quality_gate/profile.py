@@ -7,8 +7,7 @@ from pathlib import Path
 
 from . import languages, lint, names
 from .adapter_core import (
-    ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, adapter_for, check_read_paths,
-    detected_languages,
+    ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, check_read_paths,
 )
 from .files import Inventory, InventoryClasses, Repository, partition_languages, selection_classes
 from .module_graph import validate_contract_selection
@@ -52,7 +51,7 @@ def _require_coverage(
     root: Path,
     files: list[str],
 ) -> None:
-    groups = detected_languages(inventory)
+    groups = inventory.detected_languages()
     coverage = _configured_coverage(config, inventory)
     sources = _LanguageFiles(
         config=config, inventory=inventory, groups=groups, drivers=drivers, root=root, files=files,
@@ -270,7 +269,7 @@ def _validate_names_standard(config: Config) -> None:
 
 def _validate_required_checks(config: Config, root: Path | None) -> None:
     for check in config.checks.values():
-        descriptor = adapter_for(check.adapter)
+        descriptor = AdapterDescriptor.adapter_for(check.adapter)
         if descriptor is None:
             continue
         rule = descriptor.profile_rule

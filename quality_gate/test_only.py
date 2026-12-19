@@ -7,11 +7,11 @@ from pathlib import Path
 from . import policy, shape
 from .policy import Layer
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
 from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, CheckRun, ResultField
 from .ratchet import Finding, Location
-from .runner import mark_step
+from .runner import CheckDeadline
 
 
 def _parse_spec(raw: policy.RawTable, _root: Path, path: Path, key: str) -> policy.ParsedSpec:
@@ -32,7 +32,7 @@ def _run(context: AdapterContext) -> CheckResult:
     run = CheckRun(context.check, context.prefix)
     findings: list[Finding] = []
     try:
-        mark_step("test-only analysis")
+        CheckDeadline.mark("test-only analysis")
         findings.extend(_findings(context))
     except (policy.GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
@@ -62,5 +62,5 @@ ADAPTER = AdapterDescriptor(
             "Adding a production call solely to silence the finding.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "test-only"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "test-only"),
 )

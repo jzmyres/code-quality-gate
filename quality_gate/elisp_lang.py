@@ -49,7 +49,7 @@ from .files import DynamicEvaluation, SourceLanguage
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import GateError, RATCHET_BUDGET_SECONDS
 from .run_state import RunState, read_result
-from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
+from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_child, run, Scratch
 
 _ELISP_SHAPE_READER_BUDGET_SECONDS = 30
 _ELISP_MUTATION_READER_BUDGET_SECONDS = 30
@@ -156,7 +156,7 @@ class _CommentReport:
 
 
 def _elisp_reports(root: Path, files: list[str], budget: int) -> list[_CommentReport | ReadError]:
-    with temporary_directory(prefix="qg-comments-") as temporary:
+    with Scratch.directory(prefix="qg-comments-") as temporary:
         manifest = RunState(Path(temporary)).write_source_manifest(files, ensure_ascii=False)
         command = [
             *elisp_batch.batch_command(Path("lisp-mnt"), _ELISP_SCAN, (str(_ELISP_HELPERS),)),
@@ -245,7 +245,7 @@ def _form_batch(context: CommentSource, files: list[str], helper: Path | None, f
 
 
 def _run_reader(root: Path, files: list[str], command: list[str], budget: float) -> bytes:
-    with temporary_directory(prefix="qg-elisp-reader-") as directory:
+    with Scratch.directory(prefix="qg-elisp-reader-") as directory:
         manifest = RunState(Path(directory)).write_source_manifest(files, ensure_ascii=False)
         result = run(
             [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=budget, capture_limit=None)
@@ -254,7 +254,7 @@ def _run_reader(root: Path, files: list[str], command: list[str], budget: float)
 
 
 def _reader_output(result: RunResult) -> bytes:
-    if not execution_outcome(result.execution).completed or result.returncode != 0:
+    if not ExecutionOutcome.from_execution(result.execution).completed or result.returncode != 0:
         status = f"Emacs execution {result.execution}, exit code {result.returncode}"
         raise ValueError(result.error or result.stderr_text.strip() or status)
     return result.stdout
@@ -327,7 +327,7 @@ def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
     """Read literal process programs, file paths and alist format values with batch Emacs."""
-    mark_step("Emacs Lisp external surfaces")
+    CheckDeadline.mark("Emacs Lisp external surfaces")
     helper = _ELISP_HELPERS / "qg-elisp-surface-owner.el"
     command = elisp_batch.batch_command(helper, "(qg-elisp-surface-owner--main)")
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
@@ -403,7 +403,7 @@ def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEva
 
 def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
     """Read the compiler and Checkdoc suppressions in forms, comments and file-local variables."""
-    mark_step("Emacs Lisp lint suppressions")
+    CheckDeadline.mark("Emacs Lisp lint suppressions")
     forms = _form_lines(root, files, "(qg-elisp-swallowed--warnings-main)")
     for report in _elisp_reports(root, files, RATCHET_BUDGET_SECONDS):
         if isinstance(report, ReadError):
@@ -534,15 +534,15 @@ def _read_graph_elisp(
     graph: GraphSource, files: list[str],
 ) -> ElispGraphRows:
     try:
-        with temporary_directory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
+        with Scratch.directory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
             state = RunState(Path(directory))
             report = state.result
             manifest = state.write_source_manifest({"sources": files}, ensure_ascii=False)
-            mark_step("Emacs module graph")
+            CheckDeadline.mark("Emacs module graph")
             command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.MODULE_GRAPH_READER)
             child = run([*command, str(manifest), str(report)], cwd=graph.root,
                         limits=RunLimits(budget_seconds=graph.budget))
-            if not execution_outcome(child.execution).completed or child.returncode != 0:
+            if not ExecutionOutcome.from_execution(child.execution).completed or child.returncode != 0:
                 status = f"Emacs execution {child.execution}, exit code {child.returncode}"
                 raise ValueError(child.error or child.stderr_text.strip() or status)
             extracted = graph_elisp_report(report, files, set(graph.modules))
@@ -1036,7 +1036,7 @@ def measure_variant_shapes(
     root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
     """Read vocabularies and external literal uses with batch Emacs."""
-    mark_step("Emacs Lisp variant shapes")
+    CheckDeadline.mark("Emacs Lisp variant shapes")
     helper = _ELISP_HELPERS / "qg-elisp-variant.el"
     positions = " ".join(f"({role} {' '.join(sorted(names))})" for role, names in fixed.items())
     form = f"(progn (setq qg-elisp-variant--fixed-positions '({positions})) {elisp_batch.VARIANT_READER})"
@@ -1147,13 +1147,13 @@ def _elisp_shape_string(path: str, row: object) -> tuple[str, int]:
 
 def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionShape]]:
     """Index function bodies, calls and values for the chosen revisions and test suites."""
-    with temporary_directory(prefix="qg-elisp-shape-") as temporary:
+    with Scratch.directory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
         entries = _elisp_shape_manifest(sources.root, sources.contents, directory)
         manifest = RunState(directory).write_source_manifest(
             {"sources": entries, "rules": list(DEFAULT_RULES.items())}, ensure_ascii=True,
         )
-        mark_step("Emacs Lisp function shapes")
+        CheckDeadline.mark("Emacs Lisp function shapes")
         helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
         command = elisp_batch.batch_command(helper, elisp_batch.SHAPE_READER)
         child = run(
@@ -1267,7 +1267,7 @@ def _elisp_mutant(source: bytes, line_starts: list[int], row: object) -> Mutatio
 
 def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutants:
     """Exchange UTF-8 source locations and replacement text with the batch Emacs reader."""
-    with temporary_directory(prefix="qg-elisp-mutation-") as temporary:
+    with Scratch.directory(prefix="qg-elisp-mutation-") as temporary:
         directory = Path(temporary)
         entries = _elisp_shape_manifest(directory, {function.path: source}, directory)
         manifest = RunState(directory).write_source_manifest(

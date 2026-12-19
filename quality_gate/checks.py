@@ -16,7 +16,7 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import (
-    Buffer, Callable, Collection, Generator, Iterable, Iterator, Sequence,
+    Buffer, Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence,
 )
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -27,14 +27,11 @@ from typing import Final, Literal, TextIO, TypedDict
 
 from . import gate_result as gate_result
 from . import ledger, runner
-from .adapter_core import (
-    ALLOWANCE_RULE, AdapterContext, BUILTIN_RULES, CatalogRule, FINDING_RULE, REFUSAL_RULE,
-)
+from .adapter_core import AdapterContext, CatalogRule
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
     GraphCache,
-    adapter_for,
     bounded_graph_report,
     check_descriptor,
     empty_class_selection,
@@ -78,15 +75,10 @@ from .policy import (
     UsageError,
 )
 from .runner import (
-    COMPLETED,
-    EXECUTION_ERROR,
-    REJECTED,
     CheckDeadline,
+    ExecutionOutcome,
     RunLimits,
-    RunTimeoutError,
-    check_deadline,
-    make_directories_writable,
-    temporary_directory,
+    Scratch,
 )
 from .tools import (
     ResolvedTool,
@@ -101,6 +93,14 @@ _FILES_MEASURED = "files"
 _RUN_ERROR_FIELD: Final = "error"
 _PARTIAL: Final = "partial"
 _PREFLIGHT: Final = "preflight"
+BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
+    Builtin.INVENTORY: (
+        *CatalogRule.catalog((), *Inventory.RULES),
+        *CatalogRule.catalog((), *Inventory.ALLOWANCE_KINDS, kind=CatalogRule.ALLOWANCE),
+    ),
+    Builtin.HYGIENE: CatalogRule.catalog((), *Inventory.HYGIENE_RULES),
+    "profile": CatalogRule.catalog((), "ruff-floor", "names-floor", kind=CatalogRule.REFUSAL),
+}
 
 
 class _RunCleanupError(UsageError):
@@ -382,7 +382,7 @@ def _run_check(
 ) -> CheckResult:
     descriptor = check_descriptor(check)
     deadline: CheckDeadline
-    with check_deadline(check.id, time.monotonic(), descriptor.budget_seconds(check.spec)) as deadline:
+    with CheckDeadline.scope(check.id, time.monotonic(), descriptor.budget_seconds(check.spec)) as deadline:
         start = deadline.started
         effective = replace(check, descriptor=descriptor)
         narrowing = execution.changed_only
@@ -432,7 +432,8 @@ def _run_check(
 def _skipped(check: CheckDef) -> CheckResult:
     descriptor = check_descriptor(check)
     result = CheckRun(replace(check, descriptor=descriptor), f"check: {check.id}").result(
-        "unsupported", execution=EXECUTION_ERROR, budget_seconds=descriptor.budget_seconds(check.spec),
+        "unsupported", execution=ExecutionOutcome.RUN_ERROR,
+        budget_seconds=descriptor.budget_seconds(check.spec),
         reason="skipped because inventory failed",
     )
     result.duration_seconds = 0.0
@@ -457,7 +458,7 @@ def _builtin_result(
         evidence=(),
         metric_version=f"{identifier}/1",
         outcome="pass" if ok else "fail",
-        execution=COMPLETED if error is None else EXECUTION_ERROR,
+        execution=ExecutionOutcome.COMPLETED if error is None else ExecutionOutcome.RUN_ERROR,
         duration_seconds=completion.duration_seconds,
         budget_seconds=None,
         findings=[
@@ -490,7 +491,7 @@ _SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
 def _arm_run_limit(limit: float) -> _SignalHandler:
     def handler(_signum: int, _frame: FrameType | None) -> None:
-        raise RunTimeoutError(limit, RUN_ALLOWANCE_SECONDS)
+        raise CheckDeadline.TimeoutError(limit, RUN_ALLOWANCE_SECONDS)
 
     previous = signal.signal(signal.SIGALRM, handler)
     signal.setitimer(signal.ITIMER_REAL, limit)
@@ -732,7 +733,7 @@ class _ConfiguredDispatch:
         for check in unit:
             path = self.directory / check.id
             if path.exists():
-                make_directories_writable(path)
+                Scratch.make_writable(path)
                 shutil.rmtree(path)
 
 
@@ -812,10 +813,10 @@ def _dispatch_workers(
     """Collect every delivery, emitting the successful prefix as it arrives."""
     stdout_name: _StreamName = "stderr" if sys.stdout is sys.stderr else "stdout"
     execute = partial(_measure_unit_in_worker, dispatch=dispatch, stdout_name=stdout_name)
-    with check_deadline(batch[0][0].id, time.monotonic(), 0.0) as deadline:
+    with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
         deadline.step = "concurrent batch"
         jobs = _worker_jobs(batch, progress)
-        with runner.concurrent_workers(jobs, execute) as deliveries:
+        with runner.Workers.concurrent(jobs, execute) as deliveries:
             collected: list[_UnitDelivery] = []
             failures: list[_UnitDelivery] = []
             emitted = 0
@@ -926,7 +927,7 @@ def _apply_deliveries(
 def _dispatch_batch(
     dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: CheckProgress,
 ) -> None:
-    if runner.CHECK_POOL > 1 and len(batch) > 1:
+    if runner.Workers.pool() > 1 and len(batch) > 1:
         collected = _dispatch_workers(dispatch, batch, results, progress)
     else:
         collected = _BatchDelivery([None] * len(batch))
@@ -975,7 +976,7 @@ def run_policy_checks(
     selected_checks = [config.checks[identifier] for identifier in selected]
     if results is None:
         results = []
-    run_directory = temporary_directory(prefix="qg-run-")
+    run_directory = Scratch.directory(prefix="qg-run-")
     previous = _arm_run_limit(_run_limit(selected_checks))
     try:
         try:
@@ -1154,7 +1155,7 @@ def _languages_measured(languages: tuple[str, ...], results: Sequence[CheckResul
 
 def _rule_ran(rule: CatalogRule, results: Sequence[CheckResult]) -> bool:
     """Report whether a check of the rule's adapter measured the repository or a language the rule reads."""
-    if rule.kind != FINDING_RULE:
+    if rule.kind != CatalogRule.FINDING:
         return False
     if rule.languages:
         return _languages_measured(rule.languages, results)
@@ -1204,20 +1205,20 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
 def _error_lines(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
     """Name the run's error, then each check its configuration stopped with the command to repeat it."""
     stopped = [result.gap_lines() for result in results if result.configuration_error]
-    return [f"check: error: {document.get(EXECUTION_ERROR)}", *chain.from_iterable(stopped)]
+    return [f"check: error: {document.get(ExecutionOutcome.RUN_ERROR)}", *chain.from_iterable(stopped)]
 
 
 def _print_check_report(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
-    if decision == REJECTED:
+    if decision == ExecutionOutcome.REJECTED:
         _print_failing_layers(document)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
-    elif decision == EXECUTION_ERROR:
+    elif decision == ExecutionOutcome.RUN_ERROR:
         print(*_error_lines(document, results), sep="\n", file=sys.stderr)
-    elif decision == REJECTED:
+    elif decision == ExecutionOutcome.REJECTED:
         print(
             *_rejection_lines(results, fix_lines(document["guidance"], results)),
             sep="\n", file=sys.stderr,
@@ -1227,7 +1228,7 @@ def _print_check_report(
 
 
 def _decision_exit_code(decision: str) -> int:
-    if decision == EXECUTION_ERROR:
+    if decision == ExecutionOutcome.RUN_ERROR:
         return 2
     if decision not in DECISION_MESSAGES:
         return 1
@@ -1239,9 +1240,9 @@ def _check_decision(
 ) -> tuple[str, str | None]:
     for result in results:
         if result.configuration_error:
-            return EXECUTION_ERROR, result.reason
+            return ExecutionOutcome.RUN_ERROR, result.reason
     if any(result.execution == "not_run" for result in results):
-        return REJECTED, None
+        return ExecutionOutcome.REJECTED, None
     return gate_result.decision(results, unevaluated=unevaluated), None
 
 
@@ -1258,7 +1259,9 @@ def _full_measurement_reason(result: CheckResult, config: Config) -> str | None:
     if result.execution == "not_run" or result.outcome == CheckOutcome.NOT_APPLICABLE:
         return None
     check = config.checks.get(result.id)
-    descriptor = check_descriptor(check) if check is not None else adapter_for(result.adapter)
+    descriptor = (
+        check_descriptor(check) if check is not None else AdapterDescriptor.adapter_for(result.adapter)
+    )
     return descriptor.full_measurement_reason if descriptor is not None else None
 
 
@@ -1279,7 +1282,7 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope, config: Conf
         reason = _full_measurement_reason(result, config)
         if reason:
             scope.reasons.append(f"{result.id}: {reason}")
-        descriptor = adapter_for(result.adapter)
+        descriptor = AdapterDescriptor.adapter_for(result.adapter)
         if descriptor is not None and descriptor.read_only_graph:
             _bounded_graph_result(result, scope)
 
@@ -1624,7 +1627,7 @@ def command_check(
             )
             gate_result.write_repository_map(options.map_path, snapshot)
     except GateError:
-        progress.end(EXECUTION_ERROR)
+        progress.end(ExecutionOutcome.RUN_ERROR)
         raise
     progress.end(document["decision"])
     _publish_check(document, results, notices, json_output=json_output)
@@ -1806,7 +1809,7 @@ def _run_gate_at(root: Path, only: list[str] | None, base: str | None, *, gate: 
          "--tools-dir", str(tool_cache_dir()), "check", "--json", *diff, *selection],
         cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS, capture_limit=None),
     )
-    if result.execution != COMPLETED:
+    if result.execution != ExecutionOutcome.COMPLETED:
         raise GateError(f"{gate}: {result.error or result.execution}")
     return result.stdout_text
 
@@ -1838,7 +1841,10 @@ def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
             f"{identifier}: finding blocking",
         )
     }
-    measured = (COMPLETED, gate_result.CheckOutcome.FAIL if rules else gate_result.CheckOutcome.PASS)
+    measured = (
+        ExecutionOutcome.COMPLETED,
+        gate_result.CheckOutcome.FAIL if rules else gate_result.CheckOutcome.PASS,
+    )
     if (row.get("execution"), row.get("outcome")) != measured:
         raise ValueError(
             f"check {identifier!r}: expected a measured verdict, "
@@ -1859,12 +1865,12 @@ def _measure_fixture(
     if fixture.language not in languages:
         raise ValueError(f"expected language {' or '.join(languages)}, got {fixture.language!r}")
     rule = _catalog_entries()[fixture.rule]
-    with temporary_directory(prefix="qg-catalog-") as directory:
+    with Scratch.directory(prefix="qg-catalog-") as directory:
         root = Path(directory)
         base = _build_fixture(root, fixture)
-        if rule.kind == REFUSAL_RULE:
+        if rule.kind == CatalogRule.REFUSAL:
             return _probe_refusal(root)
-        if rule.kind == ALLOWANCE_RULE:
+        if rule.kind == CatalogRule.ALLOWANCE:
             return _probe_allowance(root, fixture.rule)
         identifier, only = _fixture_check(root, fixture.rule.partition("/")[0])
         return _reported_rules(_result_row(gate(root, only, base), identifier), identifier)

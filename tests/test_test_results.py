@@ -149,7 +149,7 @@ class SuiteResultsTests(unittest.TestCase):
         check_run = CheckRun(check, "check: tests")
         completed = RunResult(argv=(), execution="completed", returncode=0)
         empty = RunResult(argv=(), execution="completed", returncode=5)
-        budget = RunResult(argv=(), execution=runner.BUDGET_EXCEEDED, returncode=None)
+        budget = RunResult(argv=(), execution=runner.ExecutionOutcome.BUDGET, returncode=None)
         record = TestRecord("t", Outcome.PASSED, 0.1, None, "native")
 
         selection = test_results.PythonReportFiles(report=None, temporary_reason=None, file_selection=True)

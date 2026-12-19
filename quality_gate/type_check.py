@@ -13,10 +13,9 @@ from .adapter_core import (
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
-    language_measurement,
     spec_budget,
+    language_measurement,
     CatalogRule,
-    catalog_rules,
 )
 from .gate_result import CheckResult
 from .lint import DiagnosticDriver, collect, measure_diagnostics
@@ -81,6 +80,6 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=(
         CatalogRule(MYPY, ("python",), delegated=True),
-        *catalog_rules(("python",), "cast", "dynamic-attribute"),
+        *CatalogRule.catalog(("python",), "cast", "dynamic-attribute"),
     ),
 )

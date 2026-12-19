@@ -1101,11 +1101,11 @@ def assert_temporary_listing_error(
 
 def fixture_check(name: str = "fixture", adapter: str = "command", spec: AdapterSpec = None,
                   *, threshold: float = 0) -> CheckDef:
-    from quality_gate.adapters import adapter_for
+    from quality_gate.adapters import AdapterDescriptor
     from quality_gate.policy import CheckDef
 
     return CheckDef(name, adapter, "fixture/1", (), spec, threshold, (),
-                    descriptor=adapter_for(adapter))
+                    descriptor=AdapterDescriptor.adapter_for(adapter))
 
 
 def fixture_config(

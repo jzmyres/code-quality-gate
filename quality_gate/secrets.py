@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
 from .files import Repository, SourceLanguage
 from .gate_result import CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField
 from .graph_evidence import SourceReadError
@@ -42,17 +42,7 @@ from .policy import (
     UnsupportedError,
 )
 from .python_syntax import read_python
-from .runner import (
-    COMPLETED,
-    EXECUTION_ERROR,
-    Diagnostics,
-    RunLimits,
-    RunResult,
-    mark_step,
-    remaining_budget,
-    run,
-    temporary_directory,
-)
+from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, CheckDeadline, run, Scratch
 from .static_findings import DIAGNOSTIC_CODE_FIELD, SourceMeasurement
 from .tools import tool_binary
 
@@ -359,7 +349,7 @@ class _GitPayloadReader:
 
     def _read(self, *args: str, limit: int = 8192, status: int = 0) -> bytes | None:
         child = self.command(args, self.env, limit)
-        if (child is None or child.execution != COMPLETED or child.returncode != status
+        if (child is None or child.execution != ExecutionOutcome.COMPLETED or child.returncode != status
                 or child.output_truncated or child.stderr):
             return None
         return child.stdout
@@ -824,7 +814,7 @@ def _direct_report(
 ) -> Sequence[_Finding]:
     """Replay the same captured paths without secondary decoding."""
     child = run_report(paths, (f"--max-archive-depth={archive_depth}", "--max-decode-depth=0"))
-    if child.execution != COMPLETED:
+    if child.execution != ExecutionOutcome.COMPLETED:
         return []
     try:
         return _report(child)
@@ -1077,7 +1067,7 @@ def _verified_scan_findings(
     for targets in passes:
         child = run_report(targets, ())
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
-        if child.execution != COMPLETED:
+        if child.execution != ExecutionOutcome.COMPLETED:
             return safe_child, findings
         findings.extend(_report(child))
         reports_by_exit[child.returncode] = safe_child
@@ -1112,7 +1102,7 @@ def _scan_verified(
         return execution.run([*argv, *flags, "--", *targets])
 
     safe_child, findings = _verified_scan_findings(directory, paths, run_report)
-    if safe_child.execution != COMPLETED:
+    if safe_child.execution != ExecutionOutcome.COMPLETED:
         return _VerifiedScan(safe_child, [], 0)
     records = _verified_records(directory, paths, pinned)
     resolved = _verified_provenance_rows(findings, records, run_report)
@@ -1263,14 +1253,14 @@ def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpe
 def _verified_secrets_result(check_run: CheckRun, scan: _VerifiedScan, budget: int) -> CheckResult:
     child = scan.child
     reason = child.error
-    if child.execution == COMPLETED and scan.unresolved:
+    if child.execution == ExecutionOutcome.COMPLETED and scan.unresolved:
         reason = f"Betterleaks reported {scan.unresolved} unresolved finding(s)"
     measurement: SourceMeasurement = {
         "verified_sha256_provenance": scan.verified,
         "verified_tracked_file_digests": scan.tracked_file_digests,
     }
     return check_run.result(
-        "pass" if child.execution == COMPLETED and scan.unresolved == 0 else "fail",
+        "pass" if child.execution == ExecutionOutcome.COMPLETED and scan.unresolved == 0 else "fail",
         execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
         budget_seconds=budget, measurement=measurement_payload(measurement),
         findings=scan.findings,
@@ -1287,7 +1277,7 @@ def _secrets_paths(root: Path) -> tuple[list[str], set[str]]:
 def _secrets_git_command(
     root: Path, budget: float, args: tuple[str, ...], env: dict[str, str], capture_limit: int,
 ) -> RunResult | None:
-    remaining = remaining_budget(budget)
+    remaining = CheckDeadline.remaining(budget)
     if remaining <= 0:
         return None
     probe = args[:2] in (
@@ -1305,15 +1295,15 @@ def _secrets_git_command(
 def _run_secrets(context: AdapterContext) -> CheckResult:
     check_run = CheckRun(context.check, context.prefix)
     try:
-        mark_step("verifying Betterleaks")
+        CheckDeadline.mark("verifying Betterleaks")
         binary = tool_binary("betterleaks").resolve(strict=True)
     except (OSError, UnsupportedError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
-        return check_run.result("unsupported", execution=EXECUTION_ERROR, reason=str(error))
+        return check_run.result("unsupported", execution=ExecutionOutcome.RUN_ERROR, reason=str(error))
 
     try:
-        with temporary_directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
-            mark_step("snapshot and scan of Git-selected files")
+        with Scratch.directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
+            CheckDeadline.mark("snapshot and scan of Git-selected files")
             scan_dir = Path(directory)
             budget = RATCHET_BUDGET_SECONDS
             root = context.root.resolve()
@@ -1337,7 +1327,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_run.result(
-            EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=str(error),
+            ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR, reason=str(error),
             diagnostics=Diagnostics(error=str(error)),
         )
 
@@ -1368,5 +1358,5 @@ ADAPTER = AdapterDescriptor(
             "Exempting an unverified value or an entire file.",
         ),
     ),
-    rules=catalog_rules((), "secret"),
+    rules=CatalogRule.catalog((), "secret"),
 )

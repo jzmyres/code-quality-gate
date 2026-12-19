@@ -8,15 +8,14 @@ from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_
 
 from . import ratchet
 from .files import (
-    DiffBaseOverride, Inventory, InventoryClasses, MeasurementUnavailableError, partition_languages,
-    select_files, source_languages,
+    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages, select_files,
+    source_languages,
 )
 from .gate_result import CheckResult, CheckRun
 from .graph_evidence import GraphCache
 from .guidance import AdapterGuidance, validate_advice
 from .policy import (
     AdapterSpec,
-    Builtin,
     CheckDef,
     Config,
     ConfigError,
@@ -28,12 +27,7 @@ from .policy import (
     RawTable,
     SuiteSpec,
 )
-from .runner import mark_step
-
-
-FINDING_RULE = "finding"
-REFUSAL_RULE = "refusal"
-ALLOWANCE_RULE = "allowance"
+from .runner import CheckDeadline
 
 
 @dataclass(frozen=True)
@@ -43,27 +37,20 @@ class CatalogRule:
     A DELEGATED rule is an external analyser run for its own languages, while every other rule reads all
     the languages its adapter's drivers read.
     """
+    FINDING: ClassVar[str] = "finding"
+    REFUSAL: ClassVar[str] = "refusal"
+    ALLOWANCE: ClassVar[str] = "allowance"
     id: str
     languages: tuple[str, ...]
     delegated: bool = field(default=False, kw_only=True)
-    kind: str = field(default=FINDING_RULE, kw_only=True)
+    kind: str = field(default=FINDING, kw_only=True)
 
-
-def catalog_rules(
-    languages: tuple[str, ...], *identifiers: str, kind: str = FINDING_RULE,
-) -> tuple[CatalogRule, ...]:
-    """Name the kinds of finding an adapter's own readers report for LANGUAGES."""
-    return tuple(CatalogRule(identifier, languages, kind=kind) for identifier in identifiers)
-
-
-BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
-    Builtin.INVENTORY: (
-        *catalog_rules((), *Inventory.RULES),
-        *catalog_rules((), *Inventory.ALLOWANCE_KINDS, kind=ALLOWANCE_RULE),
-    ),
-    Builtin.HYGIENE: catalog_rules((), *Inventory.HYGIENE_RULES),
-    "profile": catalog_rules((), "ruff-floor", "names-floor", kind=REFUSAL_RULE),
-}
+    @staticmethod
+    def catalog(
+        languages: tuple[str, ...], *identifiers: str, kind: str = FINDING,
+    ) -> tuple["CatalogRule", ...]:
+        """Name the kinds of finding an adapter's own readers report for LANGUAGES."""
+        return tuple(CatalogRule(identifier, languages, kind=kind) for identifier in identifiers)
 
 
 @dataclass(frozen=True)
@@ -111,18 +98,10 @@ def _covered_language_counts(
 ) -> str | None:
     covered = [
         f"{language}: {len(paths)} files detected"
-        for language, paths in sorted(detected_languages(inventory).items())
+        for language, paths in sorted(inventory.detected_languages().items())
         if rule.supports(language, drivers)
     ]
     return ", ".join(covered) or None
-
-
-def detected_languages(inventory: InventoryClasses) -> dict[str, list[str]]:
-    """Group inventoried source files by their known language."""
-    return {
-        language: paths for language, paths in partition_languages(inventory.languages).items()
-        if language is not None
-    }
 
 
 @dataclass(frozen=True)
@@ -199,6 +178,45 @@ class AdapterDescriptor:
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
     read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
     source_gaps: Callable[[AdapterContext], Sequence[SourceGap]] | None = None
+    OCCURRENCE_FAILURE_WORDING: ClassVar[str] = "occurrences"
+
+    @staticmethod
+    def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | None:
+        """Resolve a descriptor or registered adapter name for a ratchet consumer."""
+        if isinstance(name, AdapterDescriptor):
+            return name
+        return ADAPTERS.get(name) if name is not None else None
+
+    @staticmethod
+    def register_adapter(
+        descriptor: AdapterDescriptor, *, capabilities: Collection[str],
+        language_drivers: LanguageRegistry,
+    ) -> AdapterDescriptor:
+        """Validate and install a descriptor whose rules match the capabilities and language readers."""
+        name = descriptor.name
+        label = f"adapter {name!r}"
+        if name in ADAPTERS:
+            raise ValueError(f"{label}: duplicate name")
+        _validate_descriptor(descriptor, label)
+        driver = descriptor.profile_rule.driver
+        if driver is not None and driver not in capabilities:
+            raise ValueError(
+                f"{label}: profile_rule.driver {driver!r} is not a measurement, "
+                f"expected one of {', '.join(capabilities)}",
+            )
+        _validate_rule_languages(descriptor, label, language_drivers)
+        ADAPTERS[name] = descriptor
+        return descriptor
+
+    @staticmethod
+    def remove_adapter(name: str) -> None:
+        """Drop the descriptor registered under the supplied name."""
+        ADAPTERS.pop(name, None)
+
+    @staticmethod
+    def adapter_names() -> tuple[str, ...]:
+        """Return the registered policy names in registration order."""
+        return tuple(ADAPTERS)
 
     @property
     def needs_suite_evidence(self) -> bool:
@@ -254,28 +272,7 @@ def spec_budget(spec: AdapterSpec) -> int:
     return budgeted.budget_seconds
 
 
-OCCURRENCE_FAILURE_WORDING = "occurrences"
 ADAPTERS: dict[str, AdapterDescriptor] = {}
-
-
-def register_adapter(
-    descriptor: AdapterDescriptor, *, capabilities: Collection[str], language_drivers: LanguageRegistry,
-) -> AdapterDescriptor:
-    """Validate and install a descriptor whose rules match the CAPABILITIES and readers languages declare."""
-    name = descriptor.name
-    label = f"adapter {name!r}"
-    if name in ADAPTERS:
-        raise ValueError(f"{label}: duplicate name")
-    _validate_descriptor(descriptor, label)
-    driver = descriptor.profile_rule.driver
-    if driver is not None and driver not in capabilities:
-        raise ValueError(
-            f"{label}: profile_rule.driver {driver!r} is not a measurement, "
-            f"expected one of {', '.join(capabilities)}",
-        )
-    _validate_rule_languages(descriptor, label, language_drivers)
-    ADAPTERS[name] = descriptor
-    return descriptor
 
 
 def _read_languages(profile: ProfileRule, language_drivers: LanguageRegistry) -> set[str]:
@@ -350,23 +347,6 @@ def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> bool:
     except ConfigError as error:
         raise ValueError(str(error)) from error
     return True
-
-
-def remove_adapter(name: str) -> None:
-    """Drop the descriptor registered under the supplied name."""
-    ADAPTERS.pop(name, None)
-
-
-def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | None:
-    """Resolve a descriptor or registered adapter name for a ratchet consumer."""
-    if isinstance(name, AdapterDescriptor):
-        return name
-    return ADAPTERS.get(name) if name is not None else None
-
-
-def adapter_names() -> tuple[str, ...]:
-    """Return the registered policy names in registration order."""
-    return tuple(ADAPTERS)
 
 
 @dataclass(frozen=True)
@@ -486,7 +466,7 @@ def adapter_selection(context: AdapterContext) -> _AdapterSelection:
     """Start the check's run and return it with the policy specification and selected files."""
     check = context.check
     run = CheckRun(check, context.prefix)
-    mark_step("file selection")
+    CheckDeadline.mark("file selection")
     selected, names = select_files(
         context.config, check, context.files, context.classes, context.language_drivers,
     )

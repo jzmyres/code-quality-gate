@@ -15,8 +15,8 @@ import mutate_gate
 from support import BASE_CONFIG, GATE, stub_check_result
 from support_runner import interruptible
 
-from quality_gate.adapter_core import AdapterContext
-from quality_gate.adapters import adapter_for, load_config
+from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
+from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.files import Inventory, Repository, select_files
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ConfigError
@@ -28,10 +28,10 @@ class MutationScheduleTests(unittest.TestCase):
     def test_shipped_policy_leaves_mutation_on_demand(self) -> None:
         config = load_config(GATE)
         self.assertNotIn("mutation", [check.adapter for check in config.checks.values()])
-        self.assertIsNotNone(adapter_for("mutation"))
+        self.assertIn("mutation", ADAPTERS)
 
     def test_manual_harness_runs_both_native_classes_with_their_own_suites(self) -> None:
-        native = adapter_for("mutation")
+        native = AdapterDescriptor.adapter_for("mutation")
         self.assertIsNotNone(native)
         assert native is not None
         hook = "scripts/pre-push"
@@ -46,7 +46,7 @@ class MutationScheduleTests(unittest.TestCase):
 
         with (
             mock.patch("quality_gate.adapters.load_config", return_value=load_config(GATE)),
-            mock.patch("quality_gate.adapters.adapter_for", return_value=replace(native, run=run)),
+            mock.patch.object(AdapterDescriptor, "adapter_for", return_value=replace(native, run=run)),
             mock.patch.object(Inventory, "classify", return_value=(list(classes), classes, [])),
             mock.patch.object(Repository, "run", return_value=mock.Mock(stdout_text="empty-tree\n")),
         ):

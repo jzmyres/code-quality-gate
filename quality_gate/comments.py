@@ -19,14 +19,14 @@ from .adapter_core import (
     AdapterDescriptor,
     ProfileRule,
     language_measurement,
-    occurrence_spec,
     source_selection,
-    catalog_rules,
+    CatalogRule,
+    occurrence_spec,
 )
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import CheckResult, ResultField
 from .python_syntax import read_python
-from .runner import remaining_budget
+from .runner import CheckDeadline
 
 
 @dataclass(frozen=True)
@@ -473,7 +473,7 @@ def _run_comments(context: AdapterContext) -> CheckResult:
     )
     run, selected, languages = source_selection(context)
     findings, errors = _measure(
-        CommentSource(context.root, remaining_budget, 30),
+        CommentSource(context.root, CheckDeadline.remaining, 30),
         selected, languages, driver_for=driver_for,
     )
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
@@ -522,5 +522,5 @@ ADAPTER = AdapterDescriptor(
             "Preserving disabled code in comments.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash", "make", "toml", "yaml"), "comment"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash", "make", "toml", "yaml"), "comment"),
 )

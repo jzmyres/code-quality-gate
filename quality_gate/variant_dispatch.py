@@ -24,7 +24,7 @@ from . import languages, module_graph, policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
-    catalog_rules,
+    CatalogRule,
 )
 from .files import (
     DiffBase,
@@ -37,7 +37,7 @@ from .languages import Owner, VariantDriver, VariantShapes
 from .module_graph import edge_driver, read_graph
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
-from .runner import mark_step
+from .runner import CheckDeadline
 from .shape import (
     CALLER_FIELD,
     CHANGED_SCOPE,
@@ -417,7 +417,7 @@ def _run_variant_dispatch(
         measured = _measure(context, language_for, _variant_edges)
     except (GateError, ValueError, RecursionError) as error:
         return run.misconfigured(error)
-    mark_step("variant-dispatch rules")
+    CheckDeadline.mark("variant-dispatch rules")
     return _finish(run, measured)
 
 
@@ -464,5 +464,5 @@ ADAPTER = AdapterDescriptor(
             "Using a silent default to hide a missing case.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "VSD", "TRIAL", _VOCABULARY_LITERAL),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "VSD", "TRIAL", _VOCABULARY_LITERAL),
 )

@@ -21,7 +21,7 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
     language_measurement,
-    catalog_rules,
+    CatalogRule,
 )
 from .elisp_batch import batch_command
 from .files import (
@@ -39,7 +39,7 @@ from .python_syntax import (
     read_python,
 )
 from .run_state import RunState, read_result
-from .runner import read_child, temporary_directory
+from .runner import read_child, Scratch
 
 KEY_FIELD: Final = "key"
 
@@ -494,7 +494,7 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Env
     helper = Path(__file__).with_name("elisp") / "qg-env-surface.el"
     names = " ".join(json.dumps(path, ensure_ascii=False) for path in files)
     try:
-        with temporary_directory(prefix="qg-env-surface-") as temporary:
+        with Scratch.directory(prefix="qg-env-surface-") as temporary:
             report = RunState(Path(temporary)).result
             form = f"(qg-env-surface--run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
             command = batch_command(helper, form)
@@ -671,5 +671,5 @@ ADAPTER = AdapterDescriptor(
             "Using a broad declaration to hide undeclared access.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "read", "write", "computed"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "read", "write", "computed"),
 )

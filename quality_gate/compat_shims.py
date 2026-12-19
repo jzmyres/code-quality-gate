@@ -12,14 +12,14 @@ from .adapter_core import (
     AdapterDescriptor,
     ProfileRule,
     language_measurement,
-    occurrence_spec,
     source_selection,
-    catalog_rules,
+    CatalogRule,
+    occurrence_spec,
 )
 from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import CheckResult
-from .runner import remaining_budget
+from .runner import CheckDeadline
 from .guidance import AdapterGuidance
 
 
@@ -84,7 +84,7 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
     )
     run, _, languages = source_selection(context)
     source = Source(
-        context.root, remaining_budget, 30, context.config.python_import_roots,
+        context.root, CheckDeadline.remaining, 30, context.config.python_import_roots,
     )
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
@@ -123,5 +123,5 @@ ADAPTER = AdapterDescriptor(
             "Using compatibility as the rationale for a default.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "compat-shim"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "compat-shim"),
 )

@@ -14,7 +14,7 @@ from .lint import Diagnostic, LintToolError
 from .policy import GateError
 from .python_syntax import PythonImports, read_python
 from .python_crap import TYPING_MODULES
-from .runner import COMPLETED, EXECUTION_ERROR, RunLimits, RunResult, mark_step, run
+from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import installed_tool
 from .type_check import MYPY, TypesSpec
@@ -30,7 +30,7 @@ _BOOTSTRAP = (
 _BLOCKER = re.compile(r"(.+?)(?::([1-9][0-9]*))?: (error|note): (.+?)(?:  \[([\w-]+)\])?")
 _BLOCKER_LINE = 1
 _BLOCKER_RULE = "blocker"
-_MYPY_REPORTS = frozenset((COMPLETED, code) for code in (0, 1, 2))
+_MYPY_REPORTS = frozenset((ExecutionOutcome.COMPLETED, code) for code in (0, 1, 2))
 _ESCAPE_NAMES = {
     "builtins": ("getattr", "hasattr"),
     **dict.fromkeys(TYPING_MODULES, ("cast",)),
@@ -134,7 +134,7 @@ def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
     message = field(row.get("message"), str, label)
     if row.get("severity") == "note":
         return None
-    if not all((row.get("severity") == EXECUTION_ERROR, filename, message)):
+    if not all((row.get("severity") == ExecutionOutcome.RUN_ERROR, filename, message)):
         raise ValueError(label)
     path = Path(abspath(root / filename)).relative_to(root).as_posix()
     return Diagnostic(
@@ -198,7 +198,7 @@ def _escape_diagnostics(root: Path, files: list[str]) -> list[Diagnostic]:
 def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
     """Run the pinned type checker with repository inputs and return source diagnostics."""
     escapes = _escape_diagnostics(root, files)
-    mark_step("mypy types command")
+    CheckDeadline.mark("mypy types command")
     try:
         packages = [str(installed_tool(name)[1]) for name in _PACKAGES]
         environment = os.environ.copy()

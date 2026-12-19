@@ -17,7 +17,7 @@ from typing import Final, NotRequired, TypedDict
 from . import languages, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, catalog_rules,
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, CatalogRule,
 )
 from .files import (
     InventoryClasses,
@@ -73,7 +73,7 @@ from .policy import (
     UsageError,
 )
 from .python_syntax import read_python
-from .runner import BUDGET_EXCEEDED, EXECUTION_ERROR, mark_step, remaining_budget
+from .runner import ExecutionOutcome, CheckDeadline
 
 
 @dataclass(frozen=True)
@@ -575,9 +575,9 @@ def _dependencies(
         measure = optional_driver(execution.driver_for, language)
         if measure is None:
             continue
-        mark_step("module graph dependencies")
+        CheckDeadline.mark("module graph dependencies")
         edges.extend(measure(graph, group_paths, None))
-    mark_step("module graph dependencies")
+    CheckDeadline.mark("module graph dependencies")
     return Extraction(modules, edges, evidence)
 
 
@@ -1065,7 +1065,7 @@ def _graph_findings(
 
 
 def _require_graph_budget() -> None:
-    if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
+    if CheckDeadline.remaining(RATCHET_BUDGET_SECONDS) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
 
 
@@ -1075,7 +1075,7 @@ def read_graph(
 ) -> Extraction:
     """Read a dependency graph within the active check budget."""
     _require_graph_budget()
-    mark_step("module graph dependencies")
+    CheckDeadline.mark("module graph dependencies")
     extraction = _dependencies(
         context.root,
         sources,
@@ -1285,7 +1285,7 @@ class _GraphRun:
 
     def _step(self, stage: str) -> None:
         self.stage = stage
-        mark_step(stage)
+        CheckDeadline.mark(stage)
 
     def _read(self, candidates: list[str]) -> tuple[Extraction, dict[str, str]]:
         self._step("module graph inputs")
@@ -1317,7 +1317,7 @@ class _GraphRun:
 
     def measure(self, spec: _GraphSpec) -> CheckResult:
         context = self.context
-        mark_step(self.stage)
+        CheckDeadline.mark(self.stage)
         candidates, _ = select_files(
             context.config, context.check, context.inventory_files, context.classes,
             context.language_drivers,
@@ -1361,13 +1361,13 @@ class _GraphRun:
                 result.measurement = measurement_payload(self.partial.report())
                 _print_graph_diagnostics(context, _extraction_rows(self.partial))
             return result
-        execution = EXECUTION_ERROR
+        execution = ExecutionOutcome.RUN_ERROR
         message = str(error)
-        if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
-            execution = BUDGET_EXCEEDED
+        if CheckDeadline.remaining(RATCHET_BUDGET_SECONDS) <= 0:
+            execution = ExecutionOutcome.BUDGET
             message = self.run.overran(f"{self.stage}: {error}", RATCHET_BUDGET_SECONDS)
         result = self.run.result(
-            EXECUTION_ERROR, execution=execution,
+            ExecutionOutcome.RUN_ERROR, execution=execution,
             budget_seconds=RATCHET_BUDGET_SECONDS,
             measurement=(
                 measurement_payload(self.partial.report()) if _extraction_rows(self.partial) else None
@@ -1435,7 +1435,7 @@ ADAPTER = AdapterDescriptor(
             "Declaring every implementation file public to preserve the edges.",
         ),
     ),
-    rules=catalog_rules(
+    rules=CatalogRule.catalog(
         ("python", "lisp", "bash"), *_GRAPH_RULES, *ratchet.MODULE_CONTRACT_RULES,
     ),
 )

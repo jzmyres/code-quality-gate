@@ -9,7 +9,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, FixtureCase, output
 
-from quality_gate import checks, cli
+from quality_gate import checks, cli, runner
 from quality_gate.files import CheckScope
 
 __all__ = ()
@@ -110,7 +110,7 @@ class CliHelperContractTests(unittest.TestCase):
             command="catalog", fixtures="fixtures", gate="/gate", complete=True,
         )
         with (
-            mock.patch.object(cli, "scratch_run", return_value=contextlib.nullcontext()),
+            mock.patch.object(runner.Scratch, "run", return_value=contextlib.nullcontext()),
             mock.patch.object(checks, "command_catalog", return_value=8) as command_catalog,
         ):
             self.assertEqual(cli._run_without_repository(catalog_args), 8)

@@ -11,7 +11,7 @@ from typing import Hashable
 from . import module_graph, policy
 from .files import MeasurementUnavailableError as MeasurementUnavailableError
 from .files import Repository, Source
-from .runner import temporary_directory
+from .runner import Scratch
 from .tools import load_tools
 
 Cost = dict[str, int | dict[str, str]]
@@ -254,7 +254,7 @@ def measure(root: Path, base: str, head: str | None, *, driver_for: DriverLookup
     try:
         if head is None:
             raise MeasurementUnavailableError("the candidate revision is unavailable")
-        with temporary_directory(prefix="qg-change-cost-") as directory:
+        with Scratch.directory(prefix="qg-change-cost-") as directory:
             return _measure_diff(root, base, head, Path(directory), driver_for)
     except Exception as error:
         missing = _unavailable(error)

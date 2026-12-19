@@ -16,7 +16,7 @@ from .files import (
 )
 from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
 from .policy import Allowance, GateError, UnsupportedError
-from .runner import COMPLETED
+from .runner import ExecutionOutcome
 from .tools import PINNED_TOOL_LANGUAGES
 
 MEASURED = "measured"
@@ -126,7 +126,10 @@ def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Ga
     """Give the status and reason of a language the check read."""
     if language in gaps.causes:
         return _NOT_MEASURED, gaps.causes[language]
-    if result.execution != COMPLETED or result.outcome in (CheckOutcome.ERROR, "unsupported"):
+    if (
+        result.execution != ExecutionOutcome.COMPLETED
+        or result.outcome in (CheckOutcome.ERROR, "unsupported")
+    ):
         return _NOT_MEASURED, result.cause()
     if result.outcome == CheckOutcome.NOT_APPLICABLE:
         return "excluded", result.cause()

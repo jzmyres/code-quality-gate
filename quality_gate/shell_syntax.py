@@ -12,14 +12,10 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonObject, mapping
 from .policy import GateError
 from .runner import (
-    COMPLETED,
+    CheckDeadline,
     ExecutionOutcome,
     RunLimits,
     RunResult,
-    RunTimeoutError,
-    execution_outcome,
-    mark_step,
-    remaining_budget,
 )
 from .runner import run as run
 from .tools import tool_binary
@@ -66,7 +62,7 @@ def _require_time(filename: str, remaining: float) -> None:
 def _parse_failure(result: RunResult, filename: str, failure: str) -> ValueError:
     detail = result.stderr_text.strip() or f"{result.execution}, exit {result.returncode}"
     message = f"{filename}: {failure}: {detail}"
-    if (result.execution, result.returncode, failure) == (COMPLETED, 1, _PARSE_FAILED):
+    if (result.execution, result.returncode, failure) == (ExecutionOutcome.COMPLETED, 1, _PARSE_FAILED):
         if position := _SOURCE_POSITION.match(detail.removeprefix(f"{filename}:")):
             return SourceReadError(message, line=int(position[1]))
     return ValueError(message)
@@ -133,7 +129,7 @@ def parse_shell(
     *, verify_reproduction: bool = False,
 ) -> JsonObject:
     """Parse Bash with the pinned reader and the active check budget."""
-    mark_step(f"shfmt parsing {filename}")
+    CheckDeadline.mark(f"shfmt parsing {filename}")
     try:
         return _parse(
             content,
@@ -144,12 +140,12 @@ def parse_shell(
                 run=lambda argv, stdin, budget: run(
                     argv, stdin=stdin, limits=RunLimits(budget_seconds=budget, capture_limit=None)
                 ),
-                execution_outcome=execution_outcome,
-                remaining_budget=remaining_budget,
+                execution_outcome=ExecutionOutcome.from_execution,
+                remaining_budget=CheckDeadline.remaining,
                 verify_reproduction=verify_reproduction,
             ),
         )
-    except (RunTimeoutError, SourceReadError):
+    except (CheckDeadline.TimeoutError, SourceReadError):
         raise
     except (GateError, OSError) as error:
         raise ValueError(f"{filename}: cannot run shfmt: {error}") from error

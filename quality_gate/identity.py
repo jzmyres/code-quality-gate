@@ -17,7 +17,7 @@ from . import tools as tools_module
 from .files import Repository
 from .gate_result import RunDocument
 from .policy import Config, UsageError
-from .runner import EXECUTION_ERROR
+from .runner import ExecutionOutcome
 from .tools import RunTools, Tool, read_lock
 
 _GATE_ROOT = Path(__file__).resolve().parent.parent
@@ -145,6 +145,6 @@ class RunIdentity:
         if not message:
             return code, document
         notices.append(f"check: error: {message}")
-        document["decision"] = EXECUTION_ERROR
+        document["decision"] = ExecutionOutcome.RUN_ERROR
         document["error"] = message
         return 2, document

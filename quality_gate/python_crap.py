@@ -27,7 +27,7 @@ from .files import MeasurementUnavailableError, SourceLanguage
 from .gate_result import CheckResult, CheckRun, CoverageEvidence, measurement_payload
 from .policy import CheckDef, GateError, UnsupportedError
 from .python_syntax import is_private_component, read_python
-from .runner import Diagnostics, mark_step
+from .runner import Diagnostics, CheckDeadline
 
 
 _METRIC_VERSIONS = {CoverageMode.LINE: "python-lines/1", CoverageMode.BRANCH: "python-lines-branches/1"}
@@ -1193,7 +1193,7 @@ def _crap_measure(
     inputs: _CrapInputs,
     run: CheckRun,
 ) -> tuple[_CrapMeasurement | None, CheckResult | None]:
-    mark_step("CRAP analysis")
+    CheckDeadline.mark("CRAP analysis")
     assert inputs.evidence_path is not None
     assert inputs.settings is not None
     try:
@@ -1219,7 +1219,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
     _, run, selected, _names = adapter_selection(context)
     requires, = context.check.required
-    mark_step("coverage evidence validation")
+    CheckDeadline.mark("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
         context.prior, requires, context.prefix
     )

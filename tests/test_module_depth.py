@@ -1181,6 +1181,18 @@ reason = "Native source"
         with self.assertRaisesRegex(ConfigError, "measuring_stage: expected the gate's own tree"):
             load_config(self.repo)
 
+    def test_the_measuring_stage_reports_an_over_bound_file_without_failing(self) -> None:
+        check = self._measure({
+            "quality_gate/module_depth.py": "",
+            "a/defs.py": "def one(): return 1\ndef two(): return 2\n",
+            "b/user.py": "from a.defs import one, two\none()\ntwo()\n",
+        }, "measuring_stage = true\n" + _BOUND_OF_ONE)
+        self.assertIn("measuring stage", report_text(check, "reason"))
+        finding = only_finding(check)
+        self.assertEqual((finding["file"], finding["rule"]), ("a/defs.py", "module_depth/bound"))
+        self.assertEqual((finding["count"], finding["bound"], finding["blocking"]), (2, 1, False))
+        self.assertIn("names used by other files", report_text(finding, "message"))
+
 
 class GateModuleDepthTests(FixtureCase):
     """Judge one module-depth run over every declared module of the gate's own tree."""
@@ -1214,22 +1226,3 @@ class GateModuleDepthTests(FixtureCase):
             row["module"] for row in rows
             if row["interface"] is None or (row["depth"] is None and row["interface"] != 0)
         ], [])
-
-    def test_the_gate_reports_over_bound_files_in_its_measuring_stage(self) -> None:
-        check = self._gate_check()
-        self.assertEqual(check["outcome"], "pass")
-        self.assertIn("measuring stage", str(check["reason"]))
-        findings = [
-            row for row in report_rows(check, "findings")
-            if row["rule"] in ("module_depth/bound", "module_depth/move")
-        ]
-        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
-        assert bound is not None
-        self.assertTrue(findings)
-        for finding in findings:
-            count = finding["count"]
-            self.assertIsInstance(count, int)
-            assert isinstance(count, int)
-            self.assertGreater(count, bound)
-            self.assertEqual((finding["bound"], finding["blocking"]), (bound, False))
-            self.assertIn("names used by other files", str(finding["message"]))

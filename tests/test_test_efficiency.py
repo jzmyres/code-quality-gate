@@ -30,7 +30,7 @@ from support import (
 )
 from support_python_tests import PRODUCTION_SOURCE
 
-from quality_gate import python_tests, shell_syntax
+from quality_gate import python_tests, runner, shell_syntax
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -215,7 +215,7 @@ class TestEvidenceTests(FixtureCase):
         (self.repo / "a.py").unlink()
         self.add_file("tests/test_repeat.py", PYTHON_CASES + PYTHON_HOOK)
         self.add_file("tests/test_other.py", PYTHON_CASES)
-        self.enterContext(mock.patch.object(python_tests, "default_workers", return_value=2))
+        self.enterContext(mock.patch.object(runner.Workers, "default", return_value=2))
         argv = ["{python}", str(SHARDS), "-s", "tests"]
         self.write_config(python_policy(argv))
         self.commit_all()
@@ -309,7 +309,7 @@ class TestEvidenceTests(FixtureCase):
 
     def test_completed_shard_command_requires_valid_evidence(self) -> None:
         self.setup_python()
-        self.enterContext(mock.patch.object(python_tests, "default_workers", return_value=1))
+        self.enterContext(mock.patch.object(runner.Workers, "default", return_value=1))
         name = "test_other.Repeated.test_pass"
         for defect in ("absent", "missing", "duplicated", "wrong-id", "duration"):
             with self.subTest(defect=defect):

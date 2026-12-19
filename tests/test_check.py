@@ -1082,7 +1082,7 @@ class ConcurrentCheckTests(FixtureCase):
     def test_live_extra_thread_prevents_forking(self) -> None:
         stop = threading.Event()
         thread = threading.Thread(name="extra-live-thread", target=stop.wait)
-        with runner.concurrent_workers(iter((("first", "value"),)), str) as deliveries:
+        with runner.Workers.concurrent(iter((("first", "value"),)), str) as deliveries:
             thread.start()
             try:
                 with self.assertRaisesRegex(policy.UsageError, "extra-live-thread"):

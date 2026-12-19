@@ -11,7 +11,7 @@ from typing import Literal, NamedTuple, TypedDict
 from .json_input import JsonObject, JsonValue, array, field, mapping
 from .map_derived import NEAR_FRACTION
 from .policy import Layer
-from .runner import EXECUTION_ERROR, REJECTED
+from .runner import ExecutionOutcome
 
 _MISSING = "not measured"
 _NO_CHECK = "no check"
@@ -300,7 +300,9 @@ def _prune_empty(rows: list[JsonValue]) -> None:
 
 
 def _status_kind(status: str | None, *, default: str = "detail") -> str:
-    if status in (_PASS, _FAIL, _MISSING, "not applicable", "not run", EXECUTION_ERROR, "unsupported"):
+    if status in (
+        _PASS, _FAIL, _MISSING, "not applicable", "not run", ExecutionOutcome.RUN_ERROR, "unsupported",
+    ):
         return status
     return default
 
@@ -1042,8 +1044,8 @@ def _status_result(
     groups_by_decision = {
         None: (_MISSING,),
         "accepted": ("passed", f"all {counts[_PASS]} checks passed"),
-        EXECUTION_ERROR: failure,
-        REJECTED: failure,
+        ExecutionOutcome.RUN_ERROR: failure,
+        ExecutionOutcome.REJECTED: failure,
     }
     groups = list(groups_by_decision.get(decision, ("passed", decision_name)))
     if omissions:

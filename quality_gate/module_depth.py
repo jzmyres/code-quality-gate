@@ -15,7 +15,7 @@ from . import languages, module_graph, policy
 from .policy import Layer
 from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules, declared_reader
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, declared_reader
 from .files import (
     InventoryClasses, MeasurementUnavailableError, Repository, Source, SourceLanguage,
     partition_languages, source_languages,
@@ -704,5 +704,5 @@ ADAPTER = AdapterDescriptor(
             "Moving names into another file that the same callers then use.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "split", "bound", "move"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "split", "bound", "move"),
 )

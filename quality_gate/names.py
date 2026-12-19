@@ -16,13 +16,13 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
     language_measurement,
-    catalog_rules,
+    CatalogRule,
 )
 from .comments import CommentDriver, CommentSource
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .policy import GateError, Layer, ParsedSpec, RawTable
-from .runner import remaining_budget
+from .runner import CheckDeadline
 
 STANDARD_BANNED_NAMES = tuple("x tmp temp data obj res val ret foo bar baz l s".split())
 STANDARD_MIN_NAME_LENGTH = 2
@@ -139,7 +139,7 @@ def _run_names(context: AdapterContext) -> CheckResult:
     )
     return _run(
         context,
-        source=comments.CommentSource(context.root, remaining_budget, 30),
+        source=comments.CommentSource(context.root, CheckDeadline.remaining, 30),
         driver_for=driver_for,
     )
 
@@ -173,5 +173,5 @@ ADAPTER = AdapterDescriptor(
             "Using a spelling that hides private intent.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp"), "banned", "min_length", "private_prefix", "file_prefix"),
+    rules=CatalogRule.catalog(("python", "lisp"), "banned", "min_length", "private_prefix", "file_prefix"),
 )

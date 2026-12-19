@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Never
 __all__ = ()
 
 if TYPE_CHECKING:
-    from quality_gate.runner import ProcessOptions, ProcessSupervisor
+    from quality_gate.runner import ProcessSupervisor
 
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
@@ -478,7 +478,7 @@ class ShardsTests(unittest.TestCase):
         ran, skipped, error, failure = python_tests._tests_summary(
             runner.RunResult(
                 argv=tuple(result.args),
-                execution=runner.COMPLETED,
+                execution=runner.ExecutionOutcome.COMPLETED,
                 returncode=result.returncode,
                 stdout=result.stdout.encode(),
                 stderr=result.stderr.encode(),
@@ -690,7 +690,7 @@ class ShardsTests(unittest.TestCase):
         shard_dir = self.temporary / "shards"
         shard_dir.mkdir()
         with (
-            mock.patch.object(runner, "temporary_directory", return_value=contextlib.nullcontext(shard_dir)),
+            mock.patch.object(runner.Scratch, "directory", return_value=contextlib.nullcontext(shard_dir)),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             status = shards.main([
@@ -1025,7 +1025,7 @@ class Releasing(unittest.TestCase):
     def test_shards_worker_reports_launch_exit_and_read_failures(self) -> None:
         log = self.temporary / "worker.log"
         path = self.temporary / "worker.json"
-        with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+        with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INHERITED) as processes:
             with self.assertRaisesRegex(ValueError, "absent-interpreter.*expected to start"):
                 shards._spawn_worker(processes, ["absent-interpreter"], log)
         log.write_text("worker diagnostic", encoding="utf-8")
@@ -1040,7 +1040,7 @@ class Releasing(unittest.TestCase):
 
         def start(
             self: ProcessSupervisor, argv: list[str], *,
-            options: ProcessOptions | None = None,
+            options: ProcessSupervisor.Options | None = None,
         ) -> subprocess.Popen[bytes]:
             if started:
                 raise FileNotFoundError("second interpreter missing")

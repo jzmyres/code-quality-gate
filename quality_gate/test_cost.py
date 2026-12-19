@@ -9,13 +9,13 @@ from statistics import median
 from typing import NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload, TestResultRow
 from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, RatchetCriteria, evaluate
-from .runner import temporary_directory
+from .runner import Scratch
 from .test_results import Outcome, SuiteDriver, reported_test_rows
 
 
@@ -242,7 +242,7 @@ def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | N
             f"expected a suite that can run one test alone, "
             f"got {suite.adapter} with runner {row['language']}"
         )
-    with temporary_directory(prefix="qg-test-cost-alone-") as directory:
+    with Scratch.directory(prefix="qg-test-cost-alone-") as directory:
         isolated = replace(context, check=suite, evidence_dir=Path(directory), prior={},
                            prefix=f"check: {suite.id} (alone)")
         timing, outcome = _alone_timing(run_alone(isolated, row["id"]), row["id"], row["language"])
@@ -438,5 +438,5 @@ ADAPTER = AdapterDescriptor(
             "Skipping assertions or raising the budget to accommodate the same work.",
         ),
     ),
-    rules=catalog_rules((), "test-cost"),
+    rules=CatalogRule.catalog((), "test-cost"),
 )

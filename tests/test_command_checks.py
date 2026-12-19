@@ -254,7 +254,7 @@ class CommandCheckTests(FixtureCase):
         self.assert_lint_outcome(document, "pass")
         self.assertEqual(
             recorded_path.read_text(encoding="utf-8"),
-            str(runner.default_workers()),
+            str(runner.Workers.default()),
         )
 
     def test_command_workers_token_reports_an_unreadable_cpu_quota(self) -> None:

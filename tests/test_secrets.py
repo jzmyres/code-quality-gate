@@ -692,7 +692,7 @@ payload_sha256 = "{digest}"
         operand, _ = self._git_fixture()
         with mock.patch.object(secrets, "run", wraps=runner.run) as launch:
             reader = secrets._GitPayloadReader(partial(secrets._secrets_git_command, self.repo, 60))
-            with runner.check_deadline("secrets", time.monotonic() - 2, 1):
+            with runner.CheckDeadline.scope("secrets", time.monotonic() - 2, 1):
                 self.assertIsNone(reader.digest(operand))
             launch.assert_not_called()
             self.git("config", "remote.promised.promisor", "true")

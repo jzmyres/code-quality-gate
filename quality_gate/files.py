@@ -32,7 +32,7 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .runner import RunLimits, RunResult, execution_outcome
+from .runner import RunLimits, RunResult, ExecutionOutcome
 from .runner import run as run
 
 type _DriverRegistry = Mapping[str, object]
@@ -271,7 +271,7 @@ class Repository:
         except GitInspectionError as error:
             result = error.result
             assert result is not None
-            outcome = execution_outcome(result.execution)
+            outcome = ExecutionOutcome.from_execution(result.execution)
             if not outcome.completed:
                 detail = _git_failure_detail(result, (0,))
                 if outcome.error:
@@ -300,7 +300,7 @@ class Repository:
         ]
         launch = run if self.execute is None else self.execute
         result = launch(argv, env=self.env, limits=self.limits)
-        outcome = execution_outcome(result.execution)
+        outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed and result.returncode in expected:
             return result
         detail = _git_failure_detail(result, expected)
@@ -485,7 +485,7 @@ class Repository:
 
 
 def _git_failure_detail(result: RunResult, expected: tuple[int, ...]) -> str:
-    outcome = execution_outcome(result.execution)
+    outcome = ExecutionOutcome.from_execution(result.execution)
     diagnostic = result.stderr_text.strip()
     if not outcome.completed:
         detail = result.error or f"git {result.execution}"
@@ -1043,6 +1043,13 @@ class InventoryClasses(dict[str, str]):
         for path in sorted(self.deferred_links.intersection(paths)):
             self.languages[path] = _selected_language(root, path)
             self.deferred_links.remove(path)
+
+    def detected_languages(self) -> dict[str, list[str]]:
+        """Group the inventoried source files by their known language."""
+        return {
+            language: paths for language, paths in partition_languages(self.languages).items()
+            if language is not None
+        }
 
 
 def _selected_language(root: Path, path: str) -> str | None:

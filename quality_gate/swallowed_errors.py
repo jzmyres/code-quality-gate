@@ -12,13 +12,13 @@ from .adapter_core import (
     AdapterDescriptor,
     ProfileRule,
     language_measurement,
-    occurrence_spec,
     source_selection,
-    catalog_rules,
+    CatalogRule,
+    occurrence_spec,
 )
 from .comments import CommentDriver, CommentSource, ReadError, measure_languages
 from .gate_result import CheckResult, ResultField
-from .runner import remaining_budget
+from .runner import CheckDeadline
 from .guidance import AdapterGuidance
 
 
@@ -61,7 +61,7 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
         language_measurement, context.language_drivers, ADAPTER.name,
     )
     run, _, languages = source_selection(context)
-    source = CommentSource(context.root, remaining_budget, 30)
+    source = CommentSource(context.root, CheckDeadline.remaining, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
     measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
     result = static_findings.source_occurrences(
@@ -108,5 +108,5 @@ ADAPTER = AdapterDescriptor(
             "Continuing silently after a required operation fails.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "swallowed-error"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "swallowed-error"),
 )

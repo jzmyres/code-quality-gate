@@ -52,13 +52,7 @@ if not __package__:
 from .graph_evidence import SourceReadError
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind
-from .runner import (
-    ProcessMode,
-    ProcessOptions,
-    ProcessSupervisor,
-    supervised_processes,
-    temporary_directory,
-)
+from .runner import ProcessSupervisor, Scratch
 from .suite_probe import describe_failure, split_selection
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
@@ -1160,7 +1154,9 @@ def _spawn_worker(
 ) -> subprocess.Popen[bytes]:
     try:
         with log.open("wb") as output:
-            return processes.start(argv, options=ProcessOptions(stdout=output, stderr=subprocess.STDOUT))
+            return processes.start(
+                argv, options=ProcessSupervisor.Options(stdout=output, stderr=subprocess.STDOUT),
+            )
     except OSError as error:
         raise ValueError(f"shard worker {shlex.join(argv)}: expected to start, got {error}") from error
 
@@ -1177,8 +1173,8 @@ def _parallel(
     selection = ["--files", *options.files] if options.files else []
     command = [*prefix, script, "-s", options.start, "-p", options.pattern, *selection]
     with (
-        temporary_directory(prefix="qg-shards-") as directory,
-        supervised_processes(ProcessMode.INHERITED) as processes,
+        Scratch.directory(prefix="qg-shards-") as directory,
+        ProcessSupervisor.supervise(ProcessSupervisor.Mode.INHERITED) as processes,
     ):
         plan = Path(directory) / "plan.json"
         counter = plan.with_name("counter")

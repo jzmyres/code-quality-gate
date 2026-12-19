@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import shape, static_findings
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
 from .files import Repository
 from .gate_result import CheckResult, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
@@ -159,5 +159,5 @@ ADAPTER = AdapterDescriptor(
             "Obscuring a hard-coded location with string construction.",
         ),
     ),
-    rules=catalog_rules((), "path-scope"),
+    rules=CatalogRule.catalog((), "path-scope"),
 )

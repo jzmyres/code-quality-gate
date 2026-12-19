@@ -11,13 +11,13 @@ from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core, languages
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, CatalogRule
 from .files import selection_classes
 from .gate_result import CheckResult, CheckRun, Measurement, ResultField
 from .policy import Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding as Finding
 from .ratchet import Location
-from .runner import EXECUTION_ERROR
+from .runner import ExecutionOutcome
 
 DEFAULT_CRAP_THRESHOLD = 6.0
 STATEMENTS = "statements"
@@ -83,7 +83,7 @@ def instrumentation_failure(
             )
             print(f"{context.prefix}: {message}", file=sys.stderr)
             return run.result(
-                EXECUTION_ERROR, execution=EXECUTION_ERROR, reason=message,
+                ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR, reason=message,
                 configuration_error=True,
             )
     return None
@@ -274,7 +274,7 @@ ADAPTER = AdapterDescriptor(
             "Exercising lines without asserting behavior.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "score"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "score"),
 )
 
 

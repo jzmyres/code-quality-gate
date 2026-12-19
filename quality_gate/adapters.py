@@ -61,7 +61,6 @@ from . import (
 from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
-from .adapter_core import adapter_for as adapter_for
 from .files import Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
@@ -74,11 +73,11 @@ from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState
-from .runner import COMPLETED, RunLimits, run, temporary_directory
+from .runner import ExecutionOutcome, RunLimits, run, Scratch
 from .shell_syntax import GRAPH_SHELL_PARSER
 
-_adapter_names = adapter_core.adapter_names
-_remove_adapter = adapter_core.remove_adapter
+_adapter_names = AdapterDescriptor.adapter_names
+_remove_adapter = AdapterDescriptor.remove_adapter
 bounded_graph_report = module_graph.bounded_report
 measure_history = history.measure
 
@@ -111,7 +110,7 @@ type _ElispEdge = _ElispFeatureEdge | _ElispFilenameEdge
 
 
 def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
-    with temporary_directory(prefix="qg-change-elisp-") as directory:
+    with Scratch.directory(prefix="qg-change-elisp-") as directory:
         state = RunState(Path(directory))
         report = state.result
         manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
@@ -121,7 +120,7 @@ def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
             cwd=root,
             limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS),
         )
-        if (child.execution, child.returncode) != (COMPLETED, 0):
+        if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
             raise GateError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
         rows = elisp_lang.graph_elisp_report(report, [path], set())
     yield from _elisp_edge_lookups(path, rows)
@@ -365,7 +364,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
 
 
 _register_adapter = partial(
-    adapter_core.register_adapter,
+    AdapterDescriptor.register_adapter,
     capabilities=languages.Language.capabilities(), language_drivers=LANGUAGE_DRIVERS,
 )
 
@@ -377,7 +376,7 @@ def language_drivers() -> Mapping[str, languages.Language]:
 
 def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:
     """Resolve a runnable adapter with the configured language driver's capabilities."""
-    descriptor = adapter_for(check.adapter)
+    descriptor = AdapterDescriptor.adapter_for(check.adapter)
     if descriptor is None or descriptor.run is None:
         raise GateError(f"unsupported adapter {check.adapter!r}")
     language = check.language

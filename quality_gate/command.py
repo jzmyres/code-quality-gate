@@ -12,23 +12,13 @@ from typing import Final, TypedDict, Unpack
 from . import output_patterns
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection, catalog_rules,
+    AdapterContext, AdapterDescriptor, ProfileRule, spec_budget, adapter_selection, CatalogRule,
 )
 from .files import select_files
 from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
 from .languages import MutationSuite
 from .policy import CheckDef, ParsedSpec, PolicyTable, RULE_FIELD, RawTable, UnsupportedError, UsageError
-from .runner import (
-    COMPLETED,
-    EXECUTION_ERROR,
-    Diagnostics,
-    RunLimits,
-    RunResult,
-    default_workers,
-    execution_outcome,
-    mark_step,
-    run,
-)
+from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, Workers, CheckDeadline, run
 from .tools import tool_binary
 
 _DEFAULT_BUDGET_SECONDS = 600
@@ -113,7 +103,7 @@ def _expand_run(
 ) -> tuple[list[str], str | None]:
     file_arguments = [f"./{name}" if name.startswith("-") else name for name in files]
     expanded: list[str] = []
-    for argument in PolicyTable.expand_workers(spec.run, default_workers):
+    for argument in PolicyTable.expand_workers(spec.run, Workers.default):
         parts, unsupported = _expand_argument(argument, file_arguments)
         if unsupported is not None:
             return [], unsupported
@@ -170,7 +160,7 @@ def _command_failure(check_run: CheckRun, reason: str, **fields: Unpack[_Failure
         })
     result = check_run.stopped(
         reason, outcome=fields.get(_OUTCOME_FIELD, CheckOutcome.FAIL),
-        execution=fields.get("execution", COMPLETED),
+        execution=fields.get("execution", ExecutionOutcome.COMPLETED),
         diagnostics=fields["diagnostics"], measurement=fields.get("measurement"), findings=findings,
         tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"),
     )
@@ -186,12 +176,12 @@ def _termination_failure(
     check_run: CheckRun,
 ) -> CheckResult | None:
     combined = result.combined_text
-    outcome = execution_outcome(result.execution)
+    outcome = ExecutionOutcome.from_execution(result.execution)
     if outcome.error:
         return _command_failure(
             check_run,
             result.error or "cannot run command",
-            outcome=EXECUTION_ERROR,
+            outcome=ExecutionOutcome.RUN_ERROR,
             execution=outcome.name,
             diagnostics=diagnostics,
         )
@@ -229,7 +219,7 @@ def _pattern_failure(
     *,
     check_run: CheckRun,
 ) -> CheckResult:
-    if evaluation is not None and execution_outcome(evaluation.execution).budget:
+    if evaluation is not None and ExecutionOutcome.from_execution(evaluation.execution).budget:
         return _command_failure(
             check_run,
             "output matching exceeded the remaining budget",
@@ -239,8 +229,8 @@ def _pattern_failure(
     return _command_failure(
         check_run,
         "output matching failed",
-        outcome=EXECUTION_ERROR,
-        execution=EXECUTION_ERROR,
+        outcome=ExecutionOutcome.RUN_ERROR,
+        execution=ExecutionOutcome.RUN_ERROR,
         diagnostics=diagnostics,
     )
 
@@ -255,7 +245,7 @@ def _command_test_fields(
 ) -> tuple[_TestCounts, CheckResult | None]:
     if spec.tests_pattern_re is None:
         return {}, None
-    mark_step("test count analysis")
+    CheckDeadline.mark("test count analysis")
     ran, skipped, count_error = output_patterns.summarize_matches(
         spec, matches.get(_TEST_COUNT, []), matches.get("skipped", []),
     )
@@ -348,14 +338,14 @@ def _run_command(context: AdapterContext) -> CheckResult:
     spec, check_run, selected, _names = adapter_selection(context)
     assert isinstance(spec, CommandSpec)
     try:
-        mark_step("command preparation")
+        CheckDeadline.mark("command preparation")
         expanded, unsupported = _expand_run(spec, selected)
     except (OSError, UsageError) as error:
         return _command_failure(
             check_run,
             str(error),
-            outcome=EXECUTION_ERROR,
-            execution=EXECUTION_ERROR,
+            outcome=ExecutionOutcome.RUN_ERROR,
+            execution=ExecutionOutcome.RUN_ERROR,
             diagnostics=Diagnostics(error=str(error)),
         )
     if unsupported is not None:
@@ -363,11 +353,11 @@ def _run_command(context: AdapterContext) -> CheckResult:
             check_run,
             unsupported,
             outcome="unsupported",
-            execution=EXECUTION_ERROR,
+            execution=ExecutionOutcome.RUN_ERROR,
             diagnostics=Diagnostics(error=unsupported),
         )
     deadline = check_run.start + spec.budget_seconds
-    mark_step("command")
+    CheckDeadline.mark("command")
     result = run(
         expanded,
         cwd=context.root,
@@ -413,5 +403,5 @@ ADAPTER = AdapterDescriptor(
             "Counting skipped tests as executed or fabricating test totals.",
         ),
     ),
-    rules=catalog_rules((), _EXIT_RULE, _OUTPUT_RULE, _NO_TEST_RULE),
+    rules=CatalogRule.catalog((), _EXIT_RULE, _OUTPUT_RULE, _NO_TEST_RULE),
 )

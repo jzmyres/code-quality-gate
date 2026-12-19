@@ -44,9 +44,7 @@ from .policy import (
     UsageError,
 )
 from .run_state import RunState
-from .runner import (
-    EXECUTION_ERROR, Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step,
-)
+from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, Workers, CheckDeadline
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
@@ -175,7 +173,7 @@ def _test_command(
         return _instrumented_command(root, argv, data_dir, selection=selection)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
-    return (*argv, "--result-report", str(report), "--workers", str(default_workers()), *selection), report
+    return (*argv, "--result-report", str(report), "--workers", str(Workers.default()), *selection), report
 
 
 def _instrumented_command(
@@ -282,13 +280,13 @@ def _unittest_record(
     *,
     boundary_details: _TestOccurrence = _DEFAULT_TEST_OCCURRENCE,
 ) -> test_results.TestRecord:
-    if native == EXECUTION_ERROR:
+    if native == ExecutionOutcome.RUN_ERROR:
         outcome = test_results.Outcome.ERRORED
     elif native in test_shards.FAILED_OUTCOMES:
         outcome = test_results.Outcome.FAILED
     else:
         fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
-        if fixture == EXECUTION_ERROR:
+        if fixture == ExecutionOutcome.RUN_ERROR:
             outcome = test_results.Outcome.NOT_RUN
         elif fixture == test_results.Outcome.SKIPPED.value:
             outcome = test_results.Outcome.SKIPPED
@@ -478,7 +476,7 @@ def _tests_summary(
         max(0.0, deadline - time.monotonic()),
     )
     if matches is None:
-        if evaluation is not None and execution_outcome(evaluation.execution).budget:
+        if evaluation is not None and ExecutionOutcome.from_execution(evaluation.execution).budget:
             reason = "test summary matching exceeded the remaining budget"
             return (
                 None,
@@ -496,10 +494,11 @@ def _tests_summary(
             reason,
             status.run.stopped(
                 reason,
-                outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=diagnostics, report=False,
+                outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
+                diagnostics=diagnostics, report=False,
             ),
         )
-    mark_step("test count analysis")
+    CheckDeadline.mark("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
         spec, matches.get(ResultField.TESTS, []), matches.get(test_results.Outcome.SKIPPED.value, []),
     )
@@ -529,10 +528,10 @@ def _tests_setup(
     operation = "create coverage data directory"
     try:
         data_dir.mkdir()
-        mark_step("coverage setup")
+        CheckDeadline.mark("coverage setup")
         python_prefix = _coverage_prefix(root, data_dir, spec.coverage) if coverage else _python_prefix()
         if trace_shell:
-            mark_step("Bash trace setup")
+            CheckDeadline.mark("Bash trace setup")
             operation = "set up Bash trace evidence"
             startup = Path(__file__).with_name(shell_syntax.TRACE_STARTUP)
             shutil.copyfile(startup, evidence_dir / startup.name)
@@ -540,19 +539,22 @@ def _tests_setup(
     except UnsupportedError as error:
         return check_run.stopped(
             str(error),
-            outcome="unsupported", execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error)),
+            outcome="unsupported", execution=ExecutionOutcome.RUN_ERROR,
+            diagnostics=Diagnostics(error=str(error)),
         )
     except UsageError as error:
         return check_run.stopped(
             str(error),
             configuration_error=True,
-            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=str(error)),
+            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
+            diagnostics=Diagnostics(error=str(error)),
         )
     except OSError as error:
         message = f"cannot {operation}: {error}"
         return check_run.stopped(
             message,
-            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=message),
+            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
+            diagnostics=Diagnostics(error=message),
         )
     return data_dir, python_prefix
 
@@ -568,19 +570,19 @@ def _tests_evidence(
     from .coverage_tool import coverage_config_problem
 
     settings = coverage_config_text(root, status.spec.coverage)
-    mark_step("coverage configuration validation")
+    CheckDeadline.mark("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
         return status.run.stopped(
             problem,
             configuration_error=True,
-            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR,
+            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
             diagnostics=Diagnostics(error=problem), report=False,
         )
     combined_file = evidence_dir / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
     try:
-        mark_step("coverage combination")
+        CheckDeadline.mark("coverage combination")
         combine_coverage(data_dir, combined_file, settings)
     except (UnsupportedError, GateError) as error:
         return status.run.stopped(
@@ -685,13 +687,14 @@ def _run_suite(
     evidence_dir = context.evidence_dir
     try:
         argv, result_report = _test_command(root, spec.run, evidence_dir / "data", selection=selection)
-        argv = PolicyTable.expand_workers(argv, default_workers)
+        argv = PolicyTable.expand_workers(argv, Workers.default)
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         return check_run.stopped(
             reason,
             configuration_error=True,
-            outcome=EXECUTION_ERROR, execution=EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
+            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
+            diagnostics=Diagnostics(error=reason),
         )
     shards = result_report == evidence_dir / "data" / "test-results.json"
     if shards:
@@ -719,7 +722,7 @@ def _run_suite(
         environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
     temporary = temporary_test_directory()
     environment["TMPDIR"] = str(temporary)
-    mark_step("test command")
+    CheckDeadline.mark("test command")
     try:
         with sampler:
             run_result = run(
@@ -869,7 +872,7 @@ def probe_suite(
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
-    arguments = PolicyTable.expand_workers(arguments, default_workers)
+    arguments = PolicyTable.expand_workers(arguments, Workers.default)
     if historical and _missing_suite_input(root, kind, arguments):
         return test_results.SuiteEvidence.missing_input()
     state = RunState(directory)

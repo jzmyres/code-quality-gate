@@ -16,7 +16,7 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonObject, load_json
 from .lint import Diagnostic, LintSpec, LintToolError
 from .run_state import RunState, read_result
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 
 LintMode = Literal["compile", "checkdoc"]
 
@@ -112,14 +112,14 @@ def _batch_diagnostics(
     mode = emacs_pass.mode
     report = RunState(directory).result
     report.unlink(missing_ok=True)
-    mark_step(f"Emacs lint {mode}")
+    CheckDeadline.mark(f"Emacs lint {mode}")
     child = run(
         _command(spec, mode, files, directory, report),
         cwd=root,
         limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
     )
     try:
-        if (child.execution, child.returncode) != (COMPLETED, 0):
+        if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
             status = f"{child.execution}, exit {child.returncode}"
             details = child.error or child.stderr_text.strip()
             raise ValueError(f"{status}: {details}")
@@ -136,7 +136,7 @@ def _batch_diagnostics(
 
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run isolated byte compilation and Checkdoc, returning diagnostics with file and line information."""
-    mark_step("Emacs lint version check")
+    CheckDeadline.mark("Emacs lint version check")
     child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
                 cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds))
     reason = version_reason(child, ELISP_MINIMUM_VERSION)

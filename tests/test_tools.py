@@ -716,7 +716,7 @@ class ToolsTests(FixtureCase):
             artifact=_LockArtifact(payload=self.archive_payload(archive)),
         )
         with mock.patch(
-            "quality_gate.tools.make_directories_writable",
+            "quality_gate.runner.Scratch.make_writable",
             side_effect=PermissionError("denied"),
         ):
             result = self.fetch(lock, tools)

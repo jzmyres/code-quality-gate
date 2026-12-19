@@ -16,8 +16,8 @@ from .adapter_core import (
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
-    language_measurement,
     spec_budget,
+    language_measurement,
     CatalogRule,
 )
 from .files import Repository, partition_languages, source_languages

@@ -9,14 +9,14 @@ from typing import Protocol, runtime_checkable
 
 from . import module_graph
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule
 from .files import Inventory, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
 from .languages import Languages, Suppressions
 from .policy import CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
-from .runner import Diagnostics, mark_step
+from .runner import Diagnostics, CheckDeadline
 from .test_results import SuiteDriver
 
 
@@ -316,16 +316,16 @@ def _verification_findings(
 ) -> list[Finding] | CheckResult:
     check, prefix, prior = context.check, context.prefix, context.prior
     no_cover = _CrapExclusions.measure(context.config, prior)
-    mark_step("verification test counts")
+    CheckDeadline.mark("verification test counts")
     counts, problem = _verification_counts(check, prior)
     if problem is not None:
         print(f"{prefix}: {problem}", file=sys.stderr)
         return run.measured("unsupported", diagnostics=Diagnostics(error=problem), reason=problem)
     assert counts is not None
-    mark_step("verification analysis")
+    CheckDeadline.mark("verification analysis")
     findings = _measure_verification(_suppressions(context, files), counts, no_cover)
     findings.extend(_config_ignore_findings(context.root, context.config))
-    mark_step("verification test sources")
+    CheckDeadline.mark("verification test sources")
     for identifier, sources in _suite_sources(context).items():
         test_check = context.config.checks[identifier]
         suite_files = _suite_files(context, test_check)
@@ -339,7 +339,7 @@ def _verification_findings(
 def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare skipped tests, unrun test files and measured source exemptions with their accepted bounds."""
     run = CheckRun(context.check, context.prefix)
-    mark_step("file selection")
+    CheckDeadline.mark("file selection")
     selected, _names = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
@@ -386,7 +386,7 @@ ADAPTER = AdapterDescriptor(
             "Claiming a guarantee backed only by a test that would also pass on the defect.",
         ),
     ),
-    rules=catalog_rules(
+    rules=CatalogRule.catalog(
         ("python", "lisp", "bash"),
         "noqa", "file-suppression", "no-cover", "config-ignore", "skipped", "not-run",
     ),

@@ -19,7 +19,7 @@ from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_pytest import PYTEST_RUN, create_pytest_venv
 from support_python_tests import tests_config
 
-from quality_gate import coverage_tool, elisp_tests, pytest_cost, test_cost, tools
+from quality_gate import coverage_tool, pytest_cost, runner, test_cost, tools
 
 
 _SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"])
@@ -81,7 +81,7 @@ class TestCostTests(FixtureCase):
               (sample-cost-burn {seconds})
               (should t))
             """) + batch)
-        self.enterContext(mock.patch.object(elisp_tests, "default_workers", return_value=1))
+        self.enterContext(mock.patch.object(runner.Workers, "default", return_value=1))
         return "legacy-tests:sample-cost-new"
 
     def _add_timed_cases(self, *cpu_seconds: float, filename: str = "test_sample.py") -> None:

@@ -22,7 +22,7 @@ from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, load_json
 from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
-from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
+from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 
 
 def _command(
@@ -256,7 +256,7 @@ def _is_private_name(name: str) -> bool:
 
 
 def _child_failure(run: CheckRun, child: RunResult) -> CheckResult:
-    if execution_outcome(child.execution).budget:
+    if ExecutionOutcome.from_execution(child.execution).budget:
         reason, outcome = "Emacs complexity command exceeded its budget", "fail"
     else:
         detail = child.error or child.output_tail.decode("utf-8", "replace") or f"exit {child.returncode}"
@@ -270,13 +270,13 @@ def _complexity(
 ) -> tuple[list[_Definition] | None, CheckResult | None]:
     with ert_temporary_directory() as temporary:
         result = RunState(Path(temporary)).result
-        mark_step("Emacs complexity command")
+        CheckDeadline.mark("Emacs complexity command")
         child = run(_command(root, selected, result, DEFAULT_RULES),
                     cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
-        if child.execution != COMPLETED:
+        if child.execution != ExecutionOutcome.COMPLETED:
             return None, _child_failure(check_run, child)
         try:
-            mark_step("Emacs complexity result")
+            CheckDeadline.mark("Emacs complexity result")
             definitions, reason = _read_result(result, selected)
         except GateError as error:
             if child.returncode != 0:
@@ -295,7 +295,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
         result = RunState(Path(temporary)).result
         child = run(_command(root, selected, result, {}),
                     cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
-        if (child.execution, child.returncode) != (COMPLETED, 0):
+        if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
             reason = f"{child.execution} (exit {child.returncode}) {child.stderr_text.strip()}".rstrip()
             raise GateError(f"Emacs definitions for {', '.join(selected)}: {reason}")
         definitions, decode_error = _read_result(result, selected)
@@ -357,10 +357,10 @@ def _run_elisp_crap(context: AdapterContext) -> CheckResult:
 
 def _run_crap(context: AdapterContext) -> CheckResult:
     _, check_run, selected, _names = adapter_selection(context)
-    mark_step("Elisp coverage selection")
+    CheckDeadline.mark("Elisp coverage selection")
     if failure := crap.instrumentation_failure(context, check_run, selected):
         return failure
-    mark_step("Edebug evidence validation")
+    CheckDeadline.mark("Edebug evidence validation")
     evidence, failure = _required(context, check_run)
     if failure is not None:
         return failure
@@ -369,7 +369,7 @@ def _run_crap(context: AdapterContext) -> CheckResult:
     if failure is not None:
         return failure
     assert definitions is not None
-    mark_step("Elisp attribution")
+    CheckDeadline.mark("Elisp attribution")
     scores = _analyse(context.root, definitions, evidence)
     report = crap.partial_report if scores.failures else crap.report
     return crap.judge_scores(

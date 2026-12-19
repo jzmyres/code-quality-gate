@@ -20,7 +20,7 @@ from .checks import (
 from .files import ReadRecord
 from .gate_result import CheckResult, LayerLedger, ResultField
 from .policy import CheckDef, Config, GateError, Layer, RULE_FIELD, UsageError
-from .runner import COMPLETED
+from .runner import ExecutionOutcome
 
 
 def _run_selected(root: Path, config: Config, selected: list[CheckDef]) -> dict[str, CheckResult]:
@@ -36,7 +36,7 @@ def _run_selected(root: Path, config: Config, selected: list[CheckDef]) -> dict[
 
 
 def _passes(result: CheckResult) -> bool:
-    return result.execution == COMPLETED and result.is_satisfied()
+    return result.execution == ExecutionOutcome.COMPLETED and result.is_satisfied()
 
 
 def _failure_message(result: CheckResult) -> str:

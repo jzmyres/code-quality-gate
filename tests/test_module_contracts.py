@@ -1360,7 +1360,7 @@ reason = "Lisp source"
         )
 
     def test_multi_module_run_allocates_and_uses_the_contract_deadline(self) -> None:
-        with mock.patch.object(checks, "check_deadline", wraps=runner.check_deadline) as deadline, \
+        with mock.patch.object(runner.CheckDeadline, "scope", wraps=runner.CheckDeadline.scope) as deadline, \
                 mock.patch.object(checks, "_arm_run_limit", wraps=checks._arm_run_limit) as limit:
             _, _, check = self.contract(0, "--only", "smoke", "module-graph")
         self.assertEqual([call.args[0] for call in deadline.call_args_list], ["smoke", "module-graph"])

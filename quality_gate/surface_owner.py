@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import languages, ratchet
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, catalog_rules
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
 from .files import DynamicEvaluation, partition_languages, source_languages
 from .gate_result import CheckResult
 from .policy import GateError, Layer, ParsedSpec, RawTable
@@ -124,7 +124,7 @@ ADAPTER = AdapterDescriptor(
             "Using an open-ended ownership declaration to preserve a bypass.",
         ),
     ),
-    rules=catalog_rules(
+    rules=CatalogRule.catalog(
         ("python", "lisp", "bash"), *languages.Surface.ROLES, ratchet.DUPLICATE_LAUNCH,
     ),
 )

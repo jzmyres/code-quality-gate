@@ -22,7 +22,6 @@ from .gate_result import RESULT_SCHEMA, RunDocument
 from .identity import RunIdentity
 from .outline import command_outline
 from .policy import Builtin, Config, ConfigDocument, GateError, UsageError
-from .runner import ScratchCleanupError, scratch_run
 from .survey import command_survey
 from .tools import (
     RunTools,
@@ -87,7 +86,7 @@ def _build_parser() -> argparse.ArgumentParser:
     path.add_argument("name", metavar="NAME")
     check = commands.add_parser(_CHECK_COMMAND, help="run every configured check")
     check.add_argument(
-        "--cpu-unit", choices=runner.CPU_UNITS, default=runner.LOGICAL_CPU_UNIT,
+        "--cpu-unit", choices=runner.Workers.UNITS, default=runner.Workers.LOGICAL,
         help="size the worker count by logical CPUs or physical cores (default: logical)",
     )
     check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
@@ -163,7 +162,7 @@ class _Options:
     base: str | None = None
     full: bool = False
     preflight: bool = False
-    cpu_unit: str = runner.LOGICAL_CPU_UNIT
+    cpu_unit: str = runner.Workers.LOGICAL
     diff_base: str | None = None
     map_path: str | None = None
     progress: bool = False
@@ -211,8 +210,8 @@ def _error_document(message: str, policy_sha256: str | None) -> RunDocument:
         revision=None,
         dirty=None,
         policy_sha256=policy_sha256,
-        decision=runner.EXECUTION_ERROR,
-        state=runner.EXECUTION_ERROR,
+        decision=runner.ExecutionOutcome.RUN_ERROR,
+        state=runner.ExecutionOutcome.RUN_ERROR,
         checks=[],
         history={"status": "not measured", "reason": message},
         error=message,
@@ -295,7 +294,7 @@ def _run_tools(args: _Options) -> int:
 def _run_without_repository(args: _Options) -> int:
     if args.command == _TOOLS_COMMAND:
         return _run_tools(args)
-    with scratch_run():
+    with runner.Scratch.run():
         return checks.command_catalog(args.fixtures, args.gate, complete=args.complete)
 
 
@@ -366,12 +365,12 @@ def _main(raw: list[str], args: _Options) -> int:
                         return command_survey(
                             Repository.resolve(args.repo).root, args.map_path, progress=args.progress,
                         )
-                with scratch_run():
+                with runner.Scratch.run():
                     _requested_check_scope(args, invocation)
                     root = Repository.resolve(args.repo).root
                     _resolve_check_scope(root, args, invocation)
                     return _run_gate(root, args, invocation)
-    except ScratchCleanupError as error:
+    except runner.Scratch.CleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code
     except GateError as error:
@@ -380,9 +379,9 @@ def _main(raw: list[str], args: _Options) -> int:
 
 def _configure_process(args: _Options, *, set_pool: bool) -> None:
     if args.command == _CHECK_COMMAND:
-        runner.set_cpu_unit(args.cpu_unit)
+        runner.Workers.set_unit(args.cpu_unit)
     if set_pool:
-        print(runner.set_check_pool(), file=sys.stderr)
+        print(runner.Workers.set_pool(), file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:

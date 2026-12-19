@@ -148,7 +148,7 @@ class ElispTests(FixtureCase):
                 return result
             return run(argv, **options)
 
-        self.enterContext(mock.patch.object(collector, "default_workers", return_value=count))
+        self.enterContext(mock.patch.object(gate_runner.Workers, "default", return_value=count))
         self.enterContext(mock.patch.object(collector, "run", side_effect=run_with_coverage))
 
     def add_shard_suite(

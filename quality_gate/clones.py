@@ -12,12 +12,11 @@ from typing import NamedTuple
 
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    OCCURRENCE_FAILURE_WORDING,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
-    catalog_rules,
+    CatalogRule,
 )
 from .files import Repository, SourceLanguage, source_languages
 from .gate_result import CheckResult, ResultField
@@ -32,17 +31,7 @@ from .policy import (
     UnsupportedError,
 )
 from .ratchet import Finding, Location
-from .runner import (
-    COMPLETED,
-    EXECUTION_ERROR,
-    Diagnostics,
-    RunLimits,
-    RunResult,
-    execution_outcome,
-    mark_step,
-    run,
-    temporary_directory,
-)
+from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, CheckDeadline, run, Scratch
 from .tools import tool_binary
 
 DEFAULT_MIN_TOKENS = 50
@@ -111,7 +100,7 @@ class _CloneEvidenceError(UnsupportedError):
         message: str,
         *,
         diagnostics: Diagnostics | None = None,
-        execution: str = COMPLETED,
+        execution: str = ExecutionOutcome.COMPLETED,
     ) -> None:
         super().__init__(message)
         self.diagnostics = diagnostics
@@ -352,7 +341,7 @@ class _CloneLimits:
 def _raise_jscpd_termination(
     result: RunResult, diagnostics: Diagnostics
 ) -> None:
-    outcome = execution_outcome(result.execution)
+    outcome = ExecutionOutcome.from_execution(result.execution)
     if outcome.completed:
         return
     if outcome.error:
@@ -424,7 +413,7 @@ def _input_summary(report: Path, root: Path, inputs: dict[str, str]) -> dict[str
 def _count_eligible(
     command: list[str], root: Path, output: Path, inputs: dict[str, str], min_tokens: int
 ) -> int:
-    mark_step("jscpd input eligibility")
+    CheckDeadline.mark("jscpd input eligibility")
     flags = command[:command.index("--")]
     for name, value in (
         ("--min-tokens", "0"), ("--min-lines", "0"),
@@ -452,7 +441,7 @@ def _count_eligible(
 
 def _empty_jscpd_run(result: RunResult, sarif: Path, json_report: Path) -> bool:
     return (
-        execution_outcome(result.execution).completed
+        ExecutionOutcome.from_execution(result.execution).completed
         and result.returncode == 1
         and "jscpd analyzed no files (--fail-on-empty)" in result.stderr_text
         and "a reporter failed" not in result.stderr_text
@@ -477,13 +466,13 @@ def _run_jscpd(
     min_tokens: int,
     max_bytes: int,
 ) -> tuple[list[_Clone], Diagnostics, str]:
-    with temporary_directory(prefix="qg-clones-") as temporary:
+    with Scratch.directory(prefix="qg-clones-") as temporary:
         output = Path(temporary)
         config = output / "jscpd-config.json"
-        mark_step("clone setup")
+        CheckDeadline.mark("clone setup")
         inputs, aliases = _clone_inputs(root, output, formats)
         _write_clone_config(config, inputs)
-        mark_step("clone command preparation")
+        CheckDeadline.mark("clone command preparation")
         limits = _CloneLimits(min_tokens=min_tokens, max_bytes=max_bytes)
         command = [
             str(binary),
@@ -512,7 +501,7 @@ def _run_jscpd(
             "--",
             *inputs,
         ]
-        mark_step("jscpd")
+        CheckDeadline.mark("jscpd")
         result = run(command, cwd=root, limits=RunLimits(budget_seconds=_CLONE_SCAN_BUDGET_SECONDS))
         diagnostics = result.diagnostics()
         sarif = output / "jscpd-report.sarif"
@@ -521,7 +510,7 @@ def _run_jscpd(
         if not empty:
             _raise_jscpd_failure(result, diagnostics)
         try:
-            mark_step("clone report analysis")
+            CheckDeadline.mark("clone report analysis")
             if not sarif.is_file() or not json_report.is_file():
                 raise _no_completed(json_report, f"jscpd wrote no report at {sarif} or {json_report}")
             _prove_source_count(
@@ -652,9 +641,9 @@ def _prepare_clones(
     root: Path, files: list[str]
 ) -> tuple[Path, None] | tuple[None, _CloneMeasurement]:
     try:
-        mark_step("clone tool preparation")
+        CheckDeadline.mark("clone tool preparation")
         binary = tool_binary(_JSCPD)
-        mark_step("clone source scan")
+        CheckDeadline.mark("clone source scan")
         matches = _directive_matches(root, files)
         if matches:
             relative, line, directive = matches[0]
@@ -664,9 +653,13 @@ def _prepare_clones(
                 f"{relative}:{line}: {directive} is not allowed (found {count} ignore {noun})"
             )
     except UnsupportedError as error:
-        return None, _CloneMeasurement([], Diagnostics(), EXECUTION_ERROR, str(error), unsupported=True)
+        return None, _CloneMeasurement(
+            [], Diagnostics(), ExecutionOutcome.RUN_ERROR, str(error), unsupported=True,
+        )
     except GateError as error:
-        return None, _CloneMeasurement([], Diagnostics(), EXECUTION_ERROR, str(error), unsupported=False)
+        return None, _CloneMeasurement(
+            [], Diagnostics(), ExecutionOutcome.RUN_ERROR, str(error), unsupported=False,
+        )
     return binary, None
 
 
@@ -705,15 +698,15 @@ def _measure_clones(
             unsupported=True,
         )
     except GateError as error:
-        return _CloneMeasurement([], Diagnostics(), EXECUTION_ERROR, str(error), unsupported=False)
-    mark_step("clone findings")
+        return _CloneMeasurement([], Diagnostics(), ExecutionOutcome.RUN_ERROR, str(error), unsupported=False)
+    CheckDeadline.mark("clone findings")
     return _CloneMeasurement(
         _clone_findings(clones, files), diagnostics, execution
     )
 
 
 def _jscpd_interrupted(execution: str) -> bool:
-    outcome = execution_outcome(execution)
+    outcome = ExecutionOutcome.from_execution(execution)
     return outcome.budget or outcome.signal
 
 
@@ -755,7 +748,9 @@ def _run_clones(context: AdapterContext) -> CheckResult:
         return result
     ratchet, failure = run.evaluate(measurement.findings)
     if ratchet is None:
-        return run.measured(failure or EXECUTION_ERROR, diagnostics=measurement.diagnostics, reason=failure)
+        return run.measured(
+            failure or ExecutionOutcome.RUN_ERROR, diagnostics=measurement.diagnostics, reason=failure,
+        )
     result = run.measured(ratchet.outcome, ratchet=ratchet, diagnostics=measurement.diagnostics)
     if ratchet.satisfied:
         _print_clone_summary(prefix, measurement.findings)
@@ -769,7 +764,7 @@ ADAPTER = AdapterDescriptor(
     _run_clones,
     location_coverage="complete",
     subject_noun="clone",
-    failure_wording=OCCURRENCE_FAILURE_WORDING,
+    failure_wording=AdapterDescriptor.OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
     judges_tests=True,
     judges_non_code=False,
@@ -799,5 +794,5 @@ ADAPTER = AdapterDescriptor(
             "Replacing two copies with two wrappers that still implement the same rule.",
         ),
     ),
-    rules=catalog_rules((), "clone"),
+    rules=CatalogRule.catalog((), "clone"),
 )

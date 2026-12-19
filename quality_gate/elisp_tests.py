@@ -31,16 +31,13 @@ from quality_gate.policy import (
 )
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
-    COMPLETED,
-    EXECUTION_OUTCOMES,
+    CheckDeadline,
     Diagnostics,
+    ExecutionOutcome,
     RunLimits,
     RunResult,
-    default_workers,
-    emacs_scratch_command,
-    execution_outcome,
-    mark_step,
-    temporary_directory,
+    Scratch,
+    Workers,
 )
 from quality_gate.runner import (
     run as run,
@@ -57,7 +54,7 @@ BATCH_PREFIX = (EMACS, "-Q", "--batch")
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
 _ERT_SKIPPED = "ert-test-skipped"
-_EXECUTION_ERROR = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.error)
+_EXECUTION_ERROR = ExecutionOutcome.RUN_ERROR
 _ERT_OUTCOMES = {
     "ert-test-passed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
     "ert-test-failed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
@@ -78,7 +75,7 @@ def _version_excerpt(version: str) -> str:
 
 
 def _version_probe_reason(child: RunResult) -> str | None:
-    if child.execution != COMPLETED or child.returncode != 0:
+    if child.execution != ExecutionOutcome.COMPLETED or child.returncode != 0:
         shown = _version_excerpt(child.error or child.combined_text)
         return (f"expected Emacs command {child.argv[0]!r} to report its version, got "
                 f"exit {child.returncode}, execution {child.execution}: {shown}")
@@ -110,14 +107,14 @@ def probe_version(context: AdapterContext) -> tuple[str | None, CheckResult | No
     descriptor = context.check.descriptor
     assert descriptor is not None
     budget = descriptor.budget_seconds(context.check.spec)
-    mark_step("Emacs version check")
+    CheckDeadline.mark("Emacs version check")
     child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
                 cwd=context.root, limits=RunLimits(budget_seconds=budget))
     reason = version_reason(child, ELISP_MINIMUM_VERSION)
     if reason is None:
         return child.combined_text.strip(), None
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    outcome = "fail" if execution_outcome(child.execution).budget else "unsupported"
+    outcome = "fail" if ExecutionOutcome.from_execution(child.execution).budget else "unsupported"
     return None, check_run.result(outcome, execution=child.execution, budget_seconds=budget, reason=reason,
                                   diagnostics=child.diagnostics())
 
@@ -580,7 +577,7 @@ def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
 
 def ert_temporary_directory() -> tempfile.TemporaryDirectory[str]:
     """Allocate temporary ERT evidence outside repository paths that can affect the Lisp reader."""
-    return temporary_directory(prefix="qg-elisp-")
+    return Scratch.directory(prefix="qg-elisp-")
 
 
 def _suite_collision(
@@ -601,7 +598,7 @@ def _suite_collision(
 
 
 def _missing_child_status(child: RunResult, path: Path) -> RunResult:
-    if not execution_outcome(child.execution).completed:
+    if not ExecutionOutcome.from_execution(child.execution).completed:
         return child
     return replace(child, returncode=None, execution=_EXECUTION_ERROR,
                    error=f"missing status {path.name}, supervisor exit {child.returncode}")
@@ -618,7 +615,7 @@ def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
         return replace(child, returncode=None, execution=_EXECUTION_ERROR, error=status)
     if type(status) is not int:
         raise ValueError(f"expected an exit status, got {status!r}")
-    return replace(child, returncode=status, execution="signal" if status < 0 else COMPLETED)
+    return replace(child, returncode=status, execution="signal" if status < 0 else ExecutionOutcome.COMPLETED)
 
 
 class _ChildProcessError(GateError):
@@ -628,7 +625,7 @@ class _ChildProcessError(GateError):
 
 
 def _require_child_execution(child: RunResult) -> None:
-    execution = execution_outcome(child.execution)
+    execution = ExecutionOutcome.from_execution(child.execution)
     if execution.budget:
         raise _ChildProcessError("Emacs exceeded its budget", "fail")
     if execution.signal:
@@ -706,7 +703,7 @@ def _validate_worker_count(limit: int, reported: int | None, selected: list[str]
 
 
 def _group_failures(group: RunResult) -> list[_ShardFailure]:
-    execution = execution_outcome(group.execution)
+    execution = ExecutionOutcome.from_execution(group.execution)
     if execution.budget:
         return [(0, "Emacs exceeded its budget", "fail", group)]
     if not execution.completed or group.returncode != 0:
@@ -746,7 +743,7 @@ def _finish_shards(
     *,
     completion: _ErtCompletion,
 ) -> CheckResult:
-    mark_step("Emacs result validation")
+    CheckDeadline.mark("Emacs result validation")
     try:
         documents, failures = _shard_reports(shards, completion.limit, completion.version, group)
     except (OSError, ValueError, RecursionError) as error:
@@ -754,7 +751,8 @@ def _finish_shards(
     if failures:
         reason = "; ".join(f"child {index}: {detail}" for index, detail, _, _ in failures)
         _, _, outcome, child = max(
-            failures, key=lambda item: (execution_outcome(item[3].execution).budget, item[2] == "fail"),
+            failures,
+            key=lambda item: (ExecutionOutcome.from_execution(item[3].execution).budget, item[2] == "fail"),
         )
         result = check_run.stopped(
             reason, outcome=outcome, execution=child.execution, diagnostics=child.diagnostics(), report=False,
@@ -825,7 +823,7 @@ def _run_suite(
     if collision is not None:
         return collision
     try:
-        limit = default_workers() if only is None else 1
+        limit = Workers.default() if only is None else 1
     except OSError as error:
         reason = str(error)
         return check_run.stopped(
@@ -835,12 +833,12 @@ def _run_suite(
         )
     temporary = temporary_test_directory()
     shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, only)
-    mark_step("Emacs test command")
+    CheckDeadline.mark("Emacs test command")
     try:
         with sampler:
             argv = [sys.executable, "-I", str(Path(__file__).with_name("elisp_shards.py"))]
             commands = [
-                emacs_scratch_command(tuple(shards.command(index)), shards.workdir(index))
+                Scratch.emacs_command(tuple(shards.command(index)), shards.workdir(index))
                 for index in range(limit)
             ]
             request = [str(shards.directory), str(shards.temporary), commands, shards.only]
@@ -977,7 +975,7 @@ def probe_suite(
             f"(qg-elisp-probe {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     command = _command(spec, root, [], stage, report)
-    with temporary_directory(prefix="qg-ert-probe-") as temporary:
+    with Scratch.directory(prefix="qg-ert-probe-") as temporary:
         child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},
                     limits=RunLimits(budget_seconds=spec.budget_seconds))
     return test_results.read_suite_evidence(report, child)

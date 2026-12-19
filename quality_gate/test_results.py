@@ -26,14 +26,7 @@ from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec, UsageError
 from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
-from .runner import (
-    COMPLETED,
-    EXECUTION_ERROR,
-    RunResult,
-    execution_outcome,
-    make_directories_writable,
-    new_test_directory,
-)
+from .runner import ExecutionOutcome, RunResult, Scratch
 
 TEMPORARY_PATH_LIMIT = 10
 
@@ -41,7 +34,7 @@ TEMPORARY_PATH_LIMIT = 10
 def temporary_test_directory() -> Path:
     """Create the fresh directory a test suite receives as TMPDIR."""
     try:
-        return new_test_directory()
+        return Scratch.test_directory()
     except OSError as error:
         raise UsageError(
             f"cannot create the temporary directory: {error}"
@@ -96,7 +89,7 @@ def remove_temporary_directory(directory: Path) -> str | None:
     if not os.path.lexists(directory):
         return None
     try:
-        make_directories_writable(directory)
+        Scratch.make_writable(directory)
         shutil.rmtree(directory)
     except OSError as error:
         return f"cannot remove the temporary directory {directory}: {error}"
@@ -190,7 +183,7 @@ def _suite_failures(document: dict[str, JsonValue], field: str) -> dict[str, tup
 
 def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
     """Validate a persisted suite receipt against the subprocess evidence."""
-    if (child.execution, child.returncode) != (COMPLETED, 0):
+    if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
         raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
     try:
         document = read_result(report, load_json)
@@ -770,10 +763,10 @@ def finish_python(
 
 
 def _python_execution_failure(run: CheckRun, child: RunResult) -> CheckResult | None:
-    execution = execution_outcome(child.execution)
+    execution = ExecutionOutcome.from_execution(child.execution)
     outcome = "fail"
     if execution.error:
-        reason, outcome = child.error or "cannot run command", EXECUTION_ERROR
+        reason, outcome = child.error or "cannot run command", ExecutionOutcome.RUN_ERROR
     elif execution.budget:
         reason = f"command exceeded its {run.budget_seconds} second budget"
     elif execution.signal:

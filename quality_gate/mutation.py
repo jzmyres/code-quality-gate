@@ -13,7 +13,7 @@ from . import policy, shape
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
-    catalog_rules,
+    CatalogRule,
 )
 from .files import (
     DiffBase,
@@ -48,17 +48,8 @@ from .policy import (
     RawTable,
 )
 from .ratchet import Finding, Location
-from .runner import (
-    RunLimits,
-    RunResult,
-    copy_environment,
-    execution_outcome,
-    mark_step,
-    temporary_directory,
-)
-from .runner import (
-    run as run,
-)
+from .runner import RunLimits, RunResult, copy_environment, ExecutionOutcome, CheckDeadline, Scratch
+from .runner import run as run
 from .tools import tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
@@ -321,7 +312,7 @@ def _verify_snapshot(source: Path, selected: dict[str, bytes]) -> None:
 
 def _passed(result: RunResult) -> bool:
     return (
-        execution_outcome(result.execution).completed
+        ExecutionOutcome.from_execution(result.execution).completed
         and result.returncode == 0
     )
 
@@ -332,7 +323,7 @@ def _signal_number(result: RunResult) -> int | str:
 
 def _baseline_refusal(function: FunctionShape, result: RunResult) -> None:
     """Refuse a baseline run that was terminated or could not execute."""
-    execution = execution_outcome(result.execution)
+    execution = ExecutionOutcome.from_execution(result.execution)
     if execution.signal:
         raise GateError(
             f"mutation: the original tests for {function.identity} "
@@ -354,7 +345,7 @@ def _baseline_passed(
     if _passed(result):
         return True
     _baseline_refusal(function, result)
-    execution = execution_outcome(result.execution)
+    execution = ExecutionOutcome.from_execution(result.execution)
     if execution.budget and allowance < mutant_seconds:
         return False
     detail = result.stderr_text.strip() or result.stdout_text.strip()
@@ -555,7 +546,7 @@ def _original_baseline(
 
 
 def _outcome(result: RunResult, function: FunctionShape) -> str:
-    execution = execution_outcome(result.execution)
+    execution = ExecutionOutcome.from_execution(result.execution)
     if execution.budget:
         return "timed out"
     if execution.signal:
@@ -711,7 +702,7 @@ def _reached(
     assert session.suite is not None
     copy_root = _fresh_copy(session.copies.source, session.copies.directory, session.numbers[0])
     session.numbers[0] += 1
-    with temporary_directory(prefix="qg-reach-", dir=copy_root) as directory:
+    with Scratch.directory(prefix="qg-reach-", dir=copy_root) as directory:
         marker = Path(directory) / "reached"
         _apply_edit(copy_root, function.path, probe(marker), session.source)
         remaining = _remaining(session.start, session.spec)
@@ -719,7 +710,7 @@ def _reached(
             return None
         allowance = min(session.spec.mutant_seconds, remaining)
         result = _run_required(session.suite, copy_root, allowance, session=session)
-        if execution_outcome(result.execution).signal:
+        if ExecutionOutcome.from_execution(result.execution).signal:
             raise GateError(
                 f"mutation: reference probe for {function.identity} "
                 f"terminated by signal {_signal_number(result)}"
@@ -730,7 +721,7 @@ def _reached(
 
 
 def _reach_evidence(function: FunctionShape, result: RunResult, marker: Path) -> bool:
-    if not execution_outcome(result.execution).completed:
+    if not ExecutionOutcome.from_execution(result.execution).completed:
         detail = result.error or result.execution
         raise GateError(f"mutation: could not check test references for {function.identity}: {detail}")
     return marker.is_file()
@@ -996,7 +987,7 @@ def _measure(
     selection: _MutationInputs,
 ) -> tuple[list[_MutationRecord], list[Finding], list[FunctionShape]]:
     tools_dir = tool_cache_dir().resolve()
-    with temporary_directory(prefix="qg-mutation-") as temporary:
+    with Scratch.directory(prefix="qg-mutation-") as temporary:
         copies = _measurement_copies(
             context.root,
             Path(temporary),
@@ -1202,7 +1193,7 @@ def _required_suite_tests(
 def _select_mutations(
     context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: Languages,
 ) -> tuple[_MutationInputs, list[str]]:
-    mark_step("mutation selection")
+    CheckDeadline.mark("mutation selection")
     required = tuple(context.config.checks[name] for name in context.check.required)
     _validate_mode(context, spec, required, drivers=drivers)
     selected = _SelectedSources()
@@ -1239,7 +1230,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
         selection, test_files = _select_mutations(
             context, original_spec, base, drivers=Languages(context.language_drivers),
         )
-        mark_step("mutation execution")
+        CheckDeadline.mark("mutation execution")
         spec = replace(original_spec, import_roots=context.config.python_import_roots)
         records, findings, unfinished = _measure(context, spec, run.start, selection=selection)
         findings.extend(
@@ -1254,7 +1245,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
         result = run.misconfigured(error)
         result.budget_seconds = original_spec.run_seconds
         return result
-    mark_step("mutation rules")
+    CheckDeadline.mark("mutation rules")
     return _mutation_result(
         run,
         measurement=_MutationSummary(
@@ -1300,7 +1291,7 @@ ADAPTER = AdapterDescriptor(
             "Treating a runner failure or timeout as evidence that the test caught a mutation.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "SURVIVED", "NO-TEST", "OVER-BUDGET"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "SURVIVED", "NO-TEST", "OVER-BUDGET"),
 )
 
 

@@ -22,7 +22,7 @@ from typing import Final, Protocol
 
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, catalog_rules,
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, CatalogRule,
 )
 from .files import (
     GitInspectionError,
@@ -44,7 +44,7 @@ from .languages import (
 )
 from .policy import Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable
 from .ratchet import Finding, Location
-from .runner import mark_step, temporary_directory
+from .runner import CheckDeadline, Scratch
 
 METRIC_VERSION = "python-shape/1"
 CHANGED_SCOPE = "changed"
@@ -206,7 +206,7 @@ def _base_blob(repository: Repository, base: str, path: str) -> bytes:
 
 def _live_added_lines(repository: Repository, base: str, path: str, source_bytes: bytes) -> set[int]:
     previous = _base_blob(repository, base, path)
-    with temporary_directory(prefix="qg-live-diff-") as directory:
+    with Scratch.directory(prefix="qg-live-diff-") as directory:
         before, after = Path(directory) / "before", Path(directory) / "after"
         before.write_bytes(previous)
         after.write_bytes(source_bytes)
@@ -1376,7 +1376,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
         base = context.base_override.for_scope(context.root, spec.base)
         if spec.scope == CHANGED_SCOPE and base.is_implicit_clean_head(context.root):
             return run.not_measured("no change from HEAD to judge on a clean tree; pass --diff-base")
-        mark_step("shape analysis")
+        CheckDeadline.mark("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(
                      context,
@@ -1392,7 +1392,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
 def _finish_shape(
     run: CheckRun, shapes: list[_ShapeInput], base: DiffBase, spec: _ShapeSpec,
 ) -> CheckResult:
-    mark_step("shape rules")
+    CheckDeadline.mark("shape rules")
     functions = set(itertools.chain.from_iterable(shape.functions + shape.orphans for shape in shapes))
     findings = sorted(
         itertools.chain.from_iterable(map(_findings, shapes)), key=lambda item: item.subject,
@@ -1467,5 +1467,5 @@ ADAPTER = AdapterDescriptor(
             "Moving lines into untested single-use helpers to qualify on complexity.",
         ),
     ),
-    rules=catalog_rules(("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "LTC", "UNCALLED"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "LTC", "UNCALLED"),
 )

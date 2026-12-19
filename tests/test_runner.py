@@ -85,9 +85,9 @@ class CheckPoolTests(unittest.TestCase):
             with (
                 self.subTest(workers=workers),
                 mock.patch.object(runner, "CHECK_POOL", 1),
-                mock.patch.object(runner, "default_workers", return_value=workers),
+                mock.patch.object(runner.Workers, "default", return_value=workers),
             ):
-                line = runner.set_check_pool()
+                line = runner.Workers.set_pool()
                 self.assertEqual(runner.CHECK_POOL, expected_pool)
                 self.assertEqual(
                     line,
@@ -109,7 +109,7 @@ class CheckPoolTests(unittest.TestCase):
         with (
             mock.patch.object(runner, "CHECK_POOL", pool),
             mock.patch.object(runner, "_start_worker", side_effect=track_start),
-            runner.concurrent_workers(((value, value) for value in values), str) as deliveries,
+            runner.Workers.concurrent(((value, value) for value in values), str) as deliveries,
         ):
             self.assertEqual(tuple(deliveries), values)
         self.assertEqual(max(in_flight), pool, in_flight)
@@ -210,18 +210,18 @@ class WorkerCountTests(unittest.TestCase):
             mock.patch.object(runner, "_cpu_unit", None, create=True),
             mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(4))),
         ):
-            self.assertEqual(runner.default_workers(), 4)
-            runner.set_cpu_unit("physical")
-            self.assertEqual(runner.default_workers(), 2)
-            runner.set_cpu_unit("physical")
+            self.assertEqual(runner.Workers.default(), 4)
+            runner.Workers.set_unit("physical")
+            self.assertEqual(runner.Workers.default(), 2)
+            runner.Workers.set_unit("physical")
             with self.assertRaisesRegex(runner.UsageError, "physical.*logical"):
-                runner.set_cpu_unit("logical")
+                runner.Workers.set_unit("logical")
             with self.assertRaisesRegex(runner.UsageError, "cores.*logical.*physical"):
-                runner.set_cpu_unit("cores")
+                runner.Workers.set_unit("cores")
             with mock.patch.object(runner.os, "sched_getaffinity", return_value={0, 2}):
-                self.assertEqual(runner.default_workers(), 1)
+                self.assertEqual(runner.Workers.default(), 1)
             self.cpu_max.write_text("100000 100000\n", encoding="ascii")
-            self.assertEqual(runner.default_workers(), 1)
+            self.assertEqual(runner.Workers.default(), 1)
 
     def test_inconsistent_topology_is_an_error_naming_the_file(self) -> None:
         topology = self.cgroup_root / "cpus"
@@ -230,24 +230,24 @@ class WorkerCountTests(unittest.TestCase):
             mock.patch.object(runner, "_cpu_unit", None, create=True),
             mock.patch.object(runner.os, "sched_getaffinity", return_value={0, 1}),
         ):
-            runner.set_cpu_unit("physical")
+            runner.Workers.set_unit("physical")
             cpu0 = topology / "cpu0/topology/thread_siblings"
             with self.assertRaises(runner.UsageError) as missing:
-                runner.default_workers()
+                runner.Workers.default()
             self.assertIn(f"{cpu0}: expected a hexadecimal CPU mask", str(missing.exception))
             self.assertIn("content unavailable", str(missing.exception))
             for content in (b"1,3\n", b"2\n"):
                 with self.subTest(content=content):
                     write_siblings(topology, {0: content})
                     with self.assertRaises(runner.UsageError) as invalid:
-                        runner.default_workers()
+                        runner.Workers.default()
                     self.assertEqual(
                         str(invalid.exception),
                         f"{cpu0}: expected a hexadecimal CPU mask that contains cpu0, got {content!r}",
                     )
             write_siblings(topology, {0: b"5\n", 1: b"6\n"})
             with self.assertRaises(runner.UsageError) as inconsistent:
-                runner.default_workers()
+                runner.Workers.default()
             cpu1 = topology / "cpu1/topology/thread_siblings"
             self.assertIn(
                 f"{cpu1}: expected a mask identical to or disjoint from {cpu0}",
@@ -262,37 +262,37 @@ class WorkerCountTests(unittest.TestCase):
         ):
             with self.subTest(content=content):
                 self.cpu_max.write_text(content + "\n", encoding="utf-8")
-                self.assertEqual(runner.default_workers(), expected)
+                self.assertEqual(runner.Workers.default(), expected)
 
     def test_default_workers_without_cgroup_v2(self) -> None:
         self.cgroup_membership.write_text("2:cpu:/user.slice/gate.scope\n", encoding="utf-8")
         self.cpu_max.write_text("300000 100000\n", encoding="utf-8")
-        self.assertEqual(runner.default_workers(), 12)
+        self.assertEqual(runner.Workers.default(), 12)
 
     def test_default_workers_without_cpu_max(self) -> None:
-        self.assertEqual(runner.default_workers(), 12)
+        self.assertEqual(runner.Workers.default(), 12)
 
     def test_default_workers_inherit_parent_quota_without_child_quota(self) -> None:
         self.parent_cpu_max.write_text("300000 100000\n", encoding="utf-8")
-        self.assertEqual(runner.default_workers(), 3)
+        self.assertEqual(runner.Workers.default(), 3)
 
     def test_default_workers_use_tighter_of_parent_and_child_quotas(self) -> None:
         for parent, child in ((600000, 200000), (200000, 600000)):
             with self.subTest(parent=parent, child=child):
                 self.parent_cpu_max.write_text(f"{parent} 100000\n", encoding="utf-8")
                 self.cpu_max.write_text(f"{child} 100000\n", encoding="utf-8")
-                self.assertEqual(runner.default_workers(), 2)
+                self.assertEqual(runner.Workers.default(), 2)
 
     def test_default_workers_walk_to_cgroup_root(self) -> None:
         (self.cgroup_root / "cpu.max").write_text("100000 100000\n", encoding="utf-8")
         self.parent_cpu_max.write_text("max 100000\n", encoding="utf-8")
         self.cpu_max.write_text("200000 100000\n", encoding="utf-8")
-        self.assertEqual(runner.default_workers(), 1)
+        self.assertEqual(runner.Workers.default(), 1)
 
     def test_default_workers_reject_missing_cgroup_directory(self) -> None:
         self.cgroup_membership.write_text("0::/user.slice/missing.scope\n", encoding="utf-8")
         with self.assertRaises(OSError) as raised:
-            runner.default_workers()
+            runner.Workers.default()
         self.assertIn(str(self.cgroup_root / "user.slice/missing.scope"), str(raised.exception))
 
     def test_default_workers_reject_invalid_ancestor_cpu_max(self) -> None:
@@ -300,14 +300,14 @@ class WorkerCountTests(unittest.TestCase):
         content = b"invalid\n"
         self.parent_cpu_max.write_bytes(content)
         with self.assertRaises(OSError) as raised:
-            runner.default_workers()
+            runner.Workers.default()
         self.assertIn(str(self.parent_cpu_max), str(raised.exception))
         self.assertIn(repr(content), str(raised.exception))
 
     def test_default_workers_reject_unreadable_ancestor_cpu_max(self) -> None:
         self.parent_cpu_max.mkdir()
         with self.assertRaises(OSError) as raised:
-            runner.default_workers()
+            runner.Workers.default()
         self.assertIn(str(self.parent_cpu_max), str(raised.exception))
         self.assertIn("content unavailable", str(raised.exception))
 
@@ -316,7 +316,7 @@ class WorkerCountTests(unittest.TestCase):
             with self.subTest(content=content):
                 self.cpu_max.write_bytes(content)
                 with self.assertRaises(OSError) as raised:
-                    runner.default_workers()
+                    runner.Workers.default()
                 self.assertIn(str(self.cpu_max), str(raised.exception))
                 self.assertIn(repr(content), str(raised.exception))
 
@@ -324,7 +324,7 @@ class WorkerCountTests(unittest.TestCase):
         self.cpu_max.write_text("300000 100000\n", encoding="utf-8")
         with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("permission denied")):
             with self.assertRaises(OSError) as raised:
-                runner.default_workers()
+                runner.Workers.default()
         self.assertIn(str(self.cpu_max), str(raised.exception))
         self.assertIn("content unavailable", str(raised.exception))
         self.assertIn("permission denied", str(raised.exception))
@@ -1185,7 +1185,8 @@ class SupervisedProcessTests(FixtureCase):
                 self.scenario(f"""
                     unrelated = None
                     try:
-                        with runner.supervised_processes(runner.ProcessMode({mode!r})) as processes:
+                        process_mode = runner.ProcessSupervisor.Mode({mode!r})
+                        with runner.ProcessSupervisor.supervise(process_mode) as processes:
                             unrelated = subprocess.Popen(["sleep", "30"])
                             workers = [processes.start(["sleep", "30"]) for _ in range(3)]
                             shared = [os.getpgid(child.pid) == os.getpgrp() for child in workers]
@@ -1204,7 +1205,7 @@ class SupervisedProcessTests(FixtureCase):
                 raise PermissionError("fixture denies the signal")
             subprocess.Popen.kill = denied
             try:
-                with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INHERITED) as processes:
                     processes.start(["sleep", "30"])
                     INTERRUPT
             except BaseException as error:
@@ -1228,7 +1229,7 @@ class SupervisedProcessTests(FixtureCase):
                 raise PermissionError("fixture denies the signal")
             subprocess.Popen.kill = interrupted_kill
             try:
-                with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INHERITED) as processes:
                     processes.start(["sleep", "30"])
                     raise KeyboardInterrupt("original")
             except KeyboardInterrupt as error:
@@ -1246,7 +1247,7 @@ class SupervisedProcessTests(FixtureCase):
                 return started[0]
             subprocess.Popen = interrupted_launch
             try:
-                with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+                with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INHERITED) as processes:
                     processes.start(["sleep", "30"])
             except KeyboardInterrupt:
                 print(json.dumps(present(*started)))
@@ -1256,14 +1257,14 @@ class SupervisedProcessTests(FixtureCase):
         self.scenario("""
             signal.pthread_sigmask(signal.SIG_SETMASK, [signal.SIGUSR1])
             mask = "import signal; print(list(map(int, signal.pthread_sigmask(signal.SIG_BLOCK, []))))"
-            with runner.supervised_processes(runner.ProcessMode.INHERITED) as processes:
+            with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INHERITED) as processes:
                 processes.start([sys.executable, "-I", "-c", mask]).wait()
         """, [signal.SIGUSR1])
 
     def test_a_supervisor_stops_only_the_children_it_started(self) -> None:
         self.scenario("""
-            with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as outer:
-                with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as inner:
+            with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INDEPENDENT) as outer:
+                with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INDEPENDENT) as inner:
                     stopped = inner.start(["sleep", "30"])
                     other = outer.start(["sleep", "30"])
                 seen = present(stopped, other)
@@ -1272,7 +1273,7 @@ class SupervisedProcessTests(FixtureCase):
 
     def test_an_independent_child_that_exits_leaves_no_group_behind(self) -> None:
         self.scenario("""
-            with runner.supervised_processes(runner.ProcessMode.INDEPENDENT) as processes:
+            with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INDEPENDENT) as processes:
                 child = processes.start(["sh", "-c", "sleep 30 &"])
                 seen = [child.wait(), runner._group_alive(child.pid)]
             print(json.dumps([*seen, runner._group_alive(child.pid)]))
@@ -1311,7 +1312,7 @@ class RunnerHelperContractTests(unittest.TestCase):
         destination.mkdir()
         token = runner._scratch.set(runner._Scratch(active, -1))
         try:
-            with runner.publication_directory(prefix="qg-publication-", dir=destination) as staged:
+            with runner.Scratch.publication(prefix="qg-publication-", dir=destination) as staged:
                 self.assertEqual(Path(staged).parent, active)
         finally:
             runner._scratch.reset(token)
@@ -1319,7 +1320,7 @@ class RunnerHelperContractTests(unittest.TestCase):
         for scratch in (None, other_filesystem):
             token = runner._scratch.set(scratch)
             try:
-                with runner.publication_directory(prefix="qg-publication-", dir=destination) as staged:
+                with runner.Scratch.publication(prefix="qg-publication-", dir=destination) as staged:
                     self.assertEqual(Path(staged).parent, destination)
             finally:
                 runner._scratch.reset(token)
@@ -1340,7 +1341,7 @@ class RunnerHelperContractTests(unittest.TestCase):
 
     def test_owned_scratch_reports_creation_and_cleanup_failures(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        with mock.patch.object(runner, "temporary_directory", side_effect=OSError("denied")):
+        with mock.patch.object(runner.Scratch, "directory", side_effect=OSError("denied")):
             with self.assertRaisesRegex(runner.UsageError, "cannot create a run directory"):
                 with runner._owned_scratch(directory):
                     pass
@@ -1349,8 +1350,8 @@ class RunnerHelperContractTests(unittest.TestCase):
         temporary = mock.Mock()
         temporary.name = str(path)
         temporary.cleanup.side_effect = OSError("denied")
-        with mock.patch.object(runner, "temporary_directory", return_value=temporary):
-            with self.assertRaisesRegex(runner.ScratchCleanupError, "cannot remove the run directory"):
+        with mock.patch.object(runner.Scratch, "directory", return_value=temporary):
+            with self.assertRaisesRegex(runner.Scratch.CleanupError, "cannot remove the run directory"):
                 with runner._owned_scratch(directory):
                     pass
             captured = io.StringIO()
@@ -1429,10 +1430,10 @@ class RunnerHelperContractTests(unittest.TestCase):
 
     def test_run_budget_uses_deadline_when_active(self) -> None:
         self.assertEqual(runner._run_budget(30.0, 5.0), (30.0, 5.0))
-        with runner.check_deadline("check", 10.0, 4.0):
+        with runner.CheckDeadline.scope("check", 10.0, 4.0):
             with mock.patch.object(runner.time, "monotonic", return_value=11.0):
                 self.assertEqual(runner._run_budget(30.0, 5.0), (3.0, 0.0))
-        with runner.check_deadline("check", 10.0, 4.0):
+        with runner.CheckDeadline.scope("check", 10.0, 4.0):
             with mock.patch.object(runner.time, "monotonic", return_value=20.0):
                 self.assertEqual(runner._run_budget(30.0, 5.0), (0.0, 0.0))
 
@@ -1442,7 +1443,7 @@ class RunnerHelperContractTests(unittest.TestCase):
         emacs = ("emacs", "-Q", "--batch", "--eval", "(princ 1)")
         self.assertEqual(
             runner._scratch_command(emacs, active),
-            runner.emacs_scratch_command(emacs, directory),
+            runner.Scratch.emacs_command(emacs, directory),
         )
         command = ("python3", "-c", "pass")
         self.assertEqual(runner._scratch_command(command, active), command)

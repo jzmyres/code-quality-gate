@@ -107,7 +107,7 @@ classes = ["python"]
         self.add_file("sample.el", "(message \"ok\")\n")
         with mock.patch.dict(os.environ, PATH=str(self.base)):
             rows, errors = comments._measure(
-                comments.CommentSource(self.repo, runner.remaining_budget, 30),
+                comments.CommentSource(self.repo, runner.CheckDeadline.remaining, 30),
                 ["sample.el"], {"sample.el": "lisp"},
                 driver_for=languages.Languages(adapters.language_drivers()).reader("comments"),
             )
@@ -303,7 +303,7 @@ classes = ["python"]
             mock.patch.object(shell_syntax, "run", return_value=result) as run,
             mock.patch.object(shell_syntax, "_decode_tree", side_effect=decode),
             mock.patch.object(shell_lang, "_shell_comment_nodes", side_effect=scan),
-            runner.check_deadline("comments", time.monotonic() - elapsed, 30) as deadline,
+            runner.CheckDeadline.scope("comments", time.monotonic() - elapsed, 30) as deadline,
         ):
             checked = comments._run_comments(context)
         if elapsed < 30:
@@ -684,7 +684,7 @@ reason = "Unmeasured configuration"
 
     def test_config_comment_drivers_report_decode_errors_with_paths(self) -> None:
         source = comments.CommentSource(
-            self.repo, runner.remaining_budget, 30,
+            self.repo, runner.CheckDeadline.remaining, 30,
         )
         for path, measure in (("rules.mk", comments.measure_make), ("settings.toml", comments.measure_toml)):
             with self.subTest(path=path):
@@ -706,7 +706,7 @@ reason = "Unmeasured configuration"
             for path in files
         }
         findings, errors = comments._measure(
-            comments.CommentSource(GATE, runner.remaining_budget, 30),
+            comments.CommentSource(GATE, runner.CheckDeadline.remaining, 30),
             files,
             classified,
             driver_for=languages.Languages(adapters.language_drivers()).reader("comments"),

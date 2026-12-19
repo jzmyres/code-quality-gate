@@ -16,7 +16,7 @@ from .gate_result import CheckResult, Measurement, measurement_payload, ResultFi
 from .json_input import array, mapping
 from .json_input import field as json_field
 from .policy import Config
-from .runner import mark_step
+from .runner import CheckDeadline
 
 HISTORY_DIFF_OPTIONS = (*GIT_DIFF_OPTIONS, "--no-relative", "--no-color")
 LOG = [
@@ -261,7 +261,7 @@ def _parse_patch_log(log_bytes: bytes, commits: list[_Commit], paths: set[str]) 
 
 def _git_output(root: Path, args: list[str], parse: Callable[[bytes], Evidence]) -> Evidence:
     command = "git " + " ".join(args[:3])
-    mark_step(command)
+    CheckDeadline.mark(command)
     result = Repository(root).run(args, command)
     try:
         return parse(result.stdout)
