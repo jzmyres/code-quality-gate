@@ -397,6 +397,7 @@ class CallSite:
     unresolved: bool = False
     dispatch_name: str | None = None
     namespace: str = NAMESPACE_MODULE
+    resolution_target: str | None = None
 
     @property
     def use_key(self) -> str | None:

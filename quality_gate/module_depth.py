@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from . import languages, module_graph, policy
-from .graph_evidence import DependencyGraph, Direction, UnresolvedDiagnostic
+from .graph_evidence import (
+    DependencyGraph, Direction, ImportBinding, UnresolvedDiagnostic,
+)
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, catalog_rules, declared_reader
 from .files import (
@@ -26,7 +28,7 @@ from .gate_result import (
 )
 from .shape import BaseSources
 
-_STANDARD_BOUND = 31
+_STANDARD_BOUND = 18
 _OWN_SOURCE = f"{Path(__file__).parent.name}/{Path(__file__).name}"
 _SHOWN_FILES = 5
 _SPLIT_FIX = "declare each part as its own module, or connect them through a real dependency"
@@ -189,30 +191,106 @@ type _Binding = tuple[str, str, str]
 
 @dataclass(frozen=True)
 class _ProductionFile:
+    path: str
     language: str
     lines: int
     definitions: set[_Binding]
+    interface: set[_Binding]
     value_count: int
-    uses: Mapping[str, set[str]]
+    uses: frozenset[tuple[str, str]]
+    resolved: Mapping[str, set[tuple[str, str]]]
 
     @property
     def bindings(self) -> set[tuple[str, _Binding]]:
-        """Identify the definitions by language and binding, to match them across files and revisions."""
-        return {(self.language, binding) for binding in self.definitions}
+        """Identify the module-level definitions by language and binding, to match them across files."""
+        return {(self.language, binding) for binding in self.interface}
 
-    def named_by(self, caller: _ProductionFile) -> set[_Binding]:
-        """Find the bindings of this file named in the caller's uses."""
+    def named_by(
+        self, caller: _ProductionFile, evidence: AbstractSet[tuple[str, str]],
+    ) -> set[_Binding]:
+        """Find the module-level bindings this file defines that the caller's evidence resolves to."""
         if caller.language != self.language:
             return set()
         return {
-            binding for binding in self.definitions
-            if any(languages.namespace_reaches(use, binding[0])
-                   for use in caller.uses.get(binding[2], ()))
+            binding for binding in self.interface
+            if any(languages.namespace_reaches(namespace, binding[0]) and name == binding[2]
+                   for namespace, name in evidence)
         }
+
+
+def _index_uses(index: languages.FileIndex[languages.FunctionShape]) -> frozenset[tuple[str, str]]:
+    return frozenset((site.namespace, site.name) for site in (*index.calls, *index.references))
+
+
+def _python_binding_targets(
+    site: languages.CallSite, bindings: Iterable[ImportBinding],
+) -> set[tuple[str, str, str]]:
+    """Resolve one Python use through the file's measured imports to target files and names."""
+    target = site.resolution_target or site.target
+    parts = tuple(target.split("."))
+    found: set[tuple[str, str, str]] = set()
+    for binding in bindings:
+        local = binding.local
+        if local == ("*",):
+            found.add((binding.target, site.namespace, parts[0]))
+        elif parts[:len(local)] == local:
+            rest = binding.member + parts[len(local):]
+            if rest:
+                found.add((binding.target, site.namespace, rest[0]))
+    return found
+
+
+def _path_load_targets(extraction: module_graph.Extraction, path: str) -> set[str]:
+    """Find the sibling files a Python caller loads by path without suppressing names."""
+    return {
+        edge.target for edge in extraction.edges
+        if edge.source == path and edge.kind == module_graph.PATH_LOAD and edge.uses_names
+    }
+
+
+def _path_load_uses(
+    index: languages.FileIndex[languages.FunctionShape], targets: Iterable[str],
+) -> dict[str, set[tuple[str, str]]]:
+    """Collect the names a caller spells against each sibling path-load target."""
+    uses: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for target in targets:
+        for site in (*index.calls, *index.references):
+            uses[target].add((site.namespace, site.name))
+    return uses
+
+
+def _python_uses(
+    index: languages.FileIndex[languages.FunctionShape], extraction: module_graph.Extraction, path: str,
+) -> dict[str, set[tuple[str, str]]]:
+    """Resolve a Python caller's uses through its imports and sibling path loads."""
+    bindings = [binding for binding in extraction.evidence.bindings if binding.source == path]
+    uses: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for site in (*index.calls, *index.references):
+        for target, namespace, name in _python_binding_targets(site, bindings):
+            uses[target].add((namespace, name))
+    for target, values in _path_load_uses(index, _path_load_targets(extraction, path)).items():
+        uses[target].update(values)
+    return uses
+
+
+def _resolved_uses(
+    language: str, path: str, index: languages.FileIndex[languages.FunctionShape],
+    extraction: module_graph.Extraction,
+) -> Mapping[str, set[tuple[str, str]]]:
+    """Choose resolved use evidence for a Python file or a language with global names."""
+    if language == languages.PYTHON:
+        return _python_uses(index, extraction, path)
+    entries = _index_uses(index)
+    uses: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for edge in extraction.edges:
+        if edge.source == path and edge.uses_names:
+            uses[edge.target].update(entries)
+    return uses
 
 
 def _production_file(
     source: bytes, index: languages.FileIndex[languages.FunctionShape], language: str,
+    path: str, resolved: Mapping[str, set[tuple[str, str]]],
 ) -> _ProductionFile:
     call_namespace, value_namespace = languages.language_namespaces(language)
     values = {(value_namespace, scope, name) for scope, name in index.values}
@@ -220,10 +298,11 @@ def _production_file(
         (call_namespace, scope, function.final_name) for function in index.functions
         if (scope := function.binding_scope) is not None
     }
-    uses: dict[str, set[str]] = defaultdict(set)
-    for site in (*index.calls, *index.references):
-        uses[site.name].add(site.namespace)
-    return _ProductionFile(language, len(source.splitlines()), definitions, len(values), uses)
+    interface = {binding for binding in definitions if binding[1] == ""}
+    return _ProductionFile(
+        path, language, len(source.splitlines()), definitions, interface,
+        len(values), _index_uses(index), resolved,
+    )
 
 
 def _owners(context: AdapterContext, classes: InventoryClasses) -> dict[str, str]:
@@ -320,7 +399,11 @@ class _MeasuredGraph:
         reached: dict[str, set[_Binding]] = defaultdict(set)
         for source, targets in self.resolved.naming.items():
             for target in targets & self.resolved.reach.get(source, set()):
-                reached[target].update(self.files[target].named_by(self.files[source]))
+                reached[target].update(
+                    self.files[target].named_by(
+                        self.files[source], self.files[source].resolved.get(target, frozenset()),
+                    )
+                )
         return reached
 
     @cached_property
@@ -329,7 +412,10 @@ class _MeasuredGraph:
         users: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
         for source, targets in self.resolved.naming.items():
             for target in targets - {source}:
-                for _namespace, _scope, name in self.files[target].named_by(self.files[source]):
+                caller = self.files[source]
+                for _namespace, _scope, name in self.files[target].named_by(
+                    caller, caller.resolved.get(target, frozenset()),
+                ):
                     users[target][name].add(source)
         return users
 
@@ -357,10 +443,12 @@ class _MeasuredGraph:
         if source not in self.files.keys() & self.owners.keys():
             return ()
         uses_names = row.get("uses_names", True)
+        caller = self.files[source]
         return tuple(
             _PossibleEdge(
                 source, target, self.owners[source] == self.owners[target],
-                frozenset(self.files[target].named_by(self.files[source])) if uses_names else frozenset(),
+                frozenset(self.files[target].named_by(caller, caller.uses))
+                if uses_names else frozenset(),
             )
             for target in row["possible_targets"] if target in self.parts and target != source
         )
@@ -412,7 +500,7 @@ def _withhold(
 
 def _collect_shapes(
     context: AdapterContext, classes: InventoryClasses, refusals: dict[str, str],
-    unsupported: dict[str, str],
+    unsupported: dict[str, str], extraction: module_graph.Extraction,
 ) -> dict[str, _ProductionFile]:
     """Read production shapes, recording refused files apart from those whose language has no reader."""
     classified = source_languages(context.root, _production_paths(context, classes), classes)
@@ -438,7 +526,10 @@ def _collect_shapes(
         )
         indexes = _read_shapes(reader, request, refusals)
         files.update({
-            path: _production_file(sources[path], index, language)
+            path: _production_file(
+                sources[path], index, language, path,
+                _resolved_uses(language, path, index, extraction),
+            )
             for path, index in indexes.items() if not index.is_test
         })
     return files
@@ -496,7 +587,8 @@ def _base_files(context: AdapterContext, blobs: Mapping[str, bytes]) -> dict[str
             python_import_roots=context.config.python_import_roots,
         ))
         files.update({
-            path: _production_file(blobs[path], index, language) for path, index in indexes.items()
+            path: _production_file(blobs[path], index, language, path, {})
+            for path, index in indexes.items()
         })
     return files
 
@@ -581,7 +673,7 @@ def _measure(
         for row in extraction.evidence.reader_refusals
     }
     unsupported: dict[str, str] = {}
-    files = _collect_shapes(context, classes, refusals, unsupported)
+    files = _collect_shapes(context, classes, refusals, unsupported, extraction)
     unread = refusals | unsupported
     for path in sorted(unread.keys() & owners.keys()):
         print(f"{context.prefix}: module {owners[path]} not measured: {unread[path]}", file=sys.stderr)
@@ -670,8 +762,8 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(
         _STANDARD_BOUND, "shape_facts", required=False,
         threshold_reason=(
-            "owner 12-16: the 90th percentile, 31.5, of the used names of each of the 116 production "
-            "files of the gate at c6146789 and the harness at b3058fe, rounded down"
+            "owner 12-18: the 90th percentile, 18.5, of the resolved used module-level names of each "
+            "of the 116 production files of the gate at 93aabf7 and the harness at b3058fe, rounded down"
         ),
     ),
     read_languages=_read_languages,

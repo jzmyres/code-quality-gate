@@ -1040,7 +1040,8 @@ Each production file over the bound adds one finding with `subject` and `file` (
 `bound`, `names`, `blocking` and `message`. `names` has one object per name that other production
 files use, with `name` and its using `files`, the most used name first. The rule is
 `module_depth/bound`, or `module_depth/move` when the file exceeds the bound only with the names
-that the judged change moved out of it. `checks.ID.threshold` may lower the bound of 31.
+that the judged change moved out of it. Only module-level names count, and a use counts only when
+it resolves to the defining file. `checks.ID.threshold` may lower the bound of 18.
 `checks.ID.measuring_stage = true` makes `blocking` false and starts the reason with
 `measuring stage`; only the gate's own tree may set it.
 

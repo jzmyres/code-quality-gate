@@ -254,7 +254,7 @@ allowed_dependencies = ["lib"]
         producer, _ = report_rows(check, "measurement", "modules")
         self.assertEqual(producer["module"], "lib")
         self.assertEqual(producer["definitions"], 4)
-        self.assertEqual(producer["interface"], 4)
+        self.assertEqual(producer["interface"], 3)
         self.assertEqual(producer["values"], 2)
 
     def test_elisp_values_are_measured(self) -> None:
@@ -311,7 +311,7 @@ allowed_dependencies = ["lib"]
         }
         check = self._measure(files, outcome="fail")
         self.assertEqual(
-            check["reason"], "0 files over the bound 31; 1 modules split into parts",
+            check["reason"], "0 files over the bound 18; 1 modules split into parts",
         )
         finding = only_finding(check)
         self.assertEqual(finding["subject"], "a")
@@ -501,6 +501,96 @@ allowed_dependencies = ["lib"]
         check = self._measure(files)
         self.assertEqual(report_rows(check, "findings"), [])
         self.assertEqual(report_rows(check, "measurement", "modules")[0]["parts"], 2)
+
+    def test_interface_counts_only_module_level_definitions(self) -> None:
+        check = self._measure({
+            "a/defs.py": (
+                "def anchor():\n"
+                "    local_value = 1\n"
+                "    return local_value\n\n"
+                "class Box:\n"
+                "    attr_value = 2\n"
+                "    def method_value(self):\n"
+                "        return self.attr_value\n"
+            ),
+            "b/user.py": (
+                "from a.defs import anchor\n"
+                "print(local_value, attr_value)\n"
+                "Box().method_value()\n"
+            ),
+        })
+        self.assertEqual(self._module_rows(check)["a"]["interface"], 0)
+
+    def test_a_stdlib_import_does_not_count_against_a_same_named_definition(self) -> None:
+        check = self._measure({
+            "a/defs.py": "def partial():\n    pass\n\ndef other():\n    pass\n",
+            "b/user.py": "from a.defs import other\nfrom functools import partial\npartial()\n",
+        })
+        self.assertEqual(self._module_rows(check)["a"]["interface"], 0)
+
+    def test_an_attribute_of_a_local_call_is_not_an_imported_use(self) -> None:
+        check = self._measure({
+            "a/defs.py": "def shared():\n    pass\n",
+            "b/user.py": (
+                "from a.defs import shared\n"
+                "def use(make):\n"
+                "    return make().shared()\n"
+            ),
+        })
+        self.assertEqual(self._module_rows(check)["a"]["interface"], 0)
+
+    def test_uses_count_only_against_the_file_they_resolve_to(self) -> None:
+        check = self._measure({
+            "a/defs.py": "def shared():\n    pass\n\ndef other():\n    pass\n",
+            "b/defs.py": "def shared():\n    pass\n",
+            "c/use.py": (
+                "from a.defs import other\nfrom b.defs import shared\n"
+                "shared()\nother()\n"
+            ),
+            "d/use.py": (
+                "from a.defs import other\n"
+                "shared = 1\n"
+                "print(shared, other())\n"
+            ),
+        }, modules=MODULES + """
+[modules.c]
+files = ["c/*"]
+entry_points = []
+allowed_dependencies = ["a", "b"]
+
+[modules.d]
+files = ["d/*"]
+entry_points = []
+allowed_dependencies = ["a"]
+""")
+        rows = self._module_rows(check)
+        self.assertEqual(rows["a"]["interface"], 1)
+        self.assertEqual(rows["b"]["interface"], 1)
+        self.assertEqual(rows["c"]["interface"], 0)
+        self.assertEqual(rows["d"]["interface"], 0)
+
+    def test_a_moved_class_body_name_does_not_count_against_the_base_file(self) -> None:
+        check = self._judge_change({
+            "a/defs.py": (
+                "def one(): return 1\n"
+                "class Box:\n"
+                "    local_value = 2\n"
+                "    def moved(self): return 2\n"
+            ),
+            "b/user.py": "from a.defs import one\nprint(one())\n",
+        }, {
+            "a/defs.py": "def one(): return 1\n",
+            "c/moved.py": (
+                "class Box:\n"
+                "    local_value = 2\n"
+                "    def moved(self): return 2\n"
+            ),
+            "b/user.py": (
+                "from a.defs import one\nfrom c.moved import Box\n"
+                "print(one(), local_value, moved)\n"
+            ),
+        }, _BOUND_OF_ONE)
+        self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def _module_rows(self, check: dict[str, object]) -> dict[object, dict[str, object]]:
         return {row["module"]: row for row in report_rows(check, "measurement", "modules")}

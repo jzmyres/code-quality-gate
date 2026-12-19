@@ -747,13 +747,16 @@ The gate uses the same order for every repository.
    whose production callers are also test-only. [Test-only definitions](docs/checks/test_only.md)
 2. **Architecture** (`module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`module_depth`, `variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
-   [Module depth](docs/checks/module_depth.md) allows a production file at most 31 names that other
-   files use: the 90th percentile over the gate's and the harness's production files, rounded down.
-   A policy may lower the bound and may not raise it. Names that a change moves out of a file still
-   count toward that file. The rule judges one change, so it does not catch a split followed by
-   growth in a later change. The gate's own tree is in a measuring stage, which reports its files
-   over the bound without failing until GDEPTHFIX clears them. The check also reports each declared
-   module's interface width, size and parts.
+   [Module depth](docs/checks/module_depth.md) allows a production file at most 18 names that other
+   files use: only module-level definitions count, and a use counts only when it resolves to the
+   defining file through an import or sibling path load (existing feature and source resolution for
+   Emacs Lisp and shell). The bound is the 90th percentile over the gate's and the harness's
+   production files, rounded down; it was re-derived from the resolved counts, superseding the
+   name-matching bound of 31. A policy may lower the bound and may not raise it. Names that a change
+   moves out of a file still count toward that file. The rule judges one change, so it does not catch
+   a split followed by growth in a later change. The gate's own tree is in a measuring stage, which
+   reports its files over the bound without failing until GDEPTHFIX clears them. The check also
+   reports each declared module's interface width, size and parts.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters and lint). These checks measure the code left after the earlier fixes.
 

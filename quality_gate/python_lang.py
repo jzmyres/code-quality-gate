@@ -3646,12 +3646,22 @@ def _shape_children(
         yield child, caller, inner if child in body else enclosing
 
 
-def _shape_value_location(node: ast.AST, parent: ast.AST) -> tuple[str, int] | None:
+def _shape_resolution_target(node: ast.AST) -> str | None:
+    match node:
+        case ast.Attribute(attr=attr):
+            base = _dotted(node.value)
+            return f"{base}.{attr}" if base else f".{attr}"
+    return None
+
+
+def _shape_value_location(node: ast.AST, parent: ast.AST) -> tuple[str, str | None, int] | None:
     if isinstance(parent, ast.Call) and node is parent.func:
         return None
     match node:
-        case ast.Name(id=name, ctx=ast.Load()) | ast.Attribute(attr=name, ctx=ast.Load()):
-            return name, node.lineno
+        case ast.Name(id=name, ctx=ast.Load()):
+            return name, None, node.lineno
+        case ast.Attribute(attr=name, ctx=ast.Load()):
+            return name, _shape_resolution_target(node), node.lineno
     return None
 
 
@@ -3685,19 +3695,25 @@ class _PythonShapeSites:
         for child, owner, body_owners in _shape_children(node, caller, enclosing, self.identities):
             if isinstance(child, ast.Call) and (target := _dotted(child.func)) is not None:
                 name = target.rpartition(".")[2]
+                resolution = _shape_resolution_target(child.func)
                 link = self.links.get(child)
                 if link is None:
-                    self.calls.append(CallSite(name, target, self.path, child.lineno, owner))
+                    self.calls.append(CallSite(
+                        name, target, self.path, child.lineno, owner, resolution_target=resolution,
+                    ))
                 else:
                     self.calls.append(CallSite(
                         name, target, self.path, child.lineno, owner,
                         definition=link.definition, exact=not link.unresolved,
                         unresolved=link.unresolved, dispatch_name=link.name,
+                        resolution_target=resolution,
                     ))
             if (value := _shape_value_location(child, node)) is not None:
-                name, line = value
-                self.references.append(CallSite(name, name, self.path, line, owner, body_owners,
-                                                namespace=NAMESPACE_MODULE))
+                name, resolution, line = value
+                self.references.append(CallSite(
+                    name, name, self.path, line, owner, body_owners,
+                    namespace=NAMESPACE_MODULE, resolution_target=resolution,
+                ))
             self.record_literal_or_registration(child, owner, body_owners)
             self.walk(child, owner, body_owners)
 
