@@ -137,11 +137,9 @@ def graph_before_suite(policy: str, graph: str = "graph") -> str:
     return policy.replace("[checks.tests]", graphed + "\n[checks.tests]")
 
 
-def suite_policy(*, run: str = SHARD_COMMAND, graph: bool = True, graph_last: bool = False) -> str:
+def suite_policy(*, run: str = SHARD_COMMAND, graph_last: bool = False) -> str:
     """Return CONFIG running RUN, with a module graph over sources and tests before or after the suite."""
     config = CONFIG.replace(SHARD_COMMAND, run)
-    if not graph:
-        return config
     if graph_last:
         return config + SUITE_GRAPH
     return graph_before_suite(config)

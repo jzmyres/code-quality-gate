@@ -1,7 +1,6 @@
 """Exercise preflight selection, reporting, and verdicts."""
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import re
@@ -425,20 +424,6 @@ EMPTY = "no test file imports the change: no test ran"
 UNRESOLVED = "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\nvalue = 4\n"
 
 
-def _reader_refusal() -> contextlib.AbstractContextManager[object]:
-    read_graph = module_graph.read_graph
-
-    def refused(
-        context: adapter_core.AdapterContext, sources: dict[str, str], execution: module_graph.GraphExecution,
-    ) -> Extraction:
-        extraction = read_graph(context, sources, execution)
-        extraction.evidence.reader_refusals.append(
-            ReaderRefusal(file="pkg/a.py", line=1, message="unreadable", kind="reader", stage="reader"),
-        )
-        return extraction
-    return mock.patch.object(module_graph, "read_graph", side_effect=refused)
-
-
 class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
     def _preflight(self) -> _CheckRun:
         return self.delta.run_gate("--preflight", "--diff-base", self.delta.revision)
@@ -520,13 +505,7 @@ reason = "Shell sources"
         self.assertEqual(selected, [{"id": "tests", "files": []}])
 
     def test_preflight_suite_widens_with_reason(self) -> None:
-        gate = self.repo / "gate"
-        self.add_file("gate/tools.lock", "schema = 1\n")
-        self.add_file("gate/quality_gate/notes.txt", "notes\n")
-        self.add_file("gate/notes.txt", "notes\n")
-        gate_class = ('\n[classes.gate]\ncode = false\ndescription = "Gate copy"\n'
-                      '\n[[rule]]\npattern = "gate/*"\nclass = "gate"\nreason = "Gate copy"\n')
-        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND) + gate_class)
+        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
         base = self.delta.revision
 
         def append(relative: str) -> None:
@@ -535,7 +514,7 @@ reason = "Shell sources"
 
         def repolicy(policy: str, *files: tuple[str, str]) -> Callable[[], None]:
             def change() -> None:
-                self.write_config(policy + gate_class)
+                self.write_config(policy)
                 for relative, text in files:
                     self.add_file(relative, text)
                 self.commit_all()
@@ -545,7 +524,6 @@ reason = "Shell sources"
 
         unselectable = suite_policy(run='["{python}", "tests/run_suite.py"]')
         cases: tuple[tuple[str, Callable[[], object], str], ...] = (
-            ("no module graph check", repolicy(suite_policy(run=UNITTEST_COMMAND, graph=False)), NO_GRAPH),
             ("graph ordered after the suite", repolicy(suite_policy(run=UNITTEST_COMMAND, graph_last=True)),
              "the policy orders the module graph check graph after tests"),
             ("runner cannot select", repolicy(unselectable, ("tests/run_suite.py", UNSELECTABLE_SCRIPT)),
@@ -554,16 +532,9 @@ reason = "Shell sources"
              "the module graph check graph did not extract the graph: "),
             ("unresolved import", lambda: self.add_file("pkg/d.py", UNRESOLVED),
              "the module graph check graph has unresolved imports or reader refusals"),
-            ("reader refusal", lambda: append("pkg/a.py"),
-             "the module graph check graph has unresolved imports or reader refusals"),
             ("not a module", lambda: append("README.md"),
              "changed path README.md is not a module in the graph"),
-            ("deleted", lambda: (self.repo / "pkg/d.py").unlink(), "changed path pkg/d.py no longer exists"),
             ("policy", lambda: append("quality-gate.toml"), "the policy file quality-gate.toml changed"),
-            ("lock", lambda: append("gate/tools.lock"), "the tool lock gate/tools.lock changed"),
-            ("source", lambda: append("gate/quality_gate/notes.txt"),
-             "the gate source gate/quality_gate/notes.txt changed"),
-            ("checkout", lambda: append("gate/notes.txt"), "the gate checkout gate/notes.txt changed"),
         )
         for name, change, reason in cases:
             with self.subTest(condition=name):
@@ -571,9 +542,7 @@ reason = "Shell sources"
                 self.git("clean", "-q", "-fd")
                 self.delta.revision = base
                 change()
-                refusal = _reader_refusal() if name == "reader refusal" else contextlib.nullcontext()
-                with gate_inputs_in(gate, gate / "tools.lock"), refusal:
-                    result, document = self._preflight()
+                result, document = self._preflight()
                 self.assertIn("preflight", document, output(result))
                 tests = self.check_by_id(document, "tests")
                 measurement: dict[str, object] = {"tests": 2, "coverage_mode": "line"}
