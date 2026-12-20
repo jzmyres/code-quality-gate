@@ -137,6 +137,12 @@ pattern = "launch"
 class = "python"
 reason = "Code in an unknown language"
 """
+ELISP_RULE = """
+[[rule]]
+pattern = "*.el"
+class = "python"
+reason = "Emacs Lisp code"
+"""
 REFACTOR_SUBJECT = "refactor (move the answer)"
 FIX_SUBJECT = "fix (adjust the answer)"
 PYTEST_FILE = "tests/test_value.py"
@@ -349,24 +355,21 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
         self.assertIn("gpw-value", report_text(result, "reason"))
 
-    def test_ert_refactor_blocks_new_function_and_variable_definitions(self) -> None:
-        self.use_ert()
-        self.write_config(self.read_file("quality-gate.toml").replace(SUITE, ""))
+    def test_refactor_blocks_emacs_lisp_names_changed_in_either_namespace_but_not_moved(self) -> None:
         moved = "(defun gpw-moved () 1)\n"
-        after = "(defvar gpw-elsewhere)\n(defconst gpw-value 1)\n(cl-defun gpw-get-value () gpw-value)\n"
-        test = ("(ert-deftest gpw-function () (should (= (gpw-get-value) 1)))\n"
-                "(ert-deftest gpw-variable () (should (= gpw-value 1)))\n")
-        result, _ = self.preserve({"a.el": moved}, {"a.el": after, "b.el": moved, "tests/cases.el": test})
+        result, _ = self.preserve(
+            {"a.el": f"(defvar gpw-mode nil)\n{moved}(defun gpw-old () 1)\n"},
+            {"a.el": "(defvar gpw-mode nil)\n(cl-defun gpw-mode () 1)\n(defvar gpw-elsewhere)\n"
+                     "(defconst gpw-value 1)\n(defun gpw--kept () 1)\n",
+             "b.el": moved},
+            rules=ELISP_RULE,
+        )
         self.assertEqual(result["outcome"], "fail", result)
-        interface, rows = self.interface_findings(result)
+        interface, tests = self.interface_findings(result)
         self.assertEqual(interface, {
-            "gpw-get-value": ("a.el", "added"), "gpw-value": ("a.el", "added"),
+            "gpw-mode": ("a.el", "added"), "gpw-value": ("a.el", "added"), "gpw-old": ("a.el", "removed"),
         })
-        self.assertEqual({row["subject"]: (row["status"], row.get("missing_definitions"))
-                          for row in rows}, {
-            "gpw-function": ("not_runnable_on_base", ["gpw-get-value"]),
-            "gpw-variable": ("not_runnable_on_base", ["gpw-value"]),
-        })
+        self.assertEqual(tests, [])
 
     def interface_findings(
         self, result: dict[str, object],

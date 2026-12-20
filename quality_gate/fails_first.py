@@ -11,7 +11,7 @@ from typing import Final, Literal, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
-from .files import MeasurementUnavailableError, Repository, Source, partition_languages
+from .files import MeasurementUnavailableError, Repository, Source, SourceLanguage, partition_languages
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
 )
@@ -750,17 +750,17 @@ def _languages(root: Path, paths: list[str]) -> dict[str, list[str]]:
 
 def _public_names(
     context: AdapterContext, root: Path, paths: list[str],
-) -> tuple[dict[tuple[str, str], str], set[str]]:
+) -> tuple[dict[tuple[str, str, str], str], set[str]]:
     """Map each public name to its file, and report each file whose names no reader can list."""
     records = Languages(context.language_drivers)
-    names: dict[tuple[str, str], str] = {}
+    names: dict[tuple[str, str, str], str] = {}
     unmeasured: set[str] = set()
     for language, files in _languages(root, paths).items():
         sources = ShapeSources(
             root, dict.fromkeys(files), python_import_roots=context.config.python_import_roots,
         )
         record = records.get(language)
-        if record is None or (found := record.public_names(sources)) is None:
+        if record is None or (found := record.public_names(sources, SourceLanguage(language))) is None:
             unmeasured.update(f"{path}: public names not measured ({language})" for path in files)
         else:
             names.update(found)
@@ -774,12 +774,12 @@ def _interface_changes(
     after, unmeasured = _public_names(context, context.root, paths)
     findings = [
         _TestFinding(
-            subject=name, file=defined[owner, name], kind="interface", blocking=True,
+            subject=name, file=defined[owner, namespace, name], kind="interface", blocking=True,
             status=_HIDDEN_CHANGE, rule=f"{ADAPTER.name}/{_HIDDEN_CHANGE}", change=change,
-            message=_INTERFACE_TEXT.format(change=change, name=name, file=defined[owner, name]),
+            message=_INTERFACE_TEXT.format(change=change, name=name, file=defined[owner, namespace, name]),
         )
         for change, defined, other in (("added", after, before), ("removed", before, after))
-        for owner, name in sorted(defined.keys() - other.keys())
+        for owner, namespace, name in sorted(defined.keys() - other.keys())
     ]
     return findings, sorted(base_unmeasured | unmeasured)
 

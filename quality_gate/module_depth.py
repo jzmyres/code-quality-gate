@@ -213,17 +213,12 @@ class _ProductionFile:
 def _production_file(
     path: str, source: bytes, index: languages.FileIndex[languages.FunctionShape], language: str,
 ) -> _ProductionFile:
-    namespaces = SourceLanguage(language)
-    values = {(namespaces.value_namespace, scope, name) for scope, name in index.values}
-    definitions = values | {
-        (namespaces.call_namespace, scope, function.final_name) for function in index.functions
-        if (scope := function.binding_scope) is not None
-    }
     spelled: dict[str, list[languages.CallSite]] = defaultdict(list)
     for site in (*index.calls, *index.references):
         spelled[site.name].append(site)
     return _ProductionFile(
-        path, language, len(source.splitlines()), definitions, len(values), spelled, index.origins,
+        path, language, len(source.splitlines()), index.bindings(SourceLanguage(language)),
+        len(set(index.values)), spelled, index.origins,
     )
 
 

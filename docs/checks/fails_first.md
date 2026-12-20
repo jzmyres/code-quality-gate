@@ -94,8 +94,9 @@ each changed code file outside the test side defines at module or class level, o
 the candidate, with the reader [module depth](#module-depth) uses, and keeps those the language
 does not mark private. Each added or removed public name blocks the change and is reported with
 its file, so a rename gives two findings. Label such a change as a behaviour change. An Emacs Lisp
-name is global, so moving it to another file keeps it; a Python name belongs to its file. A
-changed code file in a language with no such reader or no public-name rule, such as Bash, leaves
+name is global, so moving it to another file keeps it; a Python name belongs to its file. A name
+counts once in each namespace it binds, so an Emacs Lisp function added under the name of a
+variable is an added name. A changed code file in a language with no such reader or no public-name rule, such as Bash, leaves
 the check not measured.
 
 For a strict change that deliberately documents existing behavior, add the Git trailer
