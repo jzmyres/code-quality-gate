@@ -351,6 +351,7 @@ class FailsFirstTests(FixtureCase):
 
     def test_ert_refactor_blocks_new_function_and_variable_definitions(self) -> None:
         self.use_ert()
+        self.write_config(self.read_file("quality-gate.toml").replace(SUITE, ""))
         moved = "(defun gpw-moved () 1)\n"
         after = "(defvar gpw-elsewhere)\n(defconst gpw-value 1)\n(cl-defun gpw-get-value () gpw-value)\n"
         test = ("(ert-deftest gpw-function () (should (= (gpw-get-value) 1)))\n"
