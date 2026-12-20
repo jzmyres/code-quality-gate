@@ -145,7 +145,7 @@ landed changes in a clean checkout. When the policy supplies the base and it res
 on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
 An empty diff from an explicit base passes and reports the judged commit with no changed definitions.
 A caller can also pass `--diff-base` directly. A runner gates one item from
-the item's base commit, and push CI supplies the pushed commit's first parent.
+the item's base commit, and push CI supplies the destination's advertised commit as the base.
 A gate run resolves the caller's base once before any adapter runs, and every
 check that diffs uses that commit, so a branch that moves during the run cannot
 make checks judge different changes. The flag must name a commit. An existing

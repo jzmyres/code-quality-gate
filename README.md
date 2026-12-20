@@ -1359,10 +1359,11 @@ its modes and changes only ownership, so read-only payloads stay read-only.
 For every push to `main`, both check matrix entries wait for the owner's approval
 in the GitHub environment `judge-change`. After approval, the candidate gate
 fetches its own pinned tools and runs `make -k check` with `DIFF_BASE` set to the
-pushed commit's first parent. Earlier commits in the push were judged by their
-own landing gates. If the pushed commit has no parent, CI fails and names the
-commit. Approval lets the candidate program and policy run together when a push
-introduces a policy or metric change the base program cannot read.
+destination's advertised commit as the base (`github.event.before`); the range
+contains every landing in the push. If that commit is missing or all zeros, CI
+fails and names the event and the base. Approval lets the candidate program and
+policy run together when a push introduces a policy or metric change the base
+program cannot read.
 
 **Owner's one-time setup.** In GitHub, go to **Settings → Environments**, create
 the environment `judge-change`, and add yourself under **Required reviewers**.
