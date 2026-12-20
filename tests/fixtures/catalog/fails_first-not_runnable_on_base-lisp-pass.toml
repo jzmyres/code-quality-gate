@@ -13,5 +13,5 @@ expect = "pass"
 message = "refactor (add helper and its test)"
 
 [commits.files]
-"src/mod.el" = "(defvar mod-answer 1)\n(provide 'mod)\n(defun mod-new-answer ()\n  2)\n"
-"tests/salute-tests.el" = "(require 'ert)\n(require 'mod)\n(ert-deftest old-test ()\n  (should (memq mod-answer '(1 2))))\n\n(ert-deftest new-test ()\n  (should (equal (mod-new-answer) 2)))\n(ert-run-tests-batch-and-exit t)\n"
+"src/mod.el" = "(defvar mod-answer 1)\n(provide 'mod)\n(defun mod--new-answer ()\n  2)\n"
+"tests/salute-tests.el" = "(require 'ert)\n(require 'mod)\n(ert-deftest old-test ()\n  (should (memq mod-answer '(1 2))))\n\n(ert-deftest new-test ()\n  (should (equal (mod--new-answer) 2)))\n(ert-run-tests-batch-and-exit t)\n"

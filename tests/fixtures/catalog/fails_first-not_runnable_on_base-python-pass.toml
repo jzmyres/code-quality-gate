@@ -13,5 +13,5 @@ expect = "pass"
 message = "refactor (add helper and its test)"
 
 [commits.files]
-"src/mod.py" = "answer = 1\ndef new_answer():\n    return 2\n"
-"tests/test_programs.py" = "import pathlib\nimport sys\nimport unittest\n\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / \"src\"))\nimport mod\n\n\nclass Sample(unittest.TestCase):\n    def test_old(self):\n        self.assertTrue(mod.answer in (1, 2))\n\n    def test_new(self):\n        self.assertEqual(mod.new_answer(), 2)\n"
+"src/mod.py" = "answer = 1\ndef _new_answer():\n    return 2\n"
+"tests/test_programs.py" = "import pathlib\nimport sys\nimport unittest\n\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / \"src\"))\nimport mod\n\n\nclass Sample(unittest.TestCase):\n    def test_old(self):\n        self.assertTrue(mod.answer in (1, 2))\n\n    def test_new(self):\n        self.assertEqual(mod._new_answer(), 2)\n"

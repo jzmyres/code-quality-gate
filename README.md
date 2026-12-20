@@ -555,6 +555,8 @@ the suite run the preflight already selects. They judge only the changed files a
 tests, and the result lists each in `preflight.changed_only`. A CRAP check whose files did not
 change is not applicable. When no test runs, changed Python code scores as unexecuted, and test-cost
 has nothing to judge. A changed script that no selected test starts is reported as not measured.
+A preserving range must keep the public-name inventory unchanged, because an added or removed
+public name blocks it as a hidden behaviour change and the commits must be labelled behaviour change.
 
 A preflight runs a `tests` check with a Python runner only on the files that reach the change. It selects the
 files the check selects that are changed paths or that transitively import a changed path through

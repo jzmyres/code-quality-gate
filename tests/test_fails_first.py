@@ -126,6 +126,22 @@ ERT_LAUNCHER = """\
 (ert-run-tests-batch-and-exit t)
 """
 PRESERVING_KEY = 'preserving_subjects = ["refactor ("]\n'
+NOTES_RULE = """
+[[rule]]
+pattern = "*.txt"
+class = "python"
+reason = "Notes"
+"""
+BASH_RULE = """
+[classes.bash]
+code = true
+description = "Bash source"
+
+[[rule]]
+pattern = "*.sh"
+class = "bash"
+reason = "Bash source"
+"""
 REFACTOR_SUBJECT = "refactor (move the answer)"
 FIX_SUBJECT = "fix (adjust the answer)"
 PYTEST_FILE = "tests/test_value.py"
@@ -182,7 +198,7 @@ class FailsFirstTests(FixtureCase):
         self.write_config(config)
         answer = 2 if assertion == "failing" else 1
         source = (
-            f"(setq gpw-answer {answer})\n(defun gpw-moved-answer () gpw-answer)\n"
+            f"(setq gpw-answer {answer})\n(defun gpw--moved-answer () gpw-answer)\n"
             if ert else f"answer = {answer}\nmoved_answer = answer\n"
         )
         self.add_file(production, source)
@@ -197,7 +213,7 @@ class FailsFirstTests(FixtureCase):
                 )
         else:
             if ert:
-                value = "(gpw-moved-answer)" if assertion == "missing" else "gpw-answer"
+                value = "(gpw--moved-answer)" if assertion == "missing" else "gpw-answer"
                 test = old_test + f"(ert-deftest gpw-new () (should (= {value} {answer})))\n"
             else:
                 value = "a.moved_answer" if assertion == "missing" else "a.answer"
@@ -295,7 +311,7 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual(result["outcome"], "error", result)
         self.assertIn("cannot read broken.py:", report_text(result, "diagnostics", "error"))
 
-    def test_refactor_allows_new_python_functions_methods_and_classes(self) -> None:
+    def test_refactor_blocks_new_python_functions_and_methods(self) -> None:
         before = "class Result:\n    pass\n"
         after = ("class Result:\n    def value(self):\n        return 1\n\n"
                  "def answer():\n    return 1\n\nclass NewResult:\n    value = 1\n")
@@ -304,9 +320,14 @@ class FailsFirstTests(FixtureCase):
                  "    def test_method(self):\n        self.assertEqual(a.Result().value(), 1)\n"
                  "    def test_class(self):\n        self.assertEqual(a.NewResult().value, 1)\n")
         result = self.refactor_sources("a.py", before, after, TEST_FILE, test)
-        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(result["outcome"], "fail", result)
+        rows = report_rows(result, "findings")
+        self.assertEqual(
+            {row["subject"]: row["change"] for row in rows if row["kind"] == "interface"},
+            {"answer": "added", "Result.value": "added"},
+        )
         self.assertEqual({row["subject"]: (row["status"], row.get("missing_definitions"))
-                          for row in report_rows(result, "findings")}, {
+                          for row in rows if row["kind"] != "interface"}, {
             "test_feature.Feature.test_class": ("not_runnable_on_base", ["NewResult"]),
             "test_feature.Feature.test_function": ("not_runnable_on_base", ["answer"]),
             "test_feature.Feature.test_method": ("not_runnable_on_base", ["value"]),
@@ -318,21 +339,123 @@ class FailsFirstTests(FixtureCase):
         after = "(defun gpw-value () 1)\n"
         test = "(ert-deftest gpw-new () (should (= (gpw-value) 1)))\n"
         result = self.refactor_sources("a.el", before, after, "tests/cases.el", test)
-        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertEqual((result["execution"], result["outcome"]), ("completed", "fail"), result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual(
+            (finding["subject"], finding["kind"], finding["status"], finding["change"]),
+            ("gpw-value", "interface", "hidden_behaviour_change", "added"),
+        )
         self.assertIn("gpw-value", report_text(result, "reason"))
 
-    def test_ert_refactor_allows_new_function_and_variable_definitions(self) -> None:
+    def test_ert_refactor_blocks_new_function_definitions(self) -> None:
         self.use_ert()
         after = "(defconst gpw-value 1)\n(cl-defun gpw-get-value () gpw-value)\n"
         test = ("(ert-deftest gpw-function () (should (= (gpw-get-value) 1)))\n"
                 "(ert-deftest gpw-variable () (should (= gpw-value 1)))\n")
         result = self.refactor_sources("a.el", "(setq gpw-answer 1)\n", after, "tests/cases.el", test)
-        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(result["outcome"], "fail", result)
+        rows = report_rows(result, "findings")
+        self.assertEqual(
+            {row["subject"]: row["change"] for row in rows if row["kind"] == "interface"},
+            {"gpw-get-value": "added"},
+        )
         self.assertEqual({row["subject"]: (row["status"], row.get("missing_definitions"))
-                          for row in report_rows(result, "findings")}, {
+                          for row in rows if row["kind"] != "interface"}, {
             "gpw-function": ("not_runnable_on_base", ["gpw-get-value"]),
             "gpw-variable": ("not_runnable_on_base", ["gpw-value"]),
         })
+
+    def test_refactor_blocks_a_removed_python_function(self) -> None:
+        result = self.refactor_sources(
+            "a.py", "def answer():\n    return 1\n", "value = 1\n", TEST_FILE,
+            PYTHON_TEST_HEADER + OLD_TEST,
+        )
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual(
+            (finding["subject"], finding["file"], finding["kind"], finding["change"],
+             finding["blocking"]),
+            ("answer", "a.py", "interface", "removed", True),
+        )
+
+    def test_refactor_blocks_a_renamed_python_function(self) -> None:
+        result = self.refactor_sources(
+            "a.py", "def old_answer():\n    return 1\n", "def new_answer():\n    return 1\n",
+            TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST,
+        )
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual(
+            {row["subject"]: row["change"] for row in report_rows(result, "findings")},
+            {"new_answer": "added", "old_answer": "removed"},
+        )
+
+    def test_refactor_leaves_an_unmeasured_language_not_measured(self) -> None:
+        self.add_file("a.sh", "#!/bin/sh\nvalue=1\n")
+        config = self.read_file("quality-gate.toml").replace(
+            CHECK, CHECK + PRESERVING_KEY + BASH_RULE,
+        )
+        self.write_config(config)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.sh", "#!/bin/sh\nvalue=2\n")
+        self.commit_all(REFACTOR_SUBJECT)
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIn("a.sh", report_text(result, "reason"))
+        self.assertIn("not measured", report_text(result, "reason"))
+
+    def test_refactor_blocks_a_deleted_python_file(self) -> None:
+        self.add_file("b.py", "def answer():\n    return 1\n")
+        self.add_file("notes.txt", "one\n")
+        config = self.read_file("quality-gate.toml").replace(
+            CHECK, CHECK + PRESERVING_KEY + NOTES_RULE,
+        )
+        self.write_config(config)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.repo / "b.py").unlink()
+        self.add_file("notes.txt", "two\n")
+        self.commit_all(REFACTOR_SUBJECT)
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual(
+            (finding["subject"], finding["file"], finding["change"]),
+            ("answer", "b.py", "removed"),
+        )
+
+    def test_public_inventory_names_public_callables_only(self) -> None:
+        from dataclasses import replace
+
+        from quality_gate.adapters import language_drivers
+        from quality_gate.graph_evidence import SourceReadError
+        from quality_gate.languages import Languages
+
+        try:
+            inventory = fails_first._public_inventory
+        except AttributeError:
+            self.fail("fails_first has no public inventory reader")
+        self.add_file("a.py", "def public():\n    return 1\n\ndef _private():\n    return 2\n\n"
+                              "class Box:\n    def method(self):\n        return 3\n"
+                              "    def _hidden(self):\n        return 4\n")
+        records = Languages(language_drivers())
+        names = inventory(records, self.repo, "a.py", "python")
+        self.assertIsNotNone(names)
+        assert names is not None
+        self.assertEqual(sorted(names), ["Box.method", "public"])
+        self.assertIsNone(inventory(records, self.repo, "a.py", "bash"))
+        self.assertIsNone(inventory(records, self.repo, "a.py", "rust"))
+        unfiltered = Languages({
+            **language_drivers(),
+            "python": replace(language_drivers()["python"], private_name=None),
+        })
+        self.assertIsNone(inventory(unfiltered, self.repo, "a.py", "python"))
+        self.assertEqual(inventory(records, self.repo, "absent.py", "python"), [])
+        self.add_file("duplicate.py", "def same():\n    return 1\n\ndef same():\n    return 2\n")
+        self.assertIsNone(inventory(records, self.repo, "duplicate.py", "python"))
+        self.add_file("broken.py", "def broken(:\n")
+        with self.assertRaises(SourceReadError):
+            inventory(records, self.repo, "broken.py", "python")
 
     def test_refactor_allows_a_missing_import_during_collection(self) -> None:
         result, output = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="import")

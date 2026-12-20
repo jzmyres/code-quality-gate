@@ -84,6 +84,11 @@ preserving commit range. A Python import, attribute or name error, or an ERT
 `void-function` or `void-variable` condition, is reported as `not runnable on
 the base` and allowed when it is the only reason the test could not run and the
 changed production sources define the missing name only in the candidate.
+A preserving range must also keep the public interface unchanged, measured by the public-name
+inventory each language's definitions reader supplies. An added or removed public name blocks
+the change as a hidden behaviour change, naming the name and its file, so the commits must be
+labelled behaviour change. A changed production file whose language the inventory does not
+measure leaves the check not measured.
 A Python attribute error also needs a matching class or module scope. An
 attribute error for a name defined on both sides, or on a different receiver
 than the candidate defines it for, blocks as a hidden behaviour change. Other
