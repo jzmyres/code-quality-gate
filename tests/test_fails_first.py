@@ -1695,7 +1695,7 @@ new_value = 2
     def test_unittest_and_sharder_startup_errors_are_reported(self) -> None:
         from quality_gate import test_shards
 
-        with contextlib.chdir(self.repo):
+        with contextlib.chdir(self.repo), mock.patch.object(sys, "path", list(sys.path)):
             launches = (("unittest", ["discover", "-s", "absent"]), ("shards", ["-s", "absent"]))
             for kind, arguments in launches:
                 with self.subTest(kind=kind):

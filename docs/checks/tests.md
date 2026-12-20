@@ -1,7 +1,7 @@
 # tests
 
 Standard profile: required; no threshold; skips test files; skips files the inventory does not decide are code.
-Rules: `tests/failure` (python, lisp, bash); `tests/unasserted` (python, lisp, bash).
+Rules: `tests/failure` (python, lisp, bash); `tests/unasserted` (python, lisp, bash); `tests/leak` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 The standard profile requires a test check for every detected language whose code a
@@ -32,6 +32,12 @@ test. When per-test assertion measurement is unavailable, the result names the
 language and the driver `test assertions`, and the runner reports that reader gap
 like any other: it prints `check: tests: python: not measured (no test assertions
 reader)` and records the row in `measurement.missing_readers` with empty `paths`.
+Each Python unittest case compares `sys.argv`, `sys.path` and `os.environ` before and after it
+runs. `sys.argv` and `sys.path` are compared as lists and `os.environ` as a mapping. A case that
+leaves any of them changed fails with a `tests/leak` finding naming the changed variable and entries.
+The comparison lives in the shared unittest result used by the shards and the timed runner.
+A suite language without this measurement, such as Emacs Lisp, reports `no test leaks reader` and
+records that reader gap, never passing the leak rule silently.
 The gate's module contracts give each suite runner its own dependency boundary. Both depend on
 core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
 

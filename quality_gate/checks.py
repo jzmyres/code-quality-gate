@@ -1656,6 +1656,8 @@ _NO_FIXTURE: Final = MappingProxyType({
     ("hygiene/unreadable-file", "any"): _NEEDS_PERMISSION,
     ("hygiene/oversized-file", "any"):
         "a fixture over the standard bound is over this repository's own bound",
+    ("tests/leak", "lisp"):
+        "the Emacs Lisp suite has no interpreter state leak measurement",
 })
 _NO_FLAG_FIXTURE: Final = MappingProxyType({
     ("source_chars/decode", "any"):

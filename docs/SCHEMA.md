@@ -875,7 +875,7 @@ Check keys:
   nonnegative number for an invoked test
   (including a skip) and null for a unittest occurrence prevented from starting by a fixture.
   Unittest outcomes are `passed`, `skipped`, `expected failure`, `unexpected success`,
-  `failure`, `error`, `blocked`, and `fixture skipped`. ERT outcomes are `ert-test-passed`,
+  `failure`, `error`, `leak`, `blocked`, and `fixture skipped`. ERT outcomes are `ert-test-passed`,
   `ert-test-failed`, `ert-test-skipped`, `ert-test-quit`, or `ert-test-aborted-with-non-local-exit`.
   Pytest outcomes are `passed`, `failed`, `errored`, `skipped`, and `not run`.
   ERT rows also have boolean `expected` and include a string `condition` for unexpected results.
@@ -922,6 +922,9 @@ the measurement of a Python `crap` check that requires it also carry `coverage_m
 count as `tests:ID:skipped`, which carries the original `ran` and `skipped` counts in its
 `measurement`, and each suite test file that no executed test accounts for as `tests:ID:not-run:FILE`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
+A Python unittest case that changes `sys.argv`, `sys.path` or `os.environ` fails with a `tests/leak`
+finding naming the changed variable and entries; `sys.argv` and `sys.path` are compared as lists and
+`os.environ` as a mapping. A suite language without this measurement names the reader gap `test leaks`.
 The Python runner reports `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
 item's collecting test file when the defining file lies outside the repository. A pytest row that

@@ -909,7 +909,10 @@ class Releasing(unittest.TestCase):
     def test_result_report_discovery_error_names_path(self) -> None:
         path = self.temporary / "failed.json"
         missing = self.root / "missing"
-        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+        with (
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            mock.patch.object(sys, "path", list(sys.path)),
+        ):
             self.assertEqual(shards.main(["-s", str(missing), "-j", "1", "--result-report", str(path)]), 1)
         self.assertIn(
             f"discovery start {str(missing)!r}: expected an importable test directory", stderr.getvalue(),
@@ -1222,6 +1225,127 @@ class UnittestShardEntryTests(unittest.TestCase):
             "test_probe.PassingTest.test_other",
             "test_probe.PassingTest.test_passes",
         ])
+
+
+def _leak_case(change: Callable[[], None]) -> unittest.FunctionTestCase:
+    def run() -> None:
+        change()
+
+    return unittest.FunctionTestCase(run)
+
+
+def _leak_record(change: Callable[[], None]) -> tuple[str, str]:
+    case = _leak_case(change)
+    report = shards._execute([case], [case.id()])
+    record = report["records"][0]
+    assert isinstance(record, list) and len(record) >= 4
+    events = record[3]
+    assert isinstance(events, list) and events
+    entry = events[-1]
+    assert isinstance(entry, tuple) and len(entry) == 3
+    outcome, message = record[2], entry[2]
+    assert isinstance(outcome, str) and isinstance(message, str)
+    return outcome, message
+
+
+class InterpreterLeakTests(unittest.TestCase):
+    def assert_list_leak(self, change: Callable[[], None], expected: str) -> None:
+        outcome, message = _leak_record(change)
+        self.assertEqual(outcome, "leak")
+        self.assertIn(expected, message)
+
+    def test_a_case_that_changes_interpreter_state_is_recorded_as_a_leak(self) -> None:
+        with mock.patch.object(sys, "path", list(sys.path)):
+            self.assert_list_leak(
+                lambda: sys.path.append("/leaked-path"), "sys.path: added ['/leaked-path']",
+            )
+
+    def test_list_changes_name_added_removed_and_replaced_entries(self) -> None:
+        cases = (
+            (
+                ["one"],
+                lambda: sys.argv.append("two"),
+                "sys.argv: added ['two']",
+            ),
+            (
+                ["one", "two"],
+                lambda: sys.argv.remove("two"),
+                "sys.argv: removed ['two']",
+            ),
+            (
+                ["before"],
+                lambda: sys.argv.__setitem__(0, "after"),
+                "sys.argv: replaced ['before'] with ['after']",
+            ),
+        )
+        for initial, change, expected in cases:
+            with (
+                self.subTest(initial=initial),
+                mock.patch.object(sys, "argv", initial),
+                mock.patch.object(sys, "path", list(sys.path)),
+            ):
+                self.assert_list_leak(change, expected)
+
+    def test_environment_changes_name_added_removed_and_changed_entries(self) -> None:
+        initial = {"CHANGE_KEY": "before", "REMOVE_KEY": "old", "SAME_KEY": "same"}
+        replacement = {"ADD_KEY": "new", "CHANGE_KEY": "after", "SAME_KEY": "same"}
+        patcher = mock.patch.dict(os.environ, replacement, clear=True)
+
+        def change() -> None:
+            patcher.start()
+
+        with mock.patch.dict(os.environ, initial, clear=True):
+            try:
+                outcome, message = _leak_record(change)
+            finally:
+                patcher.stop()
+        self.assertEqual(outcome, "leak")
+        self.assertIn("os.environ: ", message)
+        self.assertIn("added 'ADD_KEY': 'new'", message)
+        self.assertIn("changed 'CHANGE_KEY': 'before' -> 'after'", message)
+        self.assertIn("removed 'REMOVE_KEY': 'old'", message)
+        self.assertNotIn("SAME_KEY", message)
+
+    def test_interpreter_changes_names_every_changed_variable(self) -> None:
+        patcher = mock.patch.dict(os.environ, {"ENV_KEY": "value"}, clear=True)
+
+        def change() -> None:
+            sys.argv.append("arg")
+            sys.path.append("/path")
+            patcher.start()
+
+        with (
+            mock.patch.object(sys, "argv", []),
+            mock.patch.object(sys, "path", list(sys.path)),
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            try:
+                outcome, message = _leak_record(change)
+            finally:
+                patcher.stop()
+        self.assertEqual(outcome, "leak")
+        self.assertIn("sys.argv: added ['arg']", message)
+        self.assertIn("sys.path: added ['/path']", message)
+        self.assertIn("os.environ: added 'ENV_KEY': 'value'", message)
+
+    def test_the_shared_result_fails_and_prints_a_leak_failure(self) -> None:
+        case = _leak_case(lambda: sys.path.append("/leaked-path"))
+        stream = io.StringIO()
+        with (
+            mock.patch.object(sys, "path", list(sys.path)),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            result = shards._ShardRunner(stream, [case.id()], None).run(
+                shards._ShardSuite([case], [0])
+            )
+        self.assertIsInstance(result, shards._ShardResult)
+        assert isinstance(result, shards._ShardResult)
+        self.assertFalse(result.wasSuccessful())
+        result.printErrors()
+        printed = stream.getvalue()
+        self.assertIn("FAIL: unittest.case.FunctionTestCase", printed)
+        self.assertIn("sys.path: added ['/leaked-path']", printed)
 
 
 class ShardHelperContractTests(unittest.TestCase):

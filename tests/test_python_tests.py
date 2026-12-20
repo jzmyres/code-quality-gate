@@ -216,6 +216,50 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(outcomes["test_assertions.Sample.test_helper"], "passed")
         self.assertEqual(outcomes["test_assertions.Sample.test_free"], "passed")
 
+    def test_a_case_that_leaks_interpreter_state_fails_naming_its_change(self) -> None:
+        cases = (
+            (
+                "sys.path",
+                "        import sys\n"
+                "        sys.path.append('/leaked-path')\n",
+                ("sys.path", "/leaked-path"),
+            ),
+            (
+                "sys.argv",
+                "        import sys\n"
+                "        sys.argv.append('leaked-arg')\n",
+                ("sys.argv", "leaked-arg"),
+            ),
+            (
+                "os.environ",
+                "        import os\n"
+                "        os.environ['LEAKED_KEY'] = 'leaked-value'\n",
+                ("os.environ", "LEAKED_KEY", "leaked-value"),
+            ),
+        )
+        for variable, change, needles in cases:
+            with self.subTest(variable=variable):
+                self.add_test(
+                    "test_leak",
+                    "    def test_leak(self):\n" + change + "        self.assertTrue(True)\n",
+                )
+                result, check = self.failed_tests(*needles)
+                self.assertIn("tests/leak", result.stderr)
+                findings = report_rows(check, "findings")
+                self.assertEqual([finding["rule"] for finding in findings], ["tests/leak"])
+
+    def test_the_shard_runner_fails_a_case_that_leaks_interpreter_state(self) -> None:
+        self.use_shard_runner()
+        self.add_test(
+            "test_leak",
+            "    def test_leak(self):\n"
+            "        import sys\n"
+            "        sys.path.append('/leaked-path')\n"
+            "        self.assertTrue(True)\n",
+        )
+        result, check = self.failed_tests("tests/leak", "sys.path", "/leaked-path")
+        self.assertEqual(report_rows(check, "test_results")[0]["outcome"], "leak")
+
     def test_shard_fixture_reports_resources_and_writes_evidence(self) -> None:
         self.use_shard_runner()
         self.add_test(
@@ -867,7 +911,8 @@ class PackageOrigin(unittest.TestCase):
         )
         self.write_config(config)
         before = self.payload_digest(destination)
-        result, document = self.run_json(tools_dir=tools)
+        with mock.patch.object(sys, "path", list(sys.path)):
+            result, document = self.run_json(tools_dir=tools)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.payload_digest(destination), before)
         self.assertEqual(list(destination.rglob("__pycache__")), [])

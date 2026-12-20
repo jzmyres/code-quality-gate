@@ -289,7 +289,15 @@ class TestEvidenceTests(FixtureCase):
         rows = report_rows(check, "test_results")
         self.assert_occurrences(expected, [[row[key] for key in keys] for row in rows])
         self.assertTrue(all(row["expected"] for row in rows))
-        self.assertEqual(check["measurement"], {"tests": 2})
+        self.assertEqual(
+            check["measurement"],
+            {
+                "tests": 2,
+                "missing_readers": [
+                    {"language": "lisp", "driver": "test leaks", "paths": []},
+                ],
+            },
+        )
 
     def replace_python_report(
         self, run: Callable[..., RunResult], defect: str, command: list[str], **kwargs: Unpack[RunOptions],

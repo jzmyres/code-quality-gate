@@ -94,7 +94,7 @@ ADAPTER = AdapterDescriptor(
             "Swallowing runner failures or supplying fabricated totals.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "failure", "unasserted"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "failure", "unasserted", "leak"),
 )
 
 

@@ -23,6 +23,7 @@ import unittest.util
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from fnmatch import fnmatch
 from importlib.machinery import PathFinder
 from operator import attrgetter
@@ -34,6 +35,7 @@ from types import CodeType, FunctionType, ModuleType, TracebackType
 from typing import (
     override,
     TYPE_CHECKING,
+    NamedTuple,
     NotRequired,
     Protocol,
     TextIO,
@@ -55,12 +57,12 @@ from .run_state import Failure, FailureKind
 from .runner import ProcessSupervisor, Scratch
 from .suite_probe import describe_failure, split_selection
 
-FAILED_OUTCOMES = ("unexpected success", "failure", "error")
+FAILED_OUTCOMES = ("unexpected success", "failure", "error", "leak")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
 _PASSED = EVENT_OUTCOMES[0]
 _SKIPPED = EVENT_OUTCOMES[1]
 _EXPECTED_FAILURE = EVENT_OUTCOMES[2]
-_UNEXPECTED_SUCCESS, _FAILURE, _ERROR = FAILED_OUTCOMES
+_UNEXPECTED_SUCCESS, _FAILURE, _ERROR, _LEAK = FAILED_OUTCOMES
 _FIXTURE_SKIPPED = "fixture skipped"
 _BLOCKED = "blocked"
 FIXTURE_OUTCOMES = {_FIXTURE_SKIPPED: _SKIPPED, _BLOCKED: _ERROR}
@@ -117,6 +119,58 @@ class _StopMeasurements:
 
 
 _DEFAULT_MEASUREMENTS = _StopMeasurements()
+
+type _InterpreterState = tuple[list[str], list[str], dict[str, str]]
+
+
+def _interpreter_state() -> _InterpreterState:
+    return list(sys.argv), list(sys.path), dict(os.environ)
+
+
+def _list_change(before: Sequence[str], after: Sequence[str]) -> str | None:
+    changes = []
+    for tag, before_start, before_end, after_start, after_end in SequenceMatcher(
+        None, before, after, autojunk=False,
+    ).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "insert":
+            changes.append(f"added {after[after_start:after_end]!r}")
+        elif tag == "delete":
+            changes.append(f"removed {before[before_start:before_end]!r}")
+        else:
+            changes.append(
+                f"replaced {before[before_start:before_end]!r} with {after[after_start:after_end]!r}"
+            )
+    return "; ".join(changes) or None
+
+
+def _environment_change(before: dict[str, str], after: dict[str, str]) -> str | None:
+    changes = []
+    for key in sorted(before.keys() | after.keys()):
+        previous = before.get(key)
+        current = after.get(key)
+        if previous == current:
+            continue
+        if previous is None:
+            changes.append(f"added {key!r}: {current!r}")
+        elif current is None:
+            changes.append(f"removed {key!r}: {previous!r}")
+        else:
+            changes.append(f"changed {key!r}: {previous!r} -> {current!r}")
+    return "; ".join(changes) or None
+
+
+def _interpreter_changes(before: _InterpreterState, after: _InterpreterState) -> str | None:
+    changes = []
+    if (change := _list_change(before[0], after[0])) is not None:
+        changes.append(f"sys.argv: {change}")
+    if (change := _list_change(before[1], after[1])) is not None:
+        changes.append(f"sys.path: {change}")
+    if (change := _environment_change(before[2], after[2])) is not None:
+        changes.append(f"os.environ: {change}")
+    return "; ".join(changes) or None
+
 
 type _SourcePosition = tuple[int, int]
 type _AssertSpan = tuple[_SourcePosition, _SourcePosition]
@@ -280,6 +334,11 @@ class ExpectedOccurrences:
     started: object = None
 
 
+class _LeakFailure(NamedTuple):
+    test: unittest.TestCase
+    detail: str
+
+
 class _ShardResult(_TextTestResult):
     event_fields = (
         ("skipped", "skipped"),
@@ -309,6 +368,7 @@ class _ShardResult(_TextTestResult):
         self.fixtures: list[CaseEvent] = []
         self.fixture_outcomes: dict[str, str] = {}
         self.failures_by_id: dict[str, list[Failure]] = {}
+        self.initial_state: _InterpreterState = ([], [], {})
         self.offsets = dict.fromkeys((field for _, field in self.event_fields), 0)
         self.scheduled_test: unittest.TestCase | None = None
         self.active_test: unittest.TestCase | None = None
@@ -329,6 +389,7 @@ class _ShardResult(_TextTestResult):
         self.started.append(self.position)
         self.emit("started", self.position)
         super().startTest(test)
+        self.initial_state = _interpreter_state()
         self.counter.start()
         self.started_at = time.monotonic()
         self.started_wall = wall_time()
@@ -381,6 +442,10 @@ class _ShardResult(_TextTestResult):
         stopped_at = time.monotonic()
         if test is not self.active_test:
             raise ValueError(f"unittest occurrence {_test_ids([test])[0]!r} stopped without starting")
+        if (leak := _interpreter_changes(self.initial_state, _interpreter_state())) is not None:
+            self.failures.append(_LeakFailure(test, leak))
+            name = self.ids[self.position]
+            self.failures_by_id.setdefault(name, []).append(Failure(FailureKind.OTHER))
         cpu_seconds = cpu_time() - self.started_cpu
         self.active_test = None
         if sys.exception() is None:
@@ -432,7 +497,11 @@ class _ShardResult(_TextTestResult):
             for entry in entries[self.offsets[field]:]:
                 test, detail = entry if isinstance(entry, tuple) else (entry, "")
                 if not isinstance(test, _error_holder(unittest.suite)):
-                    yield self.event_id(test, current), outcome, detail
+                    yield (
+                        self.event_id(test, current),
+                        _LEAK if isinstance(entry, _LeakFailure) else outcome,
+                        detail,
+                    )
             self.offsets[field] = len(entries)
 
     def event_id(self, test: unittest.TestCase, current: unittest.TestCase) -> str:
@@ -1195,7 +1264,7 @@ def _parallel(
 
 def _print_details(events: Iterable[CaseEvent]) -> None:
     labels = {
-        _FAILURE: "FAIL", _ERROR: "ERROR", _UNEXPECTED_SUCCESS: "UNEXPECTED SUCCESS",
+        _FAILURE: "FAIL", _ERROR: "ERROR", _UNEXPECTED_SUCCESS: "UNEXPECTED SUCCESS", _LEAK: "FAIL",
     }
     for test_id, outcome, traceback in events:
         if outcome in labels:
@@ -1222,7 +1291,8 @@ def _event_rows(value: object) -> Iterator[CaseEvent]:
 
 def _summary_status(counts: Counter[str]) -> tuple[bool, str]:
     fields = {
-        "failures": counts[_FAILURE], "errors": counts[_ERROR], _SKIPPED: counts[_SKIPPED],
+        "failures": counts[_FAILURE] + counts[_LEAK], "errors": counts[_ERROR],
+        _SKIPPED: counts[_SKIPPED],
         "expected failures": counts[_EXPECTED_FAILURE],
         "unexpected successes": counts[_UNEXPECTED_SUCCESS],
     }
@@ -1594,6 +1664,7 @@ def _unittest_replay_outcomes(records: list[list[object]]) -> dict[str, str]:
         _ERROR: "errored",
         _EXPECTED_FAILURE: _PASSED,
         _FAILURE: "failed",
+        _LEAK: "failed",
         _FIXTURE_SKIPPED: _SKIPPED,
         _UNEXPECTED_SUCCESS: "failed",
     }

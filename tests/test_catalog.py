@@ -95,6 +95,9 @@ _UNBUILT_GAPS = {
     "Bash has no native test definition, so verification reads no Bash test source",
     *(f"verification/no-cover {language}: no flag fixture: {_ONLY_PYTHON_CRAP}"
       for language in ("lisp", "bash")),
+    *(f"tests/leak lisp: no {expect} fixture: "
+      "the Emacs Lisp suite has no interpreter state leak measurement"
+      for expect in ("flag", "pass")),
     *(f"fails_first/{rule} {language}: no flag fixture: {_NON_BLOCKING_ONLY}"
       for rule in ("not_runnable_on_base", "setup_changed", "exempted")
       for language in ("python", "lisp")),

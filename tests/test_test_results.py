@@ -88,7 +88,52 @@ class SuiteResultsTests(unittest.TestCase):
         result = self.judge([record])
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 1})
-        self.assertEqual(result.reader_gaps, (("lisp", "test assertions"),))
+        self.assertEqual(result.reader_gaps, (("lisp", "test assertions"), ("lisp", "test leaks")))
+
+    def test_a_leaking_test_fails_with_the_leak_rule_and_its_changed_entries(self) -> None:
+        record = TestRecord(
+            "leaker", Outcome.FAILED, 0.1, "sys.path: added ['/leaked-path']", "leak", 0,
+        )
+        result = self.judge([record])
+        self.assertEqual(result.outcome, "fail")
+        (finding,) = result.findings
+        assert isinstance(finding, FindingResult)
+        self.assertEqual((finding.subject, finding.rule), ("leaker", "tests/leak"))
+        self.assertEqual(finding.measurement, {
+            "failure": "sys.path: added ['/leaked-path']", "outcome": "leak",
+        })
+
+    def test_python_leak_evidence_is_named_only_for_an_unmeasured_passing_suite(self) -> None:
+        from dataclasses import replace
+
+        check = adapters.load_config(GATE).checks["tests"]
+        passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "passed", 0, assertions=1)
+        failed = replace(
+            passed, outcome=Outcome.FAILED, failure_text="failed", native_outcome="failed",
+        )
+
+        def gaps(driver: str, record: TestRecord) -> tuple[tuple[str, str], ...]:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                result = test_results.finish_python(
+                    CheckRun(check, "check: tests"),
+                    RunResult(
+                        argv=(), execution="completed",
+                        returncode=record.outcome is not Outcome.PASSED,
+                    ),
+                    report_tools=test_results.PythonReportTools(
+                        translator=lambda _report: ([record], None),
+                        read_summary=lambda: (1, 0, None, None),
+                        collect_coverage=None,
+                    ),
+                    report_files=test_results.PythonReportFiles(
+                        report=Path(f"{driver}-results.json"), temporary_reason=None, driver=driver,
+                    ),
+                )
+            return result.reader_gaps
+
+        self.assertEqual(gaps("unittest", passed), ())
+        self.assertEqual(gaps("pytest", passed), (("python", "test leaks"),))
+        self.assertEqual(gaps("pytest", failed), ())
 
     def test_assertion_free_passing_test_keeps_an_existing_failure_reason(self) -> None:
         failing = TestRecord(

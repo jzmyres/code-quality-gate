@@ -246,7 +246,15 @@ class ElispTests(FixtureCase):
             _result, check = self.assert_outcome("pass")
         document = merge.call_args.args[0][0]
         self.assertEqual([document[key] for key in ("selected", "passed", "failed", "skipped")], [7, 6, 0, 1])
-        self.assertEqual(check["measurement"], {"tests": 6})
+        self.assertEqual(
+            check["measurement"],
+            {
+                "tests": 6,
+                "missing_readers": [
+                    {"language": "lisp", "driver": "test leaks", "paths": []},
+                ],
+            },
+        )
         self.assertEqual([(row["position"], row["id"]) for row in report_rows(check, "test_results")],
                          list(enumerate(names)))
         self.assertEqual(
@@ -381,7 +389,15 @@ class ElispTests(FixtureCase):
 
     def test_pass_definitions_and_version(self) -> None:
         result, check = self.assert_outcome("pass")
-        self.assertEqual(check["measurement"], {"tests": 2})
+        self.assertEqual(
+            check["measurement"],
+            {
+                "tests": 2,
+                "missing_readers": [
+                    {"language": "lisp", "driver": "test leaks", "paths": []},
+                ],
+            },
+        )
         self.assertEqual(report_rows(check, "findings"), [])
         definitions = report_rows(check, "definitions")
         functions = {item["symbol"]: item for item in definitions}
@@ -400,6 +416,13 @@ class ElispTests(FixtureCase):
         self.assertEqual(check["tool"], {"name": "Emacs", "version": version})
         self.assertNotIn("emacs_version", check)
         self.assertIn(f"Emacs {version}", result.stderr)
+
+    def test_leak_rule_is_not_measured_for_ert_suites(self) -> None:
+        result, check = self.assert_outcome("pass")
+        self.assertIn("lisp: not measured (no test leaks reader)", result.stderr)
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "lisp", "driver": "test leaks", "paths": []},
+        ])
 
     def test_an_assertion_free_passing_test_fails_but_a_helper_assertion_passes(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
@@ -456,7 +479,15 @@ requires = "legacy-tests"
                       "    (should (not (file-exists-p path)))))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
-        self.assertEqual(check["measurement"], {"tests": 1})
+        self.assertEqual(
+            check["measurement"],
+            {
+                "tests": 1,
+                "missing_readers": [
+                    {"language": "lisp", "driver": "test leaks", "paths": []},
+                ],
+            },
+        )
 
     def test_a_failing_suite_reports_its_condition_and_the_leftover(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
@@ -615,7 +646,15 @@ requires = "legacy-tests"
                       "(ert-deftest skipped () (ert-skip \"fixture\"))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
-        self.assertEqual(check["measurement"], {"tests": 2})
+        self.assertEqual(
+            check["measurement"],
+            {
+                "tests": 2,
+                "missing_readers": [
+                    {"language": "lisp", "driver": "test leaks", "paths": []},
+                ],
+            },
+        )
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest surprising () :expected-result :failed (should t))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
@@ -979,7 +1018,15 @@ classes = ["module"]
         self.add_file("tests/suite.el", "(require 'ert)\n(ert-deftest only () (should t))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
-        self.assertEqual(check["measurement"], {"tests": 1})
+        self.assertEqual(
+            check["measurement"],
+            {
+                "tests": 1,
+                "missing_readers": [
+                    {"language": "lisp", "driver": "test leaks", "paths": []},
+                ],
+            },
+        )
         self.assertEqual(report_rows(check, "definitions"), [])
 
     def test_load_path_and_load_file_context(self) -> None:

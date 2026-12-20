@@ -625,8 +625,11 @@ class RuleCatalogTests(FixtureCase):
             "--only", "depth", "--diff-base", base,
         )["module_depth"]
         self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
+            "import os\n"
             "\nclass Sample(unittest.TestCase):\n    def test_failure(self):\n        self.fail('broken')\n\n"
-            "    def test_unasserted(self):\n        pass\n"
+            "    def test_unasserted(self):\n        pass\n\n"
+            "    def test_leak(self):\n        os.environ['LEAKED_FIXTURE'] = '1'\n"
+            "        self.assertTrue(True)\n"
         ))
         reported["tests"] |= self.reported_rules("--only", "tests")["tests"]
         self.assert_every_rule(_SUITE_ADAPTERS, reported)

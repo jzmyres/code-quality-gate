@@ -297,7 +297,7 @@ def _findings(
     return [
         _test_finding(record, location, {
             "failure": record.failure_text, "outcome": record.native_outcome,
-        }, "tests/failure")
+        }, "tests/leak" if record.native_outcome == "leak" else "tests/failure")
         for _, record in sorted(first_failures.items())
     ]
 
@@ -339,6 +339,12 @@ def _apply_assertion_evidence(
         result.reason = "test executed no assertion: " + ", ".join(
             finding.subject for finding in findings
         )
+
+
+def _apply_leak_evidence(language: str, result: CheckResult, *, measured: bool) -> None:
+    if not measured:
+        if result.outcome == "pass":
+            result.add_reader_gap(language, "test leaks")
 
 
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
@@ -578,6 +584,7 @@ def finish_ert(
         test_sources=_executed_sources(records), **counts.fields(),
     )
     _apply_assertion_evidence("lisp", records, spec.suite, result)
+    _apply_leak_evidence("lisp", result, measured=False)
     result.add_failure(temporary_reason)
     if result.reason is not None:
         print(f"{run.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
@@ -757,6 +764,7 @@ def finish_python(
         ),
     )
     _apply_assertion_evidence("python", records, report_files.driver, result)
+    _apply_leak_evidence("python", result, measured=report_files.driver == "unittest")
     if result.outcome != "pass" or temporary_reason is not None:
         return run.finish(result, temporary_reason, combined)
     return result
