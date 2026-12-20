@@ -1,8 +1,8 @@
 """Load and combine data from the pinned coverage wheel.
 
 The core is standard library only. These helpers serve the Python adapters
-and measurement of the gate's own processes; loading the pinned wheel puts
-the tools cache's coverage install on sys.path first.
+and measurement of the gate's own processes; loading the pinned wheel imports
+from the tools cache's coverage install and leaves sys.path as it was.
 """
 from __future__ import annotations
 
@@ -181,11 +181,12 @@ def _coverage_installation() -> Path:
 
 
 def import_coverage() -> ModuleType:
-    """Import the pinned coverage module after putting its install on sys.path."""
+    """Import the pinned coverage module from its install, leaving sys.path as it was."""
     installation = _coverage_installation()
     location = str(installation)
     sys.dont_write_bytecode = True
-    if location not in sys.path:
+    added = location not in sys.path
+    if added:
         sys.path.insert(0, location)
     try:
         coverage = import_module("coverage")
@@ -194,6 +195,9 @@ def import_coverage() -> ModuleType:
             f"coverage at {installation} cannot be imported: {error}; "
             "run 'python3 -I qg.py tools fetch'"
         ) from error
+    finally:
+        if added:
+            sys.path.remove(location)
 
     return coverage
 

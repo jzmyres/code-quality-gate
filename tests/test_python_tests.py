@@ -1552,6 +1552,14 @@ class CoverageRegistryTests(unittest.TestCase):
         self.assertIn(".coverage.abc", message)
         self.assertIn("is missing", message)
 
+    def test_importing_the_pinned_coverage_leaves_sys_path_unchanged(self) -> None:
+        _, installation = gate_tools.installed_tool(coverage_tool.coverage_tool_name())
+        path = [entry for entry in sys.path if entry != str(installation)]
+        before = list(path)
+        with mock.patch.object(sys, "path", path):
+            self.assertEqual(coverage_tool.import_coverage().__name__, "coverage")
+            self.assertEqual(sys.path, before)
+
     def test_a_record_without_a_dataset_is_unsupported(self) -> None:
         record = self.record(text=json.dumps({"program": "prog.py"}))
         with self.assertRaises(policy.UnsupportedError) as raised:
