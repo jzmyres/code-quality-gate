@@ -116,6 +116,15 @@ class Language:
         reader: Reader | None = getattr(self, kind)
         return reader
 
+    def public_names(self, sources: ShapeSources) -> dict[tuple[str, str], str] | None:
+        """Map each public name and its owner to the defining file, or None where no reader lists them."""
+        if self.shape_facts is None or self.private_name is None:
+            return None
+        return {
+            key: path for path, index in self.shape_facts(sources).items()
+            for key in index.public_names(path, self.private_name)
+        }
+
 
 class Languages(dict[str, Language]):
     """Hold the language records of a registry that adapters pass on without knowing their type."""
@@ -415,12 +424,17 @@ class FileIndex(Generic[_ShapeFunction]):
     values: tuple[tuple[str, str], ...] = ()
     origins: frozenset[tuple[str, str]] | None = None
 
-    @property
-    def defined_names(self) -> set[str]:
-        """Qualify each name the file defines outside a function body by its class."""
+    def _defined_names(self) -> set[str]:
         return {f"{scope}{name}" for scope, name in self.values} | {
             f"{scope}{function.final_name}" for function in self.functions
             if (scope := function.binding_scope) is not None
+        }
+
+    def public_names(self, path: str, private: Callable[[str], bool]) -> set[tuple[str, str]]:
+        """Pair each public name defined outside a function body with PATH, or with "" if names are global."""
+        owner = "" if self.origins is None else path
+        return {
+            (owner, name) for name in self._defined_names() if not any(map(private, name.split(".")))
         }
 
 

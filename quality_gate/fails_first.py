@@ -741,31 +741,29 @@ def _code_paths(
     )
 
 
+def _languages(root: Path, paths: list[str]) -> dict[str, list[str]]:
+    return partition_languages({
+        path: Source.of_file(root / path, selected=True).language or "unknown language"
+        for path in paths if (root / path).is_file()
+    })
+
+
 def _public_names(
     context: AdapterContext, root: Path, paths: list[str],
 ) -> tuple[dict[tuple[str, str], str], set[str]]:
     """Map each public name to its file, and report each file whose names no reader can list."""
     records = Languages(context.language_drivers)
-    sources = {
-        path: Source.of_file(root / path, selected=True).language or "unknown language"
-        for path in paths if (root / path).is_file()
-    }
     names: dict[tuple[str, str], str] = {}
     unmeasured: set[str] = set()
-    for language, files in partition_languages(sources).items():
-        record = records.get(language)
-        if record is None or record.shape_facts is None or record.private_name is None:
-            unmeasured.update(f"{path}: public names not measured ({language})" for path in files)
-            continue
-        request = ShapeSources(
+    for language, files in _languages(root, paths).items():
+        sources = ShapeSources(
             root, dict.fromkeys(files), python_import_roots=context.config.python_import_roots,
         )
-        for path, index in record.shape_facts(request).items():
-            owner = "" if index.origins is None else path
-            names.update({
-                (owner, name): path for name in index.defined_names
-                if not any(map(record.private_name, name.split(".")))
-            })
+        record = records.get(language)
+        if record is None or (found := record.public_names(sources)) is None:
+            unmeasured.update(f"{path}: public names not measured ({language})" for path in files)
+        else:
+            names.update(found)
     return names, unmeasured
 
 
