@@ -579,7 +579,8 @@ reason = "Shell sources"
                 measurement: dict[str, object] = {"tests": 2, "coverage_mode": "line"}
                 if name == "runner cannot select":
                     measurement["missing_readers"] = [
-                        {"language": "python", "driver": "test assertions", "paths": []}
+                        {"language": "python", "driver": driver, "paths": []}
+                        for driver in ("test assertions", "test leaks")
                     ]
                 self.assertEqual(
                     tests.get("measurement"), measurement, output(result),

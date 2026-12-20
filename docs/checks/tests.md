@@ -36,8 +36,9 @@ Each Python unittest case compares `sys.argv`, `sys.path` and `os.environ` befor
 runs. `sys.argv` and `sys.path` are compared as lists and `os.environ` as a mapping. A case that
 leaves any of them changed fails with a `tests/leak` finding naming the changed variable and entries.
 The comparison lives in the shared unittest result used by the shards and the timed runner.
-A suite language without this measurement, such as Emacs Lisp, reports `no test leaks reader` and
-records that reader gap, never passing the leak rule silently.
+A suite without this measurement, such as an ERT, pytest or opaque Python command suite, reports
+`no test leaks reader` and records that reader gap, never passing the leak rule silently. A case that
+also fails, errors or unexpectedly succeeds keeps that outcome, and its failure text names the leak.
 The gate's module contracts give each suite runner its own dependency boundary. Both depend on
 core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
 

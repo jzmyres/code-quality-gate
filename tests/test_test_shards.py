@@ -1260,6 +1260,25 @@ class InterpreterLeakTests(unittest.TestCase):
                 lambda: sys.path.append("/leaked-path"), "sys.path: added ['/leaked-path']",
             )
 
+    def test_a_failing_case_that_also_leaks_keeps_its_failure_outcome(self) -> None:
+        def change() -> None:
+            sys.path.append("/leaked-path")
+            raise AssertionError("broken")
+
+        with mock.patch.object(sys, "path", list(sys.path)):
+            outcome, message = _leak_record(change)
+        self.assertEqual(outcome, "failure")
+        self.assertIn("sys.path: added ['/leaked-path']", message)
+
+    def test_the_shard_summary_prints_a_leak_on_its_own_lines(self) -> None:
+        case = _leak_case(lambda: sys.path.append("/leaked-path"))
+        with mock.patch.object(sys, "path", list(sys.path)):
+            report = shards._execute([case], [case.id()])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(shards._summary([report], 0), 1)
+        self.assertIn("sys.path: added ['/leaked-path']\n" + "-" * 70 + "\n", output.getvalue())
+        self.assertIn("FAILED (failures=1)", output.getvalue())
+
     def test_list_changes_name_added_removed_and_replaced_entries(self) -> None:
         cases = (
             (

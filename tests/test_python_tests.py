@@ -70,16 +70,17 @@ def assert_tests_pass(
     document: dict[str, object],
     expected: int,
     *,
-    assertions_unmeasured: bool = False,
+    cases_unmeasured: bool = False,
 ) -> dict[str, object]:
     case.assertEqual(result.returncode, 0, output(result))
     check = case.check_by_id(document, "tests")
     case.assertEqual(check["outcome"], "pass")
     mode = {"coverage_mode": "line"} if check["adapter"] == "tests" else {}
     measurement: dict[str, object] = {"tests": expected, **mode}
-    if assertions_unmeasured:
+    if cases_unmeasured:
         measurement["missing_readers"] = [
-            {"language": "python", "driver": "test assertions", "paths": []}
+            {"language": "python", "driver": driver, "paths": []}
+            for driver in ("test assertions", "test leaks")
         ]
     case.assertEqual(check["measurement"], measurement)
     return check
@@ -519,7 +520,7 @@ class PythonTestsTests(FixtureCase):
             tests_config(run='["{python}", "tests/long_summary.py"]')
         )
         result, document = self.run_tests()
-        assert_tests_pass(self, result, document, 3, assertions_unmeasured=True)
+        assert_tests_pass(self, result, document, 3, cases_unmeasured=True)
         self.assertIn("check: tests: python: not measured (no test assertions reader)", result.stderr)
 
     def test_an_opaque_test_command_reports_assertions_not_measured(self) -> None:
@@ -531,7 +532,7 @@ class PythonTestsTests(FixtureCase):
             tests_config(run='["{python}", "tests/opaque_summary.py"]')
         )
         result, document = self.run_tests()
-        assert_tests_pass(self, result, document, 2, assertions_unmeasured=True)
+        assert_tests_pass(self, result, document, 2, cases_unmeasured=True)
         self.assertEqual(
             [line for line in result.stderr.splitlines() if "assertion" in line],
             [
@@ -2282,7 +2283,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(
             (result.tests_ran, result.tests_skipped, result.measurement, result.reader_gaps),
-            (3, 1, {"tests": 2}, (("python", "test assertions"),)),
+            (3, 1, {"tests": 2}, (("python", "test assertions"), ("python", "test leaks"))),
         )
 
     def test_evidence_builds_the_pass_result(self) -> None:
@@ -2296,7 +2297,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 2})
-        self.assertEqual(result.reader_gaps, (("python", "test assertions"),))
+        self.assertEqual(result.reader_gaps, (("python", "test assertions"), ("python", "test leaks")))
         self.assertEqual(result.tests_ran, 3)
         self.assertEqual(result.tests_skipped, 1)
         self.assertEqual(

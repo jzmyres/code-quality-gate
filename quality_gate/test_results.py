@@ -342,9 +342,8 @@ def _apply_assertion_evidence(
 
 
 def _apply_leak_evidence(language: str, result: CheckResult, *, measured: bool) -> None:
-    if not measured:
-        if result.outcome == "pass":
-            result.add_reader_gap(language, "test leaks")
+    if not measured and result.outcome == "pass":
+        result.add_reader_gap(language, "test leaks")
 
 
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
@@ -764,7 +763,9 @@ def finish_python(
         ),
     )
     _apply_assertion_evidence("python", records, report_files.driver, result)
-    _apply_leak_evidence("python", result, measured=report_files.driver == "unittest")
+    _apply_leak_evidence(
+        "python", result, measured=records is not None and report_files.driver == "unittest",
+    )
     if result.outcome != "pass" or temporary_reason is not None:
         return run.finish(result, temporary_reason, combined)
     return result

@@ -57,12 +57,12 @@ from .run_state import Failure, FailureKind
 from .runner import ProcessSupervisor, Scratch
 from .suite_probe import describe_failure, split_selection
 
-FAILED_OUTCOMES = ("unexpected success", "failure", "error", "leak")
+FAILED_OUTCOMES = ("leak", "unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
 _PASSED = EVENT_OUTCOMES[0]
 _SKIPPED = EVENT_OUTCOMES[1]
 _EXPECTED_FAILURE = EVENT_OUTCOMES[2]
-_UNEXPECTED_SUCCESS, _FAILURE, _ERROR, _LEAK = FAILED_OUTCOMES
+_LEAK, _UNEXPECTED_SUCCESS, _FAILURE, _ERROR = FAILED_OUTCOMES
 _FIXTURE_SKIPPED = "fixture skipped"
 _BLOCKED = "blocked"
 FIXTURE_OUTCOMES = {_FIXTURE_SKIPPED: _SKIPPED, _BLOCKED: _ERROR}
@@ -443,7 +443,7 @@ class _ShardResult(_TextTestResult):
         if test is not self.active_test:
             raise ValueError(f"unittest occurrence {_test_ids([test])[0]!r} stopped without starting")
         if (leak := _interpreter_changes(self.initial_state, _interpreter_state())) is not None:
-            self.failures.append(_LeakFailure(test, leak))
+            self.failures.append(_LeakFailure(test, leak + "\n"))
             name = self.ids[self.position]
             self.failures_by_id.setdefault(name, []).append(Failure(FailureKind.OTHER))
         cpu_seconds = cpu_time() - self.started_cpu

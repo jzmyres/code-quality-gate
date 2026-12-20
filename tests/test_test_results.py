@@ -112,16 +112,16 @@ class SuiteResultsTests(unittest.TestCase):
             passed, outcome=Outcome.FAILED, failure_text="failed", native_outcome="failed",
         )
 
-        def gaps(driver: str, record: TestRecord) -> tuple[tuple[str, str], ...]:
+        def gaps(driver: str, record: TestRecord | None) -> tuple[tuple[str, str], ...]:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 result = test_results.finish_python(
                     CheckRun(check, "check: tests"),
                     RunResult(
                         argv=(), execution="completed",
-                        returncode=record.outcome is not Outcome.PASSED,
+                        returncode=record is not None and record.outcome is not Outcome.PASSED,
                     ),
                     report_tools=test_results.PythonReportTools(
-                        translator=lambda _report: ([record], None),
+                        translator=lambda _report: (None if record is None else [record], None),
                         read_summary=lambda: (1, 0, None, None),
                         collect_coverage=None,
                     ),
@@ -134,6 +134,7 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(gaps("unittest", passed), ())
         self.assertEqual(gaps("pytest", passed), (("python", "test leaks"),))
         self.assertEqual(gaps("pytest", failed), ())
+        self.assertEqual(gaps("unittest", None), (("python", "test assertions"), ("python", "test leaks")))
 
     def test_assertion_free_passing_test_keeps_an_existing_failure_reason(self) -> None:
         failing = TestRecord(
