@@ -126,21 +126,16 @@ ERT_LAUNCHER = """\
 (ert-run-tests-batch-and-exit t)
 """
 PRESERVING_KEY = 'preserving_subjects = ["refactor ("]\n'
-NOTES_RULE = """
+UNREAD_RULES = """
 [[rule]]
-pattern = "*.txt"
+pattern = "run.sh"
 class = "python"
-reason = "Notes"
-"""
-BASH_RULE = """
-[classes.bash]
-code = true
-description = "Bash source"
+reason = "Code whose language has no public-name rule"
 
 [[rule]]
-pattern = "*.sh"
-class = "bash"
-reason = "Bash source"
+pattern = "launch"
+class = "python"
+reason = "Code in an unknown language"
 """
 REFACTOR_SUBJECT = "refactor (move the answer)"
 FIX_SUBJECT = "fix (adjust the answer)"
@@ -197,9 +192,10 @@ class FailsFirstTests(FixtureCase):
         config = self.read_file("quality-gate.toml").replace(CHECK, CHECK + PRESERVING_KEY)
         self.write_config(config)
         answer = 2 if assertion == "failing" else 1
+        moved = "moved_answer" if assertion == "import" else "_moved_answer"
         source = (
             f"(setq gpw-answer {answer})\n(defun gpw--moved-answer () gpw-answer)\n"
-            if ert else f"answer = {answer}\nmoved_answer = answer\n"
+            if ert else f"answer = {answer}\n{moved} = answer\n"
         )
         self.add_file(production, source)
         if assertion == "setup":
@@ -216,12 +212,12 @@ class FailsFirstTests(FixtureCase):
                 value = "(gpw--moved-answer)" if assertion == "missing" else "gpw-answer"
                 test = old_test + f"(ert-deftest gpw-new () (should (= {value} {answer})))\n"
             else:
-                value = "a.moved_answer" if assertion == "missing" else "a.answer"
+                value = f"a.{moved}" if assertion == "missing" else "a.answer"
                 test = old_test + NEW_TEST.replace("a.answer, 2", f"{value}, {answer}")
                 if assertion == "import":
-                    test += "\nfrom a import (\n    answer,\n    moved_answer as moved,\n)\n"
+                    test += f"\nfrom a import (\n    answer,\n    {moved} as moved,\n)\n"
                 elif assertion == "load_error":
-                    test += ('\nif not hasattr(a, "moved_answer"):\n'
+                    test += (f'\nif not hasattr(a, "{moved}"):\n'
                              '    raise ValueError("base setup failed")\n')
         self.add_file(old, test)
         self.commit_all(subject)
@@ -281,23 +277,34 @@ class FailsFirstTests(FixtureCase):
     def test_ert_refactor_allows_a_missing_definition_on_base(self) -> None:
         self.assert_missing_definition("gpw-new", ert=True)
 
+    def preserve(
+        self, before: dict[str, str], after: dict[str, str], rules: str = "",
+    ) -> tuple[dict[str, object], str]:
+        """Judge a refactor that replaces the files BEFORE with the files AFTER."""
+        config = self.read_file("quality-gate.toml").replace(CHECK, CHECK + PRESERVING_KEY)
+        self.write_config(config + rules)
+        for path, source in before.items():
+            self.add_file(path, source)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        for path in before.keys() - after.keys():
+            (self.repo / path).unlink()
+        for path, source in after.items():
+            self.add_file(path, source)
+        self.commit_all(REFACTOR_SUBJECT)
+        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        return self.check_by_id(document, "fails-first"), process.stderr
+
     def refactor_sources(
         self, source: str, before: str, after: str, test_file: str, test: str,
     ) -> dict[str, object]:
-        self.add_file(source, before)
-        config = self.read_file("quality-gate.toml").replace(CHECK, CHECK + PRESERVING_KEY)
-        self.write_config(config)
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        self.add_file(source, after)
-        self.add_file(test_file, test)
-        self.commit_all(REFACTOR_SUBJECT)
-        return self.check()
+        result, _ = self.preserve({source: before}, {source: after, test_file: test})
+        return result
 
     def test_refactor_refuses_a_dict_to_dataclass_behaviour_change(self) -> None:
         before = 'def result():\n    return {"field": 1}\n'
-        after = ("from dataclasses import dataclass\n\n@dataclass\nclass Result:\n"
-                 "    field: int = 1\n\ndef result():\n    return Result()\n")
+        after = ("from dataclasses import dataclass\n\n@dataclass\nclass _Result:\n"
+                 "    field: int = 1\n\ndef result():\n    return _Result()\n")
         test = "import unittest\nimport a\n\nclass Feature(unittest.TestCase):\n"
         test += NEW_TEST.replace("a.answer, 2", "a.result().field, 1")
         result = self.refactor_sources("a.py", before, after, TEST_FILE, test)
@@ -311,7 +318,7 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual(result["outcome"], "error", result)
         self.assertIn("cannot read broken.py:", report_text(result, "diagnostics", "error"))
 
-    def test_refactor_blocks_new_python_functions_and_methods(self) -> None:
+    def test_refactor_blocks_new_python_functions_methods_and_classes(self) -> None:
         before = "class Result:\n    pass\n"
         after = ("class Result:\n    def value(self):\n        return 1\n\n"
                  "def answer():\n    return 1\n\nclass NewResult:\n    value = 1\n")
@@ -321,13 +328,13 @@ class FailsFirstTests(FixtureCase):
                  "    def test_class(self):\n        self.assertEqual(a.NewResult().value, 1)\n")
         result = self.refactor_sources("a.py", before, after, TEST_FILE, test)
         self.assertEqual(result["outcome"], "fail", result)
-        rows = report_rows(result, "findings")
-        self.assertEqual(
-            {row["subject"]: row["change"] for row in rows if row["kind"] == "interface"},
-            {"answer": "added", "Result.value": "added"},
-        )
+        interface, rows = self.interface_findings(result)
+        self.assertEqual(interface, {
+            "answer": ("a.py", "added"), "Result.value": ("a.py", "added"),
+            "NewResult": ("a.py", "added"), "NewResult.value": ("a.py", "added"),
+        })
         self.assertEqual({row["subject"]: (row["status"], row.get("missing_definitions"))
-                          for row in rows if row["kind"] != "interface"}, {
+                          for row in rows}, {
             "test_feature.Feature.test_class": ("not_runnable_on_base", ["NewResult"]),
             "test_feature.Feature.test_function": ("not_runnable_on_base", ["answer"]),
             "test_feature.Feature.test_method": ("not_runnable_on_base", ["value"]),
@@ -339,129 +346,77 @@ class FailsFirstTests(FixtureCase):
         after = "(defun gpw-value () 1)\n"
         test = "(ert-deftest gpw-new () (should (= (gpw-value) 1)))\n"
         result = self.refactor_sources("a.el", before, after, "tests/cases.el", test)
-        self.assertEqual((result["execution"], result["outcome"]), ("completed", "fail"), result)
-        finding, = report_rows(result, "findings")
-        self.assertEqual(
-            (finding["subject"], finding["kind"], finding["status"], finding["change"]),
-            ("gpw-value", "interface", "hidden_behaviour_change", "added"),
-        )
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
         self.assertIn("gpw-value", report_text(result, "reason"))
 
-    def test_ert_refactor_blocks_new_function_definitions(self) -> None:
+    def test_ert_refactor_blocks_new_function_and_variable_definitions(self) -> None:
         self.use_ert()
-        after = "(defconst gpw-value 1)\n(cl-defun gpw-get-value () gpw-value)\n"
+        moved = "(defun gpw-moved () 1)\n"
+        after = "(defvar gpw-elsewhere)\n(defconst gpw-value 1)\n(cl-defun gpw-get-value () gpw-value)\n"
         test = ("(ert-deftest gpw-function () (should (= (gpw-get-value) 1)))\n"
                 "(ert-deftest gpw-variable () (should (= gpw-value 1)))\n")
-        result = self.refactor_sources("a.el", "(setq gpw-answer 1)\n", after, "tests/cases.el", test)
+        result, _ = self.preserve({"a.el": moved}, {"a.el": after, "b.el": moved, "tests/cases.el": test})
         self.assertEqual(result["outcome"], "fail", result)
-        rows = report_rows(result, "findings")
-        self.assertEqual(
-            {row["subject"]: row["change"] for row in rows if row["kind"] == "interface"},
-            {"gpw-get-value": "added"},
-        )
+        interface, rows = self.interface_findings(result)
+        self.assertEqual(interface, {
+            "gpw-get-value": ("a.el", "added"), "gpw-value": ("a.el", "added"),
+        })
         self.assertEqual({row["subject"]: (row["status"], row.get("missing_definitions"))
-                          for row in rows if row["kind"] != "interface"}, {
+                          for row in rows}, {
             "gpw-function": ("not_runnable_on_base", ["gpw-get-value"]),
             "gpw-variable": ("not_runnable_on_base", ["gpw-value"]),
         })
 
-    def test_refactor_blocks_a_removed_python_function(self) -> None:
-        result = self.refactor_sources(
-            "a.py", "def answer():\n    return 1\n", "value = 1\n", TEST_FILE,
-            PYTHON_TEST_HEADER + OLD_TEST,
+    def interface_findings(
+        self, result: dict[str, object],
+    ) -> tuple[dict[str, tuple[str, str]], list[dict[str, object]]]:
+        """Separate the public names that changed, with their file and direction, from the judged tests."""
+        interface, tests = {}, []
+        for row in report_rows(result, "findings"):
+            if row["kind"] == "interface":
+                self.assertEqual((row["status"], row["blocking"]), ("hidden_behaviour_change", True))
+                interface[report_text(row, "subject")] = report_text(row, "file"), report_text(row, "change")
+            else:
+                tests.append(row)
+        return interface, tests
+
+    def test_refactor_blocks_renamed_hidden_and_deleted_python_names(self) -> None:
+        result, output = self.preserve(
+            {"b.py": "LIMIT = 1\n\ndef old():\n    return 1\n\nclass Kept:\n    size = 1\n",
+             "c.py": "def gone():\n    return 1\n"},
+            {"b.py": "_LIMIT = 1\n\ndef new():\n    inner = 1\n    return inner\n\n"
+                     "class Kept:\n    width = 1\n    _size = 1\n"},
         )
         self.assertEqual(result["outcome"], "fail", result)
-        finding, = report_rows(result, "findings")
-        self.assertEqual(
-            (finding["subject"], finding["file"], finding["kind"], finding["change"],
-             finding["blocking"]),
-            ("answer", "a.py", "interface", "removed", True),
-        )
-
-    def test_refactor_blocks_a_renamed_python_function(self) -> None:
-        result = self.refactor_sources(
-            "a.py", "def old_answer():\n    return 1\n", "def new_answer():\n    return 1\n",
-            TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST,
-        )
-        self.assertEqual(result["outcome"], "fail", result)
-        self.assertEqual(
-            {row["subject"]: row["change"] for row in report_rows(result, "findings")},
-            {"new_answer": "added", "old_answer": "removed"},
-        )
-
-    def test_refactor_leaves_an_unmeasured_language_not_measured(self) -> None:
-        self.add_file("a.sh", "#!/bin/sh\nvalue=1\n")
-        config = self.read_file("quality-gate.toml").replace(
-            CHECK, CHECK + PRESERVING_KEY + BASH_RULE,
-        )
-        self.write_config(config)
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        self.add_file("a.sh", "#!/bin/sh\nvalue=2\n")
-        self.commit_all(REFACTOR_SUBJECT)
-        result = self.check()
-        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
-        self.assertIn("a.sh", report_text(result, "reason"))
-        self.assertIn("not measured", report_text(result, "reason"))
-
-    def test_refactor_blocks_a_deleted_python_file(self) -> None:
-        self.add_file("b.py", "def answer():\n    return 1\n")
-        self.add_file("notes.txt", "one\n")
-        config = self.read_file("quality-gate.toml").replace(
-            CHECK, CHECK + PRESERVING_KEY + NOTES_RULE,
-        )
-        self.write_config(config)
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        (self.repo / "b.py").unlink()
-        self.add_file("notes.txt", "two\n")
-        self.commit_all(REFACTOR_SUBJECT)
-        result = self.check()
-        self.assertEqual(result["outcome"], "fail", result)
-        finding, = report_rows(result, "findings")
-        self.assertEqual(
-            (finding["subject"], finding["file"], finding["change"]),
-            ("answer", "b.py", "removed"),
-        )
-
-    def test_public_inventory_names_public_callables_only(self) -> None:
-        from dataclasses import replace
-
-        from quality_gate.adapters import language_drivers
-        from quality_gate.graph_evidence import SourceReadError
-        from quality_gate.languages import Languages
-
-        try:
-            inventory = fails_first._public_inventory
-        except AttributeError:
-            self.fail("fails_first has no public inventory reader")
-        self.add_file("a.py", "def public():\n    return 1\n\ndef _private():\n    return 2\n\n"
-                              "class Box:\n    def method(self):\n        return 3\n"
-                              "    def _hidden(self):\n        return 4\n")
-        records = Languages(language_drivers())
-        names = inventory(records, self.repo, "a.py", "python")
-        self.assertIsNotNone(names)
-        assert names is not None
-        self.assertEqual(sorted(names), ["Box.method", "public"])
-        self.assertIsNone(inventory(records, self.repo, "a.py", "bash"))
-        self.assertIsNone(inventory(records, self.repo, "a.py", "rust"))
-        unfiltered = Languages({
-            **language_drivers(),
-            "python": replace(language_drivers()["python"], private_name=None),
+        interface, tests = self.interface_findings(result)
+        self.assertEqual(interface, {
+            "LIMIT": ("b.py", "removed"), "old": ("b.py", "removed"), "new": ("b.py", "added"),
+            "Kept.size": ("b.py", "removed"), "Kept.width": ("b.py", "added"),
+            "gone": ("c.py", "removed"),
         })
-        self.assertIsNone(inventory(unfiltered, self.repo, "a.py", "python"))
-        self.assertEqual(inventory(records, self.repo, "absent.py", "python"), [])
-        self.add_file("duplicate.py", "def same():\n    return 1\n\ndef same():\n    return 2\n")
-        self.assertIsNone(inventory(records, self.repo, "duplicate.py", "python"))
-        self.add_file("broken.py", "def broken(:\n")
-        with self.assertRaises(SourceReadError):
-            inventory(records, self.repo, "broken.py", "python")
+        self.assertEqual(tests, [])
+        self.assertIn(
+            "removed public name gone in c.py: the preserving commit range changes the public "
+            "interface, so its commits must be labelled behaviour change", output,
+        )
+
+    def test_refactor_reports_code_without_a_public_name_reader_as_not_measured(self) -> None:
+        result, _ = self.preserve(
+            {"run.sh": "value=1\n", "launch": "one\n"}, {"run.sh": "value=2\n", "launch": "two\n"},
+            rules=UNREAD_RULES,
+        )
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertEqual(
+            report_text(result, "reason"),
+            "launch: public names not measured (unknown language); "
+            "run.sh: public names not measured (bash)",
+        )
 
     def test_refactor_allows_a_missing_import_during_collection(self) -> None:
         result, output = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="import")
-        self.assertEqual(result["outcome"], "pass", result)
+        interface, (finding,) = self.interface_findings(result)
+        self.assertEqual(interface, {"moved_answer": ("a.py", "added")})
         self.assertIn(f"{TEST_ID} not runnable on the base", output)
-        finding, = report_rows(result, "findings")
         self.assertEqual(finding["status"], "not_runnable_on_base")
         self.assertEqual(finding["missing_definitions"], ["moved_answer"])
 

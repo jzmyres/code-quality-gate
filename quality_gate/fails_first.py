@@ -4,19 +4,19 @@ from __future__ import annotations
 import os
 import sys
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
-from .files import MeasurementUnavailableError, Repository, Source, source_languages
+from .files import MeasurementUnavailableError, Repository, Source, partition_languages
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
 )
 from .graph_evidence import SourceReadError
-from .languages import Language, Languages, SourceDriver
+from .languages import Languages, ShapeSources
 from .policy import (
     AdapterSpec,
     Allowance,
@@ -52,7 +52,7 @@ _FINDING_TEXT = {
     _SETUP_CHANGED: "{subject} setup changed",
 }
 _INTERFACE_TEXT = (
-    "{subject} in {file} was {change}: the preserving commit range changes the public interface, "
+    "{change} public name {name} in {file}: the preserving commit range changes the public interface, "
     "so its commits must be labelled behaviour change"
 )
 
@@ -467,12 +467,13 @@ class _TestFinding(TypedDict):
     rule: str
     commit: NotRequired[str]
     missing_definitions: NotRequired[list[str]]
-    change: NotRequired[Literal["added", "removed"]]
+    change: NotRequired[str]
+    message: NotRequired[str]
 
 
 def _finding_line(row: FindingDocument) -> str:
-    if row[ResultField.KIND] == "interface":
-        return f"{row['rule']}: {_INTERFACE_TEXT.format_map(row)}"
+    if (message := row.get("message")) is not None:
+        return f"{row['rule']}: {message}"
     status = str(row["status"])
     kind = "" if status == _SETUP_CHANGED else f"{row[ResultField.KIND]} "
     return f"{row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
@@ -729,106 +730,60 @@ def discover_changed_tests(
         return _discover_changed(context.root, suites.values(), historic, _Evidence())
 
 
-def _inventory_reader(
-    record: Language | None,
-) -> tuple[SourceDriver, Callable[[str], bool]] | None:
-    if record is None:
-        return None
-    definitions, private = record.definitions, record.private_name
-    if definitions is None or private is None:
-        return None
-    return definitions, private
+def _code_paths(
+    context: AdapterContext, paths: set[str], base_policy: ConfigDocument,
+) -> list[str]:
+    code = {rule.class_name for rule in base_policy.code_rules()}
+    code.update(name for name, definition in context.config.classes.items() if definition.code)
+    rules, historic_rules = context.config.rules, base_policy.rules()
+    return sorted(
+        path for path in paths if not code.isdisjoint(_matching_classes(path, rules, historic_rules))
+    )
 
 
 def _public_names(
-    identities: Iterable[Hashable], prefix: str, private: Callable[[str], bool],
-) -> list[str]:
-    names = []
-    for identity in identities:
-        if isinstance(identity, str):
-            name = identity.removeprefix(prefix)
-            if not any(map(private, name.split("."))):
-                names.append(name)
-    return names
-
-
-def _public_inventory(
-    records: Mapping[str, Language], root: Path, path: str, language: str,
-) -> list[str] | None:
-    reader = _inventory_reader(records.get(language))
-    if reader is None:
-        return None
-    if not (root / path).is_file():
-        return []
-    definitions, private = reader
-    try:
-        identities = definitions(root, path)
-    except SourceReadError:
-        raise
-    except GateError:
-        return None
-    return _public_names(identities, f"{path}:", private)
-
-
-def _interface_finding(path: str, name: str, change: Literal["added", "removed"]) -> _TestFinding:
-    return _TestFinding(
-        subject=name, file=path, kind="interface", blocking=True,
-        status=_HIDDEN_CHANGE, rule=f"{ADAPTER.name}/{_HIDDEN_CHANGE}", change=change,
-    )
-
-
-def _interface_rows(path: str, before: list[str], after: list[str]) -> list[_TestFinding]:
-    rows = [_interface_finding(path, name, "added") for name in sorted(set(after) - set(before))]
-    rows.extend(
-        _interface_finding(path, name, "removed") for name in sorted(set(before) - set(after))
-    )
-    return rows
-
-
-def _path_language(
-    context: AdapterContext, base: Path, path: str, languages: Mapping[str, str | None],
-) -> str | None:
-    if (language := languages.get(path)) is not None:
-        return language
-    for root in (context.root, base):
-        if (root / path).is_file():
-            return Source.of_file(root / path, selected=True).language
-    return None
-
-
-def _interface_candidates(
-    context: AdapterContext, paths: set[str], historic_rules: tuple[Rule, ...],
-) -> list[str]:
-    tests = _classified_test_paths(context, paths, historic_rules, context.config.test_classes)
-    code_classes = {name for name, definition in context.config.classes.items() if definition.code}
-    return sorted(
-        path for path in paths - tests
-        if any(
-            name in code_classes
-            for name in _matching_classes(path, context.config.rules, historic_rules)
+    context: AdapterContext, root: Path, paths: list[str],
+) -> tuple[dict[tuple[str, str], str], set[str]]:
+    """Map each public name to its file, and report each file whose names no reader can list."""
+    records = Languages(context.language_drivers)
+    sources = {
+        path: Source.of_file(root / path, selected=True).language or "unknown language"
+        for path in paths if (root / path).is_file()
+    }
+    names: dict[tuple[str, str], str] = {}
+    unmeasured: set[str] = set()
+    for language, files in partition_languages(sources).items():
+        record = records.get(language)
+        if record is None or record.shape_facts is None or record.private_name is None:
+            unmeasured.update(f"{path}: public names not measured ({language})" for path in files)
+            continue
+        request = ShapeSources(
+            root, dict.fromkeys(files), python_import_roots=context.config.python_import_roots,
         )
-    )
+        for path, index in record.shape_facts(request).items():
+            owner = "" if index.origins is None else path
+            names.update({
+                (owner, name): path for name in index.defined_names
+                if not any(map(record.private_name, name.split(".")))
+            })
+    return names, unmeasured
 
 
 def _interface_changes(
-    context: AdapterContext, base: Path, paths: set[str], historic_rules: tuple[Rule, ...],
+    context: AdapterContext, base: Path, paths: list[str],
 ) -> tuple[list[_TestFinding], list[str]]:
-    records = Languages(context.language_drivers)
-    candidates = _interface_candidates(context, paths, historic_rules)
-    languages = source_languages(context.root, candidates, context.classes)
-    findings: list[_TestFinding] = []
-    errors: list[str] = []
-    for path in candidates:
-        language = _path_language(context, base, path, languages)
-        if language is None:
-            continue
-        before = _public_inventory(records, base, path, language)
-        after = _public_inventory(records, context.root, path, language)
-        if before is None or after is None:
-            errors.append(f"{path}: public interface not measured ({language})")
-            continue
-        findings.extend(_interface_rows(path, before, after))
-    return findings, errors
+    before, base_unmeasured = _public_names(context, base, paths)
+    after, unmeasured = _public_names(context, context.root, paths)
+    findings = [
+        _TestFinding(
+            subject=name, file=defined[owner, name], kind="interface", blocking=True,
+            status=_HIDDEN_CHANGE, rule=f"{ADAPTER.name}/{_HIDDEN_CHANGE}", change=change,
+            message=_INTERFACE_TEXT.format(change=change, name=name, file=defined[owner, name]),
+        )
+        for change, defined, other in (("added", after, before), ("removed", before, after))
+        for owner, name in sorted(defined.keys() - other.keys())
+    ]
+    return findings, sorted(base_unmeasured | unmeasured)
 
 
 def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) -> _Evidence:
@@ -852,15 +807,16 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             paths.update(repository.untracked_files(operation))
             test_classes = context.config.test_classes
             evidence.test_only = _test_only_change(context, paths, test_classes, historic_rules)
+            tests = _classified_test_paths(context, paths, historic_rules, test_classes)
             if evidence.preserving:
-                findings, errors = _interface_changes(context, base, paths, historic_rules)
+                production = _code_paths(context, paths - tests, base_policy)
+                findings, errors = _interface_changes(context, base, production)
                 evidence.findings.extend(findings)
                 evidence.errors.extend(errors)
             historic = _discover_base(base, base_policy, suites)
             evidence.errors.extend(historic.errors)
             groups = _discover_changed(context.root, suites.values(), historic, evidence).groups
             if evidence.requires_replay():
-                tests = _classified_test_paths(context, paths, historic_rules, test_classes)
                 groups = _with_definitions(
                     context.root, base, groups, paths - tests, stubbed=not evidence.preserving,
                 )

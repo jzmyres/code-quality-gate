@@ -415,6 +415,14 @@ class FileIndex(Generic[_ShapeFunction]):
     values: tuple[tuple[str, str], ...] = ()
     origins: frozenset[tuple[str, str]] | None = None
 
+    @property
+    def defined_names(self) -> set[str]:
+        """Qualify each name the file defines outside a function body by its class."""
+        return {f"{scope}{name}" for scope, name in self.values} | {
+            f"{scope}{function.final_name}" for function in self.functions
+            if (scope := function.binding_scope) is not None
+        }
+
 
 @dataclass(frozen=True)
 class Wrapper:

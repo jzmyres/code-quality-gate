@@ -13,4 +13,4 @@ expect = "pass"
 message = "refactor (make the answer explicit)"
 
 [commits.files]
-"src/mod.py" = "answer = (1 + 0)\nother = 2\n"
+"src/mod.py" = "answer = (1 + 0)\n_other = 2\n"

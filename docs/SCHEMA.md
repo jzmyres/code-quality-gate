@@ -1014,11 +1014,13 @@ functions, classes and module or class assignments. Elisp definitions include
 `defun`, `defmacro`, `defvar`, `defconst`, `defcustom` and `cl-defun`. A Python
 attribute error for a name defined on both sides or in a different scope on the
 candidate side yields `hidden_behaviour_change`. Other replay errors leave the
-check unmeasured. For a preserving range, fails-first also compares the public-name inventory
-of each changed production file at the base and the candidate. The inventory is the language's
-definitions reader filtered by its private-name rule, the public names the survey reports. An
-added or removed public name blocks the change; a changed production file whose language has no
-such inventory leaves the check not measured.
+check unmeasured.
+
+Under the preserving rule, the check also compares the public names that the changed code files
+outside the test side define on the base and in the candidate: the names the language's
+`shape_facts` reader finds at module or class level, less those its private-name rule matches.
+Each added or removed name is a blocking finding. A changed code file whose language lacks the
+reader or the rule leaves the check not measured, and the reason names the file.
 
 Under the strict rule, a Git commit in `BASE..HEAD` can exempt an exact ID with the trailer
 `Characterization-Test: <test id>`. The finding has `subject`, `file`, `kind`
@@ -1027,10 +1029,9 @@ Under the strict rule, a Git commit in `BASE..HEAD` can exempt an exact ID with 
 An ID passing on the base has `status = "passed_on_base"` and blocks only
 strict changes. Replay findings have `subject`, `rule`, `file`, `kind` (`new` or
 `altered`), `status` and `blocking`. A `not_runnable_on_base` finding also lists
-the verified `missing_definitions`. A public-interface finding in a preserving range has
-`kind = "interface"`, `status = "hidden_behaviour_change"`, the public name as `subject`, its
-file as `file`, and `change` (`added` or `removed`); its commits must be labelled behaviour
-change. The result's `measurement` records
+the verified `missing_definitions`. A finding for a public name has the name as `subject`, its
+`file`, `kind = "interface"`, `status = "hidden_behaviour_change"`, `change` (`added` or
+`removed`) and a `message`. The result's `measurement` records
 `commit_kind` (`strict` or `preserving`) and counts in `new_tests`,
 `altered_tests`, and `proved_red`. It also records the IDs in `red_tests`,
 rows with `subject`, `file`, and `kind` in `red_test_details`, and the check IDs in

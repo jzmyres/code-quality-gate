@@ -84,15 +84,19 @@ preserving commit range. A Python import, attribute or name error, or an ERT
 `void-function` or `void-variable` condition, is reported as `not runnable on
 the base` and allowed when it is the only reason the test could not run and the
 changed production sources define the missing name only in the candidate.
-A preserving range must also keep the public interface unchanged, measured by the public-name
-inventory each language's definitions reader supplies. An added or removed public name blocks
-the change as a hidden behaviour change, naming the name and its file, so the commits must be
-labelled behaviour change. A changed production file whose language the inventory does not
-measure leaves the check not measured.
 A Python attribute error also needs a matching class or module scope. An
 attribute error for a name defined on both sides, or on a different receiver
 than the candidate defines it for, blocks as a hidden behaviour change. Other
 unavailable results and a missing or unusable base leave the check unmeasured.
+
+A preserving commit range must also keep the public interface. The check reads the names that
+each changed code file outside the test side defines at module or class level, on the base and in
+the candidate, with the reader [module depth](#module-depth) uses, and keeps those the language
+does not mark private. Each added or removed public name blocks the change and is reported with
+its file, so a rename gives two findings. Label such a change as a behaviour change. An Emacs Lisp
+name is global, so moving it to another file keeps it; a Python name belongs to its file. A
+changed code file in a language with no such reader or no public-name rule, such as Bash, leaves
+the check not measured.
 
 For a strict change that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its
