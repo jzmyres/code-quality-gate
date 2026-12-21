@@ -8,7 +8,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final, TypeGuard, override
@@ -36,6 +36,7 @@ from .python_syntax import (
     PYTHON_EVALUATORS,
     PYTHON_NAMESPACE_FIELDS,
     SUBPROCESS_LAUNCHES,
+    NodeHandlers,
     PythonImports,
     read_python,
     syntax_handlers,
@@ -481,8 +482,8 @@ class _PythonReader(AstWalker):
                 self.mapping(node, environment, inherited=True)
         self._walk_children(node)
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
-        function=_function_def, class_def=_class_def, assign=_assign, call=_call,
+    _handlers: ClassVar[NodeHandlers] = syntax_handlers(
+        _function_def, _class_def, _assign, _call,
     ) | {
         ast.ImportFrom: _import_from,
         ast.Subscript: _subscript,

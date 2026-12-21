@@ -100,6 +100,7 @@ from .python_syntax import (
     PYTHON_EVALUATORS,
     PYTHON_NAMESPACE_FIELDS,
     SUBPROCESS_LAUNCHES,
+    NodeHandlers,
     PythonImports as ScopedImports,
     assignment_names,
     declared_exports,
@@ -390,9 +391,7 @@ class _UntypedCalls(AstWalker):
             ))
         self._walk_children(node)
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
-        function=_function_def, class_def=_class_def, assign=_assign, call=_call,
-    )
+    _handlers: ClassVar[NodeHandlers] = syntax_handlers(_function_def, _class_def, _assign, _call)
 
 
 def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
@@ -2283,8 +2282,8 @@ class _GeneralityPython(AstWalker):
         for operand in (*node.args, *node.keywords):
             self.walk(operand)
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
-        function=_visit_function, class_def=_class_def, assign=_assign, call=_call,
+    _handlers: ClassVar[NodeHandlers] = syntax_handlers(
+        _visit_function, _class_def, _assign, _call,
     ) | {
         ast.Global: _global,
         ast.Nonlocal: _nonlocal,
@@ -3532,9 +3531,7 @@ class _SurfaceReader(AstWalker):
         super().walk(node)
         self.data = enclosing
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
-        function=_function_def, class_def=_class_def, assign=_assign, call=_call,
-    )
+    _handlers: ClassVar[NodeHandlers] = syntax_handlers(_function_def, _class_def, _assign, _call)
 
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:

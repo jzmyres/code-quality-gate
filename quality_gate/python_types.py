@@ -5,7 +5,6 @@ import ast
 import itertools
 import os
 import re
-from collections.abc import Callable
 from os.path import abspath
 from pathlib import Path
 from typing import ClassVar, override
@@ -14,7 +13,7 @@ from .gate_result import ResultField
 from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
-from .python_syntax import AstWalker, PythonImports, read_python, syntax_handlers
+from .python_syntax import AstWalker, NodeHandlers, PythonImports, read_python, syntax_handlers
 from .python_crap import TYPING_MODULES
 from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -117,9 +116,7 @@ class _TypeEscapes(AstWalker):
                     ))
         self._walk_children(node)
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
-        function=_function_def, class_def=_class_def, assign=_assign, call=_call,
-    )
+    _handlers: ClassVar[NodeHandlers] = syntax_handlers(_function_def, _class_def, _assign, _call)
 
 
 def _blocker_line(position: JsonValue) -> int:

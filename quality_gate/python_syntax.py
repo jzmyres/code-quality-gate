@@ -22,13 +22,15 @@ PYTHON_NAMESPACE_FIELDS = frozenset({
 })
 
 
+type NodeHandlers = dict[type[ast.AST], Callable[..., None]]
+
+
 def syntax_handlers(
-    *,
     function: Callable[..., None],
     class_def: Callable[..., None],
     assign: Callable[..., None],
     call: Callable[..., None],
-) -> dict[type[ast.AST], Callable[..., None]]:
+) -> NodeHandlers:
     """Map function, class, assignment and call AST nodes to their walker handlers."""
     return {
         ast.FunctionDef: function,
@@ -43,7 +45,7 @@ def syntax_handlers(
 class AstWalker:
     """Walk syntax children, dispatching each node type to its handler in the subclass table."""
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {}
+    _handlers: ClassVar[NodeHandlers] = {}
 
     def walk(self, node: ast.AST) -> None:
         """Visit NODE through its type handler, or walk its children when it has none."""
@@ -81,7 +83,7 @@ class PythonImports(AstWalker):
         """Leave nested imports to their own scope."""
         return None
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+    _handlers: ClassVar[NodeHandlers] = {
         ast.Import: _import,
         ast.ImportFrom: _import_from,
         ast.FunctionDef: _function_def,
